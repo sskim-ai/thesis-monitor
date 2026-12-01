@@ -139,6 +139,27 @@ def test_registry_currency_scale_precision_and_wrong_units():
     assert not registered('production_capacity', 1, 'KRW')['registered']
     assert not registered('new_metric', 1, '배치')['registered']
 
+
+@pytest.mark.parametrize('amount,expected', [(6_940_700_000_000, '6조9,407억원'),
+                                             (512_309_000_000, '약 5,123억원')])
+def test_cited_krw_uses_readable_scale_without_altering_the_registry(amount, expected):
+    ref = 'example'
+    field = 'closing_backlog'
+    field_path = 'fields.' + field
+    registry = dict(registered=True, fact_id=ref, value=amount, unit='KRW',
+        semantic_type=field, fact_type='dart_business_metric', prose_allowed=True, field_path=field_path)
+    observation = dict(metric=field, value=amount, unit='KRW', period_start='2026-01-01',
+        period_end='2026-06-30', period_role='point_in_time', statement_basis='consolidated',
+        subject='시험사업', document='반기보고서', section='수주상황', raw_artifact_sha256='a' * 64)
+    item = dict(ref_id=ref, kind='DART_BUSINESS_METRIC_CONTEXT_ONLY', observation=observation,
+                numeric_registry_entry=registry)
+    [cited] = _cited_filing_rows(dict(economic_context=dict(observations=[item])),
+        dict(valuation_context=dict(business_evidence_refs=[ref])), view([item]))
+    assert f'기말 수주잔고 {expected}' in cited.text and '2026-06-30 기준, 연결' in cited.text
+    assert cited.numeric_registry_keys == (ref + ':' + field_path,)
+    assert registry['value'] == amount
+
+
 def test_accepted_kr_citations_in_final_detail_and_preopen_terminal(tmp_path, monkeypatch):
     from datetime import date
     from app.services import production_message_renderer as renderer

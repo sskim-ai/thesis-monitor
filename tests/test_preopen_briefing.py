@@ -112,12 +112,16 @@ def test_scheduled_run_keeps_actual_producer_originals_and_source_failure_fallba
     assert before == (cycle / 'terminal.json').read_bytes()
     for message, original in zip(preview['messages'], originals, strict=True):
         assert message['message_id'] == original['message_id']
-        assert original['text'] in message['text']
         assert message['base_content_sha256'] == digest(original['text'])
+    market, summary, detail = preview['messages']
+    assert market['text'].endswith(originals[0]['text'])
+    assert summary['text'].splitlines()[1].startswith('오늘 확인 · ')
+    assert originals[1]['text'] not in summary['text']
+    assert detail['message_id'] + ' · ' not in summary['text']
     assert preview['messages'][2]['text'].startswith('[장전 확인]\n')
     assert preview['messages'][2]['text'].endswith(originals[2]['text'])
     if partial:
-        assert 'ZZZ · B2 타임아웃' in preview['messages'][1]['text']
+        assert 'ZZZ · 본 분석 시간 초과 · 상세 미완료' in summary['text']
         assert preview['metadata']['source_coverage'][-1]['status'] == (
             'LOCK_BUSY' if mode == 'busy' else 'TIMEOUT')
     assert calls == ([True, False] if mode == 'timeout' else [False])

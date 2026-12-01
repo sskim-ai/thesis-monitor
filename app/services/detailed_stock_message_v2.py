@@ -1402,6 +1402,7 @@ def _cited_filing_rows(context, output, source):
     available = {r['ref_id']: r for r in context.get('economic_context', {}).get('observations', ())}
     native = {r['ref_id']: r for r in source['packet']['stocks'][0].get('reported_filing_context', ())}
     rows = []
+    filing_quotes = {}
     cited = list(output['valuation_context'].get('business_evidence_refs', ()))
     methods = output.get('economic_price_review', {}).get('method_reviews', {})
     cited.extend(ref for method in sorted(methods) for ref in methods[method]['evidence_refs'])
@@ -1433,6 +1434,11 @@ def _cited_filing_rows(context, output, source):
                 if spec is None:
                     continue
                 value = canonical_display_value(spec, record['value'], unit)
+                if unit == 'KRW' and abs(record['value']) >= 100_000_000:
+                    from app.services.canonical_fact_service import compact_krw_amount
+                    compact = compact_krw_amount(record['value'])
+                    if compact is not None:
+                        value = ('약 ' if record['value'] % 100_000_000 else '') + compact
                 text = (f"{record['subject']} · {spec.approved_labels[0]} {value} "
                         f"({period}, {scope}, {record['document']} · {record['section']})")
                 if record.get('notes'):
@@ -1470,7 +1476,17 @@ def _cited_filing_rows(context, output, source):
                     quotations.append('“' + literal + '”')
             if not quotations:
                 continue
-            text += '\n' + '\n'.join(dict.fromkeys(quotations))
+            filing = (record.get('source_document_id') or ref, record['raw_artifact_sha256'], text)
+            position, prior_quotes = filing_quotes.get(filing, (len(rows), ()))
+            combined_quotes = tuple(dict.fromkeys((*prior_quotes, *quotations)))
+            filing_quotes[filing] = position, combined_quotes
+            text += '\n' + '\n'.join(combined_quotes)
+            if prior_quotes:
+                first = rows[position]
+                refs = (*first.source_fact_ids, ref)
+                rows[position] = _row('business', 'cited-filing-' + refs[0], text, facts=refs,
+                    hashes=(*refs, record['raw_artifact_sha256']), formatting='cited-filing-context')
+                continue
             keys = ()
         else:
             continue

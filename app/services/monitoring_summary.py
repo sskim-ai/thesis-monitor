@@ -186,7 +186,7 @@ def accepted_stock_summary(packet, plan, entry_context):
     eligible = (context['business_gate']['v2_business_gate_pass'] and not context['active_risk_refs']
                 and not context['confidence_veto_refs']
                 and context['valuation_evaluability']['evaluability_state']=='EVALUABLE')
-    economic = ('경제적 시나리오 미확정' if historical.get('candidates') and eligible
+    economic = ('시나리오 미확정' if historical.get('candidates') and eligible
                 else '선택 제한' if historical.get('candidates') else '미산출')
     if selected:
         economic = '선호가 미선택'

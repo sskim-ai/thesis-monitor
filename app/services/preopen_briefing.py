@@ -245,7 +245,7 @@ _SUPPLEMENT_STATUS = {
     'OUTCOME_UNKNOWN': '이전 시도의 결과 미확인',
     'LOCK_BUSY': '공유 작업 실행 중으로 보류',
     'INSUFFICIENT_PREPARATION_WINDOW': '수집 종료까지 준비 시간 부족',
-    'BASE_REQUEST_CONTRACT_INCOMPATIBLE': '기존 요청 호환성 미충족',
+    'BASE_REQUEST_CONTRACT_INCOMPATIBLE': '이전 분석 요청으로 보충할 수 없음',
     'BASE_RENDER_INPUT_UNAVAILABLE': '기존 문안 입력 미확보',
     'TIMEOUT': 'B2 시간 초과',
     'FAILED': 'B2 처리 실패',
@@ -304,6 +304,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     checked_prices = 0
     immediate = conditional = 0
     overlays = {}
+    opening_updates = []
+    stock_limits = []
     new_review_lines = []
     cutoff = min(window.collection_end, generated_at)
     for row in rows:
@@ -326,7 +328,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         conditional += result.review == 'CONFIRMED_CONDITIONAL'
         state = result.state
         if row['status'].endswith('_UNISSUED_TIMEOUT'):
-            state = f"{row['status'].split('_')[0]} 타임아웃 · {state}"
+            state = '본 분석 시간 초과 · 상세 미완료'
         lines = [f'{ticker} · {state}']
         if ticker in supplements:
             lines.append(_supplement_line(supplements[ticker], base, zone, zone_label))
@@ -335,6 +337,10 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         lines.append(f'오늘 · {result.action}')
         lines.extend(_event_line(event, cutoff, zone, zone_label) for event in events[:3])
         overlays[ticker] = '\n'.join(lines)
+        if events or result.price.confirmed:
+            opening_updates.append(overlays[ticker])
+        elif ticker in supplements or row['status'] != 'COMPLETE':
+            stock_limits.append(overlays[ticker])
         if any(confirmed_material_event(event, cutoff) for event in events):
             new_review_lines.append(f'{ticker} 공식 변경 · 기존 판단 적용 재검토')
         elif any(timely_material_filing(event, cutoff) for event in events):
@@ -351,25 +357,24 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         market_lines.append('장전 현재 선물 미확보')
 
     prior_summary = originals.get(summary_id)
-    summary_lines = [f'[{country} 장전 Summary] {window.opening_session}']
-    if supplements:
-        counts = effective.metadata
-        summary_lines.append(f"본 분석 완료 {counts['base_completed']}/{len(rows)}종목 · "
-            f"장전 보충 완료 {counts['rendered_completed']}종목 · 현재 상세 문안 {counts['effective_emitted']}/{len(rows)}종목")
-    if base.is_current:
-        attractive = sum(row.get('economic') == 'ATTRACTIVE' for row in rows)
-        if prior_summary:
-            origin = '보충 포함' if effective and effective.metadata['rendered_completed'] else '본 분석'
-            summary_lines.append(f'{origin} 기업·가격 매력 {attractive}종목 · 기준 {base.session}')
-        if checked_prices:
-            summary_lines.append(f'장전 조건 검토 확인 {immediate}종목 · 조건부 {conditional}종목')
-        else:
-            summary_lines.append('장전 실제 가격 미확보 · 오늘 신규매수 조건 확인 필요')
+    summary_lines = [f'[{country} 장전 요약] {window.opening_session}']
+    if not base.is_current:
+        summary_lines.append(f'오늘 확인 · 직전 완료장 본 분석 {_BASE_STATUS[base.status]} · 적용 조건 미확인')
+    elif checked_prices:
+        summary_lines.append(f'오늘 확인 · 장전 가격 비교 {checked_prices}종목 · 신규매수 검토 {immediate}종목 · 조건부 {conditional}종목')
     else:
-        summary_lines.append(f'직전 완료장 본 분석 {_BASE_STATUS[base.status]} · 오늘 적용 조건 미확인')
+        summary_lines.append('오늘 확인 · 장전 실제 가격 미확보 · 개장 후 가격과 기존 진입 조건 대조')
+    summary_lines.extend(opening_updates)
+    summary_lines.extend(stock_limits)
+    if base.is_current and prior_summary:
+        base_completed = sum(row['status'] == 'COMPLETE' for row in base.rows)
+        base_attractive = sum(row.get('economic') == 'ATTRACTIVE' for row in base.rows)
+        summary_lines.extend(('', f'본 분석 {base.session} · 완료 {base_completed}/{len(rows)}종목 · 기업·가격 매력 {base_attractive}종목'))
+    if effective and effective.metadata['rendered_completed']:
+        counts = effective.metadata
+        summary_lines.append(f"장전 보충 완료 {counts['rendered_completed']}종목 · 현재 완료 {counts['effective_completed']}/{len(rows)}종목")
     if not prior_summary:
-        summary_lines.append('저장된 Summary 미확보' if originals else '검증 가능한 본 분석 원문 미확보')
-    summary_lines.extend(overlays.values())
+        summary_lines.append('저장된 본 분석 요약 미확보' if originals else '검증 가능한 본 분석 원문 미확보')
 
     def message(message_id, sections):
         original = original_base.get(message_id)
@@ -384,9 +389,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
 
     messages = [message(market_id, [
         '\n'.join(market_lines), *([originals[market_id]['text']] if market_id in originals else []),
-    ]), message(summary_id, [
-        '\n'.join(summary_lines), *([prior_summary['text']] if prior_summary else []),
-    ])]
+    ]), message(summary_id, ['\n'.join(summary_lines)])]
     for original in details:
         ticker = original['message_id']
         if ticker in {market_id, summary_id}:

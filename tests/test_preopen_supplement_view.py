@@ -107,11 +107,14 @@ def test_supplement_effective_view_preserves_order_originals_and_today_event(tmp
     assert view.messages[-1] is orig and view.rows[0]['status']=='COMPLETE' and base.rows[0]['status']=='B2_UNISSUED_TIMEOUT'
     assert view.metadata['effective_completed']==2 and view.metadata['base_completed']==1
     event=dict(incremental='CONFIRMED',official=True,material=True,title='새 공식 공시',
-               published_at=OPEN.isoformat(),provider='sec_edgar')
+               published_at=OPEN.isoformat(),provider='sec_edgar',
+               evidence_scope='FILING_DOCUMENT',document_checked=True)
     msgs=render_briefing('us',preopen_window('us',OPEN),base,dict(market=[],events={'ZZZ':[event]},coverage=[]),OPEN,effective=view)
     assert base.messages[1]['text'] not in msgs[1]['text']
+    assert '장전 보충 완료 1종목 · 현재 완료 2/2종목' in msgs[1]['text']
     assert '원래 분석 기준' in msgs[2]['text'] and '새 공식 근거' in msgs[2]['text']
     assert msgs[1]['base_content_sha256']==digest(base.messages[1]['text'])
+    assert msgs[1]['effective_content_sha256']==view.metadata['effective_summary_sha256']
     assert msgs[-1]['base_content_sha256']==digest(orig['text']) and orig['text'] in msgs[-1]['text']
     assert (directory/'terminal.json').read_bytes() == raw
     detail['snapshot_sha256'] = digest('different source')
@@ -127,5 +130,7 @@ def test_failed_or_corrupt_supplement_keeps_original_summary_and_details(tmp_pat
     assert view.messages is base.messages and view.metadata['rendered_completed']==0
     assert view.supplements['ZZZ']['status']==('RENDER_REJECTED' if status=='RENDERED_COMPLETED' else status)
     assert view.metadata['effective_unissued']==['ZZZ']
-    msg=render_briefing('us',preopen_window('us',OPEN),base,dict(market=[],events={},coverage=[]),OPEN,effective=view)[1]['text']
-    assert base.messages[1]['text'] in msg and 'B2 타임아웃' in msg and '장전 보충' in msg
+    summary = render_briefing('us',preopen_window('us',OPEN),base,dict(market=[],events={},coverage=[]),OPEN,effective=view)[1]
+    assert base.messages[1]['text'] not in summary['text']
+    assert summary['base_content_sha256'] == digest(base.messages[1]['text'])
+    assert '본 분석 시간 초과 · 상세 미완료' in summary['text'] and '장전 보충' in summary['text']

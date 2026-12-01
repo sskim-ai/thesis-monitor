@@ -73,6 +73,22 @@ def test_numeric_excerpt_without_registered_amount_does_not_emit_a_caption_only(
     assert _cited_filing_rows(context, out, filing) == []
 
 
+def test_same_document_explanations_share_one_caption_and_keep_both_refs():
+    extra = b'<p>Operating income increased primarily due to lower manufacturing costs.</p>'
+    view = source(RAW.replace(b'</html>', extra + b'</html>'))
+    observations = economy(view)['observations']
+    refs = [row['ref_id'] for row in observations
+            if row['observation'].get('classification') == 'MANAGEMENT_EXPLANATION']
+    assert len(refs) == 2
+    [row] = _cited_filing_rows(dict(economic_context=economy(view)),
+        {'valuation_context': {'business_evidence_refs': refs}}, view)
+    assert row.text.count('회사의 원인 설명 · q.htm') == 1
+    assert all('“' + item['observation']['excerpt'] + '”' in row.text
+               for item in observations if item['ref_id'] in refs)
+    assert row.source_fact_ids == tuple(refs)
+    assert row.source_hashes[:2] == tuple(refs)
+
+
 @pytest.mark.parametrize('old,new', [
     (b'>123</',b'>999</'), (b'2026-09-30',b'2025-09-30'),
     (b'StatementBusinessSegmentsAxis',b'StatementClassOfStockAxis'),
