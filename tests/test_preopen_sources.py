@@ -191,6 +191,162 @@ def test_sec_uses_acceptance_timestamp_document_scope_and_amendment():
     assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'NO_SIGNIFICANT_CHANGE'
 
 
+def _opening_sec_submissions(cik, *, item='1.01', published='2026-11-30T12:00:00Z', duplicate=False):
+    accession = f'{int(cik):010d}-26-000001'
+    recent = dict(form=['8-K'], accessionNumber=[accession], primaryDocument=['issuer-8k.htm'],
+        filingDate=['2026-11-30'], reportDate=['2026-11-30'], acceptanceDateTime=[published], items=[item])
+    if duplicate:
+        recent = {key: values * 2 for key, values in recent.items()}
+    return dict(cik=cik, filings=dict(files=[], recent=recent))
+
+
+def _opening_sec_primary(cik, *, prose=True):
+    content = ('<p>Revenue increased by 18% due to higher shipments, partially offset by lower selling prices.</p>'
+               if prose else '<p>Business details are incorporated in Exhibit 99.1.</p>')
+    return (f'<html><ix:nonNumeric name="dei:EntityCentralIndexKey" contextRef="issuer">{cik}</ix:nonNumeric>'
+            '<ix:nonNumeric name="dei:DocumentType" contextRef="issuer">8-K</ix:nonNumeric>'
+            f'{content}</html>').encode()
+
+
+@pytest.mark.parametrize('prose', [True, False])
+def test_opening_sec_primary_uses_latest_exact_item_once_and_keeps_only_context(tmp_path, prose):
+    from app.services.preopen_applicability import confirmed_material_event, primary_context_label
+
+    baseline = US_AT - timedelta(days=2)
+    rows = [owned(ticker, provider='sec_edgar', at=baseline, cik=str(index))
+            for index, ticker in enumerate(('ACME', 'BETA', 'ZETA'), 1)]
+    calls = []
+    payloads = [
+        _opening_sec_submissions('1'),
+        _opening_sec_submissions('2', published='2026-11-30T12:10:00Z'),
+        _opening_sec_submissions('3', item='9.01', published='2026-11-30T12:20:00Z'),
+    ]
+    raw = _opening_sec_primary('2', prose=prose)
+
+    def send(request):
+        calls.append(request.url.host)
+        if request.url.host == 'data.sec.gov':
+            cik = int(request.url.path.removeprefix('/submissions/CIK').removesuffix('.json'))
+            return httpx.Response(200, json=payloads[cik - 1])
+        if request.url.host == 'www.sec.gov':
+            assert request.url.path == '/Archives/edgar/data/2/000000000226000001/issuer-8k.htm'
+            assert request.headers['Accept-Encoding'] == 'identity'
+            return httpx.Response(200, content=raw)
+        assert request.url.host == 'news.google.com'
+        return httpx.Response(200, text='<rss><channel/></rss>')
+
+    output = execute('us', at=US_AT, rows=rows, handler=send, sec_user_agent='fixture',
+                     capture_directory=tmp_path, base_cutoff=baseline)
+    assert calls == ['data.sec.gov'] * 3 + ['www.sec.gov'] + ['news.google.com'] * 3
+    assert output['requests']['sec_edgar'] == 4
+    assert output['events']['ACME'][0]['evidence_scope'] == 'FILING_METADATA'
+    body, = output['events']['BETA']
+    assert body['evidence_scope'] == 'FILING_PRIMARY_CONTEXT' and not confirmed_material_event(body, US_AT)
+    outcome = primary_context_label(body)
+    assert '영향 미평가' in outcome
+    assert ('표시 가능한 사업 문장 미확보' in outcome) == (not prose)
+    assert body['document_review']['sha256'] == sha256_bytes(raw)
+    assert bool(body['document_review']['observations']) == prose
+    if prose:
+        row, = body['document_review']['observations']
+        assert 'partially offset by lower selling prices' in row['excerpt'] and '18%' not in row['excerpt']
+    proof, = [row for row in output['coverage'] if row['topic'] == 'filing_document']
+    assert proof['status'] == 'RETAINED_CONTEXT' and proof['security_id'] == 'sec:BETA'
+    receipt, = proof['http_receipts']
+    saved = json.loads((tmp_path / ('receipt-' + receipt['receipt_sha256'] + '.json')).read_bytes())
+    assert digest(saved) == receipt['receipt_sha256'] == body['document_review']['document_receipt_sha256']
+    assert saved['read_outcome'] == 'RESPONSE_CAPTURED'
+
+
+@pytest.mark.parametrize('failure,expected', [
+    ('duplicate', 'PRIMARY_SELECTION_UNAVAILABLE'),
+    ('primary_429', 'HTTP_429'),
+    ('submissions_429', 'RATE_LIMITED'),
+    ('oversize', 'BODY_SIZE_LIMIT_EXCEEDED'),
+    ('not_identity_encoding', 'BODY_ENCODING_UNSUPPORTED'),
+    ('wrong_cover', 'OPENING_FILING_PRIMARY_COVER_MISMATCH'),
+    ('receipt_write_failed', 'RECEIPT_WRITE_FAILED'),
+    ('body_write_failed', 'BODY_WRITE_FAILED'),
+    ('submissions_write_failed', 'PRIMARY_SELECTION_UNAVAILABLE'),
+])
+def test_opening_sec_primary_failure_does_not_remove_metadata(tmp_path, monkeypatch, failure, expected):
+    from app.services import preopen_retained_filing
+    from app.services.preopen_source_capture import OpeningSourceCapture
+
+    baseline = US_AT - timedelta(days=2)
+    rows = [owned('ACME', provider='sec_edgar', at=baseline, cik='1'),
+            owned('BETA', provider='sec_edgar', at=baseline, cik='2')]
+    primary_calls = 0
+    if failure in {'receipt_write_failed', 'body_write_failed', 'submissions_write_failed'}:
+        old_write = OpeningSourceCapture._write
+        lost_topic = 'filings' if failure == 'submissions_write_failed' else 'filing_document'
+        lost_prefix = 'body-' if 'receipt' not in failure else 'receipt-'
+
+        def fail_capture(scope, name, body):
+            if name.startswith(lost_prefix) and scope.scope['topic'] == lost_topic:
+                return False
+            return old_write(scope, name, body)
+
+        monkeypatch.setattr(OpeningSourceCapture, '_write', fail_capture)
+    if failure == 'oversize':
+        monkeypatch.setattr(preopen_retained_filing, 'OPENING_SEC_BODY_LIMIT', 1000)
+
+    def send(request):
+        nonlocal primary_calls
+        if request.url.host == 'data.sec.gov':
+            cik = int(request.url.path.removeprefix('/submissions/CIK').removesuffix('.json'))
+            if cik == 2 and failure == 'submissions_429':
+                return httpx.Response(429)
+            return httpx.Response(200, json=_opening_sec_submissions(str(cik), duplicate=failure == 'duplicate'))
+        if request.url.host == 'www.sec.gov':
+            primary_calls += 1
+            if failure == 'primary_429':
+                return httpx.Response(429)
+            if failure == 'oversize':
+                return httpx.Response(200, content=b'A' * 1500)
+            if failure == 'not_identity_encoding':
+                return httpx.Response(200, content=b'encoded', headers={'Content-Encoding': 'compress'})
+            return httpx.Response(200, content=_opening_sec_primary('3' if failure == 'wrong_cover' else '2'))
+        assert request.url.host == 'news.google.com'
+        return httpx.Response(200, text='<rss><channel/></rss>')
+
+    output = execute('us', at=US_AT, rows=rows, handler=send, sec_user_agent='fixture',
+                     capture_directory=tmp_path, base_cutoff=baseline)
+    coverage_row, = [row for row in output['coverage'] if row['topic'] == 'filing_document']
+    assert coverage_row['reason'] == expected
+    assert primary_calls == (0 if failure in {'duplicate', 'submissions_429', 'submissions_write_failed'} else 1)
+    assert len(output['events']['ACME']) == 1
+    assert all(row['evidence_scope'] == 'FILING_METADATA' and not row['document_checked']
+               for events in output['events'].values() for row in events)
+
+
+def test_opening_sec_primary_received_after_cutoff_does_not_upgrade_metadata(tmp_path):
+    cutoff = US_AT + timedelta(minutes=5)
+    baseline = US_AT - timedelta(days=2)
+    row = owned('ACME', provider='sec_edgar', at=baseline, cik='1')
+    now = US_AT
+
+    def send(request):
+        nonlocal now
+        if request.url.host == 'data.sec.gov':
+            return httpx.Response(200, json=_opening_sec_submissions('1'))
+        assert request.url.host == 'www.sec.gov'
+        now = cutoff + timedelta(seconds=1)
+        return httpx.Response(200, content=_opening_sec_primary('1'))
+
+    output = asyncio.run(sources.collect_preopen_sources(
+        'us', opening_session=US_AT.date(), rows=[row], cutoff=cutoff, run_roots={},
+        base_cutoff=baseline, settings=Settings(_env_file=None, ohlcv_base_url='', sec_user_agent='fixture'),
+        enable_network=True, clock=lambda: now, transport=httpx.MockTransport(send), capture_directory=tmp_path,
+    ))
+    event, = output['events']['ACME']
+    assert event['evidence_scope'] == 'FILING_METADATA'
+    document, = [r for r in output['coverage'] if r['topic'] == 'filing_document']
+    assert document['status'] == 'TIMEOUT'
+    attempt, = document['http_capture']['attempts']
+    assert attempt['received_at'] == now.isoformat() and attempt['read_outcome'] == 'TIMEOUT'
+
+
 def test_official_roster_checks_run_before_news_and_survive_provider_throttle(tmp_path):
     rows = [owned(ticker, provider='sec_edgar', at=US_AT - timedelta(days=1), cik=str(index))
             for index, ticker in enumerate(('ACME', 'BETA', 'ZETA'), 1)]

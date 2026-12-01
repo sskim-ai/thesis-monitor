@@ -257,6 +257,14 @@ def retained_primary_context(event):
             and (event.get('document_review') or {}).get('scope') == 'PRIMARY_ONLY')
 
 
+def primary_context_label(event):
+    if not retained_primary_context(event):
+        return None
+    if event['document_review'].get('observations'):
+        return '공시 본문 일부 확인 · 영향 미평가'
+    return '공시 본문 수신 · 표시 가능한 사업 문장 미확보 · 영향 미평가'
+
+
 def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events=(),
                  coverage='UNKNOWN', quote=None, prior_reference=False):
     """Add an applicability explanation while leaving the accepted row untouched."""
@@ -274,8 +282,8 @@ def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events
     if official_reviews:
         if any(confirmed_material_event(event, cutoff) for event in official_reviews):
             state, action = '중요 공식 변경 확인', '새 공식 근거로 기존 판단의 적용 여부 재평가'
-        elif any(retained_primary_context(event) for event in official_reviews):
-            state, action = '공시 본문 일부 확인 · 영향 미평가', '공시 내용의 영향을 확인한 뒤 기존 판단의 적용 여부 검토'
+        elif label := next((label for event in official_reviews if (label := primary_context_label(event))), None):
+            state, action = label, '공시 내용의 영향을 확인한 뒤 기존 판단의 적용 여부 검토'
         else:
             state, action = '중요 유형 공시 접수 · 본문 확인 필요', '공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가'
         if _avoid_entry(summary_row, base):

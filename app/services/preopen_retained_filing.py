@@ -1,5 +1,6 @@
 """Replay one SEC primary document from separately pinned opening receipts."""
 
+from collections import Counter
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -17,7 +18,7 @@ from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import digest
 
 _SHA = re.compile('[a-f0-9]{64}')
-_MAX_CAPTURE_BYTES = 4_000_000
+OPENING_SEC_BODY_LIMIT = 4_000_000
 _MAX_RECEIPT_BYTES = 16_000
 
 
@@ -38,11 +39,12 @@ def _read_capture(directory, pin, topic):
     receipt = json.loads(path.read_bytes())
     raw_sha = receipt.get('raw_sha256') or ''
     size = receipt.get('raw_bytes')
+    outcomes = {'PARSED', 'RESPONSE_CAPTURED'} if topic == 'filing_document' else {'PARSED'}
     if (digest(receipt) != pin or receipt.get('provider') != 'sec_edgar' or receipt.get('topic') != topic
-            or receipt.get('http_status') != 200 or receipt.get('read_outcome') != 'PARSED'
+            or receipt.get('http_status') != 200 or receipt.get('read_outcome') not in outcomes
             or receipt.get('body_status') != 'RETAINED' or not _SHA.fullmatch(raw_sha)
             or receipt.get('body_path') != f'source/body-{raw_sha}.bin'
-            or type(size) is not int or not 0 < size <= _MAX_CAPTURE_BYTES):
+            or type(size) is not int or not 0 < size <= OPENING_SEC_BODY_LIMIT):
         raise ValueError('OPENING_FILING_CAPTURE_INVALID')
     body_path = plain_path(directory / f'body-{raw_sha}.bin')
     if not body_path.is_file() or body_path.stat().st_size != size:
@@ -59,31 +61,49 @@ def _request_matches(receipt, url):
             and receipt.get('request') == dict(method='GET', host=parsed.hostname, path=parsed.path, params=[]))
 
 
-def _selected_filing(metadata, primary, submissions, rows, base_cutoff, cutoff):
+def _metadata_candidates(metadata, submissions, rows, base_cutoff, cutoff):
     ticker, security_id = metadata.get('ticker'), metadata.get('security_id')
     row, = [row for row in rows if row['ticker'] == ticker]
     security = row['preopen']['security']
     cik = str(security.get('cik', '')).zfill(10)
-    if (not ticker or not security_id or (primary.get('ticker'), primary.get('security_id')) != (ticker, security_id)
+    if (not ticker or not security_id
             or security['canonical_security_id'] != security_id or not re.fullmatch(r'[0-9]{10}', cik)
             or not _request_matches(metadata, SecEdgarProvider.endpoint_template.format(cik=cik))):
         raise ValueError('OPENING_FILING_SECURITY_MISMATCH')
-    start, received, doc_start, doc_received = (
-        _instant(record.get(field)) for record in (metadata, primary) for field in ('requested_at', 'received_at'))
-    if (None in (start, received, doc_start, doc_received)
-            or not base_cutoff <= start <= received <= doc_start <= doc_received <= cutoff
-            or doc_received.astimezone(NEW_YORK).date() != cutoff.astimezone(NEW_YORK).date()):
+    start, received = (_instant(metadata.get(field)) for field in ('requested_at', 'received_at'))
+    if None in (start, received) or not base_cutoff <= start <= received <= cutoff:
         raise ValueError('OPENING_FILING_CAPTURE_TIME_MISMATCH')
     lower, first, _, previous = _window(row, 'sec_edgar', at=start, base_cutoff=base_cutoff, zone=NEW_YORK)
     candidates, _, _ = _sec_filings(submissions, cik, first=first, today=start.astimezone(NEW_YORK).date())
     candidates = _incremental(candidates, lower=lower, base_cutoff=base_cutoff,
                               previous=previous, checked=received, zone=NEW_YORK)
-    accession = primary.get('accession')
-    selected = submissions['filings']['recent']['accessionNumber']
+    counts = Counter(submissions['filings']['recent']['accessionNumber'])
     eligible = [event for event in candidates if event['filing_form'] == '8-K' and event['material']
-                and event['id'] == accession and _request_matches(primary, event['url'])]
-    if (selected.count(accession) != 1 or len(eligible) != 1
-            or not eligible[0].get('published_at') or not eligible[0].get('filing_date')):
+                and counts[event['id']] == 1 and event.get('published_at') and event.get('filing_date')]
+    return eligible, ticker, security, received
+
+
+def retained_primary_candidates(directory, metadata_pin, rows, *, base_cutoff, cutoff):
+    """Resolve eligible primary targets from the captured submissions before any body read."""
+    try:
+        metadata, raw = _read_capture(directory, metadata_pin, 'filings')
+        eligible, _, _, _ = _metadata_candidates(metadata, json.loads(raw), rows, base_cutoff, cutoff)
+        return eligible
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError):
+        return ()
+
+
+def _selected_filing(metadata, primary, submissions, rows, base_cutoff, cutoff):
+    candidates, ticker, security, received = _metadata_candidates(metadata, submissions, rows, base_cutoff, cutoff)
+    if (primary.get('ticker'), primary.get('security_id')) != (ticker, security['canonical_security_id']):
+        raise ValueError('OPENING_FILING_SECURITY_MISMATCH')
+    doc_start, doc_received = (_instant(primary.get(field)) for field in ('requested_at', 'received_at'))
+    if (None in (doc_start, doc_received) or not received <= doc_start <= doc_received <= cutoff
+            or doc_received.astimezone(NEW_YORK).date() != cutoff.astimezone(NEW_YORK).date()):
+        raise ValueError('OPENING_FILING_CAPTURE_TIME_MISMATCH')
+    eligible = [event for event in candidates
+                if event['id'] == primary.get('accession') and _request_matches(primary, event['url'])]
+    if len(eligible) != 1:
         raise ValueError('OPENING_FILING_NOT_SELECTED')
     return eligible[0], ticker, security
 
@@ -113,10 +133,10 @@ def _context_rows(event, ticker, security, raw):
     return records
 
 
-def attach_retained_sec_filing(sources, rows, reference, *, base_cutoff, cutoff):
+def attach_retained_sec_filing(sources, rows, reference, *, base_cutoff, cutoff, **capture_details):
     """Keep a qualified filing primary as context. Never infer a material change."""
     coverage = dict(topic='filing_document', provider='sec_edgar',
-                    status='UNAVAILABLE', reason='RETAINED_PRIMARY_UNAVAILABLE')
+                    status='UNAVAILABLE', reason='RETAINED_PRIMARY_UNAVAILABLE', **capture_details)
     sources['coverage'].append(coverage)
     if base_cutoff is None:
         return
@@ -125,7 +145,7 @@ def attach_retained_sec_filing(sources, rows, reference, *, base_cutoff, cutoff)
         primary, raw_primary = _read_capture(reference.directory, reference.primary_receipt_sha256, 'filing_document')
         event, ticker, security = _selected_filing(metadata, primary, json.loads(raw_metadata), rows, base_cutoff, cutoff)
         context = _context_rows(event, ticker, security, raw_primary)
-    except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError) as exc:
         if isinstance(exc, ValueError) and str(exc).startswith('OPENING_FILING_'):
             coverage['reason'] = str(exc)
         return
@@ -133,7 +153,14 @@ def attach_retained_sec_filing(sources, rows, reference, *, base_cutoff, cutoff)
         submissions_sha256=metadata['raw_sha256'], document_receipt_sha256=reference.primary_receipt_sha256,
         submissions_receipt_sha256=reference.submissions_receipt_sha256, received_at=primary['received_at'],
         observations=context)
-    sources['events'].setdefault(ticker, []).append(dict(event, document_checked=True,
-        evidence_scope='FILING_PRIMARY_CONTEXT', document_review=bound_review))
+    scoped = sources['events'].setdefault(ticker, [])
+    reviewed = dict(event, document_checked=True,
+        evidence_scope='FILING_PRIMARY_CONTEXT', document_review=bound_review)
+    for index, known in enumerate(scoped):
+        if (known.get('provider'), known.get('id')) == ('sec_edgar', event['id']):
+            scoped[index] = reviewed
+            break
+    else:
+        scoped.append(reviewed)
     coverage.update(status='RETAINED_CONTEXT', ticker=ticker, security_id=security['canonical_security_id'],
                     reason='PRIMARY_WITHOUT_ECONOMIC_REVIEW', **{k: v for k, v in bound_review.items() if k != 'observations'})

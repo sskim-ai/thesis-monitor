@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
 from math import isfinite
+from pathlib import Path
 import re
 from xml.etree import ElementTree
 
@@ -279,6 +280,13 @@ async def _sec(client, security, *, first, today, settings):
     return _sec_filings(response.json(), cik, first=first, today=today)
 
 
+async def _sec_primary(client, url, *, settings, body_limit):
+    headers = {'User-Agent': settings.sec_user_agent, 'Accept': 'text/html', 'Accept-Encoding': 'identity'}
+    async with client.stream('GET', url, headers=headers,
+                             extensions={'opening_body_limit': body_limit}) as response:
+        response.raise_for_status()
+
+
 def _sec_filings(payload, cik, *, first, today):
     if str(payload.get('cik', '')).zfill(10) != cik:
         raise ValueError('sec_submission_issuer_mismatch')
@@ -478,7 +486,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
     def remaining():
         return min(end - loop.time(), (cutoff - clock()).total_seconds())
 
-    async def read(provider, topic, collect, **details):
+    async def read(provider, topic, collect, *, success_outcome='PARSED', **details):
         if provider in throttled:
             cover(topic, provider, 'NOT_QUERIED', reason='RATE_LIMITED', **details)
             return None
@@ -522,7 +530,45 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             cover(topic, provider, 'UNAVAILABLE', reason='SOURCE_OR_PAYLOAD_UNAVAILABLE',
                   queried_at=checked.isoformat(), **details, **finished('SOURCE_OR_PAYLOAD_UNAVAILABLE'))
             return None
-        return value, checked, clock(), finished('PARSED')
+        return value, checked, clock(), finished(success_outcome)
+
+    async def attach_one_sec_primary(client, submissions):
+        from app.services.preopen_retained_filing import (
+            OPENING_SEC_BODY_LIMIT, RetainedSecFiling, attach_retained_sec_filing, retained_primary_candidates,
+        )
+
+        directory = Path(capture_directory)
+        candidates = []
+        for row, identity, receipts in submissions:
+            pins = receipts.get('http_receipts', ())
+            if len(pins) != 1:
+                continue
+            pin = pins[0]['receipt_sha256']
+            events = retained_primary_candidates(directory, pin, [row], base_cutoff=base_cutoff, cutoff=cutoff)
+            candidates.extend((_instant(event['published_at']), row['ticker'], event['id'], event, pin, identity)
+                              for event in events)
+        if not candidates:
+            cover('filing_document', 'sec_edgar', 'NOT_QUERIED', reason='PRIMARY_SELECTION_UNAVAILABLE')
+            return
+        _, _, accession, event, metadata_pin, identity = max(candidates, key=lambda candidate: candidate[:3])
+        details = dict(accession=accession, **identity)
+        observed = await read('sec_edgar', 'filing_document',
+            partial(_sec_primary, client, event['url'], settings=settings, body_limit=OPENING_SEC_BODY_LIMIT),
+            success_outcome='RESPONSE_CAPTURED', **details)
+        if observed is None:
+            return
+        _, checked, received, receipts = observed
+        capture_details = dict(queried_at=checked.isoformat(), received_at=received.isoformat(), **details, **receipts)
+        attempts = receipts['http_capture']['attempts']
+        if len(attempts) != 1 or attempts[0]['body_status'] != 'RETAINED' or attempts[0]['receipt_status'] != 'RETAINED':
+            reason = 'PRIMARY_CAPTURE_UNAVAILABLE'
+            if len(attempts) == 1:
+                attempt = attempts[0]
+                reason = attempt['body_status'] if attempt['body_status'] != 'RETAINED' else attempt['receipt_status']
+            cover('filing_document', 'sec_edgar', 'UNAVAILABLE', reason=reason, **capture_details)
+            return
+        reference = RetainedSecFiling(directory, metadata_pin, attempts[0]['receipt_sha256'])
+        attach_retained_sec_filing(result, rows, reference, base_cutoff=base_cutoff, cutoff=cutoff, **capture_details)
 
     expected = preceding_exchange_session_date('XNYS', opening_session) if market == 'kr' else (
         opening_session if is_exchange_session_date('XKRX', opening_session) and today == opening_session else None
@@ -600,6 +646,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         pairs = (('filings', 'opendart'), ('news', 'naver_news')) if market == 'kr' else (
             ('filings', 'sec_edgar'), ('news', 'google_news_rss'))
         for topic, provider in pairs:
+            document_submissions = []
             ordered = rows
             if topic == 'news' and enable_network:
                 progress = _prior_news_progress(provider, targets, prior_news_coverage, at=started)
@@ -664,6 +711,9 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                                       previous=previous, checked=checked_through, zone=zone)
                 if events:
                     result['events'].setdefault(ticker, []).extend(events)
+                if (provider == 'sec_edgar' and capture and base_cutoff is not None
+                        and any(event.get('filing_form') == '8-K' and event['material'] for event in events)):
+                    document_submissions.append((row, identity, receipts))
                 material = any(confirmed_material_event(event, checked_through) for event in events)
                 filing_review = any(event.get('evidence_scope') == 'FILING_METADATA' for event in events)
                 if clipped:
@@ -683,6 +733,8 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                       queried_from=first.isoformat(), event_count=len(events), material_change=material,
                       filing_metadata_review=filing_review, coverage_gaps=gaps, **identity, **receipts,
                       **({'unsupported_filing_forms': sorted(unsupported_forms)} if unsupported_forms else {}))
+            if document_submissions:
+                await attach_one_sec_primary(client, document_submissions)
             if topic == 'news' and enable_network:
                 schedule_at = clock()
                 for record in result['coverage'][first_record:]:

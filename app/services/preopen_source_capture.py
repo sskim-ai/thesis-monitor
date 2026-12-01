@@ -55,7 +55,20 @@ class OpeningSourceCapture:
         receipt.update(http_status=response.status_code, headers_received_at=self.clock().isoformat(),
                        response_headers=sanitized(public_headers, self.secrets),
                        body_status='HEADERS_ONLY')
-        body = await response.aread()
+        limit = response.request.extensions.get('opening_body_limit')
+        if limit is None:
+            body = await response.aread()
+        else:
+            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                receipt['body_status'] = 'BODY_ENCODING_UNSUPPORTED'
+                return
+            buffered = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                if len(buffered) + len(chunk) > limit:
+                    receipt['body_status'] = 'BODY_SIZE_LIMIT_EXCEEDED'
+                    return
+                buffered.extend(chunk)
+            body = bytes(buffered)
         receipt.update(received_at=self.clock().isoformat(), raw_sha256=sha256_bytes(body), raw_bytes=len(body))
         if not self._safe_body(body):
             receipt['body_status'] = 'WITHHELD_SENSITIVE_CONTENT'

@@ -12,7 +12,7 @@ from app.services.market_session import (
     preceding_exchange_session_date,
 )
 from app.services.preopen_applicability import (
-    assess_stock, confirmed_material_event, retained_primary_context, timely_material_filing,
+    assess_stock, confirmed_material_event, primary_context_label, retained_primary_context, timely_material_filing,
 )
 from app.services.unified_snapshot_contract import digest
 
@@ -82,8 +82,7 @@ def _event_line(event, cutoff, zone, zone_label, *, compact=False):
     source = {'sec_edgar': 'SEC', 'opendart': 'DART'}.get(provider, provider or '출처 미확인')
     if confirmed_material_event(event, cutoff):
         label = '중요 공식 변경 확인'
-    elif retained_primary_context(event):
-        label = '공시 본문 일부 확인 · 영향 미평가'
+    elif label := primary_context_label(event):
         if event.get('incremental') != 'CONFIRMED':
             label += ' · 신규 여부 확인 필요'
     elif timely_material_filing(event, cutoff):
@@ -119,8 +118,6 @@ def _event_line(event, cutoff, zone, zone_label, *, compact=False):
                      'COMPANY_REPORTED_OBSERVATION': '회사 보고'}.get(first['classification'], '회사 공시')
             excerpt = first['excerpt']
             line += f'\n{label} · ' + (f'“{excerpt}”' if first['literal'] else f'요지 · {excerpt}')
-        else:
-            line += '\n표시 가능한 사업 문장 미확보'
     return line
 
 
@@ -439,8 +436,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
             priority, label = 1, '가격·행동 조건'
         elif material_filing:
             priority, label = 2, '중요 유형 공시'
-            status = ('공시 본문 일부 확인 · 영향 미평가' if retained_primary_context(official_material)
-                      else '중요 유형 공시 접수 · 본문 확인 필요')
+            status = primary_context_label(official_material) or '중요 유형 공시 접수 · 본문 확인 필요'
             new_review_lines.append((priority, f'{ticker} {status}'))
         elif official_material and ticker not in originals:
             priority, label = 2, '공시 본문·시각 확인'
