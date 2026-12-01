@@ -211,7 +211,7 @@ def accepted_stock_summary(packet, plan, entry_context):
                          and row.formatting_contract == 'selected-support-invalidation-registry-v1'), None)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
         **({'fper_basis': fper_basis} if fper_basis else {}),
-        **({'action_first': True} if action_first else {}),
+        **({'action_first': True, 'summary_presentation': 'CONCISE_REASONS_V1'} if action_first else {}),
         **({'invalidation': invalidation} if action_first and invalidation else {}),
         overall=decision['overall_direction'],holder={'HOLDABLE':'HOLD','REVIEW':'REVIEW','REDUCE':'REDUCE'}[decision['holder']],
         economic=output['new_buyer'],technical=state,entry_quality=assessment.quality,
@@ -220,6 +220,34 @@ def accepted_stock_summary(packet, plan, entry_context):
         **({'price_review': projection} if projection is not None else {}), plan_sha256=plan.acceptance_sha256,
         preopen=_preopen_stock(packet, plan, base, context, output, assessment, session, selected,
                                support, scenario, value, projection))
+
+
+def _concise_stock_lines(row):
+    fields = [('RR', row['rr'], row.get('rr_basis')), ('지지', row['support'], None),
+              ('RR2', row['rr2'], None)]
+    review = row.get('price_review')
+    if review is None:
+        fields.append(('경제 선호가', row['economic_preferred'], None))
+    groups = {}
+    for label, value, basis in fields:
+        shared_display = value in {'미산출', '구조 재검토'} or label in {'지지', 'RR2'}
+        groups.setdefault((value, basis, None if shared_display else label), []).append(label)
+    conditions = []
+    for (value, basis, _), labels in groups.items():
+        condition = f"{'·'.join(labels)} {value}"
+        conditions.append(f'{condition} ({basis})' if basis else condition)
+    lines = [f"{row['ticker']} {row['price']} | 신규 · {row['action']}",
+             f"종합 {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']}"]
+    if row.get('invalidation'):
+        lines.append(row['invalidation'])
+    lines.append(' | '.join(conditions))
+    if 'fper_basis' in row:
+        lines.append(row['fper_basis'])
+    if review is not None:
+        from app.services.detailed_stock_message_v2 import _economic_price_lines
+
+        lines.extend(_economic_price_lines(review, compact=True, merge_summary_repeats=True))
+    return lines
 
 
 def _render(market, completed, cutoff, rows):
@@ -252,6 +280,9 @@ def _render(market, completed, cutoff, rows):
                 else:
                     label = '판단 자료 부족(OBSERVE) · '+row.get('price','미확보')
                 lines.append(row['ticker']+' — '+label)
+                continue
+            if row.get('summary_presentation') == 'CONCISE_REASONS_V1':
+                lines.extend(_concise_stock_lines(row))
                 continue
             rr_note = ' (' + row['rr_basis'] + ')' if row.get('rr_basis') else ''
             if row.get('action_first'):

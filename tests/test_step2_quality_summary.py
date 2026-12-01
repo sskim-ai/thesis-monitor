@@ -87,6 +87,80 @@ def test_current_presentation_places_the_accepted_action_before_separate_financi
         '현재가 기준 손익비 불리 · 중간 장벽 역할 확인')
 
 
+def test_concise_summary_groups_identical_limits_and_keeps_action_conditions_first():
+    detail = _detail('AAA', 'run')
+    row = detail['summary_row']
+    row.update(action_first=True, summary_presentation='CONCISE_REASONS_V1',
+        invalidation='선택 지지 무효화선 $8 · 완료봉 조건', rr='미산출', rr2=row['support'],
+        fper_basis='공급자 FY1 fPER 12.50배')
+    summary = summary_message(market='us', generation='run', subjects=['AAA'],
+        messages=[detail], omitted={}, completed='2026-11-25', cutoff='2026-11-27T08:10:00+09:00')
+    text = summary['text']
+    assert (text.index('신규 · 가격 조정 대기') < text.index('보유 HOLD')
+            < text.index(row['invalidation']) < text.index('지지·RR2 $9–$10')
+            < text.index(row['fper_basis']))
+    assert 'RR·경제 선호가 미산출' in text and text.count('$9–$10') == 1
+    messages = [{'message_id': 'MARKET_US'}, summary, detail]
+    verify_summary_message(messages=messages, market='us', subjects=['AAA'], omitted={})
+    assert summary['summary_binding']['rows'] == [row]
+
+
+@pytest.mark.parametrize('same_evidence, expected_occurrences', [(True, 1), (False, 2)])
+def test_concise_summary_only_merges_identical_reasons_with_the_same_evidence(same_evidence, expected_occurrences):
+    from app.services.detailed_stock_message_v2 import _economic_price_lines
+
+    reason = '가격과 물량의 영향을 분리해 확인합니다.'
+    metric = dict(family='PER', denominator=False, method='basic_eps', currency='USD', value='2.25',
+        period_start='2025-01-01', period_end='2025-12-31', publication_date='2026-02-26',
+        occurrence_ids=['eps-original'], evidence_refs=['receipt'])
+    another_period = dict(metric, period_start='2024-01-01', period_end='2024-12-31')
+    projection = dict(candidate=None, preferred_boundary='NONE', arithmetic_count=1, selectable_count=1,
+        official_values=[metric, dict(metric), another_period], business=dict(reason=reason, evidence_refs=['business']),
+        business_method_links={}, methods={'PER': dict(suitability='PRIMARY', reason=reason,
+            evidence_refs=['business'] if same_evidence else ['method'])})
+    earlier_print = '\n'.join(_economic_price_lines(projection, compact=True))
+    concise_print = '\n'.join(_economic_price_lines(projection, compact=True, merge_summary_repeats=True))
+    assert concise_print.count(reason) == expected_occurrences and earlier_print.count(reason) == 2
+    assert concise_print.count('공시 기본 EPS $2.25') == 2 and earlier_print.count('공시 기본 EPS $2.25') == 3
+    assert '2024-01-01~2024-12-31' in concise_print and '2025-01-01~2025-12-31' in concise_print
+
+
+def test_concise_summary_keeps_archive_gaps_once_per_official_method():
+    from app.services.detailed_stock_message_v2 import _economic_price_lines
+
+    excluded = dict(denominator_status='NONPOSITIVE', history_status='INSUFFICIENT')
+    projection = dict(candidate=None, preferred_boundary='NONE', arithmetic_count=0, selectable_count=0,
+        official_values=[], business=None, methods={}, archive_outcome='HISTORICAL_DISTRIBUTION_INSUFFICIENT',
+        inputs=dict(official=dict(PER=excluded), provider=dict(PER=excluded)),
+        archive_history=dict(PER=dict(valid_weeks=1, target_weeks=5)),
+        archive_method_status=dict(PER=dict(denominator='NONPOSITIVE', history='INSUFFICIENT',
+            quote_comparable=None, candidates=0, method_review=None)))
+    earlier = '\n'.join(_economic_price_lines(projection, compact=True))
+    concise = '\n'.join(_economic_price_lines(projection, compact=True, merge_summary_repeats=True))
+    assert '공식 PER 주당지표가 양수가 아님·역사배수 표본 부족' in earlier
+    assert '공식 PER 주당지표가 양수가 아님' not in concise
+    assert 'PER 공시·완료장 이력 유효 1/5주 · 현재 EPS 비양수 · 같은 방법의 유효 역사 표본 부족' in concise
+    assert '공급자 PER 주당지표가 양수가 아님·역사배수 표본 부족' in concise
+
+
+def test_concise_summary_hundred_rows_keep_every_subject_and_exact_telegram_parts():
+    details = [_detail(f'S{i:03d}', 'run') for i in range(1, 101)]
+    for detail in details:
+        detail['summary_row'].update(action_first=True, summary_presentation='CONCISE_REASONS_V1',
+            invalidation='선택 지지 무효화선 $8 · 완료봉 조건 📈', rr='미산출', support='미산출', rr2='미산출')
+    subjects = [detail['message_id'] for detail in details]
+    summary = summary_message(market='us', generation='run', subjects=subjects, messages=details,
+        omitted={}, completed='2026-11-25', cutoff='2026-11-27T08:10:00+09:00')
+    text = summary['text']
+    parts = telegram_render_parts(text)
+    assert len(parts) > 1 and max(len(part.encode('utf-16-le')) // 2 for part in parts) <= 4096
+    assert ''.join(part.removeprefix(f'[{i}/{len(parts)}]\n') for i, part in enumerate(parts, 1)) == text
+    assert text.count('RR·지지·RR2·경제 선호가 미산출') == 100
+    assert all(f'{ticker} $10.00 | 신규' in text for ticker in subjects)
+    verify_summary_message(messages=[{'message_id': 'MARKET_US'}, summary, *details],
+        market='us', subjects=subjects, omitted={})
+
+
 def test_telegram_long_preview_keeps_all_content_and_utf16_limit():
     lines=[f'종목{i} 📈 관찰 조건은 유지한다.' for i in range(900)]
     text='\n'.join(lines)

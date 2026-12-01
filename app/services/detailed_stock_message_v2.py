@@ -1100,7 +1100,7 @@ def _economic_price_projection(context, output):
     return projection
 
 
-def _price_input_gaps(inputs):
+def _price_input_gaps(inputs, *, stated_archive=None):
     denominator = {'NONPOSITIVE': '주당지표가 양수가 아님', 'BASIS_UNRESOLVED': '주당지표 기준 미확정',
                    'MISSING': '주당지표 미확보'}
     history = {'INSUFFICIENT': '역사배수 표본 부족', 'MISSING': '역사배수 미확보'}
@@ -1111,8 +1111,14 @@ def _price_input_gaps(inputs):
             data = inputs[source].get(method)
             if data is None:
                 continue
-            gaps = [s for s in (denominator.get(data['denominator_status']),
-                                history.get(data['history_status'])) if s]
+            stated = (stated_archive or {}).get(method, {}) if source == 'official' else {}
+            denominator_gap = denominator.get(data['denominator_status'])
+            history_gap = history.get(data['history_status'])
+            if stated.get('denominator') == data['denominator_status'] == 'NONPOSITIVE':
+                denominator_gap = None
+            if stated.get('history') == data['history_status'] == 'INSUFFICIENT':
+                history_gap = None
+            gaps = [gap for gap in (denominator_gap, history_gap) if gap]
             if gaps:
                 grouped.setdefault('·'.join(gaps), []).append(method)
         reasons.extend(label + ' ' + '/'.join(families) + ' ' + gap for gap, families in grouped.items())
@@ -1206,7 +1212,7 @@ def _candidate_denominator_period_line(candidate):
     return f"산출에 사용한 공시 {metric} 기간 {interval} · 공개 {period['publication_date']}"
 
 
-def _economic_price_lines(projection, *, compact=False):
+def _economic_price_lines(projection, *, compact=False, merge_summary_repeats=False):
     from decimal import ROUND_FLOOR
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
@@ -1235,7 +1241,8 @@ def _economic_price_lines(projection, *, compact=False):
             lines.append('경제적 선호 경계(' + ('하단' if side == 'LOW' else '상단') + ') '
                          + (_price_display(boundary, currency) if boundary > 0 else '표시 정밀도 미만'))
     elif not projection['arithmetic_count']:
-        gaps = _price_input_gaps(projection['inputs'])
+        stated_archive = projection.get('archive_method_status') if merge_summary_repeats else None
+        gaps = _price_input_gaps(projection['inputs'], stated_archive=stated_archive)
         lines = ['가격 후보 미생성' + (' · ' + gaps if gaps else '')]
     elif not projection['selectable_count']:
         limits = {'ACTIVE_RISK': '현재 중대 위험', 'BUSINESS_GATE': '기업 근거 요건',
@@ -1256,14 +1263,24 @@ def _economic_price_lines(projection, *, compact=False):
             if gap and not projection['arithmetic_count']:
                 lines.insert(0, gap)
             lines.extend(_archive_coverage_line(family, sample) for family, sample in sorted(archive.items()))
-    official = [_official_value_line(row) for row in projection['official_values']]
+    official_values = projection['official_values']
+    if merge_summary_repeats:
+        official_values = {digest(row): row for row in official_values}.values()
+    official = [_official_value_line(row) for row in official_values]
     labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법', 'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
     order = sorted(methods, key=lambda method: (method != family, methods[method]['suitability'] != 'PRIMARY', method))
     linked = projection.get('business_method_links')
     reviews = []
     shown_business_reasons = set()
+    thesis = projection['business']
     for method in (order[:1] if compact and ('archive_outcome' not in projection or linked is not None) else order):
         result = methods[method]
+        method_label = f"{method} {labels[result['suitability']]}"
+        if (merge_summary_repeats and thesis and thesis['reason'] == result['reason']
+                and set(thesis['evidence_refs']) == set(result['evidence_refs'])):
+            reviews.append(f"{_business_reason_label(thesis)} · {method_label} · {result['reason']}")
+            thesis = None
+            continue
         if linked is not None and not compact and method in linked:
             cause = linked[method]
             reason = cause['reason']
@@ -1271,8 +1288,7 @@ def _economic_price_lines(projection, *, compact=False):
                 label = _business_reason_label(cause)
                 reviews.append(f'{method} 판단에 사용한 {label} · {reason}')
                 shown_business_reasons.add(reason)
-        reviews.append(f"{method} {labels[result['suitability']]} · {result['reason']}")
-    thesis = projection['business']
+        reviews.append(f"{method_label} · {result['reason']}")
     business_line = []
     if thesis and (linked is None or compact or thesis not in linked.values()):
         business_line.append(_business_reason_label(thesis) + ' · ' + thesis['reason'])
