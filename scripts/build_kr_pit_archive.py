@@ -168,14 +168,40 @@ def read_discovery_manifest(path, subjects):
         for entry in manifest.get(kind,[]):
             subject = entry['ticker']
             keys = ('source_path','request_path','receipt_path')
-            raw, request, receipt = [read_sealed_file(path.parent,manifest,entry[key]) for key in keys]
-            locator = dict({key:entry[key] for key in keys},manifest_sha256=manifest_sha)
+            raw, request_raw, receipt_raw = [read_sealed_file(path.parent,manifest,entry[key]) for key in keys]
+            request, receipt = _json(request_raw), _json(receipt_raw)
+            locator = dict({key:entry[key] for key in keys},manifest_sha256=manifest_sha,
+                request_file_sha256=sha256_bytes(request_raw),receipt_file_sha256=sha256_bytes(receipt_raw))
+            if 'sealed_final_path' in entry:
+                relative = entry['sealed_final_path']
+                final_raw = read_sealed_file(path.parent,manifest,relative)
+                final_pin = _check_manifest_final_receipt(_json(final_raw),receipt)
+                locator.update(sealed_final_path=relative,sealed_final_file_sha256=sha256_bytes(final_raw),
+                               sealed_final_receipt_sha256=final_pin)
             if kind == 'pages':
-                page = verified_discovery_page(raw,_json(request),_json(receipt),security=subjects[subject]['security'])
+                page = verified_discovery_page(raw,request,receipt,security=subjects[subject]['security'])
                 pages[subject].append(dict(page,locator=locator))
             else:
-                statements[subject].append((entry['receipt_no'],raw,_json(request),_json(receipt),locator))
+                statements[subject].append((entry['receipt_no'],raw,request,receipt,locator))
     return pages, statements
+
+
+def _check_manifest_final_receipt(final, receipt):
+    """Bind an optional archived dispatcher final to its financial-owner attempt."""
+    pin = receipt.get('sealed_final_receipt_sha256')
+    bindings = dict(generation_id='sealed_generation_id',logical_request_id='sealed_logical_id',
+                    descriptor_sha256='sealed_descriptor_sha256',raw_sha256='raw_sha256',
+                    retrieval_time='finished_at')
+    attempts = final.get('attempts') or []
+    attempt = attempts[-1] if attempts else {}
+    wire = dict(attempt='attempt',started_at='started_at',finished_at='finished_at',
+                raw_sha256='raw_sha256',status='HTTP_status',provider_status='provider_status')
+    if (not pin or final.get('receipt_sha256') != pin or final.get('status') != 'PASS'
+            or digest({k:v for k,v in final.items() if k != 'receipt_sha256'}) != pin
+            or any(k not in final or v not in receipt or final[k] != receipt[v] for k,v in bindings.items())
+            or any(k not in attempt or v not in receipt or attempt[k] != receipt[v] for k,v in wire.items())):
+        raise ValueError('archive_manifest_final_receipt_mismatch')
+    return pin
 
 
 def read_codex_handoff(root, subjects, frozen_at):
@@ -299,10 +325,16 @@ def _weekly_observations(price_corpus, ticker, assessment_session, frozen_at):
 
 
 def prepare_archive_inputs(regular_roots, *, frozen_at, assessment_session, store_root=None, discovery_manifest=None,
-                           codex_handoff=None):
+                           codex_handoff=None, additional_discovery_manifests=()):
     subjects, price_corpus = _load_runs(regular_roots,frozen_at)
-    discovery_inputs, statement_inputs = (read_discovery_manifest(discovery_manifest,subjects)
-                                          if discovery_manifest else ({},{}))
+    discovery_inputs, statement_inputs = defaultdict(list), defaultdict(list)
+    manifests = ([discovery_manifest] if discovery_manifest else []) + list(additional_discovery_manifests)
+    for path in manifests:
+        pages, statements = read_discovery_manifest(path,subjects)
+        for ticker, rows in pages.items():
+            discovery_inputs[ticker].extend(rows)
+        for ticker, rows in statements.items():
+            statement_inputs[ticker].extend(rows)
     codex_pages, codex_docs = read_codex_handoff(codex_handoff,subjects,frozen_at) if codex_handoff else ({},{})
     result = {}
     for ticker, source in sorted(subjects.items()):
@@ -339,8 +371,8 @@ def prepare_archive_inputs(regular_roots, *, frozen_at, assessment_session, stor
             statement = verified_statement(raw,request,receipt,security=security,filing=filing)
             if datetime.fromisoformat(statement['received_at']) > datetime.fromisoformat(frozen_at):
                 continue
-            statements[accession][statement['receipt_sha256']] = {key:statement[key] for key in
-                ('source_sha256','receipt_sha256','received_at')} | dict(locator=locator)
+            statements[accession].setdefault(statement['receipt_sha256'], {key:statement[key] for key in
+                ('source_sha256','receipt_sha256','received_at')} | dict(locator=locator))
             if accession in source['reports']:
                 for row in archived_statement_rows(statement,filing,source['reports'][accession]):
                     source['statements'][accession][digest(row)] = row
@@ -374,12 +406,13 @@ def main():
     parser.add_argument('--assessment-session',required=True)
     parser.add_argument('--store-root',type=Path)
     parser.add_argument('--codex-handoff',type=Path,help='original offline Codex DART plan, ledger, receipts and files')
-    parser.add_argument('--discovery-manifest',type=Path,help='retained list.json files and exact request/receipt hashes')
+    parser.add_argument('--discovery-manifest',type=Path,action='append',default=[],
+                        help='retained lists and statements with exact request/receipt hashes (repeatable)')
     parser.add_argument('--sidecar-dir',type=Path,help='new offline folder for sealed <ticker>.json archive files')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
     result = prepare_archive_inputs(args.run,frozen_at=args.frozen_at,assessment_session=args.assessment_session,
-        store_root=args.store_root,discovery_manifest=args.discovery_manifest,codex_handoff=args.codex_handoff)
+        store_root=args.store_root,additional_discovery_manifests=args.discovery_manifest,codex_handoff=args.codex_handoff)
     durable_json(args.output,result,exclusive=True)
     if args.sidecar_dir:
         args.sidecar_dir.mkdir(parents=True,exist_ok=False)
