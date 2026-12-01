@@ -1,6 +1,7 @@
 """Keep the existing opening HTTP evidence without another provider request."""
 
 import json
+from pathlib import Path
 from urllib.parse import quote, quote_plus, unquote
 
 from app.services.research_artifact_budget import plain_path
@@ -23,7 +24,7 @@ _PUBLIC_RESPONSE_HEADERS = ('content-type', 'date', 'retry-after')
 
 class OpeningSourceCapture:
     def __init__(self, directory, *, clock, settings):
-        self.directory = plain_path(directory)
+        self.directory = Path(directory)
         self.clock = clock
         values = (getattr(settings, field, None) for field in _SETTING_SECRETS)
         self.secrets = tuple({variant for s in values if s for variant in (s, quote(s, safe=''), quote_plus(s))})
@@ -60,7 +61,7 @@ class OpeningSourceCapture:
             receipt['body_status'] = 'WITHHELD_SENSITIVE_CONTENT'
             return
         name = 'body-' + receipt['raw_sha256'] + '.bin'
-        receipt['body_status'] = 'CAPTURE_ERROR'
+        receipt['body_status'] = 'BODY_WRITE_FAILED'
         if self._write(name, body):
             receipt.update(body_path='source/' + name, body_status='RETAINED')
 
@@ -86,17 +87,25 @@ class OpeningSourceCapture:
         self.scope = scope
 
     def finish(self, outcome):
-        references = []
+        references, attempts = [], []
         for receipt in self.active.values():
             receipt['read_outcome'] = outcome
             sha = digest(receipt)
             name = 'receipt-' + sha + '.json'
+            attempt = {key: receipt[key] for key in ('requested_at', 'headers_received_at', 'received_at',
+                'http_status', 'raw_sha256', 'raw_bytes', 'body_status', 'body_path') if key in receipt}
+            attempt.update(request_sha256=digest(receipt['request']), read_outcome=outcome,
+                           receipt_status='RECEIPT_WRITE_FAILED')
             if self._write(name, encoded(receipt) + b'\n'):
                 reference = dict(receipt_sha256=sha, receipt_path='source/' + name)
                 references.append(reference)
                 self.receipts.append(reference)
+                attempt.update(reference, receipt_status='RETAINED')
+            attempts.append(attempt)
         self.active.clear()
-        return references
+        self.scope = {}
+        summary = dict(status='ATTEMPTED' if attempts else 'NO_REQUEST', attempts=attempts)
+        return references, summary
 
     def _write(self, name, body):
         try:

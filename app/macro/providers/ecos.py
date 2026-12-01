@@ -13,6 +13,7 @@ KEY_STAT_FILTERS = {
     "한국은행 기준금리": ("BOK_BASE_RATE", "rates"),
     "국고채수익률(3년)": ("KR_GOVT_3Y", "rates"),
     "국고채수익률(5년)": ("KR_GOVT_5Y", "rates"),
+    "회사채수익률(3년,AA-)": ("KR_CORP_3Y_AA_MINUS", "rates"),
     "원/달러 환율": ("USDKRW", "fx"),
     "소비자물가지수": ("KR_CPI", "inflation"),
     "M2": ("KR_M2", "liquidity"),
@@ -22,6 +23,7 @@ KEY_STAT_NAMES = {
     "BOK_BASE_RATE": {"한국은행 기준금리"},
     "KR_GOVT_3Y": {"국고채수익률(3년)"},
     "KR_GOVT_5Y": {"국고채수익률(5년)"},
+    "KR_CORP_3Y_AA_MINUS": {"회사채수익률(3년,AA-)"},
     "USDKRW": {"원/달러 환율(종가)", "원/달러 환율"},
     "KR_CPI": {"소비자물가지수"},
     "KR_M2": {"M2", "M2(광의통화, 평잔)"},
@@ -58,7 +60,7 @@ class EcosProvider:
             for series_code, category in KEY_STAT_FILTERS.values():
                 matches = [item for item in rows if item.get("KEYSTAT_NAME") in KEY_STAT_NAMES[series_code]]
                 if len(matches) != 1:
-                    if not matches and series_code in {"KR_GOVT_3Y", "KR_GOVT_5Y"}:
+                    if not matches and series_code in {"KR_GOVT_3Y", "KR_GOVT_5Y", "KR_CORP_3Y_AA_MINUS"}:
                         continue
                     result.warnings.append(f"{series_code}: missing_or_ambiguous_key_statistic")
                     continue
@@ -72,7 +74,7 @@ class EcosProvider:
                     temporal = publication_context(provider=self.name, series=series_code,
                         period=row.get("CYCLE"), query_as_of=as_of, retrieved_at=retrieved_at,
                         response_bytes=response.content, cadence="source_period",
-                        latest_verified=True, daily_required=series_code == "USDKRW")
+                        latest_verified=True, daily_required=series_code in {"USDKRW", "KR_CORP_3Y_AA_MINUS"})
                 except ValueError:
                     result.warnings.append(f"{series_code}: source_observation_period_unavailable")
                     continue

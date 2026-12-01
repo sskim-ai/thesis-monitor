@@ -21,7 +21,7 @@ CONTRACT = 'market-selected-display-v1'
 US_SECTORS = tuple(k for k, v in MARKET_SYMBOLS.items() if v == 'sector')
 US_MACRO = ('DGS3', 'DGS5', 'DGS10', 'DGS30', 'DFII10', 'T10YIE', 'DCOILWTICO', 'VIXCLS', 'DTWEXBGS')
 KR_RATES = {'BOK_BASE_RATE': '한국은행 기준금리', 'KR_GOVT_3Y': '한국 국고채 3년물',
-            'KR_GOVT_5Y': '한국 국고채 5년물'}
+            'KR_GOVT_5Y': '한국 국고채 5년물', 'KR_CORP_3Y_AA_MINUS': '회사채 3년물 AA- 수익률'}
 
 
 def _night_unavailable_dates_text(ownership):
@@ -260,7 +260,7 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                 valid = bool(valid and fields.get('fx_quote_unit') == DAILY_FX[series][2]
                     and fields.get('fx_series_basis') == 'ECOS_OFFICIAL_DAILY')
         label = KR_RATES.get(series) or ('미 달러지수(광의)' if series == 'DTWEXBGS' else fields.get('label', series))
-        precision = 3 if series in {'KR_GOVT_3Y', 'KR_GOVT_5Y'} else 2
+        precision = 3 if series in KR_RATES and series != 'BOK_BASE_RATE' else 2
         period = publication.get('observation_period') if publication.get('observation_precision') in {
             'monthly', 'quarterly', 'annual'} else None
         text = (f"{label}: {binding.value:,.{precision}f}{suffix} "

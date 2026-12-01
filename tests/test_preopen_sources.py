@@ -5,6 +5,7 @@ from email.utils import format_datetime
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from app.config import Settings
 from app.services import preopen_base, preopen_sources as sources
@@ -114,6 +115,7 @@ def test_official_roster_checks_run_before_news_and_survive_provider_throttle(tm
     assert throttled['http_receipts'] and throttled['queried_at'] and throttled['received_at']
     assert skipped['status'] == 'NOT_QUERIED' and skipped['reason'] == 'RATE_LIMITED'
     assert 'queried_at' not in skipped and 'http_receipts' not in skipped
+    assert skipped['http_capture'] == dict(status='NO_REQUEST', attempts=[])
     ref, = throttled['http_receipts']
     receipt = json.loads((tmp_path / ref['receipt_path'].removeprefix('source/')).read_bytes())
     assert digest(receipt) == ref['receipt_sha256']
@@ -355,6 +357,66 @@ def test_opening_evidence_reuses_bodies_and_times_across_direct_and_macro_reads(
     assert receipts['QQQ']['body_status'] == 'WITHHELD_SENSITIVE_CONTENT' and 'body_path' not in receipts['QQQ']
     assert all(value not in str(receipts) for value in (*keys.values(), 'an-unadvertised-secret'))
     assert {item['topic'] for item in result['coverage'] if 'http_receipts' in item} == {'market'}
+    by_series = {row['series']: row for row in result['coverage'] if 'series' in row}
+    waiting, = by_series['IWM']['http_capture']['attempts']
+    assert waiting['body_status'] == 'NOT_RECEIVED' and waiting['receipt_status'] == 'RETAINED'
+    assert 'http_status' not in waiting and 'body_path' not in waiting
+    held, = by_series['QQQ']['http_capture']['attempts']
+    assert held['body_status'] == 'WITHHELD_SENSITIVE_CONTENT' and 'body_path' not in held
+    assert held['http_status'] == 502 and held['read_outcome'] == 'HTTP_502'
+
+
+@pytest.mark.parametrize('fail_body,fail_receipt', [(False, False), (True, False), (False, True), (True, True)])
+def test_opening_capture_failure_does_not_change_parsing_or_request_count(tmp_path, monkeypatch,
+                                                                    fail_body, fail_receipt):
+    from app.services import preopen_source_capture as capture
+
+    write = capture.durable_bytes
+
+    def write_with_failure(path, body, **kwargs):
+        if (fail_body and path.name.startswith('body-') or fail_receipt and path.name.startswith('receipt-')):
+            raise PermissionError('private path fixture')
+        return write(path, body, **kwargs)
+
+    monkeypatch.setattr(capture, 'durable_bytes', write_with_failure)
+    prior = US_AT - timedelta(days=1)
+    rows = [owned(ticker, provider='google_news_rss', at=prior) for ticker in ('ACME', 'BETA')]
+    rss = ('<rss><channel><item><title>ACME Industries signed a large supply contract</title>'
+           '<link>https://example.test/contract</link>'
+           f'<pubDate>{format_datetime(US_AT - timedelta(hours=1))}</pubDate>'
+           '</item></channel></rss>')
+    bodies = (rss.encode(), b'<rss><malformed>')
+    calls = []
+
+    def send(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, content=bodies[len(calls)-1], headers={'set-cookie': 'hidden-cookie'})
+
+    result = execute('us', at=US_AT, rows=rows, handler=send, capture_directory=tmp_path / 'source')
+    parsed, invalid = (coverage(result, ticker=ticker, provider='google_news_rss') for ticker in ('ACME', 'BETA'))
+    assert (parsed['status'], invalid['status']) == ('HEADLINE_REVIEW', 'UNAVAILABLE')
+    event, = result['events']['ACME']
+    assert event['incremental'] == 'CONFIRMED' and event['url'] == 'https://example.test/contract'
+    assert invalid['reason'] == 'SOURCE_OR_PAYLOAD_UNAVAILABLE'
+    assert len(calls) == 2 and result['requests'] == {'google_news_rss': 2}
+    for row, outcome, body in zip((parsed, invalid), ('PARSED', 'SOURCE_OR_PAYLOAD_UNAVAILABLE'), bodies, strict=True):
+        assert row['http_capture']['status'] == 'ATTEMPTED'
+        attempt, = row['http_capture']['attempts']
+        assert attempt['read_outcome'] == outcome and attempt['http_status'] == 200
+        assert attempt['raw_sha256'] == sha256_bytes(body) and attempt['raw_bytes'] == len(body)
+        assert attempt['requested_at'] == attempt['received_at'] == US_AT.isoformat()
+        assert len(attempt['request_sha256']) == 64
+        assert attempt['body_status'] == ('BODY_WRITE_FAILED' if fail_body else 'RETAINED')
+        assert attempt['receipt_status'] == ('RECEIPT_WRITE_FAILED' if fail_receipt else 'RETAINED')
+        assert ('body_path' in attempt) is not fail_body
+        assert ('receipt_path' in attempt) is not fail_receipt
+        assert ('http_receipts' in row) is not fail_receipt
+        if not fail_body:
+            assert (tmp_path / attempt['body_path']).read_bytes() == body
+        if not fail_receipt:
+            assert (tmp_path / attempt['receipt_path']).is_file()
+    assert len(result['source_receipts']) == (0 if fail_receipt else 2)
+    assert 'private path fixture' not in str(result) and 'hidden-cookie' not in str(result)
 
 
 def test_saved_c1_rates_and_night_end_are_reused_only_when_available_at_opening(monkeypatch, tmp_path):
@@ -370,6 +432,8 @@ def test_saved_c1_rates_and_night_end_are_reused_only_when_available_at_opening(
             fact_id='source', as_of_date=day, fields=fields, fact_type=kind)]))
 
     kr_rate = retained('kr', dict(series_code='KR_GOVT_3Y', provider='ecos'), '2026-11-27')[0]
+    corporate_rate = retained('kr', dict(series_code='KR_CORP_3Y_AA_MINUS', provider='ecos',
+        publication_context={'response_sha256': 'a' * 64}), '2026-11-27')[0]
     night_basis = dict(series_code='KRX_KOSPI200_NIGHT_FUT', exchange='XKRX', session_type='NIGHT',
         reference_session='DAY', contract_code='KOSPI200-202612', contract_maturity='2026-12',
         reference_date_contract=US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT, comparison_semantic=NIGHT_COMPARISON_SEMANTIC,
@@ -380,8 +444,11 @@ def test_saved_c1_rates_and_night_end_are_reused_only_when_available_at_opening(
     good = retained('us', night_basis, '2026-11-27', 'night_futures')[0]
     monkeypatch.setattr(preopen_base, 'read_preopen_base', lambda root, market, day, **_: SimpleNamespace(
         is_current=True, cutoff=None, completed_at=None,
-        messages=[dict(preopen_market=[kr_rate] if market == 'kr' else [good])]))
+        messages=[dict(preopen_market=[kr_rate, corporate_rate] if market == 'kr' else [good])]))
     result = execute('kr', at=KR_AT, run_roots={market: tmp_path / market for market in ('us', 'kr')})
-    assert [r['series'] for r in result['market']] == ['KR_GOVT_3Y', 'KRX_KOSPI200_NIGHT_FUT']
-    assert result['market'][1]['night_end_date'] == '2026-11-28'
+    assert [r['series'] for r in result['market']] == ['KR_GOVT_3Y', 'KR_CORP_3Y_AA_MINUS',
+                                                    'KRX_KOSPI200_NIGHT_FUT']
+    assert result['market'][1]['source_sha256'] == 'a' * 64
+    assert result['market'][1]['observation_origin'] == 'SAVED_REGULAR'
+    assert result['market'][2]['night_end_date'] == '2026-11-28'
     assert not result.get('quotes') and not result['requests']

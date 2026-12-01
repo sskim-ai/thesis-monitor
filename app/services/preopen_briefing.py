@@ -121,6 +121,7 @@ def _news_coverage_line(coverage):
 
 _MARKET_LABELS = {
     'BOK_BASE_RATE': '한국은행 기준금리', 'KR_GOVT_3Y': '국고채 3년', 'KR_GOVT_5Y': '국고채 5년',
+    'KR_CORP_3Y_AA_MINUS': '회사채 3년물 AA- 수익률',
     'DTWEXBGS': '미국 광역 달러지수', 'KRX_KOSPI200_NIGHT_FUT': '코스피200 야간선물',
 }
 
