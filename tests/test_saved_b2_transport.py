@@ -58,6 +58,28 @@ def test_original_saved_wire_success_and_accepted_crash_recovery(installation,tm
         model.call_budget.journal.reserve(auth.ticker, 'another-attempt')
 
 
+@pytest.mark.parametrize('extra', [0, 1])
+def test_saved_output_limit_uses_exact_wire_bytes(installation, tmp_path, extra):
+    model, request, auth, current = setup_model(tmp_path, installation[1])
+    calls = []
+    raw = body(request).ljust(128 * 1024 + extra, b' ')
+
+    async def worker(*args, **kwargs):
+        return FixtureWorker(raw, calls)
+
+    model.worker_factory = worker
+    path = tmp_path / 'opening'
+    run = execute_b2(request, auth, current_binding=current, transport=model, directory=path)
+    if extra:
+        with pytest.raises(ValueError, match='sol_high_worker_receipt_drift_or_output_limit'):
+            asyncio.run(run)
+        assert not (path / 'accepted.json').exists()
+    else:
+        assert asyncio.run(run)['status'] == 'PASS'
+        assert (path / 'attempt-1/response.raw').read_bytes() == raw
+    assert len(calls) == model.total == 1
+
+
 def test_saved_worker_denies_frame_scope_changes(installation,tmp_path):
     model,request,auth,current=setup_model(tmp_path,installation[1])
     class Tamper(FixtureWorker):

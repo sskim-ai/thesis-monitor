@@ -89,6 +89,25 @@ def test_dates_and_fixed_applied_share_denominator_must_match_the_current_period
         assert calculate(xml,proof,obs,dict(annual,**updates)) is None
 
 
+@pytest.mark.parametrize('ticker,corp_code', [('781231','12345678'),('781232','76543210')])
+def test_weighted_eps_uses_the_reported_non_december_fiscal_calendar(ticker, corp_code):
+    xml, proof, _, annual = sample()
+    xml = (xml.replace(b'20260101', b'20251001').replace(b'20260930', b'20260630')
+           .replace(b'12345678', corp_code.encode()))
+    proof = dict(proof,ticker=ticker,corp_code=corp_code,receipt_no='20260814000001',
+                 filing_date='2026-08-14',xml_sha256=sha256(xml).hexdigest())
+    parsed = eps_evidence(xml,proof,dict(ticker=ticker,corp_code=corp_code,
+                                        canonical_security_id='ordinary-'+ticker))['observations']
+    annual = dict(annual,period_start='2024-10-01',period_end='2025-09-30')
+    result, cells = weighted_trailing_eps(xml,[annual],parsed,source=proof,
+        period_end='2026-06-30',cutoff='2026-08-15')
+    assert (result['period_start'],result['period_end']) == ('2025-07-01','2026-06-30')
+    assert {cell['period_start'] for cell in cells} == {'2024-10-01','2025-10-01'}
+    assert result['operands']['ordinary_profit_krw']==2200
+    assert weighted_trailing_eps(xml,[dict(annual,period_start='2025-01-01',period_end='2025-12-31')],
+        parsed,source=proof,period_end='2026-06-30',cutoff='2026-08-15') is None
+
+
 def test_independent_fy_operand_requires_a_comparative_share_basis_and_cutoff():
     from hashlib import sha256
 

@@ -79,6 +79,28 @@ def test_class_specific_listing_needs_matching_earnings_class(tmp_path):
     assert not sec_methods(fin,scope)['PER']['qualified']
 
 
+@pytest.mark.parametrize('mismatch', ['issuer', 'filing_receipt', 'currency'])
+def test_foreign_primary_filing_cannot_qualify_companyfacts(tmp_path, mismatch):
+    fin, scope = inputs(tmp_path, 2)
+    assert sec_methods(fin, scope)['PER']['value'] == 2
+    path = tmp_path / 'annual'
+    original = path.read_bytes()
+    old, new = {
+        'issuer': (b'>42</xbrli:identifier>', b'>99</xbrli:identifier>'),
+        'filing_receipt': (b'>2</ix:nonFraction>', b'>9</ix:nonFraction>'),
+        'currency': (b'iso:USD', b'iso:CAD'),
+    }[mismatch]
+    assert old in original
+    mixed = original.replace(old, new)
+    path.write_bytes(mixed)
+    if mismatch == 'filing_receipt':
+        with pytest.raises(ValueError, match='raw_receipt_hash_mismatch'):
+            sec_methods(fin, scope)
+    else:
+        fin['receipts'][0]['raw_sha256'] = sha256_bytes(mixed)
+        assert not sec_methods(fin, scope)['PER']['qualified']
+
+
 def test_no_interim_annualization_or_overlapping_quarter_sum():
     quarters=[('2025-01-01','2025-03-31'),('2025-04-01','2025-06-30'),
               ('2025-07-01','2025-09-30'),('2025-10-01','2025-12-31')]

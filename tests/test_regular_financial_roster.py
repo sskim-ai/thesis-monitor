@@ -34,11 +34,24 @@ def test_expanded_regular_financial_plan(tmp_path, market, expand, record_proper
     record_property('roster_review',json.dumps(regular_financial_plan(tmp_path, market, expand),sort_keys=True))
 
 
-def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxiliary=None):
+@pytest.mark.parametrize('market', ['kr','us'])
+@pytest.mark.parametrize('size', [1,8,9,14,15,30,60,100])
+def test_regular_active_roster_sizes_use_the_frozen_plan(tmp_path, market, size, record_property):
+    subjects = [f'{800_000+index:06d}' if market=='kr' else
+                'TEST'+chr(65+index//26)+chr(65+index%26) for index in range(size)]
+    report = regular_financial_plan(tmp_path, market, False, fixture_roster=tuple(reversed(subjects)))
+    assert report['subjects'] == tuple(subjects)
+    assert report['fake_subject'] == subjects[-1]
+    record_property('synthetic_roster_review',json.dumps(report,sort_keys=True))
+
+
+def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxiliary=None, fixture_roster=None):
     extra = '175421' if market == 'kr' else 'NEWX'
-    requested = tuple(sorted((*UNIVERSE[market], *((extra,) if expand else ()))))
+    registration_order = (fixture_roster if fixture_roster is not None else
+                          (*UNIVERSE[market], *((extra,) if expand else ())))
+    requested = tuple(sorted(registration_order))
     inactive = '123450' if market == 'kr' else 'INACTIVE'
-    database_fixture = database(tmp_path, [(t,market) for t in (*requested,inactive)])
+    database_fixture = database(tmp_path, [(t,market) for t in (*registration_order,inactive)])
     with sqlite3.connect(database_fixture.database) as db:
         db.execute('UPDATE watchlistitem SET active=0 WHERE ticker=?', (inactive,))
         for index, ticker in enumerate(requested):
@@ -81,7 +94,7 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
     _, owners, _ = capture_approved_markets(settings=settings, runtime_directory=tmp_path, approval=approval,
         generations={market:generation}, policy=POLICY, ledger=ledger, enabled=True, monitoring_only=True,
         subject_limits={market:len(subjects)}, priority_subjects={market:subjects})
-    if market == 'us' and auxiliary is None:
+    if market == 'us' and 'SKHY' in subjects and auxiliary is None:
         from tests.test_us14_source_scope import us_plan
         args, _, _ = us_plan()
         auxiliary = dict(security=args['auxiliary_security'],official_identity_sha256=args['auxiliary_identity_sha256'])
@@ -105,11 +118,12 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
     assert 'ohlcv_analyst' not in providers and all(d.transient_retry_max==0 for d in plan.descriptors)
     assert budget['providers'] == {**providers, **({'kis':kis['maximum_physical_HTTP']} if kis else {})}
     stock_pages = [d for d in plan.descriptors if d.consumer_role.startswith('stock:')]
-    assert stock_pages and all(d.provider=='kiwoom' for d in stock_pages)
+    assert {d.subject for d in stock_pages} == set(subjects)
+    assert all(d.provider=='kiwoom' for d in stock_pages)
     assert sum(d.logical_request_id=='kiwoom:auth' for d in plan.descriptors) == 1
     reports = [d for d in plan.descriptors if d.logical_request_id.endswith(':filing1:report')]
     assert len(reports) == (len(subjects) if market=='kr' else 0)
-    if market=='us':
+    if market=='us' and 'SKHY' in subjects:
         assert any(d.subject=='000660' and d.provider=='opendart' for d in plan.descriptors)
     # Exercise a planned wire for the added subject, following its attached-worker path.
     ticker = extra if expand else subjects[-1]
@@ -133,6 +147,8 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
     assert not wires and RuntimeCap(binding).state()['total'] == 0
     response = asyncio.run(wire.handle_async_request(request))
     assert response.status_code == 200 and dispatcher.results[descriptor.logical_request_id]['status'] == 'PASS'
+    with pytest.raises(SourceSafetyStop,match='not_unique_sealed_slot'):
+        asyncio.run(wire.handle_async_request(request))
     actual = cap.state()['providers']
     assert actual == {'kiwoom':1} and len(wires)==1
     old = LOCAL_CAPS[market]
@@ -146,6 +162,7 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
         over_old_total=budget['total']>sum(old.values()),
         over_old_providers={p:n-old[p] for p,n in budget['providers'].items() if n>old[p]},
         stock_kiwoom_pages=len(stock_pages), continuation_descriptor_slots=sum(d.page_ordinal>1 for d in plan.descriptors),
+        duplicate_slot_rejected_before_wire=True,
         internal_ohlcv_get_charged=0, kis_physical=kis['maximum_physical_HTTP'] if kis else 0,
         kis_auth=kis['auth_max'] if kis else 0, kis_conditioned_continuations=kis['action_continuation_max'] if kis else 0,
         conditional_dart_reports=len(reports), issuer_auxiliary_dart_slots=sum(d.subject=='000660' and d.provider=='opendart'
