@@ -32,11 +32,12 @@ class EcosProvider:
     name = "ecos"
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None, *,
-                 clock: Callable[[], datetime] | None = None, daily_fx=(), settings=None) -> None:
+                 clock: Callable[[], datetime] | None = None, daily_fx=(), settings=None, event_hooks=None) -> None:
         self.settings = settings if settings is not None else get_settings()
         self.transport = transport
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.daily_fx = tuple(daily_fx)
+        self.event_hooks = event_hooks
 
     async def collect(self, as_of: datetime) -> MacroProviderResult:
         result = MacroProviderResult(provider=self.name)
@@ -48,7 +49,7 @@ class EcosProvider:
         try:
             async with httpx.AsyncClient(
                 timeout=self.settings.macro_provider_timeout_seconds,
-                transport=self.transport,
+                transport=self.transport, event_hooks=self.event_hooks,
             ) as client:
                 response = await client.get(url)
                 response.raise_for_status()
@@ -94,7 +95,7 @@ class EcosProvider:
         if self.daily_fx:
             from app.macro.providers.ecos_daily_fx import daily_fx_requests, parse_daily_fx
             async with httpx.AsyncClient(timeout=self.settings.macro_provider_timeout_seconds,
-                                         transport=self.transport) as client:
+                                         transport=self.transport, event_hooks=self.event_hooks) as client:
                 for series, request in daily_fx_requests(as_of, self.settings.ecos_api_key, self.daily_fx):
                     try:
                         response = await client.send(request)

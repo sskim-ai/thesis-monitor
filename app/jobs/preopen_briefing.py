@@ -144,7 +144,8 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                 try:
                     # Each request uses the collector's shared deadline. Completed
                     # observations survive a later source's cutoff or timeout.
-                    sources = await collect_preopen_sources(market, **source_scope, enable_network=True)
+                    sources = await collect_preopen_sources(market, **source_scope, enable_network=True,
+                                                            capture_directory=opening / 'source')
                 except TimeoutError:
                     source_status = 'TIMEOUT'
                 except (ImportError, OSError, ValueError):
@@ -184,6 +185,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             generated_at=generated_at.isoformat(), collection_end=window.collection_end.isoformat(),
             delivery_end=window.delivery_end.isoformat(), within_delivery_window=generated_at < window.delivery_end,
             source_coverage=sources['coverage'], source_requests=sources.get('requests', {}),
+            source_receipts=sources.get('source_receipts', []),
             market_observations=[{k: v for k, v in row.items() if k != 'source_url'}
                                  for row in sources['market']],
             event_references={ticker: [{k: v for k, v in event.items() if k != 'url'} for event in events]

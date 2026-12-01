@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import date, datetime, timedelta
 from email.utils import format_datetime
 from types import SimpleNamespace
@@ -7,6 +8,8 @@ import httpx
 
 from app.config import Settings
 from app.services import preopen_base, preopen_sources as sources
+from app.services.unified_run_artifacts import sha256_bytes
+from app.services.unified_snapshot_contract import digest
 
 
 US_AT = datetime.fromisoformat('2026-11-30T08:30:00-05:00')
@@ -25,12 +28,13 @@ def owned(ticker, *, provider, at, previous=(), cik=None, corp_code=None):
 
 
 def execute(market, *, at, rows=(), handler=None, run_roots=None, window=timedelta(minutes=5), base_cutoff=None,
+            capture_directory=None,
             **settings):
     return asyncio.run(sources.collect_preopen_sources(market, opening_session=OPEN, rows=rows,
         cutoff=at + window, run_roots=run_roots or {}, base_cutoff=base_cutoff, settings=Settings(_env_file=None,
         ohlcv_base_url=settings.pop('ohlcv_base_url', ''), **settings),
         enable_network=handler is not None, clock=lambda: at,
-        transport=httpx.MockTransport(handler) if handler is not None else None))
+        transport=httpx.MockTransport(handler) if handler is not None else None, capture_directory=capture_directory))
 
 
 def coverage(result, *, ticker, provider):
@@ -73,7 +77,8 @@ def test_sec_uses_acceptance_timestamp_document_scope_and_amendment():
     assert corrected['published_at'] == '2026-11-30T12:00:00+00:00'
     assert ordinary['id'] == routine and not ordinary['material']
     filing_scope = coverage(result, ticker='ACME', provider='sec_edgar')
-    assert filing_scope['material_change'] and filing_scope['status'] == 'PARTIAL'
+    assert not filing_scope['material_change'] and filing_scope['filing_metadata_review']
+    assert filing_scope['status'] == 'PARTIAL' and corrected['filing_items'] == ['2.02', '9.01']
     assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'NO_SIGNIFICANT_CHANGE'
 
 
@@ -121,6 +126,8 @@ def test_dart_date_only_material_filing_is_reviewable_without_timed_confirmation
     filing_scope = coverage(result, ticker='005001', provider='opendart')
     assert filing_scope['status'] == 'HEADLINE_REVIEW'
     assert not filing_scope['material_change']
+    assert event['evidence_scope'] == 'FILING_METADATA' and event['document_checked'] is False
+    assert event['materiality_basis'] == 'FILING_TITLE_CATEGORY'
 
 
 def test_naver_separates_relevant_headline_from_issuer_facts_and_ambiguous_timestamps():
@@ -260,3 +267,83 @@ def test_market_producer_keeps_only_registry_bound_values():
     retained = sources.saved_market_rows(accepted, dict(fact_catalog=[dict(fact_id='fund',
         as_of_date='2026-11-27', fields=dict(series_code='RSP', value=993, provider='kiwoom'))]))
     assert retained[0]['value'] is None and retained[0]['change_pct'] == 1.0
+
+
+def test_opening_evidence_reuses_bodies_and_times_across_direct_and_macro_reads(tmp_path):
+    hits, bodies = {}, {}
+    fx = dict(KeyStatisticList=dict(row=[dict(KEYSTAT_NAME='원/달러 환율(종가)', DATA_VALUE='1468.00',
+                                             CYCLE='20261127', UNIT_NAME='원')]))
+    keys = dict(fred_api_key='private-fred-credential', ecos_api_key='private-ecos-credential',
+                ohlcv_api_key='private-chart-credential')
+
+    def send(request):
+        if request.url.host == 'ecos.bok.or.kr':
+            name, status, body = 'USDKRW', 200, json.dumps(fx, ensure_ascii=False).encode()
+            assert keys['ecos_api_key'] in request.url.path
+        elif request.url.host == 'api.stlouisfed.org':
+            assert request.url.params['api_key'] == keys['fred_api_key']
+            name, status, body = request.url.params['series_id'], 200, b'{"observations":[{"date":"2026-11-27","value":"4.35"}]}'
+            if name == 'DGS5':
+                status, body = 502, b'{"upstream":"bad gateway"}'
+        else:
+            name, status, body = request.url.params['symbol'], 502, b'bad gateway'
+            assert request.headers['X-API-Key'] == keys['ohlcv_api_key']
+            if name == 'QQQ':
+                body = b'{"credential":"an-unadvertised-secret"}'
+            if name == 'IWM':
+                hits[name] = hits.get(name, 0) + 1
+                raise httpx.ConnectError('test-only', request=request)
+        hits[name] = hits.get(name, 0) + 1
+        bodies[name] = body
+        return httpx.Response(status, content=body)
+
+    result = execute('kr', at=KR_AT, handler=send, capture_directory=tmp_path / 'source',
+                     ohlcv_base_url='https://ohlcv.test', **keys)
+    assert hits == {s: 1 for s in (*sources.US_ETFS, *sources.US_MACRO, 'USDKRW')}
+    receipts = {}
+    for ref in result['source_receipts']:
+        path = tmp_path / ref['receipt_path']
+        rec = json.loads(path.read_bytes())
+        assert digest(rec) == ref['receipt_sha256']
+        assert rec['requested_at'] == KR_AT.isoformat()
+        receipts[rec['series']] = rec
+        if rec['body_status'] == 'RETAINED':
+            raw = (tmp_path / rec['body_path']).read_bytes()
+            assert raw == bodies[rec['series']] and sha256_bytes(raw) == rec['raw_sha256']
+            assert rec['received_at'] == KR_AT.isoformat()
+    assert receipts.keys() == hits.keys()
+    assert receipts['DGS5']['http_status'] == receipts['SPY']['http_status'] == 502
+    assert receipts['IWM']['body_status'] == 'NOT_RECEIVED' and 'http_status' not in receipts['IWM']
+    assert receipts['QQQ']['body_status'] == 'WITHHELD_SENSITIVE_CONTENT' and 'body_path' not in receipts['QQQ']
+    assert all(value not in str(receipts) for value in (*keys.values(), 'an-unadvertised-secret'))
+    assert {item['topic'] for item in result['coverage'] if 'http_receipts' in item} == {'market'}
+
+
+def test_saved_c1_rates_and_night_end_are_reused_only_when_available_at_opening(monkeypatch, tmp_path):
+    from app.services.market_display_plan import DisplayBinding, DisplayItem
+    from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
+    from app.services.night_futures_session_mapping_service import US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT
+
+    def retained(market, fields, day, kind=None):
+        item = DisplayItem(block_id='rate', display_order=0, label='관측', text='원문', status='AVAILABLE',
+            format_id='display', bindings=(DisplayBinding(fact_id='source', field_path='fields.value',
+                value=3.05, unit='percent', registry_row_sha256='registry', fact_sha256='fact'),))
+        return sources.saved_market_rows(SimpleNamespace(market=market, items=[item]), dict(fact_catalog=[dict(
+            fact_id='source', as_of_date=day, fields=fields, fact_type=kind)]))
+
+    kr_rate = retained('kr', dict(series_code='KR_GOVT_3Y', provider='ecos'), '2026-11-27')[0]
+    night_basis = dict(series_code='KRX_KOSPI200_NIGHT_FUT', exchange='XKRX', session_type='NIGHT',
+        reference_session='DAY', contract_code='KOSPI200-202612', contract_maturity='2026-12',
+        reference_date_contract=US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT, comparison_semantic=NIGHT_COMPARISON_SEMANTIC,
+        finality_valid=True, reference_date_match=True, night_trade_date='2026-11-28',
+        provider_raw_bas_dd='2026-11-28', regular_reference_date='2026-11-27', observation_time_kst='2026-11-28T06:05:00+09:00')
+    assert not retained('us', dict(night_basis, provider_raw_bas_dd='2026-11-27'), '2026-11-27', 'night_futures')
+    assert not retained('us', dict(night_basis, observation_time_kst='2026-11-28T05:59:00+09:00'), '2026-11-27', 'night_futures')
+    good = retained('us', night_basis, '2026-11-27', 'night_futures')[0]
+    monkeypatch.setattr(preopen_base, 'read_preopen_base', lambda root, market, day, **_: SimpleNamespace(
+        is_current=True, cutoff=None, completed_at=None,
+        messages=[dict(preopen_market=[kr_rate] if market == 'kr' else [good])]))
+    result = execute('kr', at=KR_AT, run_roots={market: tmp_path / market for market in ('us', 'kr')})
+    assert [r['series'] for r in result['market']] == ['KR_GOVT_3Y', 'KRX_KOSPI200_NIGHT_FUT']
+    assert result['market'][1]['night_end_date'] == '2026-11-28'
+    assert not result.get('quotes') and not result['requests']

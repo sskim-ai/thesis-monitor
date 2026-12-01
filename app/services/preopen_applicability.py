@@ -245,12 +245,15 @@ def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events
     price = compare_price(summary_row, opening_session=opening_session, cutoff=cutoff, quote=quote)
     price_state = _PRICE_STATES[price.status]
     base = summary_row.get('preopen') or {}
-    if any(confirmed_material_event(event, cutoff) for event in events):
-        action = '새 공식 근거로 기존 판단의 적용 여부 재평가'
+    official_reviews = [event for event in events if confirmed_material_event(event, cutoff)]
+    if official_reviews:
+        metadata_only = all(r.get('evidence_scope') == 'FILING_METADATA' for r in official_reviews)
+        action = ('공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가' if metadata_only
+                  else '새 공식 근거로 기존 판단의 적용 여부 재평가')
+        state = '중요 항목 공식 공시 접수 확인' if metadata_only else '중요 공식 변경 확인'
         if _avoid_entry(summary_row, base):
             action = '기존 신규매수 회피·위험 조건 유지 · ' + action
-        return Applicability(f'중요 공식 변경 확인 · {price_state}',
-                             action, price)
+        return Applicability(f'{state} · {price_state}', action, price)
 
     action, review = _entry_application(summary_row, base, price)
     if events or coverage != 'CHECKED':

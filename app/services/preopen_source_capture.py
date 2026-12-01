@@ -1,0 +1,106 @@
+"""Keep the existing opening HTTP evidence without another provider request."""
+
+import json
+from urllib.parse import quote, quote_plus, unquote
+
+from app.services.research_artifact_budget import plain_path
+from app.services.unified_run_artifacts import durable_bytes, sanitized, sha256_bytes
+from app.services.unified_snapshot_contract import digest, encoded
+
+
+_PUBLIC_PARAMS = {
+    'symbol', 'count', 'market', 'periods', 'include_indicators', 'indicator_limit', 'adjusted',
+    'query', 'q', 'display', 'sort', 'start',
+    'series_id', 'file_type', 'sort_order', 'limit', 'observation_end', 'corp_code', 'bgn_de', 'end_de',
+    'page_no', 'page_count', 'last_reprt_at', 'pblntf_ty', 'hl', 'gl', 'ceid',
+}
+_SETTING_SECRETS = (
+    'ecos_api_key', 'fred_api_key', 'opendart_api_key', 'naver_client_id', 'naver_client_secret',
+    'ohlcv_api_key', 'action_api_key', 'sec_user_agent',
+)
+
+
+class OpeningSourceCapture:
+    def __init__(self, directory, *, clock, settings):
+        self.directory = plain_path(directory)
+        self.clock = clock
+        values = (getattr(settings, field, None) for field in _SETTING_SECRETS)
+        self.secrets = tuple({variant for s in values if s for variant in (s, quote(s, safe=''), quote_plus(s))})
+        self.scope = {}
+        self.active = {}
+        self.receipts = []
+        self.hooks = {'request': [self.request], 'response': [self.response]}
+
+    async def request(self, request):
+        url = request.url
+        path = unquote(url.path)
+        if url.host == 'ecos.bok.or.kr':
+            # ECOS embeds its credential in the third path component.
+            parts = path.split('/')
+            if len(parts) > 3 and parts[1] == 'api':
+                parts[3] = '[REDACTED]'
+                path = '/'.join(parts)
+        fields = dict(method=request.method, host=url.host, path=path,
+                      params=[(name, value if name in _PUBLIC_PARAMS else '[REDACTED]')
+                              for name, value in url.params.multi_items()])
+        self.active[id(request)] = dict(self.scope, request=sanitized(fields, self.secrets),
+                                        requested_at=self.clock().isoformat(), body_status='NOT_RECEIVED')
+
+    async def response(self, response):
+        receipt = self.active[id(response.request)]
+        receipt.update(http_status=response.status_code, headers_received_at=self.clock().isoformat(),
+                       body_status='HEADERS_ONLY')
+        body = await response.aread()
+        receipt.update(received_at=self.clock().isoformat(), raw_sha256=sha256_bytes(body), raw_bytes=len(body))
+        if not self._safe_body(body):
+            receipt['body_status'] = 'WITHHELD_SENSITIVE_CONTENT'
+            return
+        name = 'body-' + receipt['raw_sha256'] + '.bin'
+        receipt['body_status'] = 'CAPTURE_ERROR'
+        if self._write(name, body):
+            receipt.update(body_path='source/' + name, body_status='RETAINED')
+
+    def _safe_body(self, body):
+        try:
+            text = body.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+        if sanitized(text, self.secrets) != text:
+            return False
+        try:
+            structured = json.loads(text)
+        except (RecursionError, OverflowError):
+            return False
+        except ValueError:
+            return True
+        try:
+            return sanitized(structured, self.secrets) == structured
+        except RecursionError:
+            return False
+
+    def start(self, scope):
+        self.scope = scope
+
+    def finish(self, outcome):
+        references = []
+        for receipt in self.active.values():
+            receipt['read_outcome'] = outcome
+            sha = digest(receipt)
+            name = 'receipt-' + sha + '.json'
+            if self._write(name, encoded(receipt) + b'\n'):
+                reference = dict(receipt_sha256=sha, receipt_path='source/' + name)
+                references.append(reference)
+                self.receipts.append(reference)
+        self.active.clear()
+        return references
+
+    def _write(self, name, body):
+        try:
+            path = plain_path(self.directory / name)
+            try:
+                durable_bytes(path, body, exclusive=True)
+            except FileExistsError:
+                return path.read_bytes() == body
+            return True
+        except (OSError, ValueError):
+            return False

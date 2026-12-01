@@ -24,8 +24,14 @@ from app.services.collection_service import _raw_event_to_model
 from app.services.event_identity import attribute_claim_actor, event_fingerprint
 from app.services.event_relevance_service import EventRelevanceService, extract_structured_flags
 from app.services.market_session import NEW_YORK, SEOUL, is_exchange_session_date, preceding_exchange_session_date
+from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
+from app.services.night_futures_product_scope import SERIES as KR_NIGHT_SERIES
+from app.services.night_futures_session_mapping_service import (
+    US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT, map_latest_completed_krx_night_session,
+)
 from app.services.news_query_service import NewsQueryService
 from app.services.preopen_applicability import confirmed_material_event
+from app.services.preopen_source_capture import OpeningSourceCapture
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_source_policy import UnifiedSourcePolicy
 
@@ -34,6 +40,7 @@ US_ETFS = ('SPY', 'QQQ', 'IWM', 'RSP', 'SOXX')
 ETF_SOURCE_POLICY = UnifiedSourcePolicy(frozenset({'ohlcv_analyst', 'kiwoom', 'kiwoom_rest'}))
 US_MACRO = ('DGS3', 'DGS5', 'DGS10', 'DGS30', 'DCOILWTICO', 'VIXCLS', 'DTWEXBGS', 'BAMLH0A0HYM2')
 KR_INDICES = ('KOSPI', 'KOSDAQ')
+KR_RATES = ('BOK_BASE_RATE', 'KR_GOVT_3Y', 'KR_GOVT_5Y')
 DART_MATERIAL = {'earnings', 'capital_raise', 'convertible_bond', 'warrant', 'supply_contract',
                  'facility_investment', 'material_management_matter'}
 SEC_REPORTS = {'10-Q', '10-K', '20-F'}
@@ -74,10 +81,12 @@ def _iso(value):
 
 
 def _event_row(provider, event_id, title, url, published_day, published_at, *,
-               official, material=False, revision=False):
+               official, material=False, revision=False, filing_metadata=None):
     return dict(provider=provider, id=event_id, title=title, url=url, official=official,
         material=material, revision=revision, published_date=published_day.isoformat(),
-        published_at=_iso(published_at), timestamp_uncertain=published_at is None)
+        published_at=_iso(published_at), timestamp_uncertain=published_at is None,
+        evidence_scope='FILING_METADATA' if official else 'HEADLINE',
+        document_checked=False, **(filing_metadata or {}))
 
 
 def _window(row, provider, *, at, base_cutoff, zone):
@@ -201,7 +210,9 @@ async def _dart(client, security, *, first, today, settings):
             continue
         candidates.append(_event_row('opendart', receipt, title,
             f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}', filed, None,
-            official=True, material=important, revision=revision))
+            official=True, material=important, revision=revision,
+            filing_metadata=dict(issuer_corp_code=security.corp_code,
+                materiality_basis='FILING_TITLE_CATEGORY' if important else None)))
     return candidates, gap
 
 
@@ -238,17 +249,20 @@ async def _sec(client, security, *, first, today, settings):
                 or not re.fullmatch(r'[A-Za-z0-9_.-]+', str(document)) or document in {'.','..'}):
             gap = True
             continue
-        section = {part.strip() for part in str(items[index]).split(',')} if index < len(items) else set()
+        values = items[index].split(',') if index < len(items) and isinstance(items[index], str) else ()
+        section = {part for value in values if re.fullmatch(r'[0-9]+\.[0-9]{2}', part := value.strip())}
         material = category in SEC_REPORTS or (category == '8-K' and bool(section & SEC_MATERIAL_ITEMS))
         url = f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{receipt.replace("-", "")}/{document}'
         candidates.append(_event_row('sec_edgar', receipt, str(form), url, published, at,
-            official=True, material=material, revision=str(form).endswith('/A')))
+            official=True, material=material, revision=str(form).endswith('/A'),
+            filing_metadata=dict(issuer_cik=cik, filing_form=str(form), filing_items=sorted(section),
+                materiality_basis=('FILING_FORM' if category in SEC_REPORTS else 'FILING_ITEM') if material else None)))
     return candidates, gap or (bool(times) and len(times) != count)
 
 
 def saved_market_rows(display, source):
     """Save original registry-bound display numbers while the accepted plan is in scope."""
-    allowed = set((*US_ETFS, *US_MACRO, 'USDKRW') if display.market == 'us' else (*KR_INDICES, 'USDKRW'))
+    allowed = set((*US_ETFS, *US_MACRO, 'USDKRW') if display.market == 'us' else (*KR_INDICES, *KR_RATES, 'USDKRW'))
     catalog = {fact['fact_id']: fact for fact in source['fact_catalog']}
     grouped = {}
     for item in display.items:
@@ -258,7 +272,7 @@ def saved_market_rows(display, source):
             fact = catalog[binding.fact_id]
             fields = fact['fields']
             series = fields.get('series_code') or fields.get('symbol') or fields.get('sector_code')
-            if series not in allowed:
+            if series not in allowed and _saved_night_basis(fact) is None:
                 continue
             values = grouped.setdefault(fact['fact_id'], {})
             values[binding.field_path.removeprefix('fields.')] = (binding.value, binding.unit)
@@ -269,14 +283,38 @@ def saved_market_rows(display, source):
         level, unit = next((values[key] for key in OBSERVATION_LEVELS if key in values), (None, None))
         pct = values.get('return_pct', values.get('change_pct', (None, None)))[0]
         bp = values.get('change_bp', (None, None))[0]
+        night = _saved_night_basis(fact)
         if level is None and pct is None and bp is None:
             continue
         results.append(dict(series=fields.get('series_code') or fields.get('symbol') or fields.get('sector_code'),
             provider=fields.get('provider') or '기존 시장 분석', observed_date=fact['as_of_date'],
             value=level, unit=unit, change_pct=pct, change_bp=bp,
             previous_observed_date=fields.get('previous_observation_date'),
-            source_ref=fact_id, source_url=None))
+            source_ref=fact_id, source_url=None, **(night or {})))
     return results
+
+
+def _saved_night_basis(fact):
+    fields = fact['fields']
+    finished = _day(fields.get('night_trade_date'))
+    regular = _day(fields.get('regular_reference_date'))
+    observed = _instant(fields.get('observation_time_kst'))
+    if (fact.get('fact_type') != 'night_futures' or fields.get('series_code') not in KR_NIGHT_SERIES
+            or fields.get('exchange') != 'XKRX' or fields.get('session_type') != 'NIGHT'
+            or fields.get('reference_session') != 'DAY' or not fields.get('contract_code')
+            or fields.get('reference_date_contract') != US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT
+            or fields.get('comparison_semantic') != NIGHT_COMPARISON_SEMANTIC
+            or fields.get('finality_valid') is not True or fields.get('reference_date_match') is not True
+            or not finished or not regular or regular >= finished or not observed
+            or _day(fields.get('provider_raw_bas_dd')) != finished):
+        return None
+    mapped = map_latest_completed_krx_night_session(observed)
+    if (mapped is None or mapped.provider_night_bas_dd != finished
+            or mapped.krx_regular_business_date != regular):
+        return None
+    return dict(observation_scope='COMPLETED_KRX_NIGHT', night_end_date=finished.isoformat(),
+                regular_reference_date=regular.isoformat(), contract_code=fields['contract_code'],
+                observation_timestamp=observed.isoformat())
 
 
 def _market_row(observation, provider, *, source_ref, prior=None, source_url=None):
@@ -338,14 +376,16 @@ def _stored_market(run_roots, market, session, as_of):
     if not base.is_current or any(at is not None and at > as_of for at in (base.cutoff, base.completed_at)):
         return {}
     market_message = base.messages[0]
-    return {row['series']: row for row in market_message.get('preopen_market', ())
+    return {row['series']: dict(row, recorded_at=_iso(base.completed_at), observation_origin='SAVED_REGULAR')
+            for row in market_message.get('preopen_market', ())
             if isinstance(row, dict) and isinstance(row.get('series'), str)
-            and (observed := _day(row.get('observed_date'))) is not None and observed <= session}
+            and (observed := _day(row.get('observed_date'))) is not None
+            and (observed <= session or row.get('observation_scope') == 'COMPLETED_KRX_NIGHT')}
 
 
 async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_roots,
                                   settings=None, base_cutoff=None, enable_network=False,
-                                  clock=lambda: datetime.now(timezone.utc), transport=None):
+                                  clock=lambda: datetime.now(timezone.utc), transport=None, capture_directory=None):
     """Collect a small supplement; each network attempt is optional and deadline-bounded."""
     started = clock()
     if market not in {'kr', 'us'} or any(at.utcoffset() is None for at in
@@ -357,6 +397,11 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
     zone = SEOUL if market == 'kr' else NEW_YORK
     today = started.astimezone(zone).date()
     result = dict(market=[], events={}, coverage=[], requests={})
+    capture = (OpeningSourceCapture(capture_directory, clock=clock, settings=settings)
+               if enable_network and capture_directory is not None else None)
+    hooks = capture.hooks if capture else None
+    if capture:
+        result['source_receipts'] = capture.receipts
     loop = asyncio.get_running_loop()
     end = loop.time() + (cutoff - started).total_seconds()
     throttled = set()
@@ -381,26 +426,34 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             return None
         checked = clock()
         result['requests'][provider] = result['requests'].get(provider, 0) + 1
+        if capture:
+            capture.start(dict(provider=provider, topic=topic, **details))
+
+        def finished(outcome):
+            refs = capture.finish(outcome) if capture else []
+            return {'http_receipts': refs} if refs else {}
+
         try:
             async with asyncio.timeout(min(READ_SECONDS, seconds)):
                 value = await collect()
             if remaining() < 0:
                 raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
-            cover(topic, provider, 'TIMEOUT', **details)
+            cover(topic, provider, 'TIMEOUT', **details, **finished('TIMEOUT'))
             return None
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if status == 429:
                 throttled.add(provider)
             cover(topic, provider, 'PARTIAL' if status == 429 else 'UNAVAILABLE',
-                  reason=f'HTTP_{status}', **details)
+                  reason=f'HTTP_{status}', **details, **finished(f'HTTP_{status}'))
             return None
         except (httpx.RequestError, ImportError, ValueError, TypeError, AttributeError, IndexError, KeyError,
                 ArithmeticError, ElementTree.ParseError):
-            cover(topic, provider, 'UNAVAILABLE', reason='SOURCE_OR_PAYLOAD_UNAVAILABLE', **details)
+            cover(topic, provider, 'UNAVAILABLE', reason='SOURCE_OR_PAYLOAD_UNAVAILABLE',
+                  **details, **finished('SOURCE_OR_PAYLOAD_UNAVAILABLE'))
             return None
-        return value, checked, clock()
+        return value, checked, clock(), finished('PARSED')
 
     expected = preceding_exchange_session_date('XNYS', opening_session) if market == 'kr' else (
         opening_session if is_exchange_session_date('XKRX', opening_session) and today == opening_session else None
@@ -411,6 +464,9 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         kr_stored = _stored_market(run_roots, 'kr', kr_previous, started)
         if 'USDKRW' not in stored and 'USDKRW' in kr_stored:
             stored['USDKRW'] = kr_stored['USDKRW']
+        for series in KR_RATES:
+            if series in kr_stored:
+                stored[series] = kr_stored[series]
     targets = {}
     for row in rows:
         metadata = row.get('preopen') or {}
@@ -427,13 +483,17 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         if enable_network:
             try:
                 client = await stack.enter_async_context(httpx.AsyncClient(
-                    timeout=READ_SECONDS, follow_redirects=False, transport=transport))
+                    timeout=READ_SECONDS, follow_redirects=False, transport=transport, event_hooks=hooks))
             except (ImportError, OSError, ValueError):
                 enable_network = False
                 cover('market', 'preopen', 'UNAVAILABLE', reason='NETWORK_CLIENT_UNAVAILABLE')
-        series_set = (*US_ETFS, *US_MACRO, 'USDKRW') if market == 'kr' else KR_INDICES
+        series_set = (*US_ETFS, *US_MACRO, 'USDKRW', *KR_RATES) if market == 'kr' else (*KR_INDICES, *KR_RATES)
         for series in series_set:
             saved = stored.get(series)
+            if series in KR_RATES and saved:
+                result['market'].append(saved)
+                cover('market', saved['provider'], 'SAVED', series=series)
+                continue
             min_expected = kr_previous if series == 'USDKRW' else expected
             if saved and (_day(saved['observed_date']) == min_expected or
                           (not enable_network and series not in (*US_ETFS, *KR_INDICES))):
@@ -447,18 +507,20 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                 if provider == 'ohlcv_analyst' and settings.ohlcv_base_url:
                     collect = partial(_etf, client, series, expected, settings)
                 elif provider == 'fred' and settings.fred_api_key:
-                    adapter = FredProvider(transport=transport, series=(series,), clock=clock, settings=settings)
+                    adapter = FredProvider(transport=transport, series=(series,), clock=clock,
+                                           settings=settings, event_hooks=hooks)
                     collect = partial(_macro, adapter, series, NEW_YORK, clock)
                 elif provider == 'ecos' and settings.ecos_api_key:
-                    adapter = EcosProvider(transport=transport, clock=clock, settings=settings)
+                    adapter = EcosProvider(transport=transport, clock=clock, settings=settings, event_hooks=hooks)
                     collect = partial(_macro, adapter, series, SEOUL, clock)
             if collect:
                 observed = await read(provider, 'market', collect, series=series)
                 if observed:
-                    value, checked, received = observed
-                    result['market'].append(value)
+                    value, checked, received, receipts = observed
+                    result['market'].append(dict(value, recorded_at=received.isoformat(),
+                        observation_origin='OPENING_HTTP'))
                     cover('market', provider, 'OBSERVED', series=series,
-                          queried_at=checked.isoformat(), received_at=received.isoformat())
+                          queried_at=checked.isoformat(), received_at=received.isoformat(), **receipts)
                     continue
             else:
                 cover('market', provider, 'UNAVAILABLE' if enable_network else 'DISABLED', series=series,
@@ -495,7 +557,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                 observed = await read(provider, topic, collect, ticker=ticker)
                 if observed is None:
                     continue
-                value, checked, received = observed
+                value, checked, received, receipts = observed
                 if topic == 'news':
                     candidates, publications, capped = value
                     times = [at for _, url, at in publications if at and url]
@@ -510,16 +572,29 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                                       previous=previous, checked=checked_through, zone=zone)
                 if events:
                     result['events'].setdefault(ticker, []).extend(events)
-                material = any(confirmed_material_event(event, checked_through) for event in events)
+                official_reviews = [event for event in events if confirmed_material_event(event, checked_through)]
+                material = any(event.get('document_checked') for event in official_reviews)
+                filing_review = any(event.get('evidence_scope') == 'FILING_METADATA' for event in official_reviews)
                 gap = gap or clipped or lower is None or any(row['incremental'] != 'CONFIRMED' for row in events)
                 status = ('PARTIAL' if gap else 'CONFIRMED_CHANGE' if material
-                          else 'HEADLINE_REVIEW' if events else 'NO_SIGNIFICANT_CHANGE')
+                          else 'FILING_REVIEW' if filing_review else 'HEADLINE_REVIEW' if events
+                          else 'NO_SIGNIFICANT_CHANGE')
                 prior = ((row.get('preopen') or {}).get('event_watermarks') or {}).get(provider, {}) if lower else {}
                 cover(topic, provider, status, ticker=ticker, queried_at=checked.isoformat(),
                       received_at=received.isoformat(), prior_query_at=_iso(lower),
                       prior_source_query_cutoff=prior.get('source_query_cutoff'),
                       prior_receipt_sha256=prior.get('source_receipt_sha256'),
-                      queried_from=first.isoformat(), event_count=len(events), material_change=material)
+                      queried_from=first.isoformat(), event_count=len(events), material_change=material,
+                      filing_metadata_review=filing_review, **receipts)
     cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
-    cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
+    mapping = map_latest_completed_krx_night_session(started)
+    for series in KR_NIGHT_SERIES:
+        saved = stored.get(series) or {}
+        if (mapping and saved.get('observation_scope') == 'COMPLETED_KRX_NIGHT'
+                and saved.get('night_end_date') == mapping.provider_night_bas_dd.isoformat()
+                and saved.get('regular_reference_date') == mapping.krx_regular_business_date.isoformat()
+                and (observed_at := _instant(saved.get('observation_timestamp'))) and observed_at <= started):
+            result['market'].append(saved)
+            cover('market', 'krx_night_futures', 'SAVED', series=series)
+    cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_LIVE_SOURCE_UNVERIFIED')
     return result

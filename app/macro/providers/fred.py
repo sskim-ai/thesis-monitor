@@ -31,10 +31,11 @@ class FredProvider:
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None, *,
                  clock: Callable[[], datetime] | None = None,
-                 series: tuple[str, ...] | None = None, settings=None) -> None:
+                 series: tuple[str, ...] | None = None, settings=None, event_hooks=None) -> None:
         self.settings = settings if settings is not None else get_settings()
         self.transport = transport
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.event_hooks = event_hooks
         self.series = tuple(FRED_SERIES) if series is None else tuple(series)
         if not self.series or len(set(self.series)) != len(self.series) or not set(self.series) <= set(FRED_SERIES):
             raise ValueError('unregistered_fred_series')
@@ -48,7 +49,7 @@ class FredProvider:
         async with httpx.AsyncClient(
             base_url="https://api.stlouisfed.org",
             timeout=self.settings.macro_provider_timeout_seconds,
-            transport=self.transport,
+            transport=self.transport, event_hooks=self.event_hooks,
         ) as client:
             for series_code in self.series:
                 category, unit, frequency = FRED_SERIES[series_code]

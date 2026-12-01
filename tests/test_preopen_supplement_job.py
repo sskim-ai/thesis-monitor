@@ -5,10 +5,13 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from app.config import Settings
 from app.jobs import preopen_briefing as job
 from app.jobs.unified_market_snapshot import LocalScheduleConfiguration, _local_lock
+from app.services.unified_run_artifacts import sha256_bytes
 from tests.test_local_launchd_entry import configuration
 from tests.test_preopen_briefing import _terminal
 
@@ -111,3 +114,36 @@ def test_optional_io_failure_preserves_base_without_reissuing(tmp_path, monkeypa
         assert set(manifest['metadata']['supplement']['statuses'].values()) == {expected}
     assert asyncio.run(job.run_preopen('us', **args))['duplicate']
     assert len(attempts) == int(failure == 'complete')
+
+
+def test_preopen_freezes_http_receipts_without_rereading_sources(tmp_path, monkeypatch):
+    lease = tmp_path / 'shared.lock'
+    lease.touch()
+    calls = []
+    body = b'{"error":"fixture upstream 502"}'
+    collector = job.collect_preopen_sources
+
+    async def sources(market, **kwargs):
+        def send(request):
+            calls.append(request.url.params['symbol'])
+            return httpx.Response(502, content=body)
+        return await collector(market, transport=httpx.MockTransport(send), **kwargs)
+
+    monkeypatch.setattr(job, 'collect_preopen_sources', sources)
+    args = dict(run_roots={'kr': tmp_path / 'regular'}, preview_root=tmp_path / 'preview', collect=True,
+        shared_lease_path=lease, clock=lambda: datetime.fromisoformat('2026-12-01T07:30:00+09:00'),
+        settings=Settings(_env_file=None, ohlcv_base_url='https://ohlcv.test', fred_api_key=None, ecos_api_key=None))
+    result = asyncio.run(job.run_preopen('kr', **args))
+    manifest_path = Path(result['preview_path'])
+    before = manifest_path.read_bytes()
+    manifest = json.loads(before)
+    assert manifest['mode'] == 'NO_SEND' and not result['normal_messages_sent']
+    evidence = manifest['metadata']['source_receipts']
+    assert len(evidence) == len(calls) == 5
+    opening = args['preview_root'] / 'openings/kr/2026-12-01'
+    for ref in evidence:
+        receipt = json.loads((opening / ref['receipt_path']).read_bytes())
+        assert (opening / receipt['body_path']).read_bytes() == body
+        assert receipt['raw_sha256'] == sha256_bytes(body) and receipt['http_status'] == 502
+    assert asyncio.run(job.run_preopen('kr', **args))['duplicate']
+    assert len(calls) == 5 and manifest_path.read_bytes() == before

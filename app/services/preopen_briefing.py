@@ -77,14 +77,26 @@ def _event_line(event, cutoff):
             label += ' · 신규 여부 확인 필요'
     else:
         label = '보도 내용 확인 필요'
+    if event.get('evidence_scope') == 'FILING_METADATA':
+        label += ' · 본문 미확인'
     return f"{label} · {event.get('title') or '제목 미확인'} ({source}, {date_text or '시각 미확인'})"
 
 
+_MARKET_LABELS = {
+    'BOK_BASE_RATE': '한국은행 기준금리', 'KR_GOVT_3Y': '국고채 3년', 'KR_GOVT_5Y': '국고채 5년',
+    'DTWEXBGS': '미국 광역 달러지수', 'KRX_KOSPI200_NIGHT_FUT': '코스피200 야간선물',
+}
+
+
 def _market_line(obs):
-    label = obs['series']
+    label = _MARKET_LABELS.get(obs['series'], obs['series'])
     if obs['value'] is not None:
-        label += f" {obs['value']} {obs['unit']}"
-    label += f" ({obs['observed_date']} · {obs['provider']})"
+        unit = {'percent': '%', 'pct': '%', 'index': 'pt', 'usd_per_barrel': 'USD/배럴'}.get(obs['unit'], obs['unit'])
+        label += f" {obs['value']}{'' if unit == '%' else ' '}{unit or ''}".rstrip()
+    if obs.get('observation_scope') == 'COMPLETED_KRX_NIGHT':
+        label += f" (야간 종료 {obs['night_end_date']} KST · {obs['contract_code']})"
+    else:
+        label += f" ({obs['observed_date']} · {obs['provider']})"
     if obs.get('change_pct') is not None:
         label += f" · {obs['change_pct']:+.2f}%"
     if obs.get('change_bp') is not None:
@@ -93,6 +105,10 @@ def _market_line(obs):
         obs.get('change_pct') is not None or obs.get('change_bp') is not None
     ):
         label += f" (비교일 {obs['previous_observed_date']})"
+    if obs.get('observation_scope') == 'COMPLETED_KRX_NIGHT':
+        label += f" · {obs['regular_reference_date']} 주간 종가 대비"
+    elif obs.get('observation_origin') == 'SAVED_REGULAR':
+        label += ' · 저장된 관측'
     return label
 
 
@@ -243,6 +259,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     if base.cutoff is not None:
         market_lines.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {zone_label}')
     market_lines.extend(_market_line(obs) for obs in sources['market'])
+    if any(obs.get('observation_origin') == 'OPENING_HTTP' for obs in sources['market']):
+        market_lines.append(f'장전 조회 종료 {min(generated_at, window.collection_end).astimezone(zone):%H:%M} {zone_label}')
     if not sources['market']:
         market_lines.append('장전 추가 시장 관측 미확보')
 
@@ -280,8 +298,11 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         lines.append(f'오늘 · {result.action}')
         lines.extend(_event_line(event, cutoff) for event in events[:3])
         overlays[ticker] = '\n'.join(lines)
-        if any(confirmed_material_event(event, cutoff) for event in events):
-            new_review_lines.append(f'{ticker} 공식 변경 · 기존 판단 적용 재검토')
+        confirmed = [event for event in events if confirmed_material_event(event, cutoff)]
+        if confirmed:
+            metadata_only = all(event.get('evidence_scope') == 'FILING_METADATA' for event in confirmed)
+            new_review_lines.append(f'{ticker} 공시 접수 · 본문 확인 필요' if metadata_only else
+                                    f'{ticker} 공식 변경 · 기존 판단 적용 재검토')
     market_lines.extend(new_review_lines)
     incomplete = sum(r['status'] in {'UNAVAILABLE', 'PARTIAL', 'DISABLED', 'TIMEOUT', 'LOCK_BUSY'}
                      for r in coverage if r.get('topic') != 'quotes')

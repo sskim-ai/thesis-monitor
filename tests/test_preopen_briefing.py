@@ -164,3 +164,17 @@ def test_official_filing_precedes_news_in_the_summary(market, at, published, exp
     assert text.index(f'{expected} · 공급계약 공시') < text.index('언론 보도 1')
     assert '언론 보도 3' not in text
     assert ('공식 변경 · 기존 판단 적용 재검토' in market_message['text']) == (published is not None)
+
+
+def test_opening_does_not_treat_sec_metadata_as_document_findings():
+    now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
+    base = SimpleNamespace(status='COMPLETE', is_current=True, cutoff=None, session=date(2026, 11, 27),
+        messages=(), rows=[dict(ticker='AAA', status='COMPLETE', economic='ATTRACTIVE')])
+    filing = dict(title='8-K', published_at='2026-11-30T08:01:00-05:00', published_date='2026-11-30',
+                  provider='sec_edgar', official=True, material=True, incremental='CONFIRMED',
+                  document_checked=False, evidence_scope='FILING_METADATA', materiality_basis='FILING_ITEM')
+    market, summary = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
+        dict(market=[], events={'AAA': [filing]}, coverage=[]), now)
+    assert 'AAA 공시 접수 · 본문 확인 필요' in market['text'] and '공식 변경' not in market['text']
+    assert '공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가' in summary['text']
+    assert '본문 미확인 · 8-K' in summary['text']
