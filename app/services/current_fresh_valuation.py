@@ -249,11 +249,15 @@ def derive_current_valuation(*, ticker, run_id, security, price, projection, iss
         issuer_bridge=issuer_bridge, identity_conflict=bool(basis.identity_warning or basis.is_depositary_security),
         price_basis_series=price_basis_series)
     if methods:
+        if any(row['quote_basis_comparable'] for row in methods.values()):
+            scope['source_cutoff'] = denominator_source_inputs['plan']['cutoff']
         for key, row in methods.items():
             scope['metrics'][key] = dict(status='QUALIFIED_FILING_DENOMINATOR' if row['qualified'] else 'UNAVAILABLE',
                 denial_reason=None if row['qualified'] else next(iter(row['reasons']), None),
                 owned_denominator_refs=row['occurrence_ids'], denial_reasons=row['reasons'],
                 quote_basis_comparable=row['quote_basis_comparable'])
+            if row['quote_basis_comparable'] and row['simple_multiple'] is not None:
+                scope['metrics'][key]['official_calculation_sha256'] = digest(row)
         scope['receipt_sha256'] = digest({k:v for k,v in scope.items() if k!='receipt_sha256'})
     inventory = candidate_inventory(scope.get('raw_source_projection'), methods=methods)
     basis_receipt = unresolved_basis(ticker=ticker, run_id=run_id, security=security, price=price,
@@ -391,4 +395,130 @@ def valuation_numeric_bindings(view):
         if len(rows) != 1 or not rows[0]['registered'] or rows[0]['unit'] != 'x':
             raise ValueError('current_valuation_numeric_registration_failed')
         result[metric.metric] = dict(fact=fact, registry=rows[0])
+    return result
+
+
+class OfficialCurrentMultiple(ContractModel):
+    """Completed-security close divided by an independently qualified filing denominator."""
+    ticker: str
+    security_id: str
+    run_id: str
+    metric: Literal['PER', 'PBR']
+    provider: Literal['sec_edgar', 'opendart']
+    filing_method: str
+    filing_accessions: tuple[str, ...] = Field(min_length=1)
+    currency: Literal['USD', 'KRW']
+    denominator_unit: Literal['USD/share', 'KRW/share']
+    denominator: float = Field(gt=0, allow_inf_nan=False)
+    denominator_period_start: date | None
+    denominator_period_end: date
+    publication_date: date
+    source_cutoff: datetime
+    numerator: float = Field(gt=0, allow_inf_nan=False)
+    price_session: date
+    price_basis: Literal['close', 'regular_close', 'adjusted_close']
+    value: float = Field(gt=0, allow_inf_nan=False)
+    security_basis_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    price_context_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    occurrence_ids: tuple[str, ...] = Field(min_length=1)
+    evidence_refs: tuple[str, ...] = Field(min_length=1)
+    price_basis_receipts: dict[str, str]
+    share_basis: Literal['FILING_CONFIRMED_COMMON_SECURITY'] = 'FILING_CONFIRMED_COMMON_SECURITY'
+    price_comparison_basis: Literal['MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'] = 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'
+
+    @model_validator(mode='after')
+    def filing_and_quote(self):
+        if (self.source_cutoff.utcoffset() is None or self.price_session > self.source_cutoff.date()
+                or not self.denominator_period_end <= self.publication_date <= self.source_cutoff.date()
+                or self.denominator_unit != self.currency + '/share'
+                or (self.provider == 'sec_edgar') != (self.currency == 'USD')
+                or self.value != self.numerator / self.denominator):
+            raise ValueError('official_current_multiple_basis_mismatch')
+        roles = self.price_basis_receipts
+        if (not {'adjusted_weekly', 'unadjusted_weekly_valuation'} <= roles.keys()
+                or any(len(h) != 64 or any(c not in '0123456789abcdef' for c in h) for h in roles.values())):
+            raise ValueError('official_current_price_role_receipts_missing')
+        return self
+
+
+def official_current_bindings(view):
+    """Register B2 current multiples from the same sealed filing and price used by the Source view."""
+    from app.services.numeric_semantic_registry import build_numeric_registry
+    from app.services.unavailable_price_valuation import parse_view
+
+    view = parse_view(view)
+    scope = view.denominator_scope_receipt or {}
+    basis = view.security_basis_receipt
+    methods = view.official_per_share or {}
+    if (not methods or view.price is None or not scope.get('source_cutoff') or basis is None
+            or basis.status != 'METHOD_SPECIFIC_PRICE_BASIS_QUALIFIED'
+            or basis.denominator_adjustment_basis != 'AS_REPORTED_FILING_SHARE_BASIS'
+            or basis.corporate_action_split_basis != 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'):
+        return {}
+    # The existing financial scope receipt binds its actual financial plan cutoff.
+    # Older stored scopes keep their original, provider-only current fact set.
+    raw = scope.get('raw_source_projection') or {}
+    if (scope.get('ticker') != view.ticker or scope.get('security_sha256') != view.security_sha256
+            or scope.get('projection_sha256') != view.financial_projection_sha256
+            or raw.get('security_sha256') != view.security_sha256
+            or scope.get('receipt_sha256') != digest({k:v for k,v in scope.items() if k != 'receipt_sha256'})):
+        return {}
+    selected = {r['occurrence_id']: r for r in view.denominator_candidate_inventory if r['selected']}
+    view_hash = digest(view.model_dump(mode='json'))
+    result = {}
+    for metric, semantic in (('PER','trailing_pe'), ('PBR','price_to_book')):
+        row = methods.get(metric) or {}
+        refs = row.get('occurrence_ids') or []
+        scope_metric = scope.get('metrics', {}).get(metric, {})
+        quote = row.get('price_basis_evidence') or {}
+        if (not row.get('qualified') or not row.get('quote_basis_comparable') or row.get('simple_multiple') is None
+                or row['value'] <= 0 or not refs or row.get('currency') != view.currency
+                or scope_metric.get('status') != 'QUALIFIED_FILING_DENOMINATOR'
+                or scope_metric.get('quote_basis_comparable') is not True
+                or scope_metric.get('official_calculation_sha256') != digest(row)
+                or scope_metric.get('owned_denominator_refs') != refs
+                or not set(refs) <= selected.keys()
+                or not set(row['evidence_refs']) <= set(basis.provenance_refs)
+                or quote.get('method') != basis.corporate_action_split_basis
+                or quote.get('quote_session') != view.price_session.isoformat()
+                or not quote.get('source_sha256') or not set(quote['source_sha256']) <= set(basis.provenance_refs)):
+            continue
+        occurrences = [selected[r] for r in refs]
+        if (any(r.get('security_class_dimensions') != 'FILING_CONFIRMED_COMMON_SECURITY'
+                or r.get('split_basis') != basis.denominator_adjustment_basis or not r.get('filing_accession')
+                or not r.get('publication_date') or not r.get('period_end') for r in occurrences)
+                or max(r['publication_date'] for r in occurrences) != row['publication_date']
+                or max(r['period_end'] for r in occurrences) != row['period_end']):
+            continue
+        # EPS rows already carry their unit (DART tags the per-share amount
+        # in won). The PBR producer verified the parent equity and ordinary
+        # end-share units in the SEC or DART statement before issuing the row.
+        if metric == 'PER':
+            unit = row['currency'] if raw.get('provider') == 'opendart' else row['currency'] + '/shares'
+            if any(r.get('currency_unit') != unit for r in occurrences):
+                continue
+        elif not any(r.get('currency_unit') == row['currency'] and r.get('metric') in
+                     ('common_equity', 'owners_parent_equity') for r in occurrences):
+            continue
+        try:
+            proof = OfficialCurrentMultiple(ticker=view.ticker, security_id=view.security_id, run_id=view.run_id,
+                provider=raw['provider'], metric=metric, filing_method=row['method'],
+                filing_accessions=sorted({r['filing_accession'] for r in occurrences}),
+                currency=view.currency, denominator_unit=view.currency+'/share', denominator=row['value'],
+                denominator_period_start=row.get('period_start'), denominator_period_end=row['period_end'],
+                publication_date=row['publication_date'], source_cutoff=scope['source_cutoff'],
+                numerator=view.price, price_session=view.price_session, price_basis=view.price_basis,
+                value=row['simple_multiple'], security_basis_sha256=basis.basis_sha256,
+                price_context_sha256=view.price_context_sha256, occurrence_ids=refs,
+                evidence_refs=row['evidence_refs'], price_basis_receipts=quote.get('role_receipts', {}))
+        except (KeyError, ValueError):
+            continue
+        fact = dict(fact_id=f'official-current-valuation:{view.security_id}:{metric}', fact_type='valuation',
+            ticker=view.ticker, as_of_date=view.price_session.isoformat(), fields={semantic:proof.value},
+            official_current_multiple=proof.model_dump(mode='json'), source_method='OFFICIAL_CURRENT_MULTIPLE',
+            current_view_sha256=view_hash, overall_direction_use=False)
+        registry = build_numeric_registry([fact])
+        if len(registry) != 1 or not registry[0]['registered'] or registry[0]['unit'] != 'x':
+            raise ValueError('official_current_multiple_registration_failed')
+        result[metric] = dict(fact=fact, registry=registry[0])
     return result

@@ -357,6 +357,12 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
                    'quality': digest(quality), 'valuation': digest(stock['current_valuation_view'])}
     if event:
         input_hashes['events'] = digest(event)
+    native_denial = {}
+    if valuation_inputs and valuation_inputs.get('contract') == 'provider-native-valuation-unavailable-v1':
+        native_denial = {k: valuation_inputs[k] for k in
+            ('contract', 'run_id', 'security_sha256', 'reason', 'acquisition_binding')}
+        native_denial.update(started_at=valuation_inputs['run_started_at'].isoformat(),
+                            cutoff=valuation_inputs['cutoff'].isoformat())
     return {**result, 'contract': 'fresh-financial-stock-owner-v1',
         'status': 'BLOCKED' if missing else 'PASS', 'mandatory_missing': sorted(set(missing)),
         'packet': packet, 'packet_sha256': digest(packet) if not missing else None,
@@ -376,6 +382,7 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
             evidence_sha256=digest(r.model_dump(mode='json')), input_hashes=input_hashes)
             for r in evidence.evidence},
         'quality_view': quality, 'valuation_view': stock['current_valuation_view'],
+        **({'provider_valuation_denial': native_denial} if native_denial else {}),
         'preopen_source': _preopen_source(fp, fin['acquisition'], fin['receipts']),
         'observed_business_cardinality': result['observed_business_cardinality'] + len(context_facts) + len((event or {}).get('facts', [])),
         **(dict(event_view=event, event_fact_refs=['canonical:' + f['fact_id'] for f in event['facts']]) if event else {}),

@@ -138,6 +138,7 @@ def _source_context(ticker, owners):
         require(stock.get('current_price_state') == view.price_state.model_dump(mode='json')
                 == packet_stock.get('current_price_state')
                 == packet_stock['current_price_context'].get('price_state'), 'typed_price_owner_binding')
+    forward_view = None
     if owners.kis_row is None:
         require(owners.kis_plan is None and owners.availability_inputs is None,
                 'partial_kis_input')
@@ -149,10 +150,12 @@ def _source_context(ticker, owners):
         require(plan['securities'][ticker]['canonical_security_id'] == view.security_id
                 and plan['securities'][ticker]['ticker'] == ticker, 'kis_security_binding')
         hash_value(owners.kis_corpus_sha256)
-        context = kr_context(KrForwardValuationView(native=view, kis=owners.kis_row,
+        forward_view = KrForwardValuationView(native=view, kis=owners.kis_row,
             as_of=plan['as_of'], fresh_plan_sha256=plan['receipt_sha256'],
-            source_corpus_sha256=owners.kis_corpus_sha256))
-    facts = qualified_facts({'valuation_context': context}, ticker, owners.generation)
+            source_corpus_sha256=owners.kis_corpus_sha256)
+        context = kr_context(forward_view)
+    facts = qualified_facts({'valuation_context': context}, ticker, owners.generation,
+                            valuation_view=view, forward_view=forward_view)
     return context, facts, view
 
 
@@ -175,7 +178,9 @@ def _row(ticker, owners, context, facts, typed_view):
             snapshot = owned['native_snapshot']
         for requirement in cells.requirements(name, family, security):
             if family == 'ATOMIC':
-                if snapshot is None and owned.get('price_dependency') == 'CURRENT_PRICE_ARITHMETIC_REQUIRED':
+                if snapshot is None and owned['source_method'] == 'sealed_native_valuation_acquisition_denial':
+                    categories.append(cells.acquisition_denial_cell(requirement, ticker, ref, source, owned))
+                elif snapshot is None and owned.get('price_dependency') == 'CURRENT_PRICE_ARITHMETIC_REQUIRED':
                     categories.append(cells.price_prerequisite_cell(requirement, ticker, ref, source, owned,
                         validated_view=typed_view))
                 else:
@@ -184,6 +189,10 @@ def _row(ticker, owners, context, facts, typed_view):
                         validated_metric=typed_metric))
             else:
                 categories.append(cells.kis_cell(requirement, ticker, ref, source, owners.kis_row, digest(context)))
+    for ref, item in facts.items():
+        if item['source_kind'] == 'OFFICIAL_CURRENT_MULTIPLE':
+            relevant.append(ref)
+            categories.extend(cells.official_cells(ticker, ref, item))
     require(relevant, 'relevant_metric_universe_missing')
     categories.append(cells.business_cell(ticker, source))
     unresolved = [c for c in categories if c['coverage_disposition'] == 'UNRESOLVED']

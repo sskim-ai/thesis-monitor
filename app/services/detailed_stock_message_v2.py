@@ -867,15 +867,43 @@ def _provider_reference_row(context):
         formatting='provider-native-quarterly-reference-v1')
 
 
-def _cited_official_values(diagnostics, output):
-    """A single quarterly occurrence cannot stand in for a combined EPS or BPS."""
+def _cited_official_values(diagnostics, output, facts=None):
+    """Use a cited registered current multiple, or the cited original filing occurrences."""
     rows = []
-    for family, refs in sorted(output.get('official_valuation_refs', {}).items()):
+    methods = output.get('economic_price_review', {}).get('method_reviews', {})
+    cited = set(output.get('valuation_context', {}).get('valuation_evidence_refs', ()))
+    cited.update(ref for method in methods.values() for ref in method['evidence_refs'])
+    selected = [(ref, facts[ref]) for ref in sorted(cited) if facts and ref in facts]
+    official = {fact['metric']: (ref, fact) for ref, fact in selected
+                if fact.get('source_kind') == 'OFFICIAL_CURRENT_MULTIPLE'}
+    occurrences = output.get('official_valuation_refs', {})
+    for family in sorted(occurrences.keys() | official.keys()):
+        refs = occurrences.get(family, ())
         data = diagnostics['official'][family]
         proof = data.get('reported_per_share') or {}
         ids = set(proof.get('occurrence_ids') or ())
         complete = bool(ids and ids <= set(refs))
-        if complete:
+        if family in official:
+            ref, bound = official[family]
+            current = bound['source_fact']['official_current_multiple']
+            proof = dict(value=current['denominator'], method=current['filing_method'], currency=current['currency'],
+                period_start=current['denominator_period_start'], period_end=current['denominator_period_end'],
+                publication_date=current['publication_date'], occurrence_ids=current['occurrence_ids'],
+                evidence_refs=current['evidence_refs'], quote_basis_comparable=True, simple_multiple=current['value'])
+            registry_key = ref + ':' + bound['registry']['field_path']
+            row = dict(family=family, denominator=True, **proof, source_ref=ref, registry_key=registry_key,
+                provider=current['provider'], filings=current['filing_accessions'], quote=current['numerator'],
+                quote_label={'close': '종가', 'regular_close': '정규장 종가', 'adjusted_close': '조정 종가'}[current['price_basis']],
+                quote_session=current['price_session'], input_sha256=digest(bound))
+            for other_ref, other in selected:
+                if other.get('source_kind') == 'ATOMIC_PROVIDER_SNAPSHOT' and other['metric'] == family:
+                    native = other['source_fact']['provider_snapshot']
+                    row['cited_snapshot'] = dict(ref=other_ref, provider=native['provider'], field=native['provider_field'],
+                        as_of=native['metric_asof'], retrieved=native['retrieval_timestamp'], value=native['value'],
+                        hash=digest(other), registry_key=other_ref + ':' + other['registry']['field_path'])
+            rows.append(row)
+            complete = True
+        elif complete:
             rows.append(dict(family=family, denominator=True, **proof))
         for item in data.get('filing_observations', ()):
             if item['occurrence_id'] not in refs:
@@ -896,10 +924,10 @@ def _official_value_line(row):
     from app.services.price_structure_v3_renderer_service import _price_display
 
     period = row['period_end']
-    if row.get('period_start'):
+    if row.get('period_start') and (row['period_start'] != period or 'source_ref' not in row):
         period = row['period_start'] + '~' + period
     if row['family'] == 'PBR':
-        measure = '기말 보통주 BPS'
+        measure = ('보통주 귀속 자본과 기말 주식수로 계산한 BPS' if 'source_ref' in row else '기말 보통주 BPS')
     else:
         measure = '희석 EPS' if 'DILUTED' in row['method'].upper() else '기본 EPS'
         if row['denominator']:
@@ -912,7 +940,17 @@ def _official_value_line(row):
         literal = f'{abs(amount):,.{decimals}f}'
         display = literal + '원' if row['currency'] == 'KRW' else '$' + literal
     line = f"공시 {measure} {'-' if amount < 0 else ''}{display} ({period}, 공시일 {row['publication_date']})"
-    if row.get('quote_basis_comparable') is True and row.get('simple_multiple') is not None:
+    if 'source_ref' in row:
+        source = {'sec_edgar': 'SEC', 'opendart': 'OpenDART'}[row['provider']]
+        close = _price_display(row['quote'], row['currency'])
+        line = (f"{source} {line} · {row['quote_session']} {row['quote_label']} {close} 기준 "
+                f"{row['family']} {row['simple_multiple']:,.2f}배")
+        snapshot = row.get('cited_snapshot')
+        if snapshot:
+            provider = {'finnhub': 'Finnhub', 'kiwoom': 'Kiwoom'}[snapshot['provider']]
+            when = snapshot['as_of'] or ('기준일 미제공, 조회 ' + snapshot['retrieved'][:10])
+            line += f" · {provider} 보고 {snapshot['field']} {snapshot['value']:,.2f}배 ({when})"
+    elif row.get('quote_basis_comparable') is True and row.get('simple_multiple') is not None:
         line += f" · 기준 종가로 계산한 {row['family']} {row['simple_multiple']:,.2f}배"
     return line
 
@@ -948,7 +986,7 @@ def _economic_price_projection(context, output):
         arithmetic_count=diagnostics['arithmetic_count'], selectable_count=diagnostics['selectable_count'],
         selection_limits=diagnostics['selection_limits'], methods=methods, business=thesis,
         business_evidence_refs=sorted(business_refs), decision_business_refs=economy.get('business_reason_refs', {}),
-        official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(diagnostics, output),
+        official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(diagnostics, output, context.get('qualified_usable_valuation_facts')),
         inputs=inputs)
 
 
@@ -1031,6 +1069,16 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
     """Render only the exact frozen deterministic candidates, never model numbers."""
     historical = context.get('historical_price_context')
     projection = _economic_price_projection(context, output)
+    typed_refs, typed_hashes, registered = set(), set(), set()
+    for item in (projection or {}).get('official_values', ()):
+        if 'source_ref' in item:
+            typed_refs.update((item['source_ref'], *item['occurrence_ids']))
+            typed_hashes.add(item['input_sha256'])
+            registered.add(item['registry_key'])
+            if native := item.get('cited_snapshot'):
+                typed_refs.add(native['ref'])
+                typed_hashes.add(native['hash'])
+                registered.add(native['registry_key'])
     if not historical or not historical['candidates']:
         if projection is None:
             return None
@@ -1040,8 +1088,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         hashes = {h for item in projection['official_values'] for h in item['evidence_refs'] if h}
         hashes.add(digest(projection))
         return _row('valuation', 'historical-price-context', '\n'.join(_economic_price_lines(projection)),
-            facts=tuple(sorted(refs)), hashes=tuple(sorted(hashes)),
-            formatting='accepted-economic-price-review')
+            facts=tuple(sorted(refs | typed_refs)), hashes=tuple(sorted(hashes | typed_hashes)),
+            numeric=tuple(sorted(registered)), formatting='accepted-economic-price-review')
     from decimal import ROUND_FLOOR
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
@@ -1132,8 +1180,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         refs.add(assessment.scenario['evidence_ref'])
         hashes.add(scenario_row.acceptance_sha256)
     return _row('valuation', 'historical-price-context', '\n'.join(lines),
-        facts=tuple(sorted(refs)), hashes=tuple(sorted(hashes)),
-        numeric=tuple(sorted(registry_keys)) if combined else (),
+        facts=tuple(sorted(refs | typed_refs)), hashes=tuple(sorted(hashes | typed_hashes)),
+        numeric=tuple(sorted(registered | (registry_keys if combined else set()))),
         formatting='existing-deterministic-historical-reference-v1')
 
 

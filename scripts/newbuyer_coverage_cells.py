@@ -171,6 +171,73 @@ def native_cell(req, ticker, ref, source, snapshot, security, *, validated_metri
     return finish(cell)
 
 
+def official_cells(ticker, ref, item):
+    """Apply existing category coverage to a filing-backed multiple from the numeric adapter."""
+    from app.services.unified_snapshot_contract import digest
+    fact = item['source_fact']
+    proof = fact['official_current_multiple']
+    proof_hash = digest(proof)
+    inputs = [proof_hash, proof['security_basis_sha256'], proof['price_context_sha256'],
+              *proof['occurrence_ids'], *proof['evidence_refs'], *proof['price_basis_receipts'].values()]
+    unused = {'BUSINESS_SOURCE_QUALITY': 'The separate business-quality owner retains its global role.',
+              'PROVIDER_SECURITY_BINDING': 'No atomic provider multiple participates in this official calculation.',
+              'DEPOSITARY_OR_ADR_CONVERSION': 'Common traded share and filing denominators are matched directly.'}
+    for category in CATEGORIES:
+        req = dict(category=category, metric=item['metadata']['metric'], required=category not in unused,
+            requirement_owner_contract=CONTRACT, requirement_proof_kind='TYPED_METRIC_CONTRACT',
+            requirement_reason=unused.get(category, 'Completed close and filing denominator on the same share basis.'),
+            requirement_contract_refs=[FRESH], necessity_derived_from_legacy=False)
+        owner = dict(contract=fact['source_method'], receipt_sha256=proof_hash)
+        cell = base_cell(req, ticker, ref, proof['run_id'], proof['security_id'], owner)
+        if not req['required']:
+            yield nonapplicable(cell, branch='DIRECT_OFFICIAL_COMMON_SHARE_MULTIPLE', input_refs=inputs)
+            continue
+        cell.update(owner_state='QUALIFIED', owner_decision_version=proof['filing_method'],
+            owner_field_eligibility=dict(metric=proof['metric'], share_basis=proof['share_basis'],
+                currency=proof['currency'], denominator_unit=proof['denominator_unit'],
+                price_basis=proof['price_basis'], price_comparison_basis=proof['price_comparison_basis']),
+            owner_as_of=proof['source_cutoff'], owner_effective_at=proof['price_session'],
+            owner_temporal_scope=dict(price_session=proof['price_session'],
+                publication_date=proof['publication_date'], period_start=proof['denominator_period_start'],
+                period_end=proof['denominator_period_end']),
+            input_refs=inputs, qualification_reason_codes=['EXACT_FILING_CURRENT_MULTIPLE'])
+        yield finish(cell)
+
+
+def acquisition_denial_cell(req, ticker, ref, source, metric):
+    """A sealed provider capture failure denies only that provider's ratio."""
+    from datetime import datetime
+    from app.services.unified_snapshot_contract import digest
+    view = source['valuation_view']
+    denial = source.get('provider_valuation_denial') or {}
+    if (denial.get('contract') != 'provider-native-valuation-unavailable-v1'
+            or denial['run_id'] != view['run_id'] or denial['security_sha256'] != view['security_sha256']
+            or view['ticker'] != ticker or req['metric'] != metric['metric']
+            or metric['value'] is not None or metric['native_snapshot'] is not None
+            or metric['status'] != 'UNAVAILABLE' or metric['source_method'] != 'sealed_native_valuation_acquisition_denial'
+            or list(metric['input_hashes']) != [denial['acquisition_binding']]
+            or denial['reason'] != metric['denial_reason'] or denial['reason'] not in
+                {'UNAVAILABLE_PROVIDER_REQUEST_NOT_COMPLETED', 'UNAVAILABLE_PROVIDER_RESPONSE'}):
+        raise ValueError('sealed_provider_acquisition_denial_binding')
+    started, cutoff = (datetime.fromisoformat(denial[key]) for key in ('started_at', 'cutoff'))
+    if started.utcoffset() is None or cutoff.utcoffset() is None or not started <= cutoff:
+        raise ValueError('sealed_provider_acquisition_denial_window')
+    required = req['category'] == 'VALUATION_SOURCE_QUALITY'
+    req = dict(req, required=required, requirement_reason=(
+        'The sealed acquisition records no usable provider response.' if required else
+        'No provider observation reached this semantic domain.'))
+    cell = base_cell(req, ticker, ref, view['run_id'], view['security_id'],
+                     dict(denial, receipt_sha256=denial['acquisition_binding']))
+    refs = [denial['acquisition_binding'], digest(denial), view['security_sha256']]
+    if not required:
+        return nonapplicable(cell, branch='NO_PROVIDER_RESPONSE_TO_EVALUATE', input_refs=refs)
+    cell.update(owner_state='DENIED', owner_decision_version=denial['contract'],
+        owner_field_eligibility=dict(metric=metric['metric'], captured_usable_response=False),
+        owner_as_of=denial['cutoff'], owner_temporal_scope=dict(started_at=denial['started_at'], cutoff=denial['cutoff']),
+        input_refs=refs, denial_reason_codes=[denial['reason']])
+    return finish(cell)
+
+
 def kis_cell(req, ticker, ref, source, row, view_hash):
     # KrForwardValuationView in _source_context has already replayed current_fper
     # and checked EPS identity, units, dates and the price/security binding.

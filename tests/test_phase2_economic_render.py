@@ -187,3 +187,104 @@ def test_distinct_canonical_and_official_weekly_origins_keep_their_own_bands():
     assert '기존 적격 역사배수 PER 참고(P50–P75): $120.00–$160.00' in row.text
     assert '공시·완료장 종가 주간 이력 PER 참고(P50–P75): $60.00–$90.00' in row.text
     assert '시나리오(공시·완료장 종가 주간 이력 PER) $60.00–$90.00' in row.text
+
+
+@pytest.mark.parametrize('market,metric,native,weekly', [
+    ('kr', 'PER', 'denied', True),
+    ('us', 'PBR', 'denied', False),
+    ('us', 'PER', 'positive', False),
+])
+def test_registered_current_filing_through_price_selection_and_next_open(tmp_path, market, metric, native, weekly):
+    """Generate the candidates and validate a synthetic reply using offline filing and history fixtures."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from app.services import new_buyer_request_owner as builder
+    from app.services.cross_market_decision_engine_service import DecisionEvidencePacket
+    from app.services.detailed_stock_message_v2 import _historical_price_row
+    from app.services.monitoring_summary import accepted_stock_summary
+    from app.services.unified_snapshot_contract import digest
+    from tests.test_official_current_evaluability import coverage_fixture, economic_request
+    from tests.test_phase2_kr_multiple_history import with_sufficient_official_history
+
+    data = coverage_fixture(tmp_path, market=market, metric=metric, native=native,
+                            history=with_sufficient_official_history if weekly else None)
+    owner, _, view, _, _ = data
+    request, _ = economic_request(*data)
+    context = builder.provider_payload(request, expected_request_sha256=request['request_sha256'])['input']
+    facts = context['qualified_usable_valuation_facts']
+    assert context['valuation_evaluability']['evaluability_state'] == 'EVALUABLE'
+    official_ref, = [ref for ref, fact in facts.items() if fact['source_kind']=='OFFICIAL_CURRENT_MULTIPLE']
+    assert facts[official_ref]['metric'] == metric
+    out = next(response for response in outputs(request) if response['new_buyer']=='ATTRACTIVE')
+    selected_refs = [official_ref]
+    if native=='positive':
+        native_ref, = [ref for ref, fact in facts.items() if fact['source_kind']=='ATOMIC_PROVIDER_SNAPSHOT'
+                       and fact['metric']==metric]
+        selected_refs.append(native_ref)
+    else:
+        assert not any(fact['source_kind']=='ATOMIC_PROVIDER_SNAPSHOT' for fact in facts.values())
+    out['valuation_context'].update(valuation_evidence_refs=selected_refs, business_evidence_refs=['business:p'])
+    # The current registered fact is independent of the optional filing occurrence and historical choices.
+    out['official_valuation_refs'] = {method: [] for method in out['official_valuation_refs']}
+    if weekly:
+        candidates = context['historical_price_context']['candidates']
+        assert len(candidates)==3 and context['economic_price_diagnostics']['selectable_count']==3
+        assert {r['origin'] for r in candidates} == {'OFFICIAL_PIT_WEEKLY'}
+        band = next(r for r in candidates if r['quantile_band']=='P50_P75')
+        out['economic_price_review'].update(candidate_id=band['candidate_id'], preferred_boundary='HIGH',
+            method_reviews={metric:dict(suitability='PRIMARY', reason='현금 전환과 이익의 지속성을 반영한 조건부 범위입니다.',
+                evidence_refs=[official_ref,band['evidence_refs'][0]])})
+    else:
+        assert context['economic_price_diagnostics']['arithmetic_count']==0
+
+    assert builder.validate_result({'new_buyer_shadow':out}, request,
+        expected_request_sha256=request['request_sha256'])['status']=='PASS'
+    detail = _historical_price_row(context, out, SimpleNamespace(scenario=None, quality='INSUFFICIENT_EVIDENCE'))
+    binding = facts[official_ref]
+    current = binding['source_fact']['official_current_multiple']
+    assert official_ref in detail.source_fact_ids
+    assert (official_ref + ':' + binding['registry']['field_path']) in detail.numeric_registry_keys
+    assert set(current['occurrence_ids']) <= set(detail.source_fact_ids)
+    assert ('OpenDART 공시' if market=='kr' else 'SEC 공시') in detail.text
+    if metric == 'PBR':
+        assert '보통주 귀속 자본과 기말 주식수로 계산한 BPS' in detail.text
+
+    # Supply the ordinary accepted Summary projection only its required B/ENTRY fixtures.
+    # Price, registered source, economic decision and candidate all come from the request above.
+    packet = DecisionEvidencePacket.model_validate(owner.stock['evidence_packet'])
+    base_plan = SimpleNamespace(valuation=view, source_generation_id=owner.generation, source_stock=owner.stock,
+        accepted_calibration=SimpleNamespace(decision=dict(overall_direction='HOLD',holder='HOLDABLE'),entries={}))
+    plan = SimpleNamespace(base=base_plan, b2_request=request, b2_result={'output':{'new_buyer_shadow':out}},
+        authorization=SimpleNamespace(security_id=view.security_id), rows=[detail], acceptance_sha256=detail.acceptance_sha256)
+    row = accepted_stock_summary(packet, plan, None)
+    review = row['price_review']
+    typed, = [v for v in review['official_values'] if v.get('source_ref')==official_ref]
+    assert (typed['simple_multiple'],typed['value'],typed['quote']) == (current['value'],current['denominator'],current['numerator'])
+    if native == 'positive':
+        assert typed['cited_snapshot']['ref'] == native_ref and 'Finnhub 보고' in detail.text
+        assert typed['cited_snapshot']['value'] != typed['simple_multiple']
+    if weekly:
+        assert band['candidate_id']==review['candidate']['candidate_id']==row['preopen']['economics']['candidate_id']
+        assert row['preopen']['economics']['price'] == band['high']
+        assert '공시·완료장 종가 주간 이력' in detail.text
+
+    ticker, day = view.ticker, view.price_session
+    message = dict(message_id=ticker, text=detail.text, generation_id=view.run_id,
+                   plan_sha256=detail.acceptance_sha256,summary_row=row)
+    summary = summary_message(market=market, generation=view.run_id, subjects=[ticker], messages=[message],
+                              omitted={}, completed=str(day), cutoff=current['source_cutoff'])
+    market_msg = dict(message_id='MARKET_'+market.upper(),text='시장 원문')
+    stored = json.loads(json.dumps([market_msg, summary, message], sort_keys=True))
+    verify_summary_message(messages=stored,market=market,subjects=[ticker],omitted={})
+    expected = next(line for line in detail.text.splitlines() if line.startswith(('SEC 공시','OpenDART 공시')))
+    assert expected in summary['text']
+    base = PreopenBase(day,'COMPLETE',session=day,messages=stored,subjects=[ticker], rows=summary['summary_binding']['rows'])
+    for offset in range(1,9):
+        at = datetime.fromisoformat(str(day+timedelta(days=offset))
+            + ('T07:40:00+09:00' if market=='kr' else 'T08:50:00-04:00'))
+        window = preopen_window(market,at)
+        if window:
+            break
+    assert window.base_session==day
+    opened=render_briefing(market,window,base,dict(market=[],events={},coverage=[]),at)
+    assert expected in opened[1]['text'] and expected in opened[2]['text']

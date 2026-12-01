@@ -71,12 +71,11 @@ def test_own_history_rejects_conflicts_different_class_method_and_future_publica
     assert methods['statistics'] is None and methods['conflicting_days'] == 1
 
 
-def test_sufficient_official_history_produces_bound_bands_without_provider_ratios():
-    current = view('2026-11-30')
+def with_sufficient_official_history(current):
     data = current.model_dump(mode='json')
     proof = data['official_per_share']['PER']
     today = kr_daily_observation(data)
-    end = date(2026,11,27)
+    end = current.price_session - timedelta(days=3)
     rows = []
     for w in range(215):
         session = end - timedelta(weeks=w)
@@ -91,8 +90,14 @@ def test_sufficient_official_history_produces_bound_bands_without_provider_ratio
                          official={'PER':previous}))
     stats = _own_weekly_history(rows, metric='PER', view=data, proof=proof)
     assert stats['status'] == 'QUALIFIED'
-    current = attach_retained_history(current, dict(ticker='TEST',session='2026-11-30',unreadable_sessions=0,
-        series=[dict(security_id='K1',currency='KRW',methods={'PER':{proof['method']:stats}},provider={})]))
+    return attach_retained_history(current, dict(ticker=current.ticker, session=current.price_session.isoformat(),
+        unreadable_sessions=0, series=[dict(security_id=current.security_id, currency=current.currency,
+        methods={'PER':{proof['method']:stats}}, provider={})]))
+
+
+def test_sufficient_official_history_produces_bound_bands_without_provider_ratios():
+    current = with_sufficient_official_history(view('2026-11-30'))
+    proof = current.official_per_share['PER']
     ctx = dict(ticker='TEST', current_price=dict(value=100.,currency='KRW',as_of='2026-11-30',basis='close'),
                r2_valuation=dict(historical_context_only=True, compensating_discount=False,
                                  option=dict(archetype='MATURE_VALUE_DEFENSIVE', valuation_regime_tier='BASE')))

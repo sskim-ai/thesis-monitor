@@ -134,6 +134,9 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         legacy_context_backend_audit_sha256=legacy['receipt_sha256'],
         prompt_version=contract.PROMPT_VERSION,schema_version=contract.SCHEMA_VERSION,
         policy_sha256=roles['receipt_sha256'])
+    if any(fact.get('source_kind') == 'OFFICIAL_CURRENT_MULTIPLE' for fact in facts.values()):
+        model_input['prompt_version'] += '-official-current'
+        model_input['schema_version'] += '-official-current'
     if step2_quality:
         model_input['step2_quality_version'] = 1
         model_input['prompt_version'] += '-step2'

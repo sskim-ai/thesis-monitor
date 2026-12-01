@@ -25,7 +25,7 @@ def _unique(rows, field):
     return values
 
 
-def qualified_facts(context, ticker, generation):
+def qualified_facts(context, ticker, generation, *, valuation_view=None, forward_view=None):
     vc = context['valuation_context']
     parse_context(vc)
     if (vc['ticker'] != ticker or vc['run_id'] != generation
@@ -66,6 +66,36 @@ def qualified_facts(context, ticker, generation):
                           current_scope='FROZEN_INPUT_ONLY',
                           source_kind='ATOMIC_PROVIDER_SNAPSHOT' if native
                           else 'KIS_HOUSE_RESEARCH_NOT_CONSENSUS')
+    if valuation_view is not None:
+        from app.services.current_fresh_valuation import official_current_bindings
+        from app.services.unavailable_price_valuation import parse_view
+        view = parse_view(valuation_view)
+        bindings = official_current_bindings(view)
+        if bindings:
+            # KR's calibration binds the whole forward wrapper; US binds the current view.
+            bound = view
+            if forward_view is not None:
+                from app.services.kr_forward_valuation_context import KrForwardValuationView
+                bound = KrForwardValuationView.model_validate(forward_view)
+                if bound.native != view:
+                    raise ValueError('shadow_official_current_forward_view_mismatch')
+            if ((view.ticker, view.security_id, view.run_id) != (ticker, vc['security_id'], generation)
+                    or digest(bound.model_dump(mode='json')) != vc['valuation_view_sha256']):
+                raise ValueError('shadow_official_current_view_binding')
+            if 'current_price' in context:
+                quote = context['current_price'] or {}
+                if (contract.number(quote.get('value')), quote.get('currency'), quote.get('as_of'), quote.get('basis')) != (
+                        contract.number(view.price), view.currency, view.price_session.isoformat(), view.price_basis):
+                    raise ValueError('shadow_official_current_quote_binding')
+            for metric, binding in bindings.items():
+                fact = binding['fact']
+                proof = fact['official_current_multiple']
+                ref = fact['fact_id']
+                facts[ref] = dict(metric=metric, ticker=ticker, security_id=view.security_id,
+                    metadata=dict(metric='OFFICIAL_CURRENT_' + metric, state='QUALIFIED',
+                                  value=proof['value'], fact_ref=ref, overall_direction_use=False),
+                    source_fact=fact, registry=binding['registry'], current_scope='FROZEN_INPUT_ONLY',
+                    source_kind='OFFICIAL_CURRENT_MULTIPLE')
     # All qualified multiples reach the economic assessment. Their availability
     # proves the input, not cheapness; the model judges their business relevance.
     return facts
@@ -406,7 +436,8 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
             or context['source_evidence_binding']['source_generation_id'] != source_generation_id
             or context['frozen_pass_a_classification'] != pass_a):
         raise ValueError('shadow_frozen_subject_identity')
-    facts = qualified_facts(context, ticker, source_generation_id)
+    facts = qualified_facts(context, ticker, source_generation_id, valuation_view=valuation_view,
+                            forward_view=forward_view)
     capability = deepcopy(context['r2_policy_capability'])
     if (core['effects'] != context['r2_core_effects']
             or core['binding_sha256'] != digest(dict(atomic=core['atomic_claims'],

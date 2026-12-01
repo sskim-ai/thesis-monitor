@@ -79,6 +79,13 @@ def c60_technical_input(model_input):
 
 def prompt_for(model_input):
     prompt = PROMPT
+    if '-official-current' in model_input.get('prompt_version', ''):
+        prompt += """
+An OFFICIAL_CURRENT_MULTIPLE is the bound completed-security close divided by the specified
+filing EPS or book value per share. Cite its own valuation fact ref if used. A provider's
+snapshot or its denial applies only to that provider ref. Assess the methods independently;
+do not substitute denominators, average ratios, or infer a historical range from a current multiple.
+"""
     if 'economic_context' in model_input:
         prompt = prompt.replace(
             'SUPPORTIVE with an eligible business gate and no active risk or authorized veto\nrequires fundamental ATTRACTIVE.',

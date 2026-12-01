@@ -51,6 +51,11 @@ def metric_resolution(subject, row, census):
         cells = [c for c in row['categories'] if c['metric_ref'] == ref]
         if len(cells) != len(CATEGORIES) or {c['category'] for c in cells} != set(CATEGORIES):
             raise ValueError('v2_metric_category_universe')
+        fact = facts.get(ref)
+        if fact and fact.get('source_kind') == 'OFFICIAL_CURRENT_MULTIPLE':
+            proof_hash = digest(fact['source_fact']['official_current_multiple'])
+            if any(c['owner_contract'] != fact['source_kind'] or c['owner_ref'] != proof_hash for c in cells):
+                raise ValueError('v2_official_fact_coverage_proof_mismatch')
         denials = []
         for cell in cells:
             disposition = cell['coverage_disposition']
