@@ -9,6 +9,7 @@ from app.services.bounded_financial_projection import _sec_context_fields, repor
 from app.services.canonical_monitoring_input import economic_context, pass_a_filing_context
 from app.services.detailed_stock_message_v2 import _cited_filing_rows, _sentence_lines
 from app.services.event_relevance_service import operating_headline_lead
+from app.services.filing_excerpt_display import qualitative_filing_excerpt
 from app.services.new_buyer_v2_contract import BUSINESS_METHOD_PROMPT_SUFFIX
 from app.services.reported_filing_context import extract_filing, select_observations
 from app.services.unified_snapshot_contract import digest
@@ -110,6 +111,37 @@ def test_source_bound_management_cause_survives_an_unregistered_measure():
     assert row.source_hashes == (ref, native['observation']['raw_artifact_sha256'])
     native['observation']['excerpt'] = native['observation']['excerpt'].replace('Cloud', 'Subsidiary')
     assert _cited_filing_rows(context, out, view) == []
+
+
+@pytest.mark.parametrize('basis', [
+    '계약 조건: 초기 지급금 및 판매 목표 달성 시 지급되는 마일스톤 합계',
+    '계약조건: 계약금 및 개발 조건 충족 시 적용되는 단계별 마일스톤 총합',
+])
+def test_conditional_contract_total_keeps_terms_without_promoting_the_amount(basis):
+    observation = dict(classification='CONTRACT_TERMS', source_document_id='filing',
+        raw_artifact_sha256='a' * 64, excerpt=basis + ': 120억원',
+        document='분기보고서', filing_date='2026-11-16', section='주요계약',
+        report_end='2026-09-30', statement_basis='consolidated')
+    ref = digest(observation)
+    item = dict(kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', ref_id=ref, observation=observation)
+    filing = dict(packet={'stocks': [{'reported_filing_context': [item]}]})
+    economic = dict(observations=[item])
+    out = dict(valuation_context={'business_evidence_refs': [ref]})
+    assert _cited_filing_rows(dict(economic_context=economic), out, filing) == []
+    context = dict(economic_context=economic, prompt_version=BUSINESS_METHOD_PROMPT_SUFFIX)
+    [row] = _cited_filing_rows(context, out, filing)
+    assert basis + ' (금액 원문 참조)' in row.text
+    assert all(value not in row.text for value in ('120억원', '수령액', '매출액', '“', '표시 보류'))
+    assert row.source_fact_ids == (ref,) and ref in row.source_hashes and not row.numeric_registry_keys
+
+
+@pytest.mark.parametrize('text', [
+    '계약조건: 마일스톤 수령 금액 합계: 120억원',
+    '계약조건: 개발 성공 시 적용되는 마일스톤 합계: 120억원, 해지 시 일부 반환',
+    '계약조건: 판매 목표 달성 시 지급되는 마일스톤 합계: 120억원~150억원',
+])
+def test_contract_amount_without_complete_match_stays_unavailable(text):
+    assert qualitative_filing_excerpt(text, dart=True, classification='CONTRACT_TERMS') is None
 
 
 @pytest.mark.parametrize('verb,label', [

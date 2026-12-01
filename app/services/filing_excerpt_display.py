@@ -16,6 +16,11 @@ _USD_AMOUNT = rf'(?:US)?\${_NUM}(?:\s+(?:thousand|million|billion|trillion)\b)?'
 _EN_CHANGE = r'increased|decreased|grew|declined|rose|fell'
 _KR_CHANGE = r'증가|감소|성장|상승|하락|확대|축소|개선|절감'
 _KR_AMOUNT = rf'{_NUM}\s*(?:조\s*(?:{_NUM}\s*)?)?(?:억|만|천)?원'
+_DART_CONDITIONAL_CONTRACT_TOTAL = re.compile(
+    rf'(?P<basis>계약\s*조건\s*:\s*'
+    rf'(?=[^\d:\n]*마일스톤)(?=[^\d:\n]*(?:성공|달성|충족)\s*시\b)'
+    rf'[^\d:\n]+(?:총합|합계))\s*:\s*{_KR_AMOUNT}\.?'
+)
 _KR_QUANTITY = rf'{_NUM}\s*(?:[만천백]\s*{_NUM}\s*){{0,3}}[만천백]?\s*'
 _KR_COMPARATIVE = r'(?:전년\s*동기|전년말|전기말|전기|전월|전분기)\s*대비'
 _MEASURE_RULES = (
@@ -50,6 +55,11 @@ def ordinary_filing_quote(text, *, dart, preserve_period_labels=False):
 
 def qualitative_filing_excerpt(text, *, dart, classification):
     """Keep an entire attributed assertion or leave the unsatisfied amount out of display."""
+    if dart and classification == 'CONTRACT_TERMS':
+        terms = _DART_CONDITIONAL_CONTRACT_TOTAL.fullmatch(text.strip())
+        if terms:
+            return terms['basis'] + ' (금액 원문 참조)'
+        return None
     if classification not in ('MANAGEMENT_EXPLANATION', 'COMPANY_REPORTED_OBSERVATION',
                               'MANAGEMENT_OUTLOOK_OR_ESTIMATE'):
         return None
