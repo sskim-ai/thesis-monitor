@@ -1530,7 +1530,10 @@ def _cited_filing_rows(context, output, source):
             display = []
             undisplayed = False
             for literal in excerpts:
-                if ordinary_filing_quote(literal, dart=dart, preserve_period_labels=causal_display):
+                contract_stage = (contract_clauses and bool(record.get('contract_subject'))
+                                  and literal.startswith('개발진행경과: '))
+                if ordinary_filing_quote(literal, dart=dart, preserve_period_labels=causal_display,
+                                         contract_stage=contract_stage):
                     display.append('“' + literal + '”')
                 elif causal_display and literal.strip():
                     summary = qualitative_filing_excerpt(literal, dart=dart,

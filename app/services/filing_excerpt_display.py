@@ -10,6 +10,7 @@ _PERIOD_LABELS = re.compile(
     r'|(?<!\d)[1-4]\s*(?:분기\s*)?[~–-]\s*[1-4]\s*분기'
     r'|\b(?:January|February|March|April|May|June|July|August|September|October|November|December) '
     r'\d{1,2}, (?:19|20)\d{2}\b', re.I)
+_CONTRACT_STAGE_DATE = re.compile(r"(?<![\w'])\d{2}\s*년\s*(?:0?[1-9]|1[0-2])\s*월(?=$|\s|[.,·;:)])")
 _NUM = r'\d+(?:,\d{3})*(?:\.\d+)?'
 _PERCENT = rf'{_NUM}\s*(?:%|percent\b)'
 _USD_AMOUNT = rf'(?:US)?\${_NUM}(?:\s+(?:thousand|million|billion|trillion)\b)?'
@@ -54,10 +55,12 @@ _OUTLOOK_RANGE_RULES = (
 )
 
 
-def ordinary_filing_quote(text, *, dart, preserve_period_labels=False):
+def ordinary_filing_quote(text, *, dart, preserve_period_labels=False, contract_stage=False):
     measured = _PERIOD_LABELS.sub('', text) if preserve_period_labels else text
     if dart:
         measured = _DART_LABELS.sub('', measured)
+        if contract_stage:
+            measured = _CONTRACT_STAGE_DATE.sub('', measured)
     return bool(text.strip()) and not any(c.isdigit() for c in measured)
 
 

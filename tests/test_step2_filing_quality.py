@@ -189,7 +189,8 @@ def test_same_filing_contract_terms_remain_with_their_own_caption():
     for subject, line, terms in cases:
         observation = dict(classification='CONTRACT_TERMS', source_document_id='filing',
             raw_artifact_sha256='a'*64, contract_subject=subject, line=line,
-            excerpt='계약조건: 개발 기준 달성 시 마일스톤 합계: ' + terms,
+            excerpt=('계약조건: 개발 기준 달성 시 마일스톤 합계: ' + terms
+                     + ' / 개발진행경과: 임상 2상 시작: 23년 9월; 기대 기준 미충족: 25년 8월'),
             document='분기보고서', filing_date='2026-11-16', section='주요계약')
         items.append(dict(kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', ref_id=digest(observation),
                           observation=observation))
@@ -200,9 +201,17 @@ def test_same_filing_contract_terms_remain_with_their_own_caption():
     first, second = _cited_filing_rows(context, out, source)
     assert 'AB1234 · XML 91행' in first.text and '로열티 별도' in first.text
     assert '유통권 · XML 125행' in second.text and '일부 반환' in second.text
+    assert '기대 기준 미충족: 25년 8월' in first.text
     assert '일부 반환' not in first.text and '로열티 별도' not in second.text
     assert first.source_fact_ids == (items[0]['ref_id'],) and second.source_fact_ids == (items[1]['ref_id'],)
     assert not first.numeric_registry_keys and not second.numeric_registry_keys
+
+
+def test_contract_stage_short_year_does_not_authorize_counts():
+    from app.services.filing_excerpt_display import ordinary_filing_quote
+
+    assert not ordinary_filing_quote('개발진행경과: 25년 8월에 목표 30% 미충족',
+                                    dart=True, preserve_period_labels=True, contract_stage=True)
 
 
 @pytest.mark.parametrize('verb,label', [
