@@ -205,6 +205,8 @@ def _filing_eps_observations(proof):
 
 def official_price_diagnostics(view, subject):
     """Summarize the filing and own-history paths without sending the raw inventory to B2."""
+    from app.services.historical_valuation_service import kr_archive_history_sample
+
     valuation = view.get('valuation_view') or {}
     quote = subject.get('current_price') or {}
     close = contract.number(quote.get('value'))
@@ -215,7 +217,8 @@ def official_price_diagnostics(view, subject):
     inventory = valuation.get('denominator_candidate_inventory') or ()
     source = valuation.get('official_per_share') or {}
     feasibility = {row['method_family']: row for row in subject.get('method_feasibility', ())}
-    retained = (valuation.get('retained_multiple_history') or {}).get('methods', {})
+    history = valuation.get('retained_multiple_history') or {}
+    retained = history.get('methods', {})
     methods = {
         'PER': ('HISTORICAL_TRAILING_PE_QUANTILE', {'basic_eps', 'diluted_eps'}),
         'PBR': ('HISTORICAL_PB_QUANTILE', {'common_equity', 'owners_parent_equity',
@@ -242,6 +245,12 @@ def official_price_diagnostics(view, subject):
         row = dict(denominator_occurrences=occurrences, denominator_status=denominator_status,
                    history_status=history_status, history_observations=history_observations,
                    reasons=sorted(set(reasons + history_reasons)))
+        sample = kr_archive_history_sample(own)
+        if sample is None:
+            others = history.get('archive_methods', {}).get(method, ())
+            sample = max(others, key=lambda entry: (entry.get('valid_weeks') or 0, entry['method']), default=None)
+        if sample:
+            row['archive_history_sample'] = deepcopy(sample)
         if method == 'PER' and (observations := _filing_eps_observations(proof)):
             row['filing_observations'] = observations
         if proof.get('qualified') and value is not None:
@@ -252,6 +261,11 @@ def official_price_diagnostics(view, subject):
             row['reported_per_share']['quote_basis_comparable'] = comparable
             if comparable and proof.get('simple_multiple') is not None:
                 row['reported_per_share']['simple_multiple'] = proof['simple_multiple']
+                quote_evidence = proof.get('price_basis_evidence') or {}
+                if 'numerator' in quote_evidence:
+                    row['reported_per_share']['official_price_context'] = dict(
+                        value=quote_evidence['numerator'], currency=proof['currency'], as_of=quote_evidence['quote_session'],
+                        basis=quote_evidence['price_basis'], source_kind='KIS_UNADJUSTED_REGULAR_CLOSE')
         result[method] = row
     return result
 

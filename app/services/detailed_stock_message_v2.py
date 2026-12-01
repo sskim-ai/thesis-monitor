@@ -1016,7 +1016,13 @@ def _official_value_line(row):
             when = snapshot['as_of'] or ('기준일 미제공, 조회 ' + snapshot['retrieved'][:10])
             line += f" · {provider} 보고 {snapshot['field']} {snapshot['value']:,.2f}배 ({when})"
     elif row.get('quote_basis_comparable') is True and row.get('simple_multiple') is not None:
-        line += f" · 기준 종가로 계산한 {row['family']} {row['simple_multiple']:,.2f}배"
+        quote = row.get('official_price_context') or {}
+        if quote.get('source_kind') == 'KIS_UNADJUSTED_REGULAR_CLOSE':
+            close = _price_display(quote['value'], row['currency'])
+            line += (f" · {quote['as_of']} KIS 비조정 정규장 종가 {close} 기준 "
+                     f"{row['family']} {row['simple_multiple']:,.2f}배")
+        else:
+            line += f" · 기준 종가로 계산한 {row['family']} {row['simple_multiple']:,.2f}배"
     return line
 
 
@@ -1034,6 +1040,11 @@ def _economic_price_projection(context, output):
         candidate = {k: selected[k] for k in ('candidate_id', 'candidate_sha256', 'method_family',
             'currency', 'low', 'high', 'evidence_refs')}
         candidate.update(origin=selected.get('origin'), quote_basis_comparable=selected.get('quote_basis_comparable') is True)
+        for key in ('official_price_context', 'chart_price_context', 'history_sample', 'current_denominator_period'):
+            if key in selected:
+                candidate[key] = selected[key]
+        if any(key in candidate for key in ('official_price_context', 'history_sample')):
+            candidate['quantile_band'] = selected['quantile_band']
     methods = review.get('method_reviews', {})
     business_refs = set(output.get('valuation_context', {}).get('business_evidence_refs', ()))
     cited = business_refs | {ref for method in methods.values() for ref in method['evidence_refs']}
@@ -1047,12 +1058,26 @@ def _economic_price_projection(context, output):
         for origin in ('official', 'provider'):
             inputs[origin] = {method: dict(denominator_status=data['denominator_status'],
                 history_status=data['history_status']) for method, data in diagnostics[origin].items()}
-    return dict(candidate=candidate, preferred_boundary=review.get('preferred_boundary', 'NONE'),
+    projection = dict(candidate=candidate, preferred_boundary=review.get('preferred_boundary', 'NONE'),
         arithmetic_count=diagnostics['arithmetic_count'], selectable_count=diagnostics['selectable_count'],
         selection_limits=diagnostics['selection_limits'], methods=methods, business=thesis,
         business_evidence_refs=sorted(business_refs), decision_business_refs=economy.get('business_reason_refs', {}),
         official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(diagnostics, output, context.get('qualified_usable_valuation_facts')),
         inputs=inputs)
+    if archive := diagnostics.get('archive_history'):
+        projection['archive_history'] = archive
+        if candidate is not None:
+            outcome = ('PREFERRED_BOUNDARY_SELECTED' if projection['preferred_boundary'] in ('LOW', 'HIGH')
+                       else 'VALUE_RANGE_SELECTED')
+        elif projection['arithmetic_count']:
+            outcome = 'METHOD_NOT_SELECTED'
+        else:
+            inputs_ready = [diagnostics['official'][metric] for metric in archive
+                if diagnostics['official'][metric]['denominator_status'] == 'QUALIFIED']
+            history_short = inputs_ready and all(row['history_status'] != 'QUALIFIED' for row in inputs_ready)
+            outcome = ('HISTORICAL_DISTRIBUTION_INSUFFICIENT' if history_short else 'FILING_BASIS_UNAVAILABLE')
+        projection['archive_outcome'] = outcome
+    return projection
 
 
 def _price_input_gaps(inputs):
@@ -1081,6 +1106,54 @@ _PRICE_ORIGIN = {
 }
 
 
+_ARCHIVE_PRICE_RELATION = {
+    'BELOW': '범위 하단 미만', 'INSIDE': '범위 안', 'ABOVE': '범위 상단 초과',
+    'UNRESOLVED': '동일 주식·가격 기준 미확정',
+}
+
+
+def _candidate_price_basis_lines(candidate):
+    from app.services.price_structure_v3_renderer_service import _price_display
+
+    labels = {'close': '종가', 'regular_close': '정규장 종가', 'adjusted_close': '조정 종가'}
+    lines = []
+    for key, prefix in (('official_price_context', '공식 배수 기준'), ('chart_price_context', '차트 기준')):
+        quote = candidate.get(key)
+        if not quote or quote.get('value') is None:
+            continue
+        basis = ('KIS 비조정 정규장 종가' if quote.get('source_kind') == 'KIS_UNADJUSTED_REGULAR_CLOSE'
+                 else labels.get(quote.get('basis'), '종가'))
+        relation = _ARCHIVE_PRICE_RELATION.get(quote.get('relation_to_band'), _ARCHIVE_PRICE_RELATION['UNRESOLVED'])
+        close = _price_display(quote['value'], quote['currency'])
+        lines.append(f"{prefix} {quote['as_of']} {basis} {close} · {relation}")
+    return lines
+
+
+def _archive_coverage_line(family, sample):
+    valid, target = sample.get('valid_weeks', 0), sample.get('target_weeks', 0)
+    line = f'{family} 공시·완료장 이력 유효 {valid}/{target}주'
+    if sample.get('first_valid_session') and sample.get('last_valid_session'):
+        line += f" · {sample['first_valid_session']}~{sample['last_valid_session']}"
+    if 'observed_weeks' in sample:
+        line += f" · 가격·분모 원표 확인 {sample['observed_weeks']}주"
+    if excluded := sample.get('nonpositive_weeks'):
+        line += f' · 비양수 분모 {excluded}주 제외'
+        if valid:
+            line += ' · 양수 구간 분포'
+    return line
+
+
+def _candidate_denominator_period_line(candidate):
+    period = candidate.get('current_denominator_period')
+    if not period or not period.get('period_end') or not period.get('publication_date'):
+        return None
+    interval = period['period_end']
+    if period.get('period_start') and period['period_start'] != interval:
+        interval = f"{period['period_start']}~{interval}"
+    metric = 'EPS' if b2.price_method(candidate) == 'PER' else 'BPS'
+    return f"산출에 사용한 공시 {metric} 기간 {interval} · 공개 {period['publication_date']}"
+
+
 def _economic_price_lines(projection, *, compact=False):
     from decimal import ROUND_FLOOR
     from app.services.new_buyer_base_contract import number
@@ -1099,6 +1172,9 @@ def _economic_price_lines(projection, *, compact=False):
         if not candidate['quote_basis_comparable']:
             line += ' · 현재가와 동일 가격 기준 미확정'
         lines = [line]
+        lines.extend(_candidate_price_basis_lines(candidate))
+        if period := _candidate_denominator_period_line(candidate):
+            lines.append(period)
         if side == 'NONE':
             lines.append('경제적 선호 경계 미선택')
         else:
@@ -1116,10 +1192,17 @@ def _economic_price_lines(projection, *, compact=False):
         lines = ['가격 후보 선택 제한' + (' · ' + '·'.join(causes) if causes else '')]
     else:
         lines = ['가격 후보 검토 후 가치 시나리오 미선택']
+    if archive := projection.get('archive_history'):
+        outcome = projection['archive_outcome']
+        gap = {'FILING_BASIS_UNAVAILABLE': '공시 분모 또는 가격·주식 기준 미확보',
+               'HISTORICAL_DISTRIBUTION_INSUFFICIENT': '적격 역사분포 부족으로 산출 보류'}.get(outcome)
+        if gap and not projection['arithmetic_count']:
+            lines.insert(0, gap)
+        lines.extend(_archive_coverage_line(family, sample) for family, sample in sorted(archive.items()))
     lines.extend(_official_value_line(row) for row in projection['official_values'])
     labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법', 'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
     order = sorted(methods, key=lambda method: (method != family, methods[method]['suitability'] != 'PRIMARY', method))
-    for method in (order[:1] if compact else order):
+    for method in (order[:1] if compact and 'archive_outcome' not in projection else order):
         result = methods[method]
         lines.append(f"{method} {labels[result['suitability']]} · {result['reason']}")
     thesis = projection['business']
@@ -1151,6 +1234,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         refs = set(projection['business_evidence_refs']) | set(thesis.get('evidence_refs', ()))
         refs.update(ref for citations in projection['official_refs'].values() for ref in citations)
         hashes = {h for item in projection['official_values'] for h in item['evidence_refs'] if h}
+        hashes.update(s['archive_sha256'] for s in projection.get('archive_history', {}).values()
+                      if s.get('archive_sha256'))
         hashes.add(digest(projection))
         return _row('valuation', 'historical-price-context', '\n'.join(_economic_price_lines(projection)),
             facts=tuple(sorted(refs | typed_refs)), hashes=tuple(sorted(hashes | typed_hashes)),
@@ -1180,7 +1265,12 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
             name = _PRICE_ORIGIN.get(origin, '역사적') + ' ' + label
             if origin == 'PROVIDER_QUARTERLY_REFERENCE':
                 name = 'Finnhub 분기 ' + label
-            lines.append(f'{name} 참고({band}): {low}–{high} · {relation}')
+            if row.get('official_price_context'):
+                lines.append(f'{name} 참고({band}): {low}–{high}')
+                if row is not selected:
+                    lines.extend(_candidate_price_basis_lines(row))
+            else:
+                lines.append(f'{name} 참고({band}): {low}–{high} · {relation}')
             used.append(row)
     if historical['method_conflict']:
         lines.append('평가 방법 상충 · 단일 가치 범위 미확정')
@@ -1241,6 +1331,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         refs.update(ref for method in projection['methods'].values() for ref in method['evidence_refs'])
         hashes.add(digest(projection))
         hashes.update(h for item in projection['official_values'] for h in item['evidence_refs'] if h)
+        hashes.update(s['archive_sha256'] for s in projection.get('archive_history', {}).values()
+                      if s.get('archive_sha256'))
     if combined:
         refs.add(assessment.scenario['evidence_ref'])
         hashes.add(scenario_row.acceptance_sha256)

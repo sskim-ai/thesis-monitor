@@ -1,9 +1,13 @@
 import hashlib
+from io import BytesIO
 import json
+from zipfile import ZipFile
 
 import pytest
 
-from scripts.regular_review_indexes import dart_origins, timeout_subjects
+from app.services.retained_dart_reports import document_proof
+from app.services.unified_snapshot_contract import digest, pointer
+from scripts.regular_review_indexes import dart_origins, export_indexes, timeout_subjects, valuation_provenance
 
 
 def dump(path, value):
@@ -26,6 +30,80 @@ def test_retained_dart_points_at_the_origin_of_that_filing_and_preserves_new_dow
     assert rows[1] == new
     with pytest.raises(ValueError, match='differs from index'):
         dart_origins(tmp_path, [dict(retained, filing={'ticker': 'TEST', 'receipt_no': 'other'})])
+
+
+def test_export_keeps_annual_origin_and_archive_input_separate_from_regular_dart(tmp_path):
+    root, output = tmp_path / 'raw', tmp_path / 'new-review'
+    folder = root / 'source/financial/111111'
+    folder.mkdir(parents=True)
+    dump(root / 'review/DART_INDEX.json', [])
+    dump(root / 'review/MODEL_ARTIFACT_INDEX.json', {})
+    (root / 'campaign.jsonl').write_text('')
+    export_indexes(root, output)
+    assert not (output / 'review/VALUATION_PROVENANCE_INDEX.json').exists()
+
+    filing = dict(ticker='111111', corp_code='12345678', receipt_no='20260324000111',
+                  receipt_date='2026-03-24', report_code='11011', business_year=2025, role='fiscal_operand')
+    xml = (b'<DOCUMENT><DOCUMENT-NAME ACODE="11011">Annual</DOCUMENT-NAME>'
+           b'<COMPANY-NAME AREGCIK="12345678">Sample</COMPANY-NAME></DOCUMENT>')
+    buf = BytesIO()
+    with ZipFile(buf, 'w') as zipped:
+        zipped.writestr(filing['receipt_no'] + '.xml', xml)
+    raw = buf.getvalue()
+    acquisition = folder / 'owner-acquisition.json'
+    at = '2026-03-25T12:00:00+09:00'
+    attempt = dict(event='ATTEMPT', number=1, at=at, endpoint='document.xml', subject=filing['ticker'],
+                   params={'rcept_no': filing['receipt_no']})
+    result = dict(event='RESULT', number=1, at=at, endpoint='document.xml', subject=filing['ticker'],
+                  http=200, error=None, bytes=len(raw), transport_outcome='RESPONSE_CONFIRMED')
+    document = document_proof(filing, raw, dict(kind='independent', attempt=attempt, result=result), at)
+    dump(acquisition, dict(dart_prior_annual=dict(status='RETAINED', filing=filing, origin=document)))
+    artifact = folder / 'dart-prior-annual.zip'
+    artifact.write_bytes(raw)
+    identity = dict(ticker='111111', security_id='issuer-share')
+    payload = dict(identity=identity, dataset_frozen_at='2026-11-30T18:00:00+09:00',
+                   filings=[{'receipt_no': filing['receipt_no']}], prices=[])
+    archive = folder / 'kr-pit-archive-input.json'
+    envelope = {'payload': payload, 'sha256': digest(payload)}
+    dump(archive, envelope)
+    assert valuation_provenance(root)['archive'] == []
+
+    methods = dict(PER={}, PBR={})
+    audit = dict(identity=identity, archive_sha256=digest(payload), assessment_session='2026-12-01', methods=methods)
+    dump(folder / 'kr-pit-weekly-audit.json', audit)
+    binding = dict(archive_sha256=digest(payload), input_payload_sha256=digest(envelope), audit_sha256=digest(audit))
+    counts = dict(dated_periods=0, undated_distinct_raw=0)
+    series = dict(security_id=identity['security_id'], currency='KRW', archive=binding, methods=methods,
+                  archive_methods=methods, provider=dict(PER=counts, PBR=counts))
+    history = dict(ticker='111111', market='kr', session=audit['assessment_session'], series=[series], unreadable_sessions=0)
+    dump(folder / 'prior-multiple-history.json', dict(history, sha256=digest(history)))
+    export_indexes(root, output)
+    assert json.loads((output / 'review/DART_INDEX.json').read_bytes()) == []
+
+    indexed = json.loads((output / 'review/VALUATION_PROVENANCE_INDEX.json').read_bytes())
+
+    def read_fragment(value):
+        path, fragment = value.split('#')
+        return pointer(json.loads((root / path).read_bytes()), fragment)
+
+    [annual], [historical] = indexed['retained_annual'], indexed['archive']
+    assert read_fragment(annual['origin']) == document
+    assert annual['member'] == filing['receipt_no'] + '.xml'
+    assert annual['retrieved_at'] == at
+    assert annual['raw_sha256'] == hashlib.sha256((root / annual['path']).read_bytes()).hexdigest()
+    assert annual['xml_sha256'] == hashlib.sha256(xml).hexdigest()
+    assert read_fragment(historical['filings']) == payload['filings']
+    assert historical['archive_sha256'] == digest(payload)
+    assert read_fragment(historical['archive_binding']) == binding
+    assert 'weekly_audit' in historical
+    assert json.loads(archive.read_bytes())['payload'] == payload
+    dump(archive, {'payload': payload, 'sha256': 'wrong'})
+    with pytest.raises(ValueError, match='hash differs'):
+        valuation_provenance(root)
+    dump(archive, {'payload': payload, 'sha256': digest(payload)})
+    artifact.write_bytes(b'corrupted')
+    with pytest.raises(ValueError, match='dart_retained_source_mismatch'):
+        valuation_provenance(root)
 
 
 def test_confirmed_batch_and_its_later_retry_use_actual_request_members(tmp_path):

@@ -31,7 +31,7 @@ def preopen_source_context(source):
 
 
 def _preopen_stock(packet, plan, base, context, output, assessment, session, selected,
-                   support_row, scenario_row, scenario_value):
+                   support_row, scenario_row, scenario_value, price_review=None):
     from app.services.new_buyer_base_contract import number
 
     source = base.source_stock
@@ -114,6 +114,10 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
         price_basis=valuation.price_basis if comparable else None,
         status='CONDITIONAL' if boundary is not None else 'UNSELECTED' if selected else
             'UNRESOLVED' if history.get('candidates') else 'UNAVAILABLE')
+    if price_review and 'archive_outcome' in price_review:
+        economics['selection_outcome'] = price_review['archive_outcome']
+        if selected and candidate_row and selected['candidate_sha256'] in candidate_row.source_hashes:
+            economics['candidate_sha256'] = selected['candidate_sha256']
     provenance = preopen_source_context(source)
     technical = output.get('technical_assessment', {})
     return dict(version=1, security_id=security_id, market=packet.market,
@@ -210,7 +214,7 @@ def accepted_stock_summary(packet, plan, entry_context):
         rr2=rr2,economic_preferred=economic,action=action,action_class=action_class,
         **({'price_review': projection} if projection is not None else {}), plan_sha256=plan.acceptance_sha256,
         preopen=_preopen_stock(packet, plan, base, context, output, assessment, session, selected,
-                               support, scenario, value))
+                               support, scenario, value, projection))
 
 
 def _render(market, completed, cutoff, rows):

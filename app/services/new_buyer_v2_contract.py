@@ -183,6 +183,21 @@ A selected ID with NONE accepts the scenario without choosing a preferred edge. 
 HIGH justify that specific edge in economic_reason. Selection limits apply to every method.
 Do not use missing ranges or a preferred edge as a current valuation or stance veto.
 """
+    diagnostics = model_input.get('economic_price_diagnostics') or {}
+    candidates = (model_input.get('historical_price_context') or {}).get('candidates', ())
+    if diagnostics.get('archive_history') or any(row.get('official_price_context') for row in candidates):
+        prompt += """
+The official close and the technical chart close retain separate values, sessions and
+price definitions. Use official_price_context for the filing multiple and its position
+in the historical band. Use chart_price_context for technical comparisons only when
+quote_basis_comparable is true. Never replace the technical price or RR inputs.
+Reconstructed filing history uses data available at each completed week. Consider the
+valid-week coverage, distinct fiscal periods, and exclusions. A distribution of positive
+ratios with nonpositive weeks excluded is conditional on profitable denominators.
+Assess whether business and accounting regimes are comparable. Use UNSUITABLE or
+INSUFFICIENT when the accepted earnings, book quality or contrary business evidence
+cannot support the method. Do not infer normalized earnings from extreme reported values.
+"""
     if model_input.get('step2_quality_version') == 1:
         prompt += """
 Use actual business observations, including cash generation, capital allocation,

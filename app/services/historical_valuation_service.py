@@ -205,6 +205,8 @@ def kr_daily_observation(view):
     from app.services.unified_snapshot_contract import digest
 
     official = {}
+    inventory = {row['occurrence_id']:row for row in view.get('denominator_candidate_inventory', ())
+                 if row.get('selected')}
     for metric, proof in (view.get('official_per_share') or {}).items():
         published = proof.get('publication_date')
         if (metric not in _HISTORY_FIELDS or not proof.get('qualified')
@@ -217,6 +219,9 @@ def kr_daily_observation(view):
         official[metric] = {k: proof[k] for k in ('method', 'value', 'period_end', 'publication_date',
                                                   'simple_multiple', 'evidence_refs')}
         quote = proof.get('price_basis_evidence') or {}
+        selected = [inventory.get(ref, {}) for ref in proof.get('occurrence_ids', ())]
+        if selected and all(row.get('filing_accession') for row in selected):
+            official[metric]['filing_accessions'] = sorted({row['filing_accession'] for row in selected})
         if quote.get('numerator') is not None:
             official[metric].update(price=quote['numerator'], price_ref=digest(quote))
     provider = {}
@@ -255,11 +260,12 @@ def retain_kr_observations(root, session, stocks):
     return _retain_optional(root.parent / 'kr-multiple-observations.json', observations)
 
 
-def freeze_kr_history(root, session, subjects):
+def freeze_kr_history(root, session, subjects, *, cutoff=None):
     """Freeze compact older sessions in the current Source seal; replay reads only that seal."""
     from app.services.research_artifact_budget import plain_path
     from app.services.unified_snapshot_contract import digest
     from app.services.preopen_base import ACCEPTED
+    from app.services.kr_valuation_archive import load_archive
     window_end = date.fromisoformat(session)
     window_start = window_end.replace(year=window_end.year - 5,
         day=min(window_end.day, monthrange(window_end.year - 5, window_end.month)[1])).isoformat()
@@ -308,8 +314,30 @@ def freeze_kr_history(root, session, subjects):
                         view=dict(ticker=ticker, security_id=security, currency=currency, price_session=session),
                         metric=metric, proof=dict(method=name))
             summaries.append(dict(security_id=security, currency=currency, methods=methods, provider=provider))
+        directory = root / 'financial' / ticker
+        try:
+            archive = load_archive(root.parent.parent / 'kr-pit-archive' / (ticker + '.json'),
+                ticker=ticker, cutoff=cutoff, assessment_session=session, regular_observations=observations,
+                cadence_days=get_settings().financial_reporting_cadence_days)
+        except (OSError, ValueError, KeyError, TypeError):
+            archive = None
+        if archive:
+            original, audit = archive
+            source_identity = (audit['identity']['security_id'], audit['identity']['currency'])
+            series = next((r for r in summaries if (r['security_id'], r['currency']) == source_identity), None)
+            if series is None:
+                series = dict(security_id=source_identity[0], currency=source_identity[1],
+                    provider={m:dict(dated_periods=0, undated_distinct_raw=0) for m in _HISTORY_FIELDS},
+                    methods={m:{} for m in _HISTORY_FIELDS})
+                summaries.append(series)
+            original_pin = _retain_optional(directory / 'kr-pit-archive-input.json', original)
+            audit_pin = _retain_optional(directory / 'kr-pit-weekly-audit.json', audit)
+            if original_pin and audit_pin:
+                series['archive'] = dict(archive_sha256=audit['archive_sha256'],
+                    input_payload_sha256=original_pin, audit_sha256=audit_pin)
+                series['archive_methods'] = audit['methods']
         payload = dict(ticker=ticker, session=session, market='kr', series=summaries, unreadable_sessions=unreadable)
-        _retain_optional(root / 'financial' / ticker / 'prior-multiple-history.json', dict(payload, sha256=digest(payload)))
+        _retain_optional(directory / 'prior-multiple-history.json', dict(payload, sha256=digest(payload)))
 
 
 def read_frozen_kr_history(directory, *, ticker, session):
@@ -324,16 +352,30 @@ def read_frozen_kr_history(directory, *, ticker, session):
         for series in saved['series']:
             if not isinstance(series['security_id'], str) or series['currency'] != 'KRW':
                 return None
+            history_groups = [series['methods']]
+            if archive := series.get('archive'):
+                original = json.loads(plain_path(directory / 'kr-pit-archive-input.json').read_bytes())
+                audit = json.loads(plain_path(directory / 'kr-pit-weekly-audit.json').read_bytes())
+                if (archive['input_payload_sha256'] != digest(original) or archive['audit_sha256'] != digest(audit)
+                        or archive['archive_sha256'] != audit['archive_sha256']
+                        or audit['archive_sha256'] != original['sha256']
+                        or original['sha256'] != digest(original['payload'])
+                        or (audit['identity']['ticker'], audit['identity']['security_id'],
+                            audit['assessment_session']) != (ticker, series['security_id'], session)
+                        or audit['methods'] != series['archive_methods']):
+                    return None
+                history_groups.append(series['archive_methods'])
             for metric in _HISTORY_FIELDS:
                 counts = series['provider'][metric]
                 if not all(type(counts[key]) is int and counts[key] >= 0 for key in ('dated_periods', 'undated_distinct_raw')):
                     return None
-                for method, summary in series['methods'][metric].items():
-                    if (method != summary['method'] or summary['status'] not in ('MISSING','INSUFFICIENT','QUALIFIED')
-                            or not isinstance(summary['reasons'], list) or len(summary['observation_sha256']) != 64):
-                        return None
-                    if summary['statistics'] is not None:
-                        HistoricalValuationStatistics.model_validate(summary['statistics'])
+                for group in history_groups:
+                    for method, summary in group[metric].items():
+                        if (method != summary['method'] or summary['status'] not in ('MISSING','INSUFFICIENT','QUALIFIED')
+                                or not isinstance(summary['reasons'], list) or len(summary['observation_sha256']) != 64):
+                            return None
+                        if summary['statistics'] is not None:
+                            HistoricalValuationStatistics.model_validate(summary['statistics'])
         return saved
     except (KeyError, OSError, AttributeError, TypeError, ValueError):
         return None
@@ -395,21 +437,83 @@ def attach_retained_history(view, retained_history):
     series = next((s for s in retained_history['series'] if (s['security_id'], s['currency']) ==
                    (view.security_id, view.currency)), {})
     stats, provider_counts = {}, {}
+    archive = series.get('archive_methods', {})
     for metric in _HISTORY_FIELDS:
         proof = (data.get('official_per_share') or {}).get(metric) or {}
-        stats[metric] = series.get('methods', {}).get(metric, {}).get(proof.get('method')) or (
-            _own_weekly_history([], view=data, metric=metric, proof=proof))
+        existing = series.get('methods', {}).get(metric, {}).get(proof.get('method'))
+        reconstruction = archive.get(metric, {}).get(proof.get('method'))
+        stats[metric] = reconstruction or existing or _own_weekly_history([], view=data, metric=metric, proof=proof)
         counts = series.get('provider', {}).get(metric, dict(dated_periods=0, undated_distinct_raw=0))
         provider_counts[metric] = dict(prior=counts, current=today['provider'].get(metric))
     header = ('QUALIFIED_METHOD_SPECIFIC_WEEKLY_PIT' if any(row['status'] == 'QUALIFIED' for row in stats.values())
               else 'UNAVAILABLE_NO_CURRENT_COMPATIBLE_OWNER')
-    return view.model_copy(update={'historical_distribution': header, 'retained_multiple_history': dict(
-        sampling=VALUATION_HISTORY_ALGORITHM, methods=stats, provider_snapshot=provider_counts,
-        unreadable_sessions=retained_history['unreadable_sessions'])})
+    history = dict(sampling=VALUATION_HISTORY_ALGORITHM, methods=stats, provider_snapshot=provider_counts,
+        unreadable_sessions=retained_history['unreadable_sessions'])
+    if archive:
+        history['archive_methods'] = {
+            metric: [kr_archive_history_sample(row) for row in methods.values()]
+            for metric, methods in archive.items()
+        }
+    return view.model_copy(update={'historical_distribution': header, 'retained_multiple_history': history})
+
+
+def kr_archive_history_sample(history):
+    """Project the verified archive summary without copying the weekly observations."""
+    if history.get('source_kind') != 'RECONSTRUCTED_DART_PIT' or not history.get('archive_sha256'):
+        return None
+    coverage = history.get('coverage') or {}
+    statistics = history.get('statistics') or {}
+    fields = (
+        'target_weeks', 'confirmed_price_weeks', 'confirmed_denominator_weeks',
+        'observed_weeks', 'valid_weeks', 'valid_ratio', 'observed_ratio',
+        'target_first_session', 'target_last_session',
+        'first_valid_session', 'last_valid_session', 'distinct_periods', 'distinct_versions',
+        'max_missing_weeks', 'max_ineligible_weeks', 'max_weeks_per_version',
+        'max_denominator_age_days', 'nonpositive_weeks', 'source_kind_counts',
+    )
+    return dict(source_kind=history['source_kind'], method=history['method'],
+                archive_sha256=history['archive_sha256'], status=history['status'],
+                reasons=history.get('reasons', []), exclusion_counts=coverage.get('reasons', {}),
+                span_coverage_ratio=statistics.get('history_coverage_ratio'),
+                **({'dataset_frozen_at': history['dataset_frozen_at']} if 'dataset_frozen_at' in history else {}),
+                **{key: coverage[key] for key in fields if key in coverage})
+
+
+def _history_filing_price(view, proof, chart):
+    from app.services.filing_per_share import KIS_FILING_CLOSE_BASIS
+    from app.services.unified_snapshot_contract import digest
+    from decimal import Decimal
+
+    evidence = proof['price_basis_evidence']
+    if 'numerator' not in evidence:
+        return chart
+    if (view.currency != 'KRW' or evidence.get('method') != KIS_FILING_CLOSE_BASIS
+            or evidence.get('price_basis') != 'regular_close'
+            or evidence.get('quote_session') != chart['as_of']):
+        return None
+    # This is the producer's actual KIS/raw-week and chart O/H/L share-unit
+    # check. Distinct same-session close definitions are still distinct prices.
+    roles = evidence.get('role_receipts') or {}
+    hashes = evidence.get('source_sha256') or ()
+    required = {'adjusted_daily', 'adjusted_weekly', 'unadjusted_weekly_valuation', 'kis_regular_daily'}
+    if (not required <= roles.keys()
+            or any(not isinstance(roles[role], str) or len(roles[role]) != 64 for role in required)
+            or len(hashes) < len(required) or not set(hashes) <= set(view.security_basis_receipt.provenance_refs)):
+        return None
+    amount = Decimal(str(evidence['numerator']))
+    if not amount.is_finite() or amount <= 0:
+        return None
+    return dict(value=float(amount), currency=view.currency, as_of=chart['as_of'], basis='regular_close',
+                ref_id='official-price:' + digest(evidence), source_kind='KIS_UNADJUSTED_REGULAR_CLOSE')
+
+
+def _band_relation(price, band):
+    return 'BELOW' if price < band['low'] else 'ABOVE' if price > band['high'] else 'INSIDE'
 
 
 def append_official_history_candidates(historical, valuation_view, context):
     """Use the existing per-method arithmetic and basis gates only on qualified completed-close observations."""
+    from app.services.kr_valuation_archive import valid_week_coverage
     from app.services.unavailable_price_valuation import parse_view
     from app.services.unified_snapshot_contract import digest
     from scripts.m12co_entry_range_contract import _candidate, MethodFamily, _pe_candidates, _pb_candidates
@@ -421,10 +525,10 @@ def append_official_history_candidates(historical, valuation_view, context):
     retained = view.retained_multiple_history
     if view.security_basis_receipt is None or view.security_basis_receipt.status != 'METHOD_SPECIFIC_PRICE_BASIS_QUALIFIED':
         return historical
-    quote = context.get('current_price') or {}
-    if (not retained or view.ticker != context['ticker'] or view.currency != quote.get('currency')
-            or view.price is None or quote.get('value') != view.price
-            or view.price_session.isoformat() != quote.get('as_of') or view.price_basis != quote.get('basis')):
+    chart = context.get('current_price') or {}
+    if (not retained or view.ticker != context['ticker'] or view.currency != chart.get('currency')
+            or view.price is None or chart.get('value') != view.price
+            or view.price_session.isoformat() != chart.get('as_of') or view.price_basis != chart.get('basis')):
         return historical
     reviewed = context['r2_valuation']
     if reviewed.get('historical_context_only') is not True or reviewed.get('compensating_discount'):
@@ -438,6 +542,16 @@ def append_official_history_candidates(historical, valuation_view, context):
         if (not proof.get('qualified') or not proof.get('quote_basis_comparable') or not proof.get('evidence_refs')
                 or history.get('method') != proof.get('method') or history.get('status') != 'QUALIFIED'
                 or proof.get('currency') != view.currency or not proof.get('simple_multiple')):
+            continue
+        sample = kr_archive_history_sample(history)
+        if history.get('source_kind') == 'RECONSTRUCTED_DART_PIT' and (
+                sample is None or not valid_week_coverage(sample)
+                or (history.get('statistics') or {}).get('deduplicated_observation_count') != sample['valid_weeks']):
+            continue
+        quote = _history_filing_price(view, proof, chart)
+        if quote is None or not isinstance(proof.get('value'), (int, float)) or proof['value'] <= 0:
+            continue
+        if quote['value'] / proof['value'] != proof['simple_multiple']:
             continue
         if metric == 'PER':
             data = dict(trailing_earnings=dict(ttm_eps=proof['value'], trailing_pe=proof['simple_multiple']),
@@ -462,26 +576,46 @@ def append_official_history_candidates(historical, valuation_view, context):
             history_ref = 'official-weekly-history:' + history['observation_sha256']
             denominator_ref = 'official-per-share:' + digest(proof)
             used = row['formula_inputs']
+            basis_refs = [view.price_context_sha256, *proof['evidence_refs'],
+                          *proof['price_basis_evidence']['source_sha256']]
+            if quote is not chart:
+                basis_refs.append(digest(proof['price_basis_evidence']))
+            if sample:
+                basis_refs.append(sample['archive_sha256'])
             bound = _candidate(ticker=view.ticker, method_family=MethodFamily(row['method_family']),
                 band_name=row['quantile_band'], denominator_name=used['denominator_name'],
                 denominator=Decimal(str(proof['value'])), denominator_ref=denominator_ref, history_ref=history_ref,
                 low_multiple=Decimal(str(used['multiple_low'])), high_multiple=Decimal(str(used['multiple_high'])),
-                basis_refs=(view.price_context_sha256, *proof['evidence_refs'], *proof['price_basis_evidence']['source_sha256']),
+                basis_refs=basis_refs,
                 currency=view.currency, assumptions=row['assumptions'], current_price=quote,
                 generally_meaningful_archetypes=row['generally_meaningful_archetypes'],
                 conditionally_meaningful_archetypes=row['conditionally_meaningful_archetypes'])
             if bound['candidate_id'] in existing:
                 continue
             existing.add(bound['candidate_id'])
+            if quote is not chart or sample:
+                details = ('value', 'currency', 'as_of', 'basis')
+                bound['official_price_context'] = dict(
+                    {k: quote[k] for k in details},
+                    source_kind=quote.get('source_kind', 'BOUND_COMPLETED_CLOSE'),
+                    relation_to_band=_band_relation(quote['value'], bound))
+                bound['chart_price_context'] = dict(
+                    {k: chart[k] for k in details}, relation_to_band=_band_relation(chart['value'], bound))
+                bound['current_denominator_period'] = {k: proof.get(k)
+                    for k in ('method', 'period_start', 'period_end', 'publication_date')}
+            if sample:
+                bound['history_sample'] = sample
             candidates.append({**{k: bound[k] for k in ('candidate_id', 'method_family', 'quantile_band', 'low',
                 'high', 'currency', 'formula_inputs', 'assumptions', 'evidence_refs')},
+                **{k: bound[k] for k in ('official_price_context', 'chart_price_context',
+                                         'current_denominator_period', 'history_sample') if k in bound},
                 'origin': 'OFFICIAL_PIT_WEEKLY', 'history_source_sha256': history['observation_sha256'],
-                'relation_to_price': 'BELOW' if view.price < row['low'] else 'ABOVE' if view.price > row['high'] else 'INSIDE',
+                'relation_to_price': _band_relation(quote['value'], bound),
                 'a_selected_tier': TIER_TO_BAND.get(option['valuation_regime_tier']) == row['quantile_band'],
                 'quote_basis_comparable': True, 'candidate_sha256': digest(bound)})
     if candidates:
         historical = historical or dict(scope='HISTORICAL_REFERENCE_NOT_FAIR_VALUE',
-            ticker=view.ticker, currency=view.currency, current_price=quote, candidates=[], method_conflict=False,
+            ticker=view.ticker, currency=view.currency, current_price=chart, candidates=[], method_conflict=False,
             a_archetype=option['archetype'], a_regime_tier=option['valuation_regime_tier'])
         historical['candidates'].extend(candidates)
     return historical

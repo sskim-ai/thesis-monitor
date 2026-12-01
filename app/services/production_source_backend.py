@@ -181,7 +181,8 @@ class CanonicalProductionSourceBackend:
                       and root.name == 'source' and root.parent.name == 'kr-' + frozen['sessions']['kr'])
         if regular_kr:
             from app.services.historical_valuation_service import freeze_kr_history
-            await _source_sync(freeze_kr_history, root, frozen['sessions']['kr'], plan.subjects)
+            await _source_sync(freeze_kr_history, root, frozen['sessions']['kr'], plan.subjects,
+                               cutoff=frozen.get('frozen_at'))
         seal = await _source_sync(seal_collection, root,
             seal_path=root.parent/'source-seal.json', frozen=frozen, outcome=outcome)
         verify_collection_seal(root, seal, frozen)

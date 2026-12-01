@@ -1,4 +1,4 @@
-"""Fill DART origins and confirmed timeout subjects in the next offline review package."""
+"""Index valuation and DART origins and confirmed timeouts in an offline review package."""
 import argparse
 import hashlib
 import json
@@ -24,6 +24,72 @@ def dart_origins(root, rows):
             raise ValueError(f'DART retained receipt differs from index: {path}')
         row['origin'] = f'{path.as_posix()}#/retained_dart_origin'
     return rows
+
+
+def valuation_provenance(root):
+    """Index the exact optional valuation inputs preserved in the source package."""
+    annuals, archives = [], []
+    for folder in sorted((root / 'source/financial').glob('*')):
+        ticker = folder.name
+        acquisition = folder / 'owner-acquisition.json'
+        if acquisition.is_file():
+            annual = _read(acquisition).get('dart_prior_annual') or {}
+            if annual.get('status') == 'RETAINED':
+                annuals.append(_annual_provenance(root, ticker, acquisition, annual))
+        archive = folder / 'kr-pit-archive-input.json'
+        if archive.is_file():
+            entry = _archive_provenance(root, ticker, archive)
+            if entry:
+                archives.append(entry)
+    return dict(retained_annual=annuals, archive=archives)
+
+
+def _annual_provenance(root, ticker, acquisition, annual):
+    from app.services.dart_report_artifact import extract_dart_xml
+    from app.services.research_artifact_budget import plain_path
+    from app.services.retained_dart_reports import check_origin
+
+    filing, origin = annual['filing'], annual['origin']
+    if (filing['ticker'] != ticker or filing['report_code'] != '11011'
+            or filing['role'] != 'fiscal_operand'):
+        raise ValueError(f'Annual DART identity differs from source directory: {ticker}')
+    artifact = acquisition.with_name('dart-prior-annual.zip')
+    raw = plain_path(artifact).read_bytes()
+    receipt = check_origin(filing, origin, raw)
+    xml, member = extract_dart_xml(raw, filing['receipt_no'], corp_code=filing['corp_code'], report_code='11011')
+    return dict(ticker=ticker, filing=filing, path=artifact.relative_to(root).as_posix(),
+                raw_sha256=origin['pin']['raw_sha256'], member=member, xml_sha256=hashlib.sha256(xml).hexdigest(),
+                origin=acquisition.relative_to(root).as_posix() + '#/dart_prior_annual/origin',
+                origin_sha256=origin['pin']['origin_sha256'], retrieved_at=receipt['finished_at'])
+
+
+def _archive_provenance(root, ticker, path):
+    from app.services.historical_valuation_service import read_frozen_kr_history
+    from app.services.unified_snapshot_contract import digest
+
+    compact_path = path.with_name('prior-multiple-history.json')
+    audit_path = path.with_name('kr-pit-weekly-audit.json')
+    if not compact_path.is_file():
+        return None
+    history = _read(compact_path)
+    owners = [i for i, series in enumerate(history['series']) if series.get('archive')]
+    if not owners:  # An optional input file can exist even if the archive was not admitted.
+        return None
+    if len(owners) != 1 or read_frozen_kr_history(path.parent, ticker=ticker, session=history['session']) is None:
+        raise ValueError(f'PIT archive identity or hash differs from frozen history: {ticker}')
+    archive = _read(path)
+    payload = archive['payload']
+    if archive['sha256'] != digest(payload) or payload['identity']['ticker'] != ticker:
+        raise ValueError(f'PIT archive identity or hash differs from frozen input: {ticker}')
+    result = dict(ticker=ticker, source_kind='RECONSTRUCTED_DART_PIT', archive_sha256=archive['sha256'],
+                  dataset_frozen_at=payload['dataset_frozen_at'], input=path.relative_to(root).as_posix(),
+                  filings=path.relative_to(root).as_posix() + '#/payload/filings',
+                  prices=path.relative_to(root).as_posix() + '#/payload/prices')
+    for key, source in (('weekly_audit', audit_path), ('compact_history', compact_path)):
+        result[key] = dict(path=source.relative_to(root).as_posix(),
+                           sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    result['archive_binding'] = result['compact_history']['path'] + f'#/series/{owners[0]}/archive'
+    return result
 
 
 def _attempt_subjects(root, rows, intent, b2_slots):
@@ -98,6 +164,9 @@ def export_indexes(root, output, verification=None):
         events = [json.loads(line) for line in ledger]
     timeouts = timeout_subjects(root, models, events)
     files = {'review/DART_INDEX.json': dart, 'review/MODEL_ARTIFACT_INDEX.json': models}
+    provenance = valuation_provenance(root)
+    if any(provenance.values()):
+        files['review/VALUATION_PROVENANCE_INDEX.json'] = provenance
     if verification is not None:
         if verification.resolve() == output / 'VERIFICATION.json':
             raise ValueError('Use a separate result metadata output')
