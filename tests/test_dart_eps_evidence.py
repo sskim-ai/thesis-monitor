@@ -39,6 +39,25 @@ def test_exact_quarter_cumulative_prior_and_ordinary_signs():
     assert rows[0]['displayed_decimal_places']==2 and rows[0]['source_literal']=='(15.00)'
 
 
+@pytest.mark.parametrize('quarter,cumulative',[('HYQ','HYA'),('HQ','HA')])
+def test_half_year_context_distinguishes_quarter_ytd_and_last_year(quarter,cumulative):
+    data=table([[th('구분'),th('3개월'),th('누적'),th('누적'),th('3개월')],
+                [td('보통주 기본주당순이익 (단위: 원)'),cell('2','CFY2026d'+quarter),
+                 cell('20','CFY2026d'+cumulative),cell('1','PFY2025d'+cumulative),
+                 cell('999','CFY2026d'+cumulative)]])
+    body=raw_section(data,'3. 연결재무제표 주석').replace(b'ACODE="11013"',b'ACODE="11012"').replace(
+        b'20260930',b'20260630')
+    proof=dict(corp_code='12345678',ticker='EXAMPLE',report_code='11012',receipt_no='20260814000001',
+               filing_date='2026-08-14',xml_name='20260814000001.xml',zip_sha256='1'*64,
+               xml_sha256=sha256(body).hexdigest())
+    rows=eps_evidence(body,proof,dict(ticker='EXAMPLE',corp_code='12345678',canonical_security_id='synthetic'))['observations']
+    assert [(r['period_start'],r['period_end'],r['value'],r['period_type']) for r in rows]==[
+        ('2026-04-01','2026-06-30',2,'QUARTER'),
+        ('2026-01-01','2026-06-30',20,'INTERIM_CUMULATIVE'),
+        ('2025-01-01','2025-06-30',1,'INTERIM_CUMULATIVE')]
+    assert all(r['subject_class']=='ORDINARY' and r['unit']=='KRW/shares' for r in rows)
+
+
 def test_headers_and_row_exception_have_own_unit_scope():
     header = [th('구 분'),th('보통주 (단위: 원)'),th('보통주 (단위: 백만원)')]
     periods = [th(''),th('2026.07.01~2026.09.30'),th('2026.01.01~2026.09.30')]

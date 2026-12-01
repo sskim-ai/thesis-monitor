@@ -13,7 +13,7 @@ from app.services.unified_snapshot_contract import digest
 
 
 _CONCEPT = re.compile(r'ifrs-full_(Basic|Diluted)EarningsLossPerShare(FromContinuingOperations|FromDiscontinuedOperations)?$')
-_CONTEXT = re.compile(r'([CP])FY(\d{4})d(TQQ|TQA|HQ|HA|FQ|FQA|FY|Y)_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember(.*)$')
+_CONTEXT = re.compile(r'([CP])FY(\d{4})d(TQQ|TQA|HYQ|HYA|HQ|HA|FQ|FQA|FY|Y)_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember(.*)$')
 _ORDINARY = '_ifrs-full_ClassesOfShareCapitalAxis_ifrs-full_OrdinarySharesMember'
 _ORDINARY_AXIS = re.compile(r'_ifrs-full_ClassesOfOrdinarySharesAxis_([A-Za-z0-9-]+)_([A-Za-z0-9]+Member)')
 _LINKED_RATIO = re.compile(r'[（(]([①-⑳])[÷／/]([①-⑳])[）)]')
@@ -59,13 +59,13 @@ def _covered_period(ctx, headers, first, end, term):
     until = date(end_year, end.month, monthrange(end_year,end.month)[1])
     start = date(start_year, first.month, 1)
     months = 12*(end.year-first.year)+end.month-first.month+1
-    permitted = {3:{'FQ','FQA'},6:{'HQ','HA'},9:{'TQQ','TQA'},12:{'FY','Y'}}
+    permitted = {3:{'FQ','FQA'},6:{'HYQ','HYA','HQ','HA'},9:{'TQQ','TQA'},12:{'FY','Y'}}
     if suffix not in permitted.get(months, ()):
         return None
     span = re.findall(r'제(\d+)기',compact(' '.join(headers)))
     if span and (not term or set(span) != {str(int(term)-shift)}):
         return None
-    quarterly = suffix in {'FQ','TQQ','HQ'}
+    quarterly = suffix in {'FQ','TQQ','HYQ','HQ'}
     explicit_years = set(re.findall(r'(20\d{2})년', ' '.join(headers)))
     if explicit_years and explicit_years != {year}:
         return None

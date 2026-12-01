@@ -64,6 +64,20 @@ def test_official_share_table_reconciles_issued_treasury_and_common_book_excludi
     assert got['operands']['api_row']==17 and got['occurrence_ids']
 
 
+@pytest.mark.parametrize('context,qualified', [('HYA',True),('HA',True),('HYQ',False),('HY',False)])
+def test_half_year_instant_context_requires_the_current_end_and_matching_cfs(context,qualified):
+    xml = (HEADER+balance()+supply()+'</BODY></DOCUMENT>').replace(
+        'ACODE="11013"', 'ACODE="11012"').replace('2026.09.30','2026.06.30').replace(
+        '20260930','20260630').replace('CFY2026eTQA','CFY2026e'+context)
+    source = dict(SOURCE, report_code='11012')
+    api = dict(API, source_occurrence=dict(API['source_occurrence'],reprt_code='11012'),
+               filing_context=dict(API['filing_context'],period_end='2026-06-30'))
+    projected = common_book_basis(xml.encode(), source, [api])
+    assert projected['qualified'] is qualified
+    if qualified:
+        assert projected['value'] == 120/45
+
+
 def test_independently_reconciled_explicit_parent_hybrid_is_deducted_once():
     hybrid = note('dart_HybridBonds',20,'신종자본증권',axis='')
     got=evaluate(capital=balance(hybrid=20),notes=hybrid)

@@ -195,8 +195,13 @@ def _dart_share_note(raw, proof):
     except ValueError:
         return {}
     values, won_per_share, book = {}, set(), {}
-    endings = {'11011': ('FY', 'Y'), '11012': ('H', 'HA', 'HQ'),
-               '11013': ('FQ', 'FQA'), '11014': ('TQA', 'TQQ')}[proof['report_code']]
+    report_code = proof['report_code']
+    half_year = report_code == '11012'
+    endings = {'11011': ('FY', 'Y'), '11012': ('H', 'HA', 'HQ', 'HYA'),
+               '11013': ('FQ', 'FQA'), '11014': ('TQA', 'TQQ')}[report_code]
+    durations = r'TQ[QA]?|H[AYQ]?|FY|Y'
+    if half_year:
+        durations += r'|HY[QA]'
     current_instants = {'CFY' + end[:4] + 'e' + suffix for suffix in endings}
     for cell in re.finditer(r'<TE\b([^<>]*)>([\s\d(),.\-]+)</TE>', doc):
         attrs = dict(_ATTR.findall(cell[1]))
@@ -216,7 +221,7 @@ def _dart_share_note(raw, proof):
                 if (number is not None and re.search(r'단위\s*[:：]\s*' + unit + r'\s*[)）]', label)):
                     book.setdefault(concept, set()).add(number)
             continue
-        if concept not in _DART_EPS.values() or not re.fullmatch(r'CFY\d{4}d(?:TQ[QA]?|H[AYQ]?|FY|Y)', period) or period[3:7] != end[:4]:
+        if concept not in _DART_EPS.values() or not re.fullmatch(rf'CFY\d{{4}}d(?:{durations})', period) or period[3:7] != end[:4]:
             continue
         amount = cell[2].strip().replace(',', '')
         if amount.startswith('(') and amount.endswith(')'):
@@ -275,6 +280,8 @@ def _dart_filing_context(row, metric, filing, basis, note):
                 and record['period_end'] == note['end'] and record['period_start'] >= note['start']):
             labels = {'QUARTER': ('TQQ', 'HQ'), 'INTERIM_CUMULATIVE': ('TQA', 'HA'),
                       'ANNUAL': ('FY', 'Y')}.get(period_type, ())
+            if filing['report_code'] == '11012':
+                labels += {'QUARTER': ('HYQ',), 'INTERIM_CUMULATIVE': ('HYA',)}.get(period_type, ())
             keys = [(_DART_EPS[metric], label) for label in labels]
             matching = [k for k in keys if note['values'].get(k) == {Decimal(str(record['value']))}]
             if matching:

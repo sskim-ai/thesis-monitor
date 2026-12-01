@@ -235,7 +235,7 @@ def common_book_basis(xml, source, rows):
         _, end, _ = _cover(doc, source['corp_code'], source['report_code'])
     except (KeyError, ValueError, UnicodeError):
         return reject('CURRENT_DART_REPORT_OR_VERIFIED_COVER_MISSING')
-    suffix = {'11011':'(?:FY|Y)','11012':'HA','11013':'FQA','11014':'TQA'}[source['report_code']]
+    suffix = {'11011':'(?:FY|Y)','11012':'(?:HYA|HA)','11013':'FQA','11014':'TQA'}[source['report_code']]
     forms = re.findall(r'ACONTEXT="(CFY'+end[:4]+'e'+suffix+re.escape(_CFS)+r')"',doc)
     if not forms or len(set(forms)) != 1:
         return reject('CFS_CURRENT_END_INSTANT_UNRESOLVED')
