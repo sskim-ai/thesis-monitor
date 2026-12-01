@@ -14,6 +14,54 @@ from app.services.unified_run_artifacts import durable_json
 from app.services.unified_snapshot_contract import digest
 
 
+def _captured_quote(ticker, at):
+    receipt = dict(receipt_sha256='a' * 64, receipt_path='source/receipt-' + 'a' * 64 + '.json')
+    raw_sha = 'b' * 64
+    quote = dict(security_id='sec:quote', market='us', currency='USD', adjustment_basis='unadjusted',
+        share_basis_comparable=True, market_session='pre_market', observation_timestamp=at.isoformat(),
+        retrieved_at=at.isoformat(), source='fixture', max_age_seconds=60, latency_seconds=1, value=90,
+        receipt=receipt, raw_sha256=raw_sha)
+    cover = dict(ticker=ticker, topic='quotes', provider='fixture', security_id='sec:quote', status='OBSERVED',
+        http_receipts=[receipt], http_capture=dict(status='ATTEMPTED', attempts=[
+            dict(**receipt, body_status='RETAINED', receipt_status='RETAINED', read_outcome='PARSED',
+                 raw_sha256=raw_sha, received_at=at.isoformat())]))
+    return quote, cover, receipt
+
+
+@pytest.mark.parametrize('fault', [None, 'missing_receipt', 'raw_mismatch', 'failed_body', 'wrong_security'])
+def test_opening_observation_remains_separate_from_adjusted_price_comparison(fault):
+    now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
+    day = date(2026, 11, 27)
+    stock = dict(ticker='SYN', status='COMPLETE', economic='ATTRACTIVE', preopen=dict(
+        market='us', currency='USD', security_id='sec:quote', price_basis='adjusted_close', close=100,
+        current_scenario=dict(stop_ref='saved', stop=95)))
+    base_text = '직전 본 분석'
+    base = SimpleNamespace(status='COMPLETE', session=day, cutoff=None, is_current=True, rows=[stock],
+        messages=[dict(message_id='MARKET_US', text='기존 시장'),
+                  dict(message_id='SUMMARY_US', text='기존 요약'), dict(message_id='SYN', text=base_text)])
+    quote, coverage, receipt = _captured_quote('SYN', now)
+    source_receipts = [] if fault == 'missing_receipt' else [receipt]
+    if fault == 'raw_mismatch':
+        quote['raw_sha256'] = 'c' * 64
+    if fault == 'failed_body':
+        coverage['http_capture']['attempts'][0]['body_status'] = 'BODY_WRITE_FAILED'
+    if fault == 'wrong_security':
+        coverage['security_id'] = 'sec:other'
+    sources = dict(market=[], events={}, coverage=[coverage], quotes={'SYN': quote},
+                   source_receipts=source_receipts)
+    _, summary, detail = briefing.render_briefing(
+        'us', briefing.preopen_window('us', now), base, sources, now)
+    if fault:
+        assert '장전 실제 가격 미확보' in summary['text']
+        assert '장전 90 USD' not in detail['text']
+    else:
+        assert '장전 가격 관측 1종목 · 종가 비교 0종목 · 신규매수 검토 0종목' in summary['text']
+        assert '장전 90 USD' in detail['text'] and '기준 종가 비교 보류' in detail['text']
+    assert '기준 종가 대비' not in detail['text']
+    assert '기존 무효화선 이하' not in detail['text']
+    assert detail['base_content_sha256'] == digest(base_text)
+
+
 @pytest.mark.parametrize('market,at,expected', [
     ('kr', '2026-11-30T07:30:00+09:00', ('2026-11-30', '2026-11-27', '07:45', '07:50')),
     ('kr', '2026-07-03T07:30:00+09:00', ('2026-07-03', '2026-07-02', '07:45', '07:50')),
@@ -222,11 +270,10 @@ def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(si
                 for ticker in subjects for topic, provider in [('filings', 'sec_edgar'), ('news', 'google_news_rss')]]
     scope = next(r for r in coverage if r['ticker'] == unsupported_subject and r['topic'] == 'filings')
     scope['unsupported_filing_forms'] = ['40-F']
-    quote = dict(security_id='sec:quote', market='us', currency='USD', adjustment_basis='unadjusted',
-        share_basis_comparable=True, market_session='pre_market', observation_timestamp=now.isoformat(),
-        source='fixture', max_age_seconds=60, latency_seconds=1, value=90)
+    quote, quote_coverage, receipt = _captured_quote(quote_subject, now)
     messages = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
-        dict(market=[], events=events, coverage=coverage, quotes={quote_subject: quote}), now,
+        dict(market=[], events=events, coverage=[*coverage, quote_coverage], quotes={quote_subject: quote},
+             source_receipts=[receipt]), now,
         effective=effective)
     summary = messages[1]
     assert summary['text'].index(official_subject) < summary['text'].index(quote_subject)

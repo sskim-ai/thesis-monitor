@@ -175,8 +175,9 @@ def _market_line(obs):
 def _price_line(price, zone, zone_label):
     observed = price.observed_at.astimezone(zone)
     fields = [f'장전 {price.value:f} {price.currency} ({observed:%H:%M:%S} {zone_label} · {price.source}'
-              f' · 지연 {price.latency_seconds:f}초)',
-              f'기준 종가 대비 {price.close_change_pct:+.2f}%']
+              f' · 지연 {price.latency_seconds:f}초)']
+    if price.close_change_pct is not None:
+        fields.append(f'기준 종가 대비 {price.close_change_pct:+.2f}%')
     if price.rr_label is not None:
         scenario = '선택 지지 시나리오' if price.scenario == 'SUPPORT' else '기준가 시나리오'
         fields.append(f'{scenario} 참고 RR {price.rr_label}')
@@ -184,6 +185,29 @@ def _price_line(price, zone, zone_label):
     if price.preference_relation in relation:
         fields.append(relation[price.preference_relation] + ('(조건부)' if price.preference_conditional else ''))
     return ' · '.join(fields)
+
+
+def _quote_from_capture(sources, coverage, ticker):
+    """Accept only a normalized quote tied to its retained collection attempt."""
+    quote = sources.get('quotes', {}).get(ticker)
+    if not isinstance(quote, dict) or not (raw_sha := quote.get('raw_sha256')):
+        return None
+    ref = quote.get('receipt')
+    if (not isinstance(ref, dict) or not ref.get('receipt_sha256') or not ref.get('receipt_path')
+            or ref not in sources.get('source_receipts', ())):
+        return None
+    for row in coverage:
+        if (row.get('topic') != 'quotes' or row.get('provider') != quote.get('source')
+                or row.get('status') != 'OBSERVED' or row.get('security_id') != quote.get('security_id')
+                or ref not in row.get('http_receipts', ())):
+            continue
+        for attempt in (row.get('http_capture') or {}).get('attempts', ()):
+            if (attempt.get('body_status') == attempt.get('receipt_status') == 'RETAINED'
+                    and attempt.get('read_outcome') == 'PARSED' and attempt.get('raw_sha256') == raw_sha
+                    and attempt.get('received_at') == quote.get('retrieved_at')
+                    and all(attempt.get(field) == ref.get(field) for field in ('receipt_sha256', 'receipt_path'))):
+                return quote
+    return None
 
 
 @dataclass(frozen=True)
@@ -360,7 +384,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     if not sources['market']:
         market_lines.append('장전 추가 시장 관측 미확보')
 
-    checked_prices = 0
+    observed_prices = compared_prices = 0
     immediate = conditional = 0
     overlays = {}
     opening_updates = []
@@ -380,9 +404,10 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
             row, opening_session=window.opening_session,
             cutoff=cutoff, events=events,
             coverage=_stock_coverage(by_ticker[ticker]),
-            quote=sources.get('quotes', {}).get(ticker), prior_reference=not base.is_current,
+            quote=_quote_from_capture(sources, by_ticker[ticker], ticker), prior_reference=not base.is_current,
         )
-        checked_prices += bool(result.price and result.price.confirmed)
+        observed_prices += result.price.confirmed
+        compared_prices += result.price.close_change_pct is not None
         immediate += result.review == 'CONFIRMED'
         conditional += result.review == 'CONFIRMED_CONDITIONAL'
         state = result.state
@@ -443,7 +468,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
                      for r in coverage if r.get('topic') not in {'quotes', 'news'} and r.get('provider') != 'futures')
     if incomplete:
         market_lines.append(f'일부 추가 자료 미확인 ({incomplete}개 조회 범위)')
-    market_lines.append(f'장전 실제 가격 확인 {checked_prices}종목' if checked_prices else '장전 실제 가격 미확보')
+    market_lines.append(f'장전 실제 가격 확인 {observed_prices}종목' if observed_prices else '장전 실제 가격 미확보')
     if any(row['provider'] == 'futures' and row['status'] == 'UNAVAILABLE' for row in coverage):
         market_lines.append('장전 현재 선물 미확보')
 
@@ -451,8 +476,10 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     summary_lines = [f'[{country} 장전 요약] {window.opening_session}']
     if not base.is_current:
         summary_lines.append(f'오늘 확인 · 직전 완료장 본 분석 {_BASE_STATUS[base.status]} · 적용 조건 미확인')
-    elif checked_prices:
-        summary_lines.append(f'오늘 확인 · 장전 가격 비교 {checked_prices}종목 · 신규매수 검토 {immediate}종목 · 조건부 {conditional}종목')
+    elif observed_prices:
+        count = (f'장전 가격 관측 {observed_prices}종목 · 종가 비교 {compared_prices}종목'
+                 if observed_prices != compared_prices else f'장전 가격 비교 {compared_prices}종목')
+        summary_lines.append(f'오늘 확인 · {count} · 신규매수 검토 {immediate}종목 · 조건부 {conditional}종목')
     else:
         summary_lines.append('오늘 확인 · 장전 실제 가격 미확보 · 개장 후 가격과 기존 진입 조건 대조')
     opening_updates.sort(key=lambda update: (update.priority, update.ticker))

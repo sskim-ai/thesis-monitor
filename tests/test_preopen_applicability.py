@@ -34,6 +34,7 @@ def quote():
     return dict(market='us', security_id='us:security', currency='USD',
                 adjustment_basis='unadjusted', share_basis_comparable=True,
                 value=100, observation_timestamp='2026-11-30T08:53:00-05:00',
+                retrieved_at='2026-11-30T08:53:30-05:00',
                 market_session='pre_market', latency_seconds=30, max_age_seconds=180,
                 source='test provider')
 
@@ -65,21 +66,57 @@ def test_confirm_existing_conditions_without_changing_the_accepted_row(row, quot
     ('observation_timestamp', '2026-11-30T08:56:00-05:00', 'OBSERVATION_UNVERIFIED'),
     ('observation_timestamp', '2026-11-27T18:00:00-05:00', 'OBSERVATION_UNVERIFIED'),
     ('observation_timestamp', '2026-11-30T08:51:59-05:00', 'OBSERVATION_UNVERIFIED'),
+    ('retrieved_at', None, 'OBSERVATION_UNVERIFIED'),
+    ('retrieved_at', '2026-11-30T08:54:00', 'OBSERVATION_UNVERIFIED'),
+    ('retrieved_at', '2026-11-30T08:52:55-05:00', 'OBSERVATION_UNVERIFIED'),
+    ('retrieved_at', '2026-11-30T08:55:01-05:00', 'OBSERVATION_UNVERIFIED'),
     ('market_session', 'regular_close', 'OBSERVATION_UNVERIFIED'),
     ('source', '', 'OBSERVATION_UNVERIFIED'),
     ('latency_seconds', 181, 'OBSERVATION_UNVERIFIED'),
     ('latency_seconds', None, 'OBSERVATION_UNVERIFIED'),
-    ('adjustment_basis', 'adjusted', 'BASIS_UNVERIFIED'),
+    ('adjustment_basis', 'unknown', 'BASIS_UNVERIFIED'),
     ('share_basis_comparable', False, 'BASIS_UNVERIFIED'),
     ('security_id', 'us:other-security', 'BASIS_UNVERIFIED'),
     ('currency', 'KRW', 'BASIS_UNVERIFIED'),
 ])
 def test_preopen_price_requires_eligible_provider_observation(row, quote, field, value, status):
     quote[field] = value
-    quote['retrieved_at'] = '2026-11-30T08:54:00-05:00'
     checked = compare(row, quote)
     assert not checked.confirmed
     assert checked.status == status
+
+
+@pytest.mark.parametrize(('market', 'observed', 'retrieved', 'deadline'), [
+    ('us', '2026-11-30T03:59:30-05:00', '2026-11-30T03:59:45-05:00', '2026-11-30T04:00:00-05:00'),
+    ('us', '2026-11-30T09:30:00-05:00', '2026-11-30T09:30:00-05:00', '2026-11-30T09:30:00-05:00'),
+    ('us', '2026-11-28T08:53:00-05:00', '2026-11-28T08:53:30-05:00', '2026-11-28T08:55:00-05:00'),
+    ('kr', '2026-11-30T07:43:00+09:00', '2026-11-30T07:43:30+09:00', '2026-11-30T07:45:00+09:00'),
+])
+def test_claimed_premarket_does_not_override_observation_session(row, quote, market, observed,
+                                                               retrieved, deadline):
+    cutoff = datetime.fromisoformat(deadline)
+    row['preopen']['market'] = quote['market'] = market
+    quote.update(observation_timestamp=observed, retrieved_at=retrieved)
+    checked = compare_price(row, opening_session=cutoff.date(), cutoff=cutoff, quote=quote)
+    assert not checked.confirmed
+    assert checked.status == 'OBSERVATION_UNVERIFIED'
+
+
+def test_reported_latency_cannot_hide_original_capture_delay(row, quote):
+    quote.update(latency_seconds=1, retrieved_at='2026-11-30T08:54:00-05:00')
+    checked = compare(row, quote)
+    assert checked.confirmed and checked.latency_seconds == 60
+
+
+def test_same_security_quote_can_be_observed_without_comparable_price_basis(row, quote):
+    row['preopen']['price_basis'] = 'adjusted_close'
+    quote['value'] = 89
+    result = assess(row, quote, coverage='CHECKED')
+    assert result.price.confirmed and result.price.status == 'OBSERVATION_ONLY'
+    assert result.price.close_change_pct is None and result.price.reference_rr is None
+    assert result.price.preference_relation == 'UNCONFIRMED'
+    assert result.review == 'UNCONFIRMED'
+    assert '무효화' not in result.action
 
 
 def test_lower_quote_uses_separate_band_target_and_never_assumes_old_far_target(row, quote):

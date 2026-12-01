@@ -1,14 +1,18 @@
 """Explain how confirmed incremental evidence relates to frozen close decisions."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from app.services.market_session import exchange_session_open
 from app.services.new_buyer_base_contract import number
 
 
-_MARKET_ZONES = {'kr': ZoneInfo('Asia/Seoul'), 'us': ZoneInfo('America/New_York')}
+_OPENING_CLOCKS = {
+    'kr': ('XKRX', ZoneInfo('Asia/Seoul'), time(8)),
+    'us': ('XNYS', ZoneInfo('America/New_York'), time(4)),
+}
 _PRICE_BASES = {
     'adjusted_close': 'adjusted',
     'unadjusted_close': 'unadjusted',
@@ -71,20 +75,26 @@ def _instant(value):
 
 def _quote_observation(quote, opening_session, cutoff):
     observed = _instant(quote.get('observation_timestamp'))
+    retrieved = _instant(quote.get('retrieved_at'))
     maximum_age = number(quote.get('max_age_seconds'))
     latency = number(quote.get('latency_seconds'))
-    zone = _MARKET_ZONES.get(quote.get('market'))
+    clock = _OPENING_CLOCKS.get(quote.get('market'))
     source = quote.get('source')
     value = number(quote.get('value'))
-    if (observed is None or cutoff is None or zone is None or not isinstance(source, str)
-            or not source.strip() or quote.get('market_session') != 'pre_market'
-            or observed > cutoff
-            or observed.astimezone(zone).date().isoformat() != str(opening_session)
-            or cutoff.astimezone(zone).date().isoformat() != str(opening_session)
+    if (observed is None or retrieved is None or cutoff is None or clock is None
+            or not isinstance(source, str) or not source.strip()
+            or quote.get('market_session') != 'pre_market' or not observed <= retrieved <= cutoff
             or maximum_age is None or maximum_age <= 0 or latency is None or latency < 0
             or max(latency, number((cutoff - observed).total_seconds())) > maximum_age
             or value is None or value <= 0):
         return None
+    calendar, zone, earliest = clock
+    local = observed.astimezone(zone)
+    regular_open = exchange_session_open(calendar, opening_session)
+    if (local.date() != opening_session or cutoff.astimezone(zone).date() != opening_session
+            or local.time() < earliest or regular_open is None or cutoff >= regular_open):
+        return None
+    latency = max(latency, number((retrieved - observed).total_seconds()))
     return value, observed, source, latency
 
 
@@ -102,8 +112,8 @@ def _preference(base, price):
 def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote=None):
     """Compare one qualified observation with the accepted close/structure.
 
-    The adapter supplies an actual pre-market observation time, adjustment basis,
-    same-share-basis confirmation, latency and provider-specific freshness limit.
+    The adapter supplies the observation and original capture times, adjustment
+    basis, same-share-basis confirmation, latency and provider freshness limit.
     Query-time snapshots do not fulfill this interface.
     """
     if quote is None:
@@ -116,15 +126,18 @@ def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote
     close = number(base.get('close'))
     if (not base.get('security_id') or quote.get('security_id') != base['security_id']
             or quote.get('market') != base['market'] or not base.get('currency')
-            or quote.get('currency') != base['currency'] or adjustment is None
-            or quote.get('adjustment_basis') != adjustment
-            or quote.get('share_basis_comparable') is not True or close is None or close <= 0):
+            or quote.get('currency') != base['currency'] or quote.get('share_basis_comparable') is not True
+            or quote.get('adjustment_basis') not in _PRICE_BASES.values()):
         return PriceComparison('BASIS_UNVERIFIED')
 
     price, observed, source, latency = observation
-    preference, conditional = _preference(base, price)
     values = dict(value=price, currency=base['currency'], observed_at=observed, source=source,
-                  latency_seconds=latency, close_change_pct=(price - close) / close * 100,
+                  latency_seconds=latency)
+    if quote['adjustment_basis'] != adjustment or close is None or close <= 0:
+        return PriceComparison('OBSERVATION_ONLY', **values)
+
+    preference, conditional = _preference(base, price)
+    values.update(close_change_pct=(price - close) / close * 100,
                   preference_relation=preference, preference_conditional=conditional)
     current = base.get('current_scenario') or {}
     support = base.get('support') or {}
@@ -170,6 +183,7 @@ _PRICE_STATES = {
     'UNAVAILABLE': '장전 가격 미확보',
     'OBSERVATION_UNVERIFIED': '장전 시세 관측 시각·지연 미확인',
     'BASIS_UNVERIFIED': '장전 시세의 동일 종목·가격 기준 비교 미확인',
+    'OBSERVATION_ONLY': '장전 가격 관측 · 기준 종가 비교 보류',
     'STOP_REACHED': '장전 가격이 기존 무효화선 이하',
     'STRUCTURE_REVIEW': '기존 지지 구조 재검토 상태',
     'TARGET_REACHED': '장전 가격이 기존 목표 저항 도달·상회',
@@ -197,7 +211,7 @@ def _entry_application(row, base, price):
         return '기존 기술 약화의 개선 신호 확인 대기', 'NOT_APPLICABLE'
     if base.get('confidence_veto'):
         return '기존 판단을 제한한 근거 확인', 'UNCONFIRMED'
-    if not price.confirmed:
+    if price.close_change_pct is None:
         return '개장 후 기존 가격·구조 조건 확인', 'UNCONFIRMED'
     if price.reference_rr is not None and not price.rr_at_least_two:
         return '기존 손익비 관찰 가격과 기술 조건 확인', 'NOT_APPLICABLE'
