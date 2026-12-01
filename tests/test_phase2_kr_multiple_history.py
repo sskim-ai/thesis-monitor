@@ -123,7 +123,9 @@ def test_registered_kr_freezes_history_before_source_seal_and_retains_after_owne
     session = '2026-11-30'
     root = tmp_path / ('kr-' + session) / 'source'
     frozen = dict(scope='SELECTED_ORIGINAL_RESEARCH_V1',generation_id=plan.generation_id, sessions={'kr': session},
-                  plan=plan.model_dump(mode='json'),shared_run_ledger={})
+                  plan=plan.model_dump(mode='json'),shared_run_ledger={},candidate={'financial_plans': {
+                      '999999': {'security': {'canonical_security_id': view(session).security_id,
+                                              'corp_code': '99999999'}}}})
     durable_json(root/'production-frozen-source-plan.json', frozen)
     ledger=SimpleNamespace(state=lambda:{'plans':{'kr':plan.plan_sha256}},worker_binding=lambda:{},
         identity={'approval_sha256':'a'*64, 'plan_http_market':'kr'},source_captured=lambda m:None,source_owned=lambda c:None)

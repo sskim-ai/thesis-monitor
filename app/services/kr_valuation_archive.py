@@ -419,7 +419,8 @@ def reconstruct_archive(*, identity, listed_from, assessment_session, dataset_fr
         discovery_coverage=('CHECKED_COMPLETE_SPANS' if discovery_windows is not None else 'UNSPECIFIED'))
 
 
-def load_archive(path, *, ticker, cutoff, assessment_session, regular_observations=(), cadence_days=160):
+def load_archive(path, *, ticker, cutoff, assessment_session, regular_observations=(), cadence_days=160,
+                 expected_identity=None):
     """Load a frozen archive sealed before the live run's source cutoff."""
     from app.services.research_artifact_budget import plain_path
 
@@ -428,10 +429,14 @@ def load_archive(path, *, ticker, cutoff, assessment_session, regular_observatio
         return None
     data = json.loads(plain_path(path).read_bytes())
     payload = data['payload']
-    if (digest(payload) != data['sha256'] or payload['identity']['ticker'] != ticker
+    identity = payload['identity']
+    if (digest(payload) != data['sha256'] or identity['ticker'] != ticker
             or _instant(payload['dataset_frozen_at']) >= _instant(cutoff)
             or payload['assessment_session'] > assessment_session):
         raise ValueError('archive_payload_not_bound_to_current_source_cutoff')
+    if expected_identity is not None and (
+            identity['security_id'], identity['corp_code']) != expected_identity:
+        raise ValueError('archive_identity_not_bound_to_current_source')
     result = reconstruct_archive(**dict(payload,assessment_session=assessment_session),
         regular_observations=regular_observations,cadence_days=cadence_days)
     result['archive_sha256'] = data['sha256']

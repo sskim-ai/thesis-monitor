@@ -1,5 +1,7 @@
 from datetime import date, timedelta
 
+import pytest
+
 from app.services.historical_valuation_service import freeze_kr_history, read_frozen_kr_history
 from app.services.kr_valuation_archive import PRICE_BASIS, reconstruct_archive, valid_week_coverage
 from app.services.unified_run_artifacts import durable_json
@@ -118,6 +120,29 @@ def test_archive_frozen_link_admitted_in_existing_regular_source_and_corruption_
     before = tmp_path / 'kr-2026-11-30' / 'source'
     freeze_kr_history(before,'2026-11-30',['111111'],cutoff='2026-11-30T16:30:00+09:00')
     assert not (before/'financial'/'111111'/'kr-pit-archive-input.json').exists()
+
+
+@pytest.mark.parametrize(
+    ('expected', 'outcome'),
+    [
+        (('ordinary-111111', '12345678'), 'FROZEN'),
+        (('different-share-class', '12345678'), 'SECURITY_MISMATCH'),
+        (('ordinary-111111', '87654321'), 'SECURITY_MISMATCH'),
+    ],
+)
+def test_archive_is_bound_to_current_frozen_security(tmp_path, expected, outcome):
+    root = tmp_path/'kr-2026-12-02'/'source'
+    payload = dict(BASE, filings=[filing('20261105000001','2026-11-05')],
+                   prices=[price('2026-11-27')])
+    durable_json(tmp_path/'kr-pit-archive'/'111111.json',
+                 dict(payload=payload,sha256=digest(payload)),exclusive=True)
+    freeze_kr_history(root, '2026-12-02', ['111111'], cutoff='2026-12-02T16:30:00+09:00',
+                      expected_securities={'111111': expected})
+    ticker = root/'financial'/'111111'
+    state = read_frozen_kr_history(ticker, ticker='111111', session='2026-12-02')
+    assert state['archive_admission'] == outcome
+    assert (ticker/'kr-pit-archive-input.json').exists() == (outcome == 'FROZEN')
+    assert bool(state['series']) == (outcome == 'FROZEN')
 
 
 

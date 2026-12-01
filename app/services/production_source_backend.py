@@ -182,8 +182,10 @@ class CanonicalProductionSourceBackend:
         if regular_kr:
             from app.services.historical_valuation_service import freeze_kr_history
             from app.services.retained_ecos_usd_close import freeze_retained_usd_close
+            securities = {ticker: (source['security']['canonical_security_id'], source['security']['corp_code'])
+                          for ticker, source in frozen['candidate']['financial_plans'].items()}
             await _source_sync(freeze_kr_history, root, frozen['sessions']['kr'], plan.subjects,
-                               cutoff=frozen.get('frozen_at'))
+                               cutoff=frozen.get('frozen_at'), expected_securities=securities)
             await _source_sync(freeze_retained_usd_close, root, frozen)
         seal = await _source_sync(seal_collection, root,
             seal_path=root.parent/'source-seal.json', frozen=frozen, outcome=outcome)
