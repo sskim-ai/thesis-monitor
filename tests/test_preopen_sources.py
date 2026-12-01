@@ -82,6 +82,44 @@ def test_sec_uses_acceptance_timestamp_document_scope_and_amendment():
     assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'NO_SIGNIFICANT_CHANGE'
 
 
+def test_official_roster_checks_run_before_news_and_survive_provider_throttle(tmp_path):
+    rows = [owned(ticker, provider='sec_edgar', at=US_AT - timedelta(days=1), cik=str(index))
+            for index, ticker in enumerate(('ACME', 'BETA', 'ZETA'), 1)]
+    for row in rows:
+        watermarks = row['preopen']['event_watermarks']
+        watermarks['google_news_rss'] = watermarks['sec_edgar']
+    order = []
+
+    def send(request):
+        if request.url.host == 'data.sec.gov':
+            cik = request.url.path.removeprefix('/submissions/CIK').removesuffix('.json')
+            order.append(('sec', int(cik)))
+            return httpx.Response(200, json=dict(cik=cik, filings=dict(files=[], recent=dict(
+                form=[], accessionNumber=[], primaryDocument=[], filingDate=[]))))
+        order.append(('news', request.url.host))
+        if len(order) == 4:
+            return httpx.Response(200, text='<rss><channel><item><title>Missing timestamp</title>'
+                                  '<link>https://example.test/item</link></item></channel></rss>')
+        return httpx.Response(429, text='rate limit', headers={'Retry-After': '900', 'Set-Cookie': 'secret=token'})
+
+    result = execute('us', at=US_AT, rows=rows, handler=send, sec_user_agent='fixture',
+                     capture_directory=tmp_path)
+    assert order[:3] == [('sec', 1), ('sec', 2), ('sec', 3)]
+    assert result['requests'] == {'sec_edgar': 3, 'google_news_rss': 2}
+    partial, throttled, skipped = [coverage(result, ticker=ticker, provider='google_news_rss')
+                                  for ticker in ('ACME', 'BETA', 'ZETA')]
+    assert partial['status'] == 'PARTIAL' and partial['http_receipts']
+    assert partial['coverage_gaps'] == ['NEWS_TIMESTAMP_OR_LINK_MISSING']
+    assert throttled['status'] == 'UNAVAILABLE' and throttled['reason'] == 'HTTP_429'
+    assert throttled['http_receipts'] and throttled['queried_at'] and throttled['received_at']
+    assert skipped['status'] == 'NOT_QUERIED' and skipped['reason'] == 'RATE_LIMITED'
+    assert 'queried_at' not in skipped and 'http_receipts' not in skipped
+    ref, = throttled['http_receipts']
+    receipt = json.loads((tmp_path / ref['receipt_path'].removeprefix('source/')).read_bytes())
+    assert digest(receipt) == ref['receipt_sha256']
+    assert receipt['response_headers'] == {'content-type': 'text/plain; charset=utf-8', 'retry-after': '900'}
+
+
 def test_dart_date_only_revisions_retain_uncertainty_and_429_stops_provider():
     seen = []
     rows = [owned(ticker, provider='opendart', at=KR_AT - timedelta(days=3), corp_code=corp)
@@ -124,7 +162,7 @@ def test_dart_date_only_material_filing_is_reviewable_without_timed_confirmation
     assert event['official'] and event['revision'] and event['material']
     assert event['incremental'] == 'CONFIRMED' and event['timestamp_uncertain']
     filing_scope = coverage(result, ticker='005001', provider='opendart')
-    assert filing_scope['status'] == 'HEADLINE_REVIEW'
+    assert filing_scope['status'] == 'FILING_REVIEW'
     assert not filing_scope['material_change']
     assert event['evidence_scope'] == 'FILING_METADATA' and event['document_checked'] is False
     assert event['materiality_basis'] == 'FILING_TITLE_CATEGORY'

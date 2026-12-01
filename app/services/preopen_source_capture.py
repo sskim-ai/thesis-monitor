@@ -18,6 +18,7 @@ _SETTING_SECRETS = (
     'ecos_api_key', 'fred_api_key', 'opendart_api_key', 'naver_client_id', 'naver_client_secret',
     'ohlcv_api_key', 'action_api_key', 'sec_user_agent',
 )
+_PUBLIC_RESPONSE_HEADERS = ('content-type', 'date', 'retry-after')
 
 
 class OpeningSourceCapture:
@@ -48,7 +49,10 @@ class OpeningSourceCapture:
 
     async def response(self, response):
         receipt = self.active[id(response.request)]
+        public_headers = {key: response.headers[key] for key in _PUBLIC_RESPONSE_HEADERS
+                          if key in response.headers}
         receipt.update(http_status=response.status_code, headers_received_at=self.clock().isoformat(),
+                       response_headers=sanitized(public_headers, self.secrets),
                        body_status='HEADERS_ONLY')
         body = await response.aread()
         receipt.update(received_at=self.clock().isoformat(), raw_sha256=sha256_bytes(body), raw_bytes=len(body))

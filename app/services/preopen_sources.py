@@ -414,7 +414,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
 
     async def read(provider, topic, collect, **details):
         if provider in throttled:
-            cover(topic, provider, 'PARTIAL', reason='RATE_LIMITED', **details)
+            cover(topic, provider, 'NOT_QUERIED', reason='RATE_LIMITED', **details)
             return None
         if provider == 'sec_edgar' and result['requests'].get(provider):
             if remaining() <= 0.25:
@@ -445,8 +445,9 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             status = exc.response.status_code
             if status == 429:
                 throttled.add(provider)
-            cover(topic, provider, 'PARTIAL' if status == 429 else 'UNAVAILABLE',
-                  reason=f'HTTP_{status}', **details, **finished(f'HTTP_{status}'))
+            cover(topic, provider, 'UNAVAILABLE', reason=f'HTTP_{status}',
+                  queried_at=checked.isoformat(), received_at=clock().isoformat(),
+                  **details, **finished(f'HTTP_{status}'))
             return None
         except (httpx.RequestError, ImportError, ValueError, TypeError, AttributeError, IndexError, KeyError,
                 ArithmeticError, ElementTree.ParseError):
@@ -528,12 +529,12 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             if saved and series not in (*US_ETFS, *KR_INDICES):
                 result['market'].append(saved)
 
-        for row in rows:
-            ticker = row['ticker']
-            target = targets.get(ticker)
-            pairs = (('news', 'naver_news'), ('filings', 'opendart')) if market == 'kr' else (
-                ('news', 'google_news_rss'), ('filings', 'sec_edgar'))
-            for topic, provider in pairs:
+        pairs = (('filings', 'opendart'), ('news', 'naver_news')) if market == 'kr' else (
+            ('filings', 'sec_edgar'), ('news', 'google_news_rss'))
+        for topic, provider in pairs:
+            for row in rows:
+                ticker = row['ticker']
+                target = targets.get(ticker)
                 if not enable_network or not target:
                     cover(topic, provider, 'DISABLED' if not enable_network else 'UNAVAILABLE',
                           ticker=ticker, reason='NETWORK_DISABLED' if not enable_network else 'IDENTITY_UNAVAILABLE')
@@ -558,25 +559,36 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                 if observed is None:
                     continue
                 value, checked, received, receipts = observed
+                gaps = []
                 if topic == 'news':
                     candidates, publications, capped = value
                     times = [at for _, url, at in publications if at and url]
                     naver_covered = provider == 'naver_news' and lower and times and min(times) <= lower
-                    gap = len(times) != len(publications) or (capped and not naver_covered)
+                    if len(times) != len(publications):
+                        gaps.append('NEWS_TIMESTAMP_OR_LINK_MISSING')
+                    if capped and not naver_covered:
+                        gaps.append('NEWS_RESULTS_CAPPED')
                 else:
-                    candidates, gap = value
+                    candidates, incomplete_page = value
+                    if incomplete_page:
+                        gaps.append('FILING_PAGE_OR_METADATA_INCOMPLETE')
                 checked_through = min(received, cutoff)
-                gap = gap or any((at := _instant(event['published_at'])) is not None and at > checked_through
-                                 for event in candidates)
+                if any((at := _instant(event['published_at'])) is not None and at > checked_through
+                       for event in candidates):
+                    gaps.append('EVENT_AFTER_QUERY_CUTOFF')
                 events = _incremental(candidates, lower=lower, base_cutoff=base_cutoff,
                                       previous=previous, checked=checked_through, zone=zone)
                 if events:
                     result['events'].setdefault(ticker, []).extend(events)
-                official_reviews = [event for event in events if confirmed_material_event(event, checked_through)]
-                material = any(event.get('document_checked') for event in official_reviews)
-                filing_review = any(event.get('evidence_scope') == 'FILING_METADATA' for event in official_reviews)
-                gap = gap or clipped or lower is None or any(row['incremental'] != 'CONFIRMED' for row in events)
-                status = ('PARTIAL' if gap else 'CONFIRMED_CHANGE' if material
+                material = any(confirmed_material_event(event, checked_through) for event in events)
+                filing_review = any(event.get('evidence_scope') == 'FILING_METADATA' for event in events)
+                if clipped:
+                    gaps.append('LOOKBACK_CLIPPED')
+                if lower is None:
+                    gaps.append('PRIOR_WATERMARK_UNAVAILABLE')
+                if any(event['incremental'] != 'CONFIRMED' for event in events):
+                    gaps.append('EVENT_NEWNESS_UNCONFIRMED')
+                status = ('PARTIAL' if gaps else 'CONFIRMED_CHANGE' if material
                           else 'FILING_REVIEW' if filing_review else 'HEADLINE_REVIEW' if events
                           else 'NO_SIGNIFICANT_CHANGE')
                 prior = ((row.get('preopen') or {}).get('event_watermarks') or {}).get(provider, {}) if lower else {}
@@ -585,7 +597,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                       prior_source_query_cutoff=prior.get('source_query_cutoff'),
                       prior_receipt_sha256=prior.get('source_receipt_sha256'),
                       queried_from=first.isoformat(), event_count=len(events), material_change=material,
-                      filing_metadata_review=filing_review, **receipts)
+                      filing_metadata_review=filing_review, coverage_gaps=gaps, **receipts)
     cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
     mapping = map_latest_completed_krx_night_session(started)
     for series in KR_NIGHT_SERIES:

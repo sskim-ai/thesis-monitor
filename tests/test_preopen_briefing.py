@@ -147,8 +147,8 @@ def test_render_eligible_quote_keeps_price_and_observation_scope(monkeypatch):
 
 
 @pytest.mark.parametrize('market,at,published,expected', [
-    ('us', '2026-11-30T08:31:00-05:00', '2026-11-30T08:01:00-05:00', '중요 공식 공시 확인'),
-    ('kr', '2026-11-30T07:31:00+09:00', None, '정정 공시 확인 · 발표시각 미확인'),
+    ('us', '2026-11-30T08:31:00-05:00', '2026-11-30T08:01:00-05:00', '중요 공식 변경 확인'),
+    ('kr', '2026-11-30T07:31:00+09:00', None, '정정 공시 접수 · 본문 확인 필요 · 발표시각 미확인'),
 ])
 def test_official_filing_precedes_news_in_the_summary(market, at, published, expected):
     now = datetime.fromisoformat(at)
@@ -160,6 +160,8 @@ def test_official_filing_precedes_news_in_the_summary(market, at, published, exp
     filing = dict(title='공급계약 공시', published_at=published, published_date='2026-11-30',
                   official=True, material=True, revision=published is None,
                   timestamp_uncertain=published is None, incremental='CONFIRMED')
+    if published:
+        filing.update(evidence_scope='FILING_DOCUMENT', document_checked=True)
     market_message, summary = briefing.render_briefing(market, briefing.preopen_window(market, now),
         base, dict(market=[], events={'AAA': [*news, filing]}, coverage=[]), now)
     text = summary['text']
@@ -174,9 +176,12 @@ def test_opening_does_not_treat_sec_metadata_as_document_findings():
         messages=(), rows=[dict(ticker='AAA', status='COMPLETE', economic='ATTRACTIVE')])
     filing = dict(title='8-K', published_at='2026-11-30T08:01:00-05:00', published_date='2026-11-30',
                   provider='sec_edgar', official=True, material=True, incremental='CONFIRMED',
-                  document_checked=False, evidence_scope='FILING_METADATA', materiality_basis='FILING_ITEM')
+                  document_checked=False, evidence_scope='FILING_METADATA', materiality_basis='FILING_ITEM',
+                  id='0000123456-26-000001', filing_form='8-K', filing_items=['2.02'],
+                  url='https://www.sec.gov/Archives/edgar/data/123456/000012345626000001/8k.htm')
     market, summary = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
         dict(market=[], events={'AAA': [filing]}, coverage=[]), now)
-    assert 'AAA 공시 접수 · 본문 확인 필요' in market['text'] and '공식 변경' not in market['text']
+    assert 'AAA 중요 유형 공시 접수 · 본문 확인 필요' in market['text'] and '공식 변경' not in market['text']
     assert '공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가' in summary['text']
-    assert '본문 미확인 · 8-K' in summary['text']
+    assert '본문 확인 필요 · 8-K (SEC · 2026-11-30 08:01:00 ET · 0000123456-26-000001 · Item 2.02)' in summary['text']
+    assert filing['url'] in summary['text']

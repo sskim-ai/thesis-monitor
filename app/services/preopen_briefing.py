@@ -10,7 +10,7 @@ from app.services.market_session import (
     is_exchange_session_date,
     preceding_exchange_session_date,
 )
-from app.services.preopen_applicability import assess_stock, confirmed_material_event
+from app.services.preopen_applicability import assess_stock, confirmed_material_event, timely_material_filing
 from app.services.unified_snapshot_contract import digest
 
 
@@ -64,22 +64,59 @@ def _stock_coverage(coverage, ticker):
     ) else 'UNKNOWN'
 
 
-def _event_line(event, cutoff):
-    date_text = event.get('published_at') or event.get('published_date')
-    source = event.get('provider', '출처 미확인')
+def _event_line(event, cutoff, zone, zone_label):
+    published = event.get('published_at')
+    date_text = event.get('published_date') or '시각 미확인'
+    if isinstance(published, str):
+        try:
+            instant = datetime.fromisoformat(published)
+        except ValueError:
+            pass
+        else:
+            if instant.utcoffset() is not None:
+                date_text = f'{instant.astimezone(zone):%Y-%m-%d %H:%M:%S} {zone_label}'
+    official = event.get('official')
+    provider = event.get('provider')
+    source = {'sec_edgar': 'SEC', 'opendart': 'DART'}.get(provider, provider or '출처 미확인')
     if confirmed_material_event(event, cutoff):
-        label = '중요 공식 공시 확인'
-    elif event.get('official'):
-        label = '정정 공시 확인' if event.get('revision') else '공식 공시 확인'
-        if event.get('timestamp_uncertain') or not event.get('published_at'):
+        label = '중요 공식 변경 확인'
+    elif timely_material_filing(event, cutoff):
+        label = '중요 유형 공시 접수 · 본문 확인 필요'
+    elif official:
+        label = '정정 공시 접수' if event.get('revision') else '공시 접수'
+        label += ' · 본문 확인 필요'
+        if event.get('timestamp_uncertain') or not published:
             label += ' · 발표시각 미확인'
         if event.get('incremental') != 'CONFIRMED':
             label += ' · 신규 여부 확인 필요'
     else:
         label = '보도 내용 확인 필요'
-    if event.get('evidence_scope') == 'FILING_METADATA':
-        label += ' · 본문 미확인'
-    return f"{label} · {event.get('title') or '제목 미확인'} ({source}, {date_text or '시각 미확인'})"
+    reference = [source, date_text]
+    if official and event.get('id'):
+        reference.append(event['id'])
+    if items := event.get('filing_items'):
+        reference.append('Item ' + ', '.join(items))
+    line = f"{label} · {event.get('filing_form') or event.get('title') or '제목 미확인'} ({' · '.join(reference)})"
+    if official and event.get('url'):
+        line += '\n공식 원문 ' + event['url']
+    return line
+
+
+def _news_coverage_line(coverage):
+    news = [row for row in coverage if row['topic'] == 'news']
+    if not news:
+        return None
+    checked = sum(row['status'] in {'NO_SIGNIFICANT_CHANGE', 'HEADLINE_REVIEW'} for row in news)
+    throttled = sum(row.get('reason') == 'HTTP_429' for row in news)
+    skipped = sum(row.get('reason') == 'RATE_LIMITED' for row in news)
+    partial = sum(row['status'] == 'PARTIAL' and row.get('reason') not in {'HTTP_429', 'RATE_LIMITED'}
+                  for row in news)
+    labels = [f'뉴스 확인 {checked}/{len(news)}종목']
+    labels.extend(f'{label} {count}' for label, count in (
+        ('부분 확인', partial), ('HTTP 429', throttled), ('호출 제한으로 미조회', skipped),
+        ('기타 미확인', len(news) - checked - partial - throttled - skipped),
+    ) if count)
+    return ' · '.join(labels)
 
 
 _MARKET_LABELS = {
@@ -276,7 +313,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
                                 '오늘 · 저장된 가격 비교 자료 미확보')
             continue
         events = sorted(sources['events'].get(ticker, ()), key=lambda event: (
-            not confirmed_material_event(event, cutoff), not event.get('official'), not event.get('material'),
+            not timely_material_filing(event, cutoff), not event.get('official'), not event.get('material'),
         ))
         result = assess_stock(
             row, opening_session=window.opening_session,
@@ -296,19 +333,22 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         if result.price.confirmed:
             lines.append(_price_line(result.price, zone, zone_label))
         lines.append(f'오늘 · {result.action}')
-        lines.extend(_event_line(event, cutoff) for event in events[:3])
+        lines.extend(_event_line(event, cutoff, zone, zone_label) for event in events[:3])
         overlays[ticker] = '\n'.join(lines)
-        confirmed = [event for event in events if confirmed_material_event(event, cutoff)]
-        if confirmed:
-            metadata_only = all(event.get('evidence_scope') == 'FILING_METADATA' for event in confirmed)
-            new_review_lines.append(f'{ticker} 공시 접수 · 본문 확인 필요' if metadata_only else
-                                    f'{ticker} 공식 변경 · 기존 판단 적용 재검토')
+        if any(confirmed_material_event(event, cutoff) for event in events):
+            new_review_lines.append(f'{ticker} 공식 변경 · 기존 판단 적용 재검토')
+        elif any(timely_material_filing(event, cutoff) for event in events):
+            new_review_lines.append(f'{ticker} 중요 유형 공시 접수 · 본문 확인 필요')
     market_lines.extend(new_review_lines)
-    incomplete = sum(r['status'] in {'UNAVAILABLE', 'PARTIAL', 'DISABLED', 'TIMEOUT', 'LOCK_BUSY'}
-                     for r in coverage if r.get('topic') != 'quotes')
+    if news_coverage := _news_coverage_line(coverage):
+        market_lines.append(news_coverage)
+    incomplete = sum(r['status'] in {'UNAVAILABLE', 'PARTIAL', 'NOT_QUERIED', 'DISABLED', 'TIMEOUT', 'LOCK_BUSY'}
+                     for r in coverage if r.get('topic') not in {'quotes', 'news'} and r.get('provider') != 'futures')
     if incomplete:
         market_lines.append(f'일부 추가 자료 미확인 ({incomplete}개 조회 범위)')
     market_lines.append(f'장전 실제 가격 확인 {checked_prices}종목' if checked_prices else '장전 실제 가격 미확보')
+    if any(row['provider'] == 'futures' and row['status'] == 'UNAVAILABLE' for row in coverage):
+        market_lines.append('장전 현재 선물 미확보')
 
     prior_summary = originals.get(summary_id)
     summary_lines = [f'[{country} 장전 Summary] {window.opening_session}']

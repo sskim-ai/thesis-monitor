@@ -152,10 +152,15 @@ def test_favorable_quote_does_not_waive_frozen_risk(row, quote, section, field, 
 
 def test_known_official_change_differs_from_title_date_ambiguity_and_failed_coverage(row, quote):
     event = dict(official=True, material=True, incremental='CONFIRMED',
-                 published_at='2026-11-30T08:20:00-05:00')
+                 published_at='2026-11-30T08:20:00-05:00',
+                 evidence_scope='FILING_DOCUMENT', document_checked=True)
     result = assess(row, quote, coverage='CHECKED', events=[event])
     assert '재평가' in result.action
     assert result.review == 'UNCONFIRMED'
+    legacy = {key: value for key, value in event.items() if key not in ('evidence_scope', 'document_checked')}
+    receipt_only = assess(row, quote, coverage='CHECKED', events=[legacy])
+    assert '중요 유형 공시 접수 · 본문 확인 필요' in receipt_only.state
+    assert receipt_only.review == 'UNCONFIRMED'
 
     for uncertain in (dict(event, official=False), dict(event, timestamp_uncertain=True),
                       dict(event, incremental='UNCONFIRMED'),

@@ -222,14 +222,20 @@ def _entry_application(row, base, price):
     return '기존 확인 조건의 충족 여부 점검', 'UNCONFIRMED'
 
 
-def confirmed_material_event(event, cutoff):
-    """Identify a scoped, newly observed official change with a known release time."""
+def timely_material_filing(event, cutoff):
+    """Identify a newly received filing of a potentially material type."""
     published = _instant(event.get('published_at'))
     deadline = _instant(cutoff)
     return (event.get('incremental') == 'CONFIRMED'
             and event.get('official') is True and event.get('material') is True
             and event.get('timestamp_uncertain') is not True and published is not None
             and deadline is not None and published <= deadline)
+
+
+def confirmed_material_event(event, cutoff):
+    """A filing category or item alone does not verify an economic change."""
+    return (timely_material_filing(event, cutoff) and event.get('document_checked') is True
+            and event.get('evidence_scope') == 'FILING_DOCUMENT')
 
 
 def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events=(),
@@ -245,12 +251,12 @@ def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events
     price = compare_price(summary_row, opening_session=opening_session, cutoff=cutoff, quote=quote)
     price_state = _PRICE_STATES[price.status]
     base = summary_row.get('preopen') or {}
-    official_reviews = [event for event in events if confirmed_material_event(event, cutoff)]
+    official_reviews = [event for event in events if timely_material_filing(event, cutoff)]
     if official_reviews:
-        metadata_only = all(r.get('evidence_scope') == 'FILING_METADATA' for r in official_reviews)
+        metadata_only = not any(confirmed_material_event(event, cutoff) for event in official_reviews)
         action = ('공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가' if metadata_only
                   else '새 공식 근거로 기존 판단의 적용 여부 재평가')
-        state = '중요 항목 공식 공시 접수 확인' if metadata_only else '중요 공식 변경 확인'
+        state = '중요 유형 공시 접수 · 본문 확인 필요' if metadata_only else '중요 공식 변경 확인'
         if _avoid_entry(summary_row, base):
             action = '기존 신규매수 회피·위험 조건 유지 · ' + action
         return Applicability(f'{state} · {price_state}', action, price)

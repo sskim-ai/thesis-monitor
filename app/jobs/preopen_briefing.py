@@ -188,7 +188,8 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             source_receipts=sources.get('source_receipts', []),
             market_observations=[{k: v for k, v in row.items() if k != 'source_url'}
                                  for row in sources['market']],
-            event_references={ticker: [{k: v for k, v in event.items() if k != 'url'} for event in events]
+            event_references={ticker: [{k: v for k, v in event.items() if k != 'url' or event.get('official')}
+                                       for event in events]
                               for ticker, events in sources['events'].items()},
             model_calls=report.get('worker_dispatched', 0), supplement=report,
             supplement_status=supplement_status, query_subjects=[row['ticker'] for row in roster],
