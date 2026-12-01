@@ -1425,7 +1425,9 @@ def _sentence_lines(text):
 
 def _cited_filing_rows(context, output, source):
     """Only show filing evidence used by the accepted economic judgment."""
-    causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in context.get('prompt_version', '')
+    version = context.get('prompt_version', '')
+    causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in version
+    contract_clauses = b2.DART_CONTRACT_CLAUSES_SUFFIX in version
     available = {r['ref_id']: r for r in context.get('economic_context', {}).get('observations', ())}
     native = {r['ref_id']: r for r in source['packet']['stocks'][0].get('reported_filing_context', ())}
     rows = []
@@ -1508,7 +1510,7 @@ def _cited_filing_rows(context, output, source):
                     display.append('“' + literal + '”')
                 elif causal_display and literal.strip():
                     summary = qualitative_filing_excerpt(literal, dart=dart,
-                                                         classification=record['classification'])
+                        classification=record['classification'], preserve_contract_clauses=contract_clauses)
                     if summary:
                         display.append('회사 설명 요지 · ' + summary)
                     else:

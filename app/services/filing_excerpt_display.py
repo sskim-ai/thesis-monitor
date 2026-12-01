@@ -16,10 +16,18 @@ _USD_AMOUNT = rf'(?:US)?\${_NUM}(?:\s+(?:thousand|million|billion|trillion)\b)?'
 _EN_CHANGE = r'increased|decreased|grew|declined|rose|fell'
 _KR_CHANGE = r'증가|감소|성장|상승|하락|확대|축소|개선|절감'
 _KR_AMOUNT = rf'{_NUM}\s*(?:조\s*(?:{_NUM}\s*)?)?(?:억|만|천)?원'
-_DART_CONDITIONAL_CONTRACT_TOTAL = re.compile(
+_DART_CONDITIONAL_TOTAL_BASIS = (
     rf'(?P<basis>계약\s*조건\s*:\s*'
     rf'(?=[^\d:\n]*마일스톤)(?=[^\d:\n]*(?:성공|달성|충족)\s*시\b)'
-    rf'[^\d:\n]+(?:총합|합계))\s*:\s*{_KR_AMOUNT}\.?'
+    rf'[^\d:\n]+(?:총합|합계))\s*:\s*'
+)
+_DART_CONDITIONAL_CONTRACT_TOTAL = re.compile(rf'{_DART_CONDITIONAL_TOTAL_BASIS}{_KR_AMOUNT}\.?')
+_DART_CONDITIONAL_AMOUNT = re.compile(
+    rf'{_DART_CONDITIONAL_TOTAL_BASIS}(?:(?P<krw>{_KR_AMOUNT})'
+    rf'|(?P<usd>(?:US\$\s*|USD\s+){_NUM}))'
+)
+_CONTRACT_CLAUSE_START = re.compile(
+    r'^(?:로열티|판매액|상업화|승인|비임상|임상|허가|해지|종료|계약|지급|이행|개발|단계|위약금)'
 )
 _KR_QUANTITY = rf'{_NUM}\s*(?:[만천백]\s*{_NUM}\s*){{0,3}}[만천백]?\s*'
 _KR_COMPARATIVE = r'(?:전년\s*동기|전년말|전기말|전기|전월|전분기)\s*대비'
@@ -53,13 +61,31 @@ def ordinary_filing_quote(text, *, dart, preserve_period_labels=False):
     return bool(text.strip()) and not any(c.isdigit() for c in measured)
 
 
-def qualitative_filing_excerpt(text, *, dart, classification):
+def _conditional_contract_excerpt(text, *, preserve_clauses):
+    text = text.strip()
+    if not preserve_clauses:
+        terms = _DART_CONDITIONAL_CONTRACT_TOTAL.fullmatch(text)
+        return terms['basis'] + ' (금액 원문 참조)' if terms else None
+
+    terms = _DART_CONDITIONAL_AMOUNT.match(text)
+    if terms is None or not re.search(r'[1-9]', terms['krw'] or terms['usd']):
+        return None
+    tail = text[terms.end():].strip()
+    # Tables can join adjacent cells' layout fragments without whitespace.
+    # Recognize only a clear contract-clause boundary and retain all its words.
+    clause = tail.lstrip(',;，.。 ').strip()
+    if tail and tail != '.' and (
+            not _CONTRACT_CLAUSE_START.match(clause)
+            or not ordinary_filing_quote(clause, dart=True, preserve_period_labels=True)):
+        return None
+    amount_label = 'USD 금액' if terms['usd'] else '금액'
+    return f"{terms['basis']} ({amount_label} 원문 참조)" + (f' · {clause}' if clause else '')
+
+
+def qualitative_filing_excerpt(text, *, dart, classification, preserve_contract_clauses=False):
     """Keep an entire attributed assertion or leave the unsatisfied amount out of display."""
     if dart and classification == 'CONTRACT_TERMS':
-        terms = _DART_CONDITIONAL_CONTRACT_TOTAL.fullmatch(text.strip())
-        if terms:
-            return terms['basis'] + ' (금액 원문 참조)'
-        return None
+        return _conditional_contract_excerpt(text, preserve_clauses=preserve_contract_clauses)
     if classification not in ('MANAGEMENT_EXPLANATION', 'COMPANY_REPORTED_OBSERVATION',
                               'MANAGEMENT_OUTLOOK_OR_ESTIMATE'):
         return None

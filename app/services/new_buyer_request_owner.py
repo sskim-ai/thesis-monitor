@@ -176,6 +176,10 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         economic['observations'] = [r for r in economic.get('observations', ())
             if r['ref_id'] not in blocked and not any(token in value
                 for value in _strings(r) for token in legacy_tokens)]
+        if step2_quality and any(r.get('kind') == 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
+                and r['observation'].get('classification') == 'CONTRACT_TERMS'
+                for r in economic['observations']):
+            model_input['prompt_version'] += contract.DART_CONTRACT_CLAUSES_SUFFIX
         retained = {r['ref_id'] for r in economic['observations']}
         economic['relationships'] = [r for r in economic.get('relationships', ())
                                      if set(r['source_refs']) <= retained]

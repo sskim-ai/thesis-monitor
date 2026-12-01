@@ -10,7 +10,7 @@ from app.services.canonical_monitoring_input import economic_context, pass_a_fil
 from app.services.detailed_stock_message_v2 import _cited_filing_rows, _sentence_lines
 from app.services.event_relevance_service import operating_headline_lead
 from app.services.filing_excerpt_display import qualitative_filing_excerpt
-from app.services.new_buyer_v2_contract import BUSINESS_METHOD_PROMPT_SUFFIX
+from app.services.new_buyer_v2_contract import BUSINESS_METHOD_PROMPT_SUFFIX, DART_CONTRACT_CLAUSES_SUFFIX
 from app.services.reported_filing_context import extract_filing, select_observations
 from app.services.unified_snapshot_contract import digest
 
@@ -142,6 +142,44 @@ def test_conditional_contract_total_keeps_terms_without_promoting_the_amount(bas
 ])
 def test_contract_amount_without_complete_match_stays_unavailable(text):
     assert qualitative_filing_excerpt(text, dart=True, classification='CONTRACT_TERMS') is None
+
+
+@pytest.mark.parametrize('amount, tail, label', [
+    ('US$2,400,000', '상업화 시 로열티 별도. 허가가 나지 않으면 계약을 종료할 수 있다.', 'USD 금액'),
+    ('USD 450,000', ', 로열티 별도 및 임상 미충족 시 해지 가능', 'USD 금액'),
+    ('26억원', ', 해지 시 일부 반환', '금액'),
+])
+def test_preserve_all_qualitative_contract_conditions_in_new_display(amount, tail, label):
+    terms = '계약조건: 초기 지급금 및 임상 기준 달성 시 마일스톤 합계'
+    observation = dict(classification='CONTRACT_TERMS', source_document_id='filing',
+        raw_artifact_sha256='a' * 64, excerpt=f'{terms}: {amount}{tail}',
+        document='분기보고서', filing_date='2026-11-16', section='주요계약')
+    ref = digest(observation)
+    item = dict(kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', ref_id=ref, observation=observation)
+    source = dict(packet={'stocks': [{'reported_filing_context': [item]}]})
+    context = dict(economic_context={'observations': [item]}, prompt_version=BUSINESS_METHOD_PROMPT_SUFFIX)
+    out = dict(valuation_context={'business_evidence_refs': [ref]})
+    prior, = _cited_filing_rows(context, out, source)
+    assert '표시 보류' in prior.text
+    context['prompt_version'] += DART_CONTRACT_CLAUSES_SUFFIX
+    new, = _cited_filing_rows(context, out, source)
+    assert terms + f' ({label} 원문 참조)' in new.text
+    assert tail.lstrip(', ') in new.text
+    assert not new.numeric_registry_keys and new.source_fact_ids == prior.source_fact_ids
+    assert new.source_hashes == prior.source_hashes
+    assert amount not in new.text and '표시 보류' not in new.text
+
+
+@pytest.mark.parametrize('amount_and_tail', [
+    '$750,000, 로열티 별도', 'US$0, 로열티 별도',
+    'US$500,000~US$750,000', 'US$500,000, 로열티 2%',
+    'US$500 million, 로열티 별도', 'US$500,000 및 26억원',
+    'US$500,000, 별도 유로 금액과 합산',
+])
+def test_contract_partial_amount_range_or_mixed_unit_has_no_new_display(amount_and_tail):
+    text = '계약조건: 계약금 및 성공 시 마일스톤 총합: ' + amount_and_tail
+    assert qualitative_filing_excerpt(text, dart=True, classification='CONTRACT_TERMS',
+        preserve_contract_clauses=True) is None
 
 
 @pytest.mark.parametrize('verb,label', [

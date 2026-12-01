@@ -10,6 +10,7 @@ CONTRACT = 'newbuyer-qualified-valuation-context-v2'
 PROMPT_VERSION = 'newbuyer-b2-v2-qualified-multiple-context-v2'
 SCHEMA_VERSION = 'newbuyer-b2-v2-closed-output-v1'
 BUSINESS_METHOD_PROMPT_SUFFIX = '-business-method-link-v1'
+DART_CONTRACT_CLAUSES_SUFFIX = '-dart-contract-clauses-v2'
 PROMPT = '''Judge only the NewBuyer fundamental/valuation attractiveness in this frozen shadow request.
 Use only the provided qualified usable valuation facts. SUPPORTIVE, NEUTRAL and
 BURDENSOME are economic MODEL_JUDGED interpretations, not source facts.
