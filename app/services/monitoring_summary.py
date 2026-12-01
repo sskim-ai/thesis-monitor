@@ -206,8 +206,13 @@ def accepted_stock_summary(packet, plan, entry_context):
     quote = reference_price_display(base.valuation.price,currency) if base.valuation.price is not None else '미산출'
     fper_basis = next((row.text for row in plan.rows if row.row_id == 'valuation:CURRENT_FY1_FPER'
                        and row.formatting_contract == FPER_BASIS_FORMAT), None)
+    action_first = context.get('step2_quality_version') == 1
+    invalidation = next((row.text for row in plan.rows if row.row_id == 'price:selected-support-invalidation'
+                         and row.formatting_contract == 'selected-support-invalidation-registry-v1'), None)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
         **({'fper_basis': fper_basis} if fper_basis else {}),
+        **({'action_first': True} if action_first else {}),
+        **({'invalidation': invalidation} if action_first and invalidation else {}),
         overall=decision['overall_direction'],holder={'HOLDABLE':'HOLD','REVIEW':'REVIEW','REDUCE':'REDUCE'}[decision['holder']],
         economic=output['new_buyer'],technical=state,entry_quality=assessment.quality,
         rr=rr_text, **({'rr_basis': rr_basis} if rr_basis else {}), support=(price(entries['tactical_watch_low'])+'–'+price(entries['tactical_watch_high']) if support else '미산출'),
@@ -249,7 +254,11 @@ def _render(market, completed, cutoff, rows):
                 lines.append(row['ticker']+' — '+label)
                 continue
             rr_note = ' (' + row['rr_basis'] + ')' if row.get('rr_basis') else ''
-            lines.append(f"{row['ticker']} {row['price']} | {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']} · RR {row['rr']}{rr_note}")
+            if row.get('action_first'):
+                lines.append(f"{row['ticker']} {row['price']} | 신규 · {row['action']}")
+                lines.append(f"종합 {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']} · RR {row['rr']}{rr_note}")
+            else:
+                lines.append(f"{row['ticker']} {row['price']} | {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']} · RR {row['rr']}{rr_note}")
             if 'fper_basis' in row:
                 lines.append(row['fper_basis'])
             technical = f"지지 {row['support']} | RR2 {row['rr2']}"
@@ -259,7 +268,10 @@ def _render(market, completed, cutoff, rows):
                 lines.extend(_economic_price_lines(row['price_review'], compact=True))
             else:
                 lines.append(technical + f" | 경제 {row['economic_preferred']}")
-            lines.append(row['action'])
+            if row.get('invalidation'):
+                lines.append(row['invalidation'])
+            if not row.get('action_first'):
+                lines.append(row['action'])
     return '\n'.join(lines)
 
 

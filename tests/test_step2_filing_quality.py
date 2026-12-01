@@ -63,6 +63,16 @@ def test_filing_provenance_segment_units_and_management_voice():
                              {'valuation_context':{'business_evidence_refs':[]}},view)==[]
 
 
+def test_numeric_excerpt_without_registered_amount_does_not_emit_a_caption_only():
+    filing = source()
+    native = next(row for row in filing['packet']['stocks'][0]['reported_filing_context']
+                  if row['kind'] == 'FILING_EXCERPT_CONTEXT_ONLY')
+    native['observation']['excerpt'] = '관리 계획상 45건입니다.'
+    context = dict(economic_context=dict(observations=[native]))
+    out = dict(valuation_context=dict(business_evidence_refs=[native['ref_id']]))
+    assert _cited_filing_rows(context, out, filing) == []
+
+
 @pytest.mark.parametrize('old,new', [
     (b'>123</',b'>999</'), (b'2026-09-30',b'2025-09-30'),
     (b'StatementBusinessSegmentsAxis',b'StatementClassOfStockAxis'),

@@ -419,7 +419,12 @@ def _reported_amount_detail(packet, source, refs):
         return None
     currency = fields['currency']
     def amount(value):
-        return f'{value/100_000_000:,.2f}억원' if currency == 'KRW' else f'{value/1_000_000:,.2f}백만 {currency}'
+        if currency != 'KRW':
+            return f'{value/1_000_000:,.2f}백만 {currency}'
+        if abs(value) >= 1_000_000_000_000:
+            from app.services.canonical_fact_service import compact_krw_amount
+            return compact_krw_amount(value)
+        return f'{value/100_000_000:,.2f}억원'
     a, b = prior[3], current[3]
     label = {'single_quarter':'분기','half_year':'반기','annual':'연간',
              'CUMULATIVE_YTD':'누적'}.get(fields.get('period_type'), '공시기간')
@@ -440,6 +445,10 @@ def _reported_amount_detail(packet, source, refs):
                 text += f' ({growth:+.2f}%)'
                 paths.append('fields.growth_pct')
                 hashes.append(digest(reg))
+    if (fields.get('metric') in ('operating_income', 'net_income')
+            and fields.get('reported_value_basis', {}).get('current') == 'SAME_FILING_STATEMENT_TABLE'
+            and fields.get('recurrence_verified') is False):
+        text += ' · 공시 원표와 일치하며 이익의 반복 가능성은 확인되지 않았습니다.'
     return text, tuple(hashes), tuple(fact_id + ':' + p for p in paths)
 
 

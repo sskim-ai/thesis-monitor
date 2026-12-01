@@ -114,6 +114,8 @@ def test_scheduled_run_keeps_actual_producer_originals_and_source_failure_fallba
         assert message['message_id'] == original['message_id']
         assert original['text'] in message['text']
         assert message['base_content_sha256'] == digest(original['text'])
+    assert preview['messages'][2]['text'].startswith('[장전 확인]\n')
+    assert preview['messages'][2]['text'].endswith(originals[2]['text'])
     if partial:
         assert 'ZZZ · B2 타임아웃' in preview['messages'][1]['text']
         assert preview['metadata']['source_coverage'][-1]['status'] == (

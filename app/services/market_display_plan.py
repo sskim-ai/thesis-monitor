@@ -491,7 +491,14 @@ def render_display_plan(plan, source, narrative):
         raise ValueError('selected_market_display_binding_mismatch')
     if any(char.isnumeric() for char in narrative):
         raise ValueError('untyped_market_narrative_number')
-    return '\n\n'.join(narrative if item.block_id == 'judgment' else item.text for item in plan.items)
+    items = plan.items
+    if plan.display_view is not None:
+        # Put the accepted interpretation and completed market first. Dated
+        # macro observations remain bound to their own source and date.
+        order = {'header': 0, 'judgment': 1, 'indices': 2, 'style': 2, 'breadth': 3,
+                 'flows': 4, 'sector_auxiliary': 5, 'sectors': 5}
+        items = sorted(items, key=lambda item: order.get(item.block_id, 6))
+    return '\n\n'.join(narrative if item.block_id == 'judgment' else item.text for item in items)
 
 
 def final_display_audit(text, plan, source, narrative):

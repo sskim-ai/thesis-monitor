@@ -5,7 +5,7 @@ import pytest
 from app.services.provider_native_technical import recent_completed_path
 from app.services.monitoring_summary import summary_message, verify_summary_message
 from app.services.analysis_report_service import telegram_render_parts
-from app.services.detailed_stock_message_v2 import _buyer_action
+from app.services.detailed_stock_message_v2 import _buyer_action, _judgment_text, _price_wait_conditions
 
 
 def test_recent_path_is_observed_not_recomputed():
@@ -65,6 +65,26 @@ def test_summary_partial_includes_omitted_and_separate_action_count():
     summary['text']+=' 변경'
     with pytest.raises(ValueError):
         verify_summary_message(messages=messages,market='us',subjects=subjects,omitted=omitted)
+
+
+def test_current_presentation_places_the_accepted_action_before_separate_financial_axes():
+    row = _detail('AAA', 'test')
+    row['summary_row'].update(action_first=True, invalidation='선택 지지 무효화선 8원 · 완료봉 조건')
+    summary = summary_message(market='us', generation='test', subjects=['AAA'], messages=[row], omitted={},
+        completed='2026-11-25', cutoff='2026-11-27T08:10:00+09:00')
+    text = summary['text']
+    assert (text.index('신규 · 가격 조정 대기') < text.index('종합 HOLD · 보유 HOLD')
+            < text.index('지지 $9–$10 | RR2'))
+    assert '선택 지지 무효화선 8원 · 완료봉 조건' in text
+    verify_summary_message(messages=[{'message_id':'MARKET_US'}, summary, row],
+                           market='us', subjects=['AAA'], omitted={})
+    detail = _judgment_text(dict(directional_buy_score=6, overall_direction='HOLD', confidence='HIGH',
+        holder='HOLDABLE', holder_reason='사업 논지를 점검합니다.'), dict(fundamental_attractiveness='ATTRACTIVE'),
+        ('최종 신규매수 행동: 가격 조정 대기',), step2=True)
+    assert detail.splitlines()[0] == '최종 신규매수 행동: 가격 조정 대기'
+    assert '신규 매수자: ATTRACTIVE' in detail and '보유자: HOLD' in detail
+    assert _price_wait_conditions(dict(classification='poor_chase', possible_current_barrier=9, current_rr=1.2)) == (
+        '현재가 기준 손익비 불리 · 중간 장벽 역할 확인')
 
 
 def test_telegram_long_preview_keeps_all_content_and_utf16_limit():
@@ -161,4 +181,5 @@ def test_current_reference_price_uses_original_registry_precision(price,display)
     text=_judgment_text(decision,dict(fundamental_attractiveness='WAIT'),['조건 대기'],
         step2=True,price=SimpleNamespace(price=price,currency='USD'))
     assert reference_price_display(price,'USD') == display
-    assert text.splitlines()[0]=='기준가격: '+display
+    assert text.splitlines()[0] == '조건 대기'
+    assert '기준가격: ' + display in text.splitlines()

@@ -79,6 +79,7 @@ def test_separate_views_exact_original_model_contract_and_display(market):
         eligible_refs=ctx['request_eligible_refs'],display_view=result['views']['display'])
     rendered = render_display_plan(display,source,'시장 판단: 방향 혼재')
     assert '2026-09-25 관측' in rendered
+    assert rendered.split('\n\n')[1] == '시장 판단: 방향 혼재'
     assert 'KOSDAQ150' not in rendered
     if market == 'kr':
         assert 'KOSPI: 100.00 · +1.00%' in rendered and 'KOSDAQ: 100.00 · +1.00%' in rendered

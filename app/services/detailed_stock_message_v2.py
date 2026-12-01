@@ -660,7 +660,9 @@ def _price_wait_conditions(sc):
     if sc.get('current_rr_reason') == 'ACTIVE_RESISTANCE_OVERLAP':
         current = '선택 지지 접근 또는 현재 저항 중첩 해소 확인'
     elif sc.get('possible_current_barrier') is not None and sc.get('current_rr') is not None:
-        current = '현재 목표 기준 손익비와 중간 장벽 역할 함께 확인'
+        current = ('현재가 기준 손익비 불리 · 중간 장벽 역할 확인'
+                   if sc.get('classification') == 'poor_chase'
+                   else '현재 목표 기준 손익비와 중간 장벽 역할 함께 확인')
     elif sc.get('classification') == 'poor_chase':
         current = '현재가 기준 손익비 불리'
     band = ''
@@ -1457,14 +1459,18 @@ def _cited_filing_rows(context, output, source):
                 if record['classification'] == 'CONTRACT_TERMS':
                     # Each separately labelled contract clause comes from a distinct source cell.
                     excerpts = record['excerpt'].split(' / ')
+            quotations = []
             for literal in excerpts:
                 measured = literal
                 if kind == 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY':
                     # Report periods, product identifiers and clinical phase names are labels.
                     measured = re.sub(r'(?<![A-Za-z0-9])[A-Za-z]+-\d+[A-Za-z]*(?![A-Za-z0-9])'
                         r'|임상\s*\d+(?:/\d+)?\s*상|제\s*\d+\s*기|[1-4]\s*분기', '', literal)
-                if not any(c.isdigit() for c in measured):
-                    text += '\n“' + literal + '”'
+                if literal.strip() and not any(c.isdigit() for c in measured):
+                    quotations.append('“' + literal + '”')
+            if not quotations:
+                continue
+            text += '\n' + '\n'.join(dict.fromkeys(quotations))
             keys = ()
         else:
             continue
@@ -1479,12 +1485,12 @@ def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None):
         from app.services.detailed_stock_message_service import reference_price_display
         quote = ('기준가격: '+reference_price_display(price.price,price.currency)
                  if price is not None and price.price is not None else '기준가격: 미확보')
-        return "\n".join([quote, 'AI 분석 판단: '+decision['overall_direction'],
-            f'판단 균형: BUY {score:.1f} : SELL {10-score:.1f}',
-            '판단 확신도: '+{'HIGH':'높음','MEDIUM':'중간','LOW':'낮음'}[decision['confidence']],
+        return "\n".join([entry_lines[-1], 'AI 분석 판단: '+decision['overall_direction'],
             '신규 매수자: '+axes['fundamental_attractiveness'],
             '보유자: '+{'HOLDABLE':'HOLD','REVIEW':'REVIEW','REDUCE':'REDUCE'}[decision['holder']],
-            entry_lines[-1], decision['holder_reason']])
+            decision['holder_reason'], quote,
+            f'판단 균형: BUY {score:.1f} : SELL {10-score:.1f}',
+            '판단 확신도: '+{'HIGH':'높음','MEDIUM':'중간','LOW':'낮음'}[decision['confidence']]])
     return "\n".join([
         "AI 분석 판단: " + decision["overall_direction"],
         f"판단 균형: BUY {score:.1f} : SELL {10-score:.1f}",

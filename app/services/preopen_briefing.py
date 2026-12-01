@@ -351,8 +351,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         ticker = original['message_id']
         if ticker in {market_id, summary_id}:
             continue
-        sections = [original['text']]
-        if ticker in overlays:
-            sections.append('[장전 확인]\n' + overlays[ticker])
+        sections = (['[장전 확인]\n' + overlays[ticker], original['text']]
+                    if ticker in overlays else [original['text']])
         messages.append(message(ticker, sections))
     return messages
