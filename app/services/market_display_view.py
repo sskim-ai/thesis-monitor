@@ -149,6 +149,8 @@ def display_origin(packet, seed, source, context, aliases, authority_sha256, ref
                     source_hashes=sorted(doc['source_hashes'].values()),
                     publication_context_sha256=digest(temporal), observation_sha256=digest(observation),
                     provider_value_sha256=doc['value_sha256'], fact_sha256=digest(fact), source_path=path)
+                if observation['series_code'] == 'USDKRW' and doc.get('retained_usd_close'):
+                    row['retained_usd_close'] = doc['retained_usd_close']
                 _require(fact['fact_id'] not in origins or origins[fact['fact_id']] == row,
                          'publication_ambiguous_origin')
                 origins[fact['fact_id']] = row
@@ -207,8 +209,8 @@ def _bindings(source, origin, registry, completed):
     return tuple(sorted(bindings, key=lambda b:(b.alias_ref, b.alias_field)))
 
 
-def publication_comparison_fields(fact):
-    """Only fields backed by the replayed same-response comparison."""
+def publication_comparison_fields(fact, provenance=None):
+    """Only fields backed by the replayed same-response or sealed closing comparison."""
     fields = fact['fields']
     pub = fields.get('publication_context', {})
     try:
@@ -216,6 +218,19 @@ def publication_comparison_fields(fact):
                 or fields['change_input_response_sha256'] != pub.get('response_sha256')
                 or date.fromisoformat(fields['previous_observation_date']) >= date.fromisoformat(fact['as_of_date'])):
             return set()
+        if 'comparison_response_sha256' in fields:
+            proof = (provenance or {}).get('retained_usd_close') or {}
+            prior = datetime.fromisoformat(fields['comparison_retrieved_at'])
+            if (fact['fact_type'] != 'market_fx' or fields.get('series_code') != 'USDKRW'
+                    or fields.get('fx_series_basis') != 'ECOS_PUBLISHED_CLOSE'
+                    or fields.get('fx_quote_unit') != 'KRW per USD'
+                    or proof.get('current_response_sha256') != pub['response_sha256']
+                    or prior.utcoffset() is None or prior > datetime.fromisoformat(pub['query_as_of'])
+                    or any(proof.get('previous_' + key) != fields.get('comparison_' + key)
+                           for key in ('response_sha256', 'row_sha256', 'retrieved_at'))
+                    or any(proof.get(key) != fields.get(key) for key in (
+                        'previous_value', 'change_value', 'change_pct', 'previous_observation_date'))):
+                return set()
         if fact['fact_type'] in {'market_nominal_yield', 'market_real_yield',
                                 'market_breakeven_inflation', 'market_credit_spread'}:
             level, previous, delta = (fields.get(key) for key in ('level_pct', 'previous_level_pct', 'change_bp'))
@@ -303,7 +318,7 @@ def build_display_view(source, *, market, assessment_date, origin):
             if valid:
                 allowed = eligible_fields & {'fields.level_pct','fields.level','fields.price_usd_per_barrel','fields.value'}
                 if allowed:
-                    comparison = eligible_fields & publication_comparison_fields(fact)
+                    comparison = eligible_fields & publication_comparison_fields(fact, provenance)
                     if comparison:
                         allowed |= comparison
                         basis = 'LATEST_PUBLISHED_WITH_COMPARISON'

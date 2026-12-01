@@ -222,6 +222,7 @@ def retained_ecos_fx_display(body, *, publication, source_hashes, anchor_value, 
                     if math.isfinite(relative):
                         change,pct,previous_day = delta,relative,latest
                         proof = dict(proof,comparison_date=latest,
+                            comparison_value=old_value,
                             comparison_response_sha256=old_proof['raw_response_sha256'],
                             comparison_row_sha256=old_proof['raw_row_sha256'],
                             comparison_retrieved_at=old_proof['retrieved_at'])

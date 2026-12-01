@@ -339,6 +339,8 @@ def _publication_facts(packet, assessed):
                 fact['source'] = provider
                 fact.setdefault('fields', {})['publication_context'] = temporal
                 _same_publication_comparison(fact, observation, doc['value']['observations'])
+                if provider == 'ecos' and observation['series_code'] == 'USDKRW' and doc.get('retained_usd_close'):
+                    _retained_usd_close_comparison(fact, doc['retained_usd_close'])
                 ref = fact['fact_id']
                 require(ref not in facts or facts[ref] == fact, 'ambiguous_publication_occurrence:' + ref)
                 facts[ref] = fact
@@ -376,6 +378,20 @@ def _publication_facts(packet, assessed):
             facts[ref] = fact
             refs.setdefault(ref, []).append(path)
     return list(facts.values()), denials, refs
+
+
+def _retained_usd_close_comparison(fact, comparison):
+    """Carry an already source-bound comparison without promoting an FX signal."""
+    fields = fact['fields']
+    if comparison['current_response_sha256'] != fields['publication_context']['response_sha256']:
+        return
+    fields.update({key: comparison[key] for key in ('previous_value', 'change_value', 'change_pct',
+                                                   'previous_observation_date')})
+    fields.update(fx_quote_unit=comparison['quote_unit'], fx_series_basis=comparison['series_basis'],
+                  change_input_response_sha256=comparison['current_response_sha256'],
+                  comparison_response_sha256=comparison['previous_response_sha256'],
+                  comparison_row_sha256=comparison['previous_row_sha256'],
+                  comparison_retrieved_at=comparison['previous_retrieved_at'])
 
 
 def numeric_alias_audit(context, source):

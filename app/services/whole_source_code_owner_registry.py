@@ -46,6 +46,8 @@ _OWNER_SPECS = (
     ("scripts/r9_offline_stage_replay.py", "market_capture_binding", False),
 )
 _KR8_OWNER_SPECS = (
+    ("app/services/retained_ecos_usd_close.py", "retained_ecos_usd_close_comparison", False),
+    ("app/services/kr_close_fx.py", "kr_close_fx_projection", False),
     ("scripts/kr8_fy1_models.py", "kr8_model_scope_and_visibility", False),
     ("app/services/kr_forward_valuation_context.py", "kr8_forward_valuation_context", False),
     ("app/services/kr_forward_valuation_message.py", "kr8_forward_valuation_renderer", False),

@@ -78,7 +78,8 @@ def replay_selected_market_publications(**kwargs):
 
 
 def replay_fresh_publications(*, run_id, run_started_at, acquisition_cutoff, as_of,
-                              providers, policy, market_scope='ALL22', _selected_market_fields=False):
+                              providers, policy, market_scope='ALL22', _selected_market_fields=False,
+                              retained_usd_close=()):
     times = (run_started_at, acquisition_cutoff, as_of)
     if any(t.utcoffset() is None for t in times) or not run_started_at <= as_of <= acquisition_cutoff:
         raise ValueError('fresh_publication_generation_time_invalid')
@@ -88,6 +89,8 @@ def replay_fresh_publications(*, run_id, run_started_at, acquisition_cutoff, as_
         raise ValueError('publication_selection_requires_explicit_boolean')
     if _selected_market_fields and market_scope != 'ALL22':
         raise ValueError('selected_publication_scope_mismatch')
+    if retained_usd_close and market_scope != 'SELECTED_KR':
+        raise ValueError('retained_usd_close_scope_mismatch')
     expected = {'fred','ecos'} if _selected_market_fields else {'ecos'} if market_scope in {'KR8_ONLY','SELECTED_KR'} else set(PROVIDERS)
     if set(providers) != expected:
         raise ValueError('fresh_publication_exact_provider_set_required')
@@ -169,7 +172,14 @@ def replay_fresh_publications(*, run_id, run_started_at, acquisition_cutoff, as_
             temporal = observation['raw_payload']['publication_context']
             if temporal['response_sha256'] not in hashes.values():
                 raise ValueError('fresh_publication_unbound_observation')
-        return dict(value=value, value_sha256=digest(value), original_receipts=receipts, source_hashes=hashes)
+        doc = dict(value=value, value_sha256=digest(value), original_receipts=receipts, source_hashes=hashes)
+        usd = [row for row in result.observations if row.series_code == 'USDKRW'] if name == 'ecos' else []
+        if retained_usd_close and len(usd) == 1:
+            from app.services.retained_ecos_usd_close import compare
+            comparison = compare(usd[0], bodies=bodies, retained=retained_usd_close, policy=policy)
+            if comparison is not None:
+                doc['retained_usd_close'] = comparison
+        return doc
 
     async def run():
         output = {}

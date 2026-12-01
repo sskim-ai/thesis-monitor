@@ -321,13 +321,17 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                     change_value=delta.value if comparable else None,
                     change_pct=pct.value if comparable else None,
                     observation_date=fact['as_of_date'], comparison_date=prior_date if comparable else None))
-                text += ' · ECOS 일별 환율'
+                text += ' · ECOS 공표 종가' if series == 'USDKRW' else ' · ECOS 일별 환율'
         not_current = (display_view is not None and fact is not None
                        and publication.get('freshness_state') == 'PUBLICATION_CURRENTNESS_UNPROVEN'
                        and publication.get('observation_date') == fact['as_of_date'])
         add('fx' if is_fx else 'macro', label, [fact] if valid else [], bindings, text=text,
             unavailable_text=label+': 최신 발표 자료 미확인' if not_current else None,
-            proof={'publication_context_sha256': digest(publication), **({'display_only_derived_claim_id':derived['claim_id'],
+            proof={'publication_context_sha256': digest(publication),
+                **({key: fields[key] for key in ('comparison_response_sha256', 'comparison_row_sha256',
+                                               'comparison_retrieved_at')}
+                    if series == 'USDKRW' and len(bindings) == 4 and 'comparison_response_sha256' in fields else {}),
+                **({'display_only_derived_claim_id':derived['claim_id'],
                 'derived_registry_sha256':digest(derived['numeric_registry']), 'direction_eligible':False} if derived else {})} if valid else {})
 
     if market == 'us':

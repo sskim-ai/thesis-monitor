@@ -699,6 +699,11 @@ def publication_inputs(root, frozen, outcome, policy):
         publications['market_scope'] = frozen['scope']
     if selected:
         publications['market_scope']='SELECTED_'+frozen['selected_market'].upper()
+    if kr:
+        from app.services.retained_ecos_usd_close import read_retained_usd_close
+        retained = read_retained_usd_close(root, frozen)
+        if retained:
+            publications['retained_usd_close'] = retained
     if night_value is None:
         return dict(publications=publications,night=None)
     if night_value.get('optional_night_failure'):

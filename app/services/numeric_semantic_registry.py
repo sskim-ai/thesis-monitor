@@ -2305,6 +2305,7 @@ _MARKET_SERIES_LABELS = {
     ("volatility_index_level", "VIXCLS"): "VIX",
     ("volatility_return_pct", "VIXCLS"): "VIX 등락률",
     ("fx_rate", "USDKRW"): "원/달러 환율",
+    ("fx_point_change", "USDKRW"): "원/달러 환율 변동폭",
     ("fx_return_pct", "USDKRW"): "원/달러 환율 등락률",
     ("fx_rate", "USDKRW_KR_CLOSE"): "원/달러 환율",
     ("fx_point_change", "USDKRW_KR_CLOSE"): "원/달러 환율 변동폭",

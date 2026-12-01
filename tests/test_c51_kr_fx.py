@@ -12,7 +12,11 @@ import pytest
 from app.macro.providers.ecos import EcosProvider
 from app.macro.providers.ecos_daily_fx import DAILY_FX, TABLE, daily_fx_requests
 from app.services.fresh_publication_replay import public_request, replay_fresh_publications
+from app.services.macro_source_time import publication_context
 from app.services.production_message_renderer import market_message
+from app.services import retained_ecos_usd_close
+from app.services.research_artifact_budget import ArtifactCapacityError
+from app.services.retained_ecos_usd_close import ROLE, ROUTE
 from app.services.sealed_fresh_dispatch import read_route, wire_identity
 from app.services.unified_snapshot_contract import digest
 from app.services.unified_run_artifacts import sha256_bytes
@@ -41,7 +45,7 @@ def quote_rows(series):
         TIME=day, DATA_VALUE=value) for day, value in values]
 
 
-def captured_replay(change=None, series=tuple(DAILY_FX)):
+def captured_replay(change=None, series=tuple(DAILY_FX), *, retained=()):
     calls, receipts, bodies = [], [], {}
     def send(request):
         calls.append(request)
@@ -82,6 +86,7 @@ def captured_replay(change=None, series=tuple(DAILY_FX)):
     collected = asyncio.run(provider.collect(AT))
     replayed = replay_fresh_publications(run_id='c51-fx', run_started_at=AT,
         acquisition_cutoff=AT + timedelta(seconds=1), as_of=AT, market_scope='SELECTED_KR', policy=POLICY,
+        retained_usd_close=retained,
         providers={'ecos': dict(receipts=receipts, bodies=bodies,
             body_hashes={name: sha256_bytes(raw) for name, raw in bodies.items()})})
     return collected, replayed, calls
@@ -103,7 +108,8 @@ def projection(publications):
 
 def render(publications):
     projected = projection(publications)
-    output = dict(decision(projected['context']), market='KR')
+    context = projected['context']
+    output = dict(decision(context), market='KR', macro_context_refs=list(context['macro_context'])[:1])
     return projected, market_message(SimpleNamespace(market='kr', gen='c51-fx',
         projected={'kr': projected}, markets={'kr': output}, fresh_stocks={}))['text']
 
@@ -166,6 +172,74 @@ def test_old_single_ecos_capture_remains_readable_without_invented_fx_calls():
     _, text = render(replayed)
     assert '원/달러: 1,310.00원' in text
     assert '원/100엔: 관측값 미확보' in text and '원/유로: 관측값 미확보' in text
+
+
+def retained_close(*, label='원/달러 환율(종가)', unit='원', value='1300', retrieved=None):
+    query = AT - timedelta(days=1)
+    retrieved = retrieved or query + timedelta(seconds=1)
+    body = json.dumps({'KeyStatisticList': {'row': [dict(CLASS_NAME='환율', KEYSTAT_NAME=label,
+        DATA_VALUE=value, CYCLE='20260924', UNIT_NAME=unit)]}}, ensure_ascii=False)
+    timeproof = publication_context(provider='ecos', series='USDKRW', period='20260924',
+        query_as_of=query, retrieved_at=retrieved, response_bytes=body.encode(), cadence='source_period',
+        latest_verified=True, daily_required=True)
+    return dict(body=body, publication=timeproof, source_seal_sha256='a'*64,
+        receipt=dict(provider='ecos', sealed_logical_id=ROLE, request=dict(method='GET', route=ROUTE, params={}),
+            outcome='HTTP_RESPONSE', http_status=200, artifact_sha256=timeproof['response_sha256'],
+            requested_at=query.isoformat(), received_at=retrieved.isoformat(), run_id='prior-kr',
+            sealed_final_receipt_sha256='b'*64))
+
+
+def test_retained_usd_close_is_available_in_registry_market_context_and_rendering():
+    prior = retained_close()
+    _, replayed, calls = captured_replay(series=(), retained=(prior,))
+    result, text = render(replayed)
+    assert len(calls) == 1 and replayed['external_provider_calls'] == 0
+    fx = result['context']['macro_context']['market:fx:USDKRW']
+    assert fx['previous_observation_date'] == '2026-09-24'
+    assert fx['values'] == {'value': {'value': 1310, 'unit': 'KRW'},
+        'previous_value': {'value': 1300, 'unit': 'KRW'}, 'change_value': {'value': 10, 'unit': 'KRW'},
+        'change_pct': {'value': 0.7692, 'unit': 'pct'}}
+    assert 'market:fx:USDKRW' not in result['context']['request_eligible_refs']
+    assert '원/달러: 1,310.00원 (2026-09-25 관측) · +10.00원 (+0.77%, 2026-09-24 대비) · ECOS 공표 종가' in text
+    proof = result['views']['display']['origin']['publication_origins']['market:fx:USDKRW']['retained_usd_close']
+    assert proof['previous_response_sha256'] == prior['receipt']['artifact_sha256']
+
+
+@pytest.mark.parametrize('failure', ['wrong_definition', 'wrong_unit', 'future', 'body_hash', 'conflict'])
+def test_retained_usd_close_rejects_bad_comparison_and_preserves_the_level(failure):
+    prior = retained_close(label='원/달러 환율' if failure == 'wrong_definition' else '원/달러 환율(종가)',
+        unit='달러' if failure == 'wrong_unit' else '원',
+        retrieved=AT + timedelta(seconds=1) if failure == 'future' else None)
+    if failure == 'body_hash':
+        prior['body'] = prior['body'].replace('1300', '1290')
+    captures = (prior, retained_close(value='1305')) if failure == 'conflict' else (prior,)
+    _, replayed, calls = captured_replay(series=(), retained=captures)
+    result, text = render(replayed)
+    assert len(calls) == 1 and replayed['external_provider_calls'] == 0
+    fx = result['context']['macro_context']['market:fx:USDKRW']
+    assert fx['values'] == {'value': {'value': 1310, 'unit': 'KRW'}}
+    assert '원/달러: 1,310.00원 (2026-09-25 관측) · 비교 자료 미확보' in text
+
+
+@pytest.mark.parametrize('failure', [OSError('fixture_disk_full'), ArtifactCapacityError(
+    code='fixture_budget', role='source', current=10, projected=11, cap=10)])
+def test_retained_usd_close_optional_write_preserves_no_prior_result(tmp_path, monkeypatch, failure):
+    root = tmp_path / 'kr-2026-09-27' / 'source'
+    (tmp_path / 'kr-2026-09-26').mkdir()
+    frozen = {'sessions': {'kr': '2026-09-27'}, 'frozen_at': AT.isoformat(), 'generation_id': 'c51-fx'}
+    monkeypatch.setattr(retained_ecos_usd_close, '_from_regular_run', lambda *args: retained_close())
+
+    def reject_write(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(retained_ecos_usd_close, 'durable_json', reject_write)
+    retained_ecos_usd_close.freeze_retained_usd_close(root, frozen)
+    assert retained_ecos_usd_close.read_retained_usd_close(root, frozen) == ()
+    path = root / retained_ecos_usd_close.ARTIFACT
+    path.parent.mkdir(parents=True)
+    path.write_text('{"payload":{},"sha256":"bad"}')
+    with pytest.raises(ValueError, match='retained_usd_close_freeze_mismatch'):
+        retained_ecos_usd_close.freeze_retained_usd_close(root, frozen)
 
 
 def test_one_observation_does_not_invent_a_zero_change():
