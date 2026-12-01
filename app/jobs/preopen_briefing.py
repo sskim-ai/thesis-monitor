@@ -16,7 +16,7 @@ from app.jobs.unified_market_snapshot import (
 )
 from app.services.preopen_base import read_preopen_base
 from app.services.preopen_briefing import effective_view, preopen_window, render_briefing
-from app.services.preopen_delivery import freeze_opening, opening_guard, reconcile_opening
+from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
 from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
 from app.services.preopen_sources import collect_preopen_sources
 from app.services.production_delivery import destination_fingerprint
@@ -144,8 +144,9 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                 try:
                     # Each request uses the collector's shared deadline. Completed
                     # observations survive a later source's cutoff or timeout.
+                    prior_news = read_prior_news_coverage(**delivery_scope, before=clock())
                     sources = await collect_preopen_sources(market, **source_scope, enable_network=True,
-                                                            capture_directory=opening / 'source')
+                        capture_directory=opening / 'source', prior_news_coverage=prior_news)
                 except TimeoutError:
                     source_status = 'TIMEOUT'
                 except (ImportError, OSError, ValueError):

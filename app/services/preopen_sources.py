@@ -49,6 +49,7 @@ SEC_MATERIAL_ITEMS = {'1.01', '1.02', '2.01', '2.02', '2.03', '2.04', '2.05', '2
 SEC_REVIEW_FORMS = SEC_REPORTS | {'8-K', '6-K', 'F-1', 'S-1'}
 OBSERVATION_LEVELS = ('close', 'value', 'level', 'level_pct', 'price_usd_per_barrel')
 READ_SECONDS = 8.0
+_NO_NEWS_HISTORY = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _instant(value):
@@ -102,6 +103,60 @@ def _window(row, provider, *, at, base_cutoff, zone):
     anchor_day = anchor.astimezone(zone).date() if anchor else today - timedelta(days=2)
     wanted = max(3, (today - anchor_day).days + 1)
     return lower, today - timedelta(days=min(wanted, 31)), wanted > 31, set(watermark.get('ids') or ())
+
+
+def _news_progress(record, prior, *, at):
+    skipped, checked, attempted = prior
+    requested, received = (_instant(record.get(name)) for name in ('queried_at', 'received_at'))
+    if record.get('reason') == 'RATE_LIMITED' or (record.get('status') == 'TIMEOUT' and requested is None):
+        skipped += 1
+    elif requested and requested <= at:
+        skipped, attempted = 0, max(attempted, requested)
+        if (received and requested <= received <= at
+                and record.get('status') in {'NO_SIGNIFICANT_CHANGE', 'HEADLINE_REVIEW'}):
+            checked = max(checked, received)
+    return skipped, checked, attempted
+
+
+def _prior_news_progress(provider, targets, history, *, at):
+    """Carry forward scheduling from frozen, same-security coverage."""
+    prior = {ticker: (0, _NO_NEWS_HISTORY, _NO_NEWS_HISTORY) for ticker in targets}
+    for coverage in reversed(history):
+        for record in coverage:
+            ticker = record.get('ticker')
+            target = targets.get(ticker)
+            if (target is None or record.get('provider') != provider
+                    or record.get('security_id') != target.canonical_security_id):
+                continue
+            saved = record.get('news_schedule')
+            if not isinstance(saved, dict):
+                prior[ticker] = _news_progress(record, prior[ticker], at=at)
+                continue
+            skipped = saved.get('deferred_openings')
+            checked, attempted = (_instant(saved.get(key)) for key in ('last_checked_at', 'last_attempted_at'))
+            if (type(skipped) is int and skipped >= 0
+                    and all(stamp is None or stamp < at for stamp in (checked, attempted))):
+                prior[ticker] = skipped, checked or _NO_NEWS_HISTORY, attempted or _NO_NEWS_HISTORY
+            else:
+                prior[ticker] = _news_progress(record, prior[ticker], at=at)
+    return prior
+
+
+def _news_order(rows, provider, progress, events, *, at):
+    """Schedule independently of the baseline evidence watermark."""
+    def priority(row):
+        ticker = row['ticker']
+        skipped, checked, attempted = progress.get(ticker, (0, _NO_NEWS_HISTORY, _NO_NEWS_HISTORY))
+        watermark = ((row.get('preopen') or {}).get('event_watermarks') or {}).get(provider, {})
+        requested, received = (_instant(watermark.get(name)) for name in ('requested_at', 'received_at'))
+        checked_regular = _NO_NEWS_HISTORY
+        if watermark.get('status') == 'CHECKED' and requested and received and requested <= received <= at:
+            checked_regular = received
+        filing_review = any(event.get('official') and event.get('material') and event.get('incremental') == 'CONFIRMED'
+                            for event in events.get(ticker, ()))
+        return checked, -skipped, checked_regular, attempted, not filing_review, ticker
+
+    return sorted(rows, key=priority)
 
 
 def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone):
@@ -233,11 +288,9 @@ async def _sec(client, security, *, first, today, settings):
     count = len(columns[0])
     times, items = recent.get('acceptanceDateTime', []), recent.get('items', [])
     gap = any((end := _day(old.get('filingTo'))) is None or end >= first for old in filings.get('files', ()))
-    candidates = []
+    candidates, unsupported = [], []
     for index, (form, receipt, document, filed) in enumerate(zip(*columns, strict=True)):
         category = str(form).removesuffix('/A')
-        if category not in SEC_REVIEW_FORMS:
-            continue
         at = _instant(times[index]) if index < len(times) else None
         published = at.astimezone(NEW_YORK).date() if at else _day(filed)
         if published is None:
@@ -249,6 +302,10 @@ async def _sec(client, security, *, first, today, settings):
                 or not re.fullmatch(r'[A-Za-z0-9_.-]+', str(document)) or document in {'.','..'}):
             gap = True
             continue
+        if category not in SEC_REVIEW_FORMS:
+            name = str(form) if re.fullmatch(r'[A-Z0-9][A-Z0-9 -]{0,17}(?:/A)?', str(form)) else 'UNKNOWN'
+            unsupported.append(_event_row('sec_edgar', receipt, name, None, published, at, official=True))
+            continue
         values = items[index].split(',') if index < len(items) and isinstance(items[index], str) else ()
         section = {part for value in values if re.fullmatch(r'[0-9]+\.[0-9]{2}', part := value.strip())}
         material = category in SEC_REPORTS or (category == '8-K' and bool(section & SEC_MATERIAL_ITEMS))
@@ -257,7 +314,7 @@ async def _sec(client, security, *, first, today, settings):
             official=True, material=material, revision=str(form).endswith('/A'),
             filing_metadata=dict(issuer_cik=cik, filing_form=str(form), filing_items=sorted(section),
                 materiality_basis=('FILING_FORM' if category in SEC_REPORTS else 'FILING_ITEM') if material else None)))
-    return candidates, gap or (bool(times) and len(times) != count)
+    return candidates, gap or (bool(times) and len(times) != count), unsupported
 
 
 def saved_market_rows(display, source):
@@ -387,7 +444,8 @@ def _stored_market(run_roots, market, session, as_of):
 
 async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_roots,
                                   settings=None, base_cutoff=None, enable_network=False,
-                                  clock=lambda: datetime.now(timezone.utc), transport=None, capture_directory=None):
+                                  clock=lambda: datetime.now(timezone.utc), transport=None,
+                                  capture_directory=None, prior_news_coverage=()):
     """Collect a small supplement; each network attempt is optional and deadline-bounded."""
     started = clock()
     if market not in {'kr', 'us'} or any(at.utcoffset() is None for at in
@@ -537,13 +595,19 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         pairs = (('filings', 'opendart'), ('news', 'naver_news')) if market == 'kr' else (
             ('filings', 'sec_edgar'), ('news', 'google_news_rss'))
         for topic, provider in pairs:
-            for row in rows:
+            ordered = rows
+            if topic == 'news' and enable_network:
+                progress = _prior_news_progress(provider, targets, prior_news_coverage, at=started)
+                ordered = _news_order(rows, provider, progress, result['events'], at=started)
+            first_record = len(result['coverage'])
+            for row in ordered:
                 ticker = row['ticker']
                 target = targets.get(ticker)
                 if not enable_network or not target:
                     cover(topic, provider, 'DISABLED' if not enable_network else 'UNAVAILABLE',
                           ticker=ticker, reason='NETWORK_DISABLED' if not enable_network else 'IDENTITY_UNAVAILABLE')
                     continue
+                identity = dict(ticker=ticker, security_id=target.canonical_security_id)
                 supported = {
                     'naver_news': settings.naver_client_id and settings.naver_client_secret,
                     'google_news_rss': True,
@@ -551,7 +615,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                     'sec_edgar': settings.sec_user_agent and re.fullmatch(r'[0-9]{1,10}', target.cik or ''),
                 }
                 if not supported[provider]:
-                    cover(topic, provider, 'UNAVAILABLE', ticker=ticker, reason='IDENTITY_OR_SETTINGS_UNAVAILABLE')
+                    cover(topic, provider, 'UNAVAILABLE', reason='IDENTITY_OR_SETTINGS_UNAVAILABLE', **identity)
                     continue
                 lower, first, clipped, previous = _window(row, provider, at=started, base_cutoff=base_cutoff, zone=zone)
                 if topic == 'news':
@@ -560,11 +624,13 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                 else:
                     fetch_filing = _dart if market == 'kr' else _sec
                     collect = partial(fetch_filing, client, target, first=first, today=today, settings=settings)
-                observed = await read(provider, topic, collect, ticker=ticker)
+                observed = await read(provider, topic, collect, **identity)
                 if observed is None:
                     continue
                 value, checked, received, receipts = observed
                 gaps = []
+                unsupported_forms = set()
+                checked_through = min(received, cutoff)
                 if topic == 'news':
                     candidates, publications, capped = value
                     times = [at for _, url, at in publications if at and url]
@@ -574,10 +640,18 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                     if capped and not naver_covered:
                         gaps.append('NEWS_RESULTS_CAPPED')
                 else:
-                    candidates, incomplete_page = value
+                    candidates, incomplete_page, *outside_scope = value
                     if incomplete_page:
                         gaps.append('FILING_PAGE_OR_METADATA_INCOMPLETE')
-                checked_through = min(received, cutoff)
+                    if outside_scope:
+                        unsupported = _incremental(outside_scope[0], lower=lower, base_cutoff=base_cutoff,
+                                                   previous=previous, checked=checked_through, zone=zone)
+                        if not (lower or base_cutoff):
+                            unsupported = [event for event in outside_scope[0]
+                                           if (at := _instant(event['published_at'])) is None or at <= checked_through]
+                        unsupported_forms = {event['title'] for event in unsupported}
+                        if unsupported_forms:
+                            gaps.append('FILING_FORM_OUTSIDE_SCOPE')
                 if any((at := _instant(event['published_at'])) is not None and at > checked_through
                        for event in candidates):
                     gaps.append('EVENT_AFTER_QUERY_CUTOFF')
@@ -597,12 +671,23 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                           else 'FILING_REVIEW' if filing_review else 'HEADLINE_REVIEW' if events
                           else 'NO_SIGNIFICANT_CHANGE')
                 prior = ((row.get('preopen') or {}).get('event_watermarks') or {}).get(provider, {}) if lower else {}
-                cover(topic, provider, status, ticker=ticker, queried_at=checked.isoformat(),
+                cover(topic, provider, status, queried_at=checked.isoformat(),
                       received_at=received.isoformat(), prior_query_at=_iso(lower),
                       prior_source_query_cutoff=prior.get('source_query_cutoff'),
                       prior_receipt_sha256=prior.get('source_receipt_sha256'),
                       queried_from=first.isoformat(), event_count=len(events), material_change=material,
-                      filing_metadata_review=filing_review, coverage_gaps=gaps, **receipts)
+                      filing_metadata_review=filing_review, coverage_gaps=gaps, **identity, **receipts,
+                      **({'unsupported_filing_forms': sorted(unsupported_forms)} if unsupported_forms else {}))
+            if topic == 'news' and enable_network:
+                schedule_at = clock()
+                for record in result['coverage'][first_record:]:
+                    ticker = record['ticker']
+                    if ticker not in progress:
+                        continue
+                    skipped, checked, attempted = _news_progress(record, progress[ticker], at=schedule_at)
+                    record['news_schedule'] = dict(deferred_openings=skipped,
+                        last_checked_at=_iso(checked) if checked != _NO_NEWS_HISTORY else None,
+                        last_attempted_at=_iso(attempted) if attempted != _NO_NEWS_HISTORY else None)
     cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
     mapping = map_latest_completed_krx_night_session(started)
     for series in KR_NIGHT_SERIES:

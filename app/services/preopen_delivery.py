@@ -6,10 +6,11 @@ import fcntl
 import re
 from contextlib import contextmanager
 from copy import copy
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from app.services.analysis_report_service import telegram_render_parts
+from app.services.market_session import preceding_exchange_session_date
 from app.services.research_artifact_budget import plain_path
 from app.services.production_delivery import ProductionDelivery, destination_fingerprint
 from app.services.unified_run_artifacts import durable_json, load_json, sanitized
@@ -233,6 +234,45 @@ def _save_pointer(opening, manifest, path, root):
         durable_json(target, pointer, exclusive=True)
 
 
+def _completed_manifest(root, opening, market, opening_session):
+    pointer = load_json(plain_path(opening / 'completed.json'))
+    stored = pointer['scope']
+    scope, key, path = _session_path(root, market, opening_session, stored['destination_fingerprint'], True)
+    manifest = load_json(plain_path(path))
+    if (stored != scope or stored != manifest['scope'] or manifest['mode'] != 'NO_SEND'
+            or manifest['session_sha256'] != key or pointer['preview'] != path.relative_to(root).as_posix()
+            or pointer['manifest_sha256'] != digest(manifest)):
+        raise ValueError('preopen_frozen_pointer_drift')
+    return manifest, key, path
+
+
+def read_prior_news_coverage(*, root, market, opening_session, recipient_fingerprint, before):
+    """Read a bounded set of already frozen openings for scheduling hints only."""
+    calendar = {'kr': 'XKRX', 'us': 'XNYS'}[market]
+    root = Path(root)
+    session = opening_session
+    coverage = []
+    for _ in range(8):
+        session = preceding_exchange_session_date(calendar, session)
+        if session is None:
+            break
+        opening = root / 'openings' / market / session.isoformat()
+        try:
+            manifest, _, _ = _completed_manifest(root, opening, market, session)
+            if manifest['scope']['destination_fingerprint'] != recipient_fingerprint:
+                continue
+            metadata = manifest['metadata']
+            generated = datetime.fromisoformat(metadata['generated_at'])
+            if generated.utcoffset() is None or generated >= before:
+                continue
+            cohort = set(metadata['query_subjects'])
+            coverage.append(tuple(row for row in metadata['source_coverage'] if isinstance(row, dict)
+                and row.get('topic') == 'news' and row.get('ticker') in cohort))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return tuple(coverage)
+
+
 async def reconcile_opening(*, opening, root, market, opening_session, recipient_fingerprint):
     """Read or finish a prepared freeze without collecting or rebuilding a briefing."""
     root = plain_path(root)
@@ -240,18 +280,10 @@ async def reconcile_opening(*, opening, root, market, opening_session, recipient
     completed = plain_path(opening / "completed.json")
     prepared = plain_path(opening / "freeze-intent.json")
     if completed.exists():
-        pointer = load_json(completed)
-        stored = pointer["scope"]
-        old_scope, old_key, old_path = _session_path(root, market, opening_session,
-                                                    stored["destination_fingerprint"], True)
-        manifest = load_json(plain_path(old_path))
-        if (stored != old_scope or stored != manifest["scope"]
-                or pointer["preview"] != old_path.relative_to(root).as_posix()
-                or pointer["manifest_sha256"] != digest(manifest)):
-            raise ValueError("preopen_frozen_pointer_drift")
-        if stored != scope:
+        manifest, old_key, old_path = _completed_manifest(root, opening, market, opening_session)
+        if manifest['scope'] != scope:
             return _scope_mismatch()
-        return _delivery_status(old_path, old_scope, old_key, dry_run=True, duplicate=True)
+        return _delivery_status(old_path, scope, old_key, dry_run=True, duplicate=True)
     if prepared.exists():
         intent = load_json(prepared)
         frozen = intent["manifest"]

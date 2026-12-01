@@ -159,18 +159,19 @@ def test_official_filing_precedes_news_in_the_summary(market, at, published, exp
     base_day = date(2026, 11, 27)
     row = dict(ticker='AAA', status='COMPLETE', economic='WAIT')
     base = SimpleNamespace(status='COMPLETE', is_current=True, cutoff=None, session=base_day,
-                           messages=(), rows=[row])
+                           messages=(dict(message_id='AAA', text='보존 상세'),), rows=[row])
     news = [dict(title=f'언론 보도 {i}', official=False) for i in range(1, 4)]
     filing = dict(title='공급계약 공시', published_at=published, published_date='2026-11-30',
                   official=True, material=True, revision=published is None,
                   timestamp_uncertain=published is None, incremental='CONFIRMED')
     if published:
         filing.update(evidence_scope='FILING_DOCUMENT', document_checked=True)
-    market_message, summary = briefing.render_briefing(market, briefing.preopen_window(market, now),
+    market_message, summary, detail = briefing.render_briefing(market, briefing.preopen_window(market, now),
         base, dict(market=[], events={'AAA': [*news, filing]}, coverage=[]), now)
-    text = summary['text']
-    assert text.index(f'{expected} · 공급계약 공시') < text.index('언론 보도 1')
-    assert '언론 보도 3' not in text
+    assert f'{expected} · 공급계약 공시' in summary['text']
+    assert '언론 보도' not in summary['text']
+    assert detail['text'].index(f'{expected} · 공급계약 공시') < detail['text'].index('언론 보도 1')
+    assert '보존 상세' in detail['text']
     assert ('공식 변경 · 기존 판단 적용 재검토' in market_message['text']) == (published is not None)
 
 
@@ -189,3 +190,62 @@ def test_opening_does_not_treat_sec_metadata_as_document_findings():
     assert '공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가' in summary['text']
     assert '본문 확인 필요 · 8-K (SEC · 2026-11-30 08:01:00 ET · 0000123456-26-000001 · Item 2.02)' in summary['text']
     assert filing['url'] in summary['text']
+
+
+@pytest.mark.parametrize('size', [30, 60, 100])
+def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(size):
+    from app.services.preopen_delivery import render_preopen_messages
+
+    now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
+    base_day = date(2026, 11, 27)
+    subjects = [f'SYN{i:03}' for i in range(size)][::-1]
+    quote_subject, official_subject, unsupported_subject, missing_subject = subjects[:4]
+    assert len({quote_subject, official_subject, unsupported_subject, missing_subject}) == 4
+    rows = [dict(ticker=ticker, status=('B2_UNISSUED_TIMEOUT' if ticker == missing_subject else 'COMPLETE'),
+                 economic='WAIT') for ticker in subjects]
+    rows[0]['preopen'] = dict(security_id='sec:quote', market='us', currency='USD', price_basis='regular_close',
+                             close=100, current_scenario=dict(stop_ref='frozen', stop=95))
+    original_text = '상세 근거와 이모지 📈' * 600
+    original = [dict(message_id=ticker, text=original_text) for ticker in subjects if ticker != missing_subject]
+    base = SimpleNamespace(status='PARTIAL', is_current=True, cutoff=None, session=base_day,
+        messages=(dict(message_id='MARKET_US', text='기존 시장'),
+                  dict(message_id='SUMMARY_US', text='기존 요약'), *original), rows=rows)
+    effective = briefing.EffectiveView(base.messages, rows, {missing_subject: dict(status='TIMEOUT')},
+                                       dict(rendered_completed=0))
+    news = dict(title='긴 보고 제목 📈' * 600, official=False)
+    events = {ticker: [news] for ticker in subjects[4:]}
+    events[official_subject] = [news, dict(title='confirmed filing', published_at=now.isoformat(),
+        official=True, material=True, incremental='CONFIRMED', document_checked=True,
+        evidence_scope='FILING_DOCUMENT')]
+    coverage = [dict(ticker=ticker, topic=topic, provider=provider,
+                     status='NO_SIGNIFICANT_CHANGE' if ticker == quote_subject else 'PARTIAL')
+                for ticker in subjects for topic, provider in [('filings', 'sec_edgar'), ('news', 'google_news_rss')]]
+    scope = next(r for r in coverage if r['ticker'] == unsupported_subject and r['topic'] == 'filings')
+    scope['unsupported_filing_forms'] = ['40-F']
+    quote = dict(security_id='sec:quote', market='us', currency='USD', adjustment_basis='unadjusted',
+        share_basis_comparable=True, market_session='pre_market', observation_timestamp=now.isoformat(),
+        source='fixture', max_age_seconds=60, latency_seconds=1, value=90)
+    messages = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
+        dict(market=[], events=events, coverage=coverage, quotes={quote_subject: quote}), now,
+        effective=effective)
+    summary = messages[1]
+    assert summary['text'].index(official_subject) < summary['text'].index(quote_subject)
+    assert '기존 무효화선 이하' in summary['text'] and '공식 근거' in summary['text']
+    assert f'추가 자료 확인 {size - 4}종목' in summary['text']
+    assert '장전 보충 · B2 시간 초과' in summary['text']
+    assert len(summary['text'].encode('utf-16-le')) // 2 < 1500
+    assert summary['base_content_sha256'] == digest('기존 요약')
+    assert messages[0]['base_content_sha256'] == digest('기존 시장')
+    assert [message['message_id'] for message in messages[2:]] == [m['message_id'] for m in original]
+    parts = render_preopen_messages(messages)
+    for message in parts[2:]:
+        ticker = message['message_id']
+        assert message['base_content_sha256'] == digest(original_text)
+        assert message['text'].endswith(original_text)
+        if ticker == unsupported_subject:
+            assert '확인 범위 밖 SEC 공시 유형 · 40-F' in message['text']
+        chunks = message['telegram_parts']
+        assert len(chunks) > 1
+        assert all(len(part['text'].encode('utf-16-le')) // 2 <= 4096 for part in chunks)
+        assert ''.join(part['text'].split('\n', 1)[1] for part in chunks) == message['text']
+    assert {r['ticker'] for r in coverage} == set(subjects)

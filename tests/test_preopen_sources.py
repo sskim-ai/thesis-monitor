@@ -29,18 +29,126 @@ def owned(ticker, *, provider, at, previous=(), cik=None, corp_code=None):
 
 
 def execute(market, *, at, rows=(), handler=None, run_roots=None, window=timedelta(minutes=5), base_cutoff=None,
-            capture_directory=None,
+            capture_directory=None, prior_news_coverage=(),
             **settings):
-    return asyncio.run(sources.collect_preopen_sources(market, opening_session=OPEN, rows=rows,
+    return asyncio.run(sources.collect_preopen_sources(market, opening_session=at.date(), rows=rows,
         cutoff=at + window, run_roots=run_roots or {}, base_cutoff=base_cutoff, settings=Settings(_env_file=None,
         ohlcv_base_url=settings.pop('ohlcv_base_url', ''), **settings),
         enable_network=handler is not None, clock=lambda: at,
-        transport=httpx.MockTransport(handler) if handler is not None else None, capture_directory=capture_directory))
+        transport=httpx.MockTransport(handler) if handler is not None else None, capture_directory=capture_directory,
+        prior_news_coverage=prior_news_coverage))
 
 
 def coverage(result, *, ticker, provider):
     return next(row for row in result['coverage']
                 if row.get('ticker') == ticker and row['provider'] == provider)
+
+
+def test_limited_news_follows_frozen_same_security_coverage_across_openings(tmp_path):
+    from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage
+
+    subjects = ['ALPHA', 'BETA', 'GAMMA', 'DELTA', 'EPSILON', 'ZETA']
+    prior = US_AT - timedelta(days=3)
+    rows = [owned(ticker, provider='google_news_rss', at=prior, cik=str(index))
+            for index, ticker in enumerate(subjects, start=1)]
+    completed = []
+    for idx in range(3):
+        at = US_AT + timedelta(days=idx)
+        scope = dict(root=tmp_path, market='us', opening_session=at.date(), recipient_fingerprint=digest('recipient'))
+        history = read_prior_news_coverage(**scope, before=at)
+        assert len(history) == idx
+        calls = []
+
+        def send(request):
+            if request.url.host == 'data.sec.gov':
+                cik = request.url.path.removeprefix('/submissions/CIK').removesuffix('.json')
+                calls.append(('filing', cik))
+                return httpx.Response(200, json=dict(cik=cik, filings=dict(files=[], recent=dict(
+                    form=[], accessionNumber=[], primaryDocument=[], filingDate=[]))))
+            assert request.url.host == 'news.google.com'
+            calls.append(('news', request.url.params['q']))
+            if len(calls) == len(subjects) + 3:
+                return httpx.Response(429)
+            return httpx.Response(200, text='<rss><channel/></rss>')
+
+        roster = list(reversed(rows)) if idx == 1 else rows
+        output = execute('us', at=at, rows=roster, handler=send, sec_user_agent='fixture',
+                         prior_news_coverage=history)
+        assert [topic for topic, _ in calls] == ['filing'] * 6 + ['news'] * 3
+        assert output['requests'] == {'sec_edgar': 6, 'google_news_rss': 3}
+        news = [record for record in output['coverage'] if record['topic'] == 'news']
+        assert {record['ticker'] for record in news} == set(subjects)
+        assert [record['status'] for record in news] == [
+            'NO_SIGNIFICANT_CHANGE', 'NO_SIGNIFICANT_CHANGE', 'UNAVAILABLE', *(['NOT_QUERIED'] * 3),
+        ]
+        assert news[2]['reason'] == 'HTTP_429'
+        assert all(record['news_schedule']['deferred_openings'] > 0 and record['reason'] == 'RATE_LIMITED'
+                   for record in news[3:])
+        assert all(record['prior_query_at'] == prior.isoformat() for record in news[:2])
+        completed.extend(record['ticker'] for record in news[:2])
+        with opening_guard(root=tmp_path, market='us', opening_session=at.date()) as opening:
+            result = asyncio.run(freeze_opening(**scope, opening=opening,
+                messages=[dict(message_id='SUMMARY_US', text='합성 테스트')],
+                metadata=dict(generated_at=at.isoformat(), query_subjects=subjects,
+                              source_coverage=output['coverage'])))
+        assert result['status'] == 'COMPLETE' and not result['normal_messages_sent']
+
+    assert len(completed) == len(set(completed)) == len(subjects)
+    tomorrow = US_AT + timedelta(days=3)
+    scope.update(opening_session=tomorrow.date())
+    assert read_prior_news_coverage(**scope, before=US_AT) == ()
+    assert read_prior_news_coverage(
+        **{**scope, 'recipient_fingerprint': digest('other recipient')}, before=tomorrow) == ()
+    pointer = tmp_path / 'openings' / 'us' / at.date().isoformat() / 'completed.json'
+    pointer.write_text('{}')
+    assert len(read_prior_news_coverage(**scope, before=tomorrow)) == 2
+
+
+@pytest.mark.parametrize('stops_at', [0, 2, 4])
+def test_news_throttle_position_and_reversed_roster_keep_full_coverage(stops_at):
+    rows = [owned(ticker, provider='google_news_rss', at=US_AT - timedelta(days=1))
+            for ticker in ('ZETA', 'DELTA', 'GAMMA', 'ALPHA', 'BETA')]
+    outputs = []
+    for roster in (rows, rows[::-1]):
+        calls = []
+
+        def send(request):
+            calls.append(request.url.params['q'])
+            if len(calls) == stops_at + 1:
+                return httpx.Response(429)
+            return httpx.Response(200, text='<rss><channel/></rss>')
+
+        result = execute('us', at=US_AT, rows=roster, handler=send)
+        news = [row for row in result['coverage'] if row['topic'] == 'news']
+        assert len(calls) == stops_at + 1 == result['requests']['google_news_rss']
+        assert len(news) == len(rows)
+        assert news[stops_at]['reason'] == 'HTTP_429'
+        assert [row.get('reason') for row in news] == (
+            [None] * stops_at + ['HTTP_429'] + ['RATE_LIMITED'] * (len(rows) - stops_at - 1))
+        outputs.append(calls)
+    assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize('with_watermark', [True, False])
+def test_sec_metadata_retains_unsupported_form_as_incomplete_scope(with_watermark):
+    row = owned('ACME', provider='sec_edgar', at=US_AT - timedelta(days=1), cik='123456')
+    if not with_watermark:
+        row['preopen']['event_watermarks'] = {}
+
+    def send(request):
+        if request.url.host == 'news.google.com':
+            return httpx.Response(200, text='<rss><channel/></rss>')
+        return httpx.Response(200, json=dict(cik='123456', filings=dict(files=[], recent=dict(
+            form=['40-F', '40-F/A'], accessionNumber=['0000123456-26-000001', '0000123456-26-000002'],
+            primaryDocument=['annual.htm', 'future.htm'], filingDate=['2026-11-30', '2026-11-30'],
+            acceptanceDateTime=['2026-11-30T12:00:00Z', '2026-11-30T14:00:00Z']))))
+
+    output = execute('us', at=US_AT, rows=[row], handler=send, sec_user_agent='fixture')
+    scoped = coverage(output, ticker='ACME', provider='sec_edgar')
+    assert scoped['status'] == 'PARTIAL'
+    assert scoped['unsupported_filing_forms'] == ['40-F']
+    assert 'FILING_FORM_OUTSIDE_SCOPE' in scoped['coverage_gaps']
+    assert not scoped['material_change'] and not output['events']
 
 
 def test_sec_uses_acceptance_timestamp_document_scope_and_amendment():
