@@ -73,6 +73,10 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
             stop_timeframe=assessment.invalidation_timeframe if stop is not None else None,
             status=sc.get('status'), rr=rr, possible_barrier=scenario_value('possible_current_barrier'),
             reason=sc.get('current_rr_reason'), applicable_from=applicable_from)
+        basis = sc.get('possible_current_barrier_basis')
+        if isinstance(basis, dict) and all(scenario_value('possible_current_barrier_basis.' + bound) is not None
+                                          for bound in ('zone_low', 'zone_high')):
+            current_scenario['possible_barrier_basis'] = basis
     band_target = scenario_value('band_target')
     support_scenario = None
     if scenario_row is not None:
@@ -82,6 +86,13 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
             rr=scenario_value('band_rr'), intersection=sc.get('rr2_intersection'),
             rr2_low=scenario_value('rr2_low'), rr2_high=scenario_value('rr2_high'),
             reason=sc.get('band_reason'), overlap=sc.get('band_overlap'))
+        blocker = sc.get('band_blocker_basis')
+        if blocker == 'SAME_AS_CURRENT_BARRIER':
+            blocker = (current_scenario or {}).get('possible_barrier_basis')
+        elif not all(scenario_value('band_blocker_basis.' + bound) is not None for bound in ('zone_low', 'zone_high')):
+            blocker = None
+        if isinstance(blocker, dict):
+            support_scenario['blocker_basis'] = blocker
     history = context.get('historical_price_context') or {}
     review = output.get('economic_price_review') or {}
     side = review.get('preferred_boundary', 'NONE')
@@ -124,9 +135,9 @@ def _rr_basis(quality, rr, target, barrier):
 
 def accepted_stock_summary(packet, plan, entry_context):
     from app.services.detailed_stock_message_v2 import (
-        _completed_price_session, _economic_price_projection, _entry_assessment, final_entry_action,
+        _completed_price_session, _economic_price_projection, _entry_assessment, _technical_label, final_entry_action,
     )
-    from app.services.kr_forward_valuation_message import KrForwardMessagePlan
+    from app.services.kr_forward_valuation_message import FPER_BASIS_FORMAT, KrForwardMessagePlan
     from app.services.detailed_stock_message_service import reference_price_display
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
@@ -142,10 +153,7 @@ def accepted_stock_summary(packet, plan, entry_context):
     def price(value):
         return _price_display(value,currency) if value is not None else '미산출'
     technical = output.get('technical_assessment',{})
-    state = {'SUPPORTIVE':'지지','MIXED':'혼재','ADVERSE':'약화','INSUFFICIENT':'자료 부족'}.get(technical.get('state'),'미산출')
-    change = {'IMPROVING':'개선','DETERIORATING':'악화','STABLE':'변화 제한'}.get(technical.get('change'))
-    if change:
-        state += '·'+change
+    state = _technical_label(technical)
     support = next((r for r in plan.rows if r.row_id=='price:accepted-tactical-support'),None)
     scenario = next((r for r in plan.rows if r.row_id=='price:selected-support-rr'),None)
     entries = base.accepted_calibration.entries
@@ -153,7 +161,11 @@ def accepted_stock_summary(packet, plan, entry_context):
     keys = set(scenario.numeric_registry_keys if scenario else ())
     def value(field):
         key = sc.get('evidence_ref','').removeprefix('canonical:')+':fields.entry_scenario.'+field
-        return sc.get(field) if key in keys else None
+        if key not in keys:
+            return None
+        owner, dot, bound = field.partition('.')
+        value = sc.get(owner)
+        return value.get(bound) if dot and isinstance(value, dict) else value
     rr = number(value('current_rr'))
     rr_text = ('2배 미만' if rr is not None and rr < 2 and f'{rr:.2f}'=='2.00'
                else f'{rr:.2f}배' if rr is not None else '미산출')
@@ -188,7 +200,10 @@ def accepted_stock_summary(packet, plan, entry_context):
                     else 'CONDITIONAL' if action.startswith('조건부 신규 매수 검토 가능')
                     else 'AVOID' if output['new_buyer']=='AVOID' else 'WAIT')
     quote = reference_price_display(base.valuation.price,currency) if base.valuation.price is not None else '미산출'
+    fper_basis = next((row.text for row in plan.rows if row.row_id == 'valuation:CURRENT_FY1_FPER'
+                       and row.formatting_contract == FPER_BASIS_FORMAT), None)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
+        **({'fper_basis': fper_basis} if fper_basis else {}),
         overall=decision['overall_direction'],holder={'HOLDABLE':'HOLD','REVIEW':'REVIEW','REDUCE':'REDUCE'}[decision['holder']],
         economic=output['new_buyer'],technical=state,entry_quality=assessment.quality,
         rr=rr_text, **({'rr_basis': rr_basis} if rr_basis else {}), support=(price(entries['tactical_watch_low'])+'–'+price(entries['tactical_watch_high']) if support else '미산출'),
@@ -231,6 +246,8 @@ def _render(market, completed, cutoff, rows):
                 continue
             rr_note = ' (' + row['rr_basis'] + ')' if row.get('rr_basis') else ''
             lines.append(f"{row['ticker']} {row['price']} | {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']} · RR {row['rr']}{rr_note}")
+            if 'fper_basis' in row:
+                lines.append(row['fper_basis'])
             technical = f"지지 {row['support']} | RR2 {row['rr2']}"
             if 'price_review' in row:
                 from app.services.detailed_stock_message_v2 import _economic_price_lines

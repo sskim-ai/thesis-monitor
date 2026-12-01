@@ -1464,7 +1464,9 @@ def _candidate_scenario(zone, all_zones, price, resistance, invalid, current_rr)
         if target is None or resistance["zone_low"] < target["zone_low"]:
             target = resistance
     active = any(z["zone_low"] <= price <= z["zone_high"] for z in actual_resistance)
-    overlap = any(z["zone_low"] <= hi and z["zone_high"] >= lo for z in actual_resistance)
+    band_overlap = min((z for z in actual_resistance if z["zone_low"] <= hi and z["zone_high"] >= lo),
+                       key=lambda z: max(lo, z["zone_low"]), default=None)
+    overlap = band_overlap is not None
     # A prior confirmed resistance below the current quote is a legitimate
     # *hypothetical* re-approach barrier. A different support below the quote
     # is not automatically resistance when a future lower entry is imagined.
@@ -1478,10 +1480,11 @@ def _candidate_scenario(zone, all_zones, price, resistance, invalid, current_rr)
                 and (z["zone_low"] <= price or role(z) == "unresolved")]
     # Unresolved intervening role affects only the hypothetical band. Do not
     # skip it to manufacture a distant fixed target.
-    unresolved_band = any(z["zone_low"] < (band["zone_low"] if band else math.inf)
-                          and z not in band_pool for z in possible)
+    band_blocker = band_overlap or min(
+        (z for z in possible if z["zone_low"] < (band["zone_low"] if band else math.inf)
+         and z not in band_pool), key=lambda z: z["zone_low"], default=None)
     band_reason = ("SUPPORT_RESISTANCE_OVERLAP" if overlap else
-                   "INTERMEDIATE_ROLE_UNCONFIRMED" if unresolved_band else
+                   "INTERMEDIATE_ROLE_UNCONFIRMED" if band_blocker is not None else
                    "RESISTANCE_UNAVAILABLE" if band is None else None)
     if band_reason:
         band = None
@@ -1495,16 +1498,18 @@ def _candidate_scenario(zone, all_zones, price, resistance, invalid, current_rr)
     if band is not None and stop is not None and 0 < stop < lo:
         band_rr = (calculate_risk_reward(current_price=(lo + hi) / 2,
                    resistance=band, invalidation=invalid, support=None).get("current_price") or {})
-    unknown_above = min((z["zone_low"] for z in others if role(z) == "unresolved"
+    unknown_above = min((z for z in others if role(z) == "unresolved"
                          and z["zone_high"] >= price and
-                         (target is None or z["zone_low"] < target["zone_low"])), default=None)
-    def target_meta(z):
+                         (target is None or z["zone_low"] < target["zone_low"])),
+                        key=lambda z: z["zone_low"], default=None)
+    def target_meta(z, *, bounds=False):
         if z is None:
             return None
         return dict(source=z.get("source", "deterministic_ohlcv_structure"),
                     zone_id=z.get("zone_id"), timeframe=z["timeframe"],
                     role_basis=z.get("entry_role_basis", role(z)),
-                    anchor_refs=list(z.get("price_anchor_refs") or _anchor_keys(z)))
+                    anchor_refs=list(z.get("price_anchor_refs") or _anchor_keys(z)),
+                    **({"zone_low": z["zone_low"], "zone_high": z["zone_high"]} if bounds else {}))
     return {k: v for k, v in {
         "reference_price": price, "invalidation": stop,
         "invalidation_reason": invalid.get("reason"), "status": invalid.get("status"),
@@ -1523,7 +1528,10 @@ def _candidate_scenario(zone, all_zones, price, resistance, invalid, current_rr)
                               current.get("reason") if not rr else None),
         "current_upside_pct": _round((target["zone_low"] - price) / price * 100) if rr else None,
         "current_downside_pct": _round((price - stop) / price * 100) if rr else None,
-        "possible_current_barrier": unknown_above,
+        "possible_current_barrier": unknown_above["zone_low"] if unknown_above else None,
+        "possible_current_barrier_basis": target_meta(unknown_above, bounds=True),
+        "band_blocker_basis": ("SAME_AS_CURRENT_BARRIER" if band_blocker is not None and band_blocker is unknown_above
+                               else target_meta(band_blocker, bounds=True)),
         "band_target": band["zone_low"] if band else None,
         "band_target_basis": ("SAME_AS_CURRENT" if band is not None and band is target
                               else target_meta(band)),

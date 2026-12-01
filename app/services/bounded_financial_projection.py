@@ -807,7 +807,8 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 lineage = opendart_field_lineage(selection.row, logical_field=metric,
                     report_code=filing.report_code, source_column='thstrm_amount', selected=True,
                     requested_fs_div=selection.basis)
-                fields[metric] = {"lineage": lineage, "raw_sha": raw_hashes[selection.basis]}
+                fields[metric] = {"lineage": lineage, "raw_sha": raw_hashes[selection.basis],
+                                  "api_row": selection.row}
                 lineages.extend(opendart_lineage_records(selection.row, logical_field=metric,
                     report_code=filing.report_code, selected=True, requested_fs_div=selection.basis))
                 values[metric] = lineage.get('amount')
@@ -870,6 +871,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
     stale = freshness.full_financial_freshness=='stale'
     if stale:
         denied.append({'field':'all','reason':'EXISTING_FINANCIAL_FRESHNESS_STALE'})
+    current_dart_quality = {}
     # Only the latest selected formal period can authorize current comparison.
     for row in ordered:
         if current_gap or stale:
@@ -912,18 +914,45 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 inputs['foreign_source_documents'] = {h: quarter_sources[h] for h in sorted(derived_hashes)}
         bundle = {'source_inputs': inputs, 'source_inputs_sha256': quality_digest(inputs),
             'source_generation_id': plan['run_id']}
-        quality_bundles.append({**bundle, 'quality': source_quality(bundle)})
+        quality = source_quality(bundle)
+        if row.provider == 'opendart':
+            targets = {}
+            for key, field in quality['fields'].items():
+                if field.get('hard_denial_reasons') == ['extreme_observation_uncorroborated'] and field.get('lineage'):
+                    revenue_key = key.split('.')[0] + '.revenue'
+                    revenue = quality['fields'][revenue_key]
+                    if revenue['prose_eligible']:
+                        targets.update({key: field['lineage'], revenue_key: revenue['lineage']})
+            if targets:
+                from app.services.dart_report_artifact import verified_dart_report
+                from app.services.dart_business_tables import reported_statement_cells
+                cells = reported_statement_cells(verified_dart_report(plan, acquisition, directory, receipts), targets)
+                if cells:
+                    for key, cell in cells.items():
+                        original = witnesses[row.id]['fields'][targets[key]['logical_field']]
+                        cell.update(api_raw_value=original['api_row'][targets[key]['source_column']],
+                                    api_raw_sha256=original['raw_sha'])
+                    matched_inputs = {**inputs, 'statement_cells': cells}
+                    matched_bundle = {**bundle, 'source_inputs': matched_inputs,
+                                      'source_inputs_sha256': quality_digest(matched_inputs)}
+                    matched_quality = source_quality(matched_bundle)
+                    if any(f.get('statement_reconciliation') for f in matched_quality['fields'].values()):
+                        bundle, quality = matched_bundle, matched_quality
+            current_dart_quality[row.id] = quality
+        quality_bundles.append({**bundle, 'quality': quality})
     for row in validated:
         witness = witnesses[row.id]
+        dart_quality = None
+        if row.provider == 'opendart':
+            dart_quality = current_dart_quality.get(row.id) or build_reported_observation_quality(
+                formal=row, preliminary=None, ticker=plan['ticker'], cutoff=created.date())
         for metric in METRICS:
             source = witness['fields'].get(metric)
             if not source:
                 continue
             errors = list(field_errors(row, metric))
-            if row.provider == 'opendart':
-                owned_quality = build_reported_observation_quality(formal=row, preliminary=None,
-                    ticker=plan['ticker'], cutoff=created.date())
-                errors.extend(owned_quality['fields']['current.' + metric]['hard_denial_reasons'])
+            field_quality = dart_quality['fields']['current.' + metric] if dart_quality else {}
+            errors.extend(field_quality.get('hard_denial_reasons', ()))
             if plan['provider'] == 'sec_edgar':
                 scope = 'ANNUAL' if row.period_scope == 'annual' else 'SINGLE_QUARTER' if row.period_scope == 'single-quarter' else None
                 lineage = {'source_document_id': source.get('source_document_id'), 'source_document_type': source.get('source_document_type'),
@@ -952,6 +981,11 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                     'statement_basis': original.get('statement_basis'), 'currency': original.get('currency'),
                     'unit': original.get('currency'), 'unit_scale': 1, 'fiscal_year': row.fiscal_year,
                     'source_reported_value': original.get('amount'), 'original_lineage': original}
+                if field_quality.get('statement_reconciliation'):
+                    lineage.update(statement_reconciliation=field_quality['statement_reconciliation'],
+                        reported_value_basis='SAME_FILING_STATEMENT_TABLE',
+                        quality_reason_codes=field_quality['quality_reason_codes'],
+                        valuation_or_recurring_profit_eligible=False)
                 role, raw_sha = witness['role'], source['raw_sha']
             records.append(field_record(plan, metric=metric, value=getattr(row, metric), lineage=lineage,
                 quality=errors, raw_sha=raw_sha, role=role))

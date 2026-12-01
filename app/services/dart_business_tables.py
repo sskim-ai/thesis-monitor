@@ -20,7 +20,7 @@ def compact(text):
     return re.sub(r"\s+", "", text)
 
 
-def _numeric(raw):
+def amount_digits(raw):
     value = compact(raw).replace("−", "-")
     if value.startswith("(") and value.endswith(")"):
         value = "-" + value[1:-1]
@@ -28,6 +28,13 @@ def _numeric(raw):
         return None
     digits = value.replace(",", "")
     if len(digits) > 16:
+        return None
+    return digits
+
+
+def _numeric(raw):
+    digits = amount_digits(raw)
+    if digits is None:
         return None
     return float(digits) if "." in digits else int(digits)
 
@@ -308,3 +315,89 @@ def project_table(rows, section, scope, prior, notes, start, end, term, owner_he
                           headers[c], row_label if cell.context else subject, section, scope, extra[:2])
             numbers.append((score, (metric, subject, scope, period), obj))
     return texts, numbers
+
+
+def reported_statement_cells(report, fields):
+    """Read the standalone-quarter columns of the selected report's tagged income statement."""
+    from xml.etree import ElementTree as ET
+    from app.services.dart_business_report import _cover, _grid
+
+    if report is None:
+        return {}
+    xml, source = report
+    try:
+        doc = xml.decode('utf-8-sig')
+        year_start, report_end, _ = _cover(doc, source['corp_code'], source['report_code'])
+    except (ValueError, UnicodeError):
+        return {}
+    matches = {key: [] for key in fields}
+    groups = re.finditer(r'<TABLE-GROUP\s+ACLASS="\{XBRL\}IS_([CS])\d+"[^<>]*>.*?</TABLE-GROUP>', doc, re.S)
+    for group_index, group in enumerate(groups):
+        # Some filings contain non-XML narrative outside the XBRL statement.
+        try:
+            statement = ET.fromstring(group[0])
+        except ET.ParseError:
+            continue
+        tables = statement.findall('TABLE')
+        if len(tables) != 2:
+            continue
+        caption, amounts = tables
+        labels = [''.join(node.itertext()).strip() for node in caption.findall('./TBODY/TR/TE')]
+        units = [_unit(text) for text in labels if '단위' in text]
+        header = amounts.find('THEAD')
+        if len(units) != 1 or not units[0] or units[0][0] != 'KRW' or header is None:
+            continue
+        headers = _grid(ET.tostring(header, encoding='unicode'), 0, lambda _: 0)
+        if len(headers) != 2:
+            continue
+        basis = 'CFS' if group[1] == 'C' else 'OFS'
+        title = compact(statement.findtext('TITLE') or '')
+        if not title.endswith('손익계산서') or ('연결' in title) != (basis == 'CFS'):
+            continue
+        for key, occurrence in fields.items():
+            if (occurrence['rcept_no'] != source['receipt_no'] or occurrence['fs_div'] != basis
+                    or occurrence['reprt_code'] != source['report_code'] or occurrence['currency'] != 'KRW'
+                    or occurrence['amount_period_type'] != 'single_quarter'):
+                continue
+            prior = occurrence['amount_role'] == 'comparison'
+            year = int(report_end[:4]) - prior
+            end = str(year) + report_end[4:]
+            start = str(int(year_start[:4]) - prior) + year_start[4:]
+            source_labels = occurrence.get('source_labels') or {}
+            term = compact(source_labels.get('frmtrm_q_nm' if prior else 'thstrm_nm') or '')
+            periods = [text for text in labels if term and compact(text).startswith(term)
+                       and [f'{y}-{int(m):02d}-{int(d):02d}' for y, m, d in _DATE.findall(text)] == [start, end]]
+            columns = [i for i, (upper, lower) in enumerate(zip(*headers))
+                       if compact(upper.text) == term and compact(lower.text) == '3개월']
+            if len(periods) != 1 or len(columns) != 1:
+                continue
+            col = columns[0]
+            # The dated statement header covers year-to-date. Its separate three-month
+            # subcolumn ends on the same date and begins on the first day two months earlier.
+            duration = _role(headers[1][col].text, '', start, end, ())
+            if not duration or duration[1:] != (occurrence['amount_period_start'], occurrence['amount_period_end']):
+                continue
+            quarter = {'11013': 'FQ', '11012': 'H', '11014': 'TQ'}.get(source['report_code'])
+            prefix = 'PFY' if prior else 'CFY'
+            member = 'Consolidated' if basis == 'CFS' else 'Separate'
+            context = (f'{prefix}{year}d{quarter}Q_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_'
+                       f'ifrs-full_{member}Member')
+            for i, row in enumerate(amounts.findall('./TBODY/TR')):
+                if len(row) != len(headers[0]) or any(node.get('COLSPAN', '1') != '1'
+                        or node.get('ROWSPAN', '1') != '1' for node in row):
+                    continue
+                cell = row[col]
+                if (cell.tag != 'TE' or cell.get('ACODE') != occurrence['account_id']
+                        or cell.get('ACONTEXT') != context or cell.get('ANEGATED') != 'N'):
+                    continue
+                text = ''.join(cell.itertext()).strip()
+                matches[key].append(dict(
+                    ticker=source['ticker'], corp_code=source['corp_code'], receipt=source['receipt_no'],
+                    xml_sha256=source['xml_sha256'], zip_sha256=source['zip_sha256'],
+                    table=statement.get('ACLASS'), statement_group_index=group_index,
+                    row=i, column=col, account=cell.get('ACODE'),
+                    context=context, fs_div=basis, period_header=periods[0], column_header='3개월',
+                    unit=units[0][0], scale=units[0][1], raw_value=text,
+                    period_start=duration[1], period_end=duration[2],
+                    amount_role=occurrence['amount_role'], api_occurrence=occurrence['source_row_identity']))
+    return {key: cells[0] for key, cells in matches.items() if len(cells) == 1}

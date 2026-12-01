@@ -64,9 +64,9 @@ def test_separate_current_and_research_refs_decimal_labels_and_dates():
     assert bindings['CURRENT_FY1_FPER']['fact']['decimal_value'].startswith('3.333')
     rows=valuation_rows(v)
     text=str([r.model_dump(mode='json') for r in rows])
-    assert '현재가 기준 fPER(FY1): 3.33배' in text
+    assert 'fPER(FY1) 3.33배' in text
     assert 'KIS 리서치 fPER(FY1): 9.50배' in text
-    assert '2026-09-30 정규장 종가 기준' in text and '2026-07-01 추정' in text
+    assert 'KIS 비조정 정규장 종가 100원(2026-09-30)' in text and '2026-07-01 추정' in text
     assert len({r.row_id for r in rows})==3
 
 
@@ -192,7 +192,7 @@ def test_real_typed_renderer_preserves_base_per_pbr_and_rejects_mutation(monkeyp
     rendered=render_accepted_v2_production(ep,plan)
     assert rendered.validation.valid
     assert audit(rendered.text,ep,plan)['status']=='PASS'
-    assert '현재가 기준 fPER(FY1): 3.33배' in rendered.text
+    assert 'fPER(FY1) 3.33배' in rendered.text
     assert 'KIS 리서치 fPER(FY1): 9.50배' in rendered.text
     with pytest.raises(ValueError,match='post_render_mutation'):
         audit(rendered.text+'0',ep,plan)

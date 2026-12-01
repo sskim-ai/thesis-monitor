@@ -1100,6 +1100,10 @@ NUMERIC_SEMANTICS = {
         (r"(?:동적\s*)?지지(?:구간|대)", r"support zone"),
         "currency",
     ),
+    "chart_barrier_zone_price": _spec(
+        "chart_barrier_zone_price", ("KRW", "USD"), ("진입 시나리오 장벽 구간",),
+        (r"장벽.*구간",), "currency",
+    ),
     "chart_rr2_watch_price": _spec(
         "chart_rr2_watch_price", ("KRW", "USD"), ("기술 손익비 2배 관찰 가격",),
         (r"손익비.*관찰.*가격",), "currency",
@@ -1747,6 +1751,10 @@ _FIELD_RULES = (
     ),
     NumericFieldRule(
         ("chart_support_zone",), r"fields\.entry_scenario\.(?:current_target|band_target|possible_current_barrier)", "resistance_zone_price", "currency",
+    ),
+    NumericFieldRule(
+        ("chart_support_zone",), r"fields\.entry_scenario\.(?:possible_current_barrier_basis|band_blocker_basis)\.zone_(?:low|high)",
+        "chart_barrier_zone_price", "currency",
     ),
     NumericFieldRule(
         ("chart_support_zone",), r"fields\.entry_scenario\.(?:rr2_ceiling_inward|rr2_low|rr2_high|current_rr2_ceiling_inward)", "chart_rr2_watch_price", "currency",

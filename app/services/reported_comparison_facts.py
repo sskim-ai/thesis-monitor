@@ -32,6 +32,11 @@ def comparative_facts(quality, *, ticker, issuer_id, projection=None):
             "anomaly_cautions": quality["quality_reason_codes"],
             "limitations": quality["limitations"], "recurrence_verified": False,
         }
+        table_roles = [role for role in ("current", "comparison") if comparison[role].get("statement_reconciliation")]
+        if table_roles:
+            fields["reported_value_basis"] = {role: "SAME_FILING_STATEMENT_TABLE" for role in table_roles}
+            fields["anomaly_cautions"] = sorted(set(fields["anomaly_cautions"]).union(
+                *(comparison[role]["owned_anomaly_codes"] for role in table_roles)))
         if comparison.get('fiscal_comparability'):
             fields['period_type'] = 'annual'
             fields['fiscal_comparability'] = deepcopy(comparison['fiscal_comparability'])

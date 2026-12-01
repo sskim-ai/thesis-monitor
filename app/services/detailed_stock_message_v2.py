@@ -642,6 +642,37 @@ def _confirmed_breakout(context, refs):
             and {"two_close_breakout", "volume_ratio_confirmed"}.issubset(state.get("reasons", ())))
 
 
+def _technical_label(technical):
+    state = technical.get('state')
+    change = technical.get('change')
+    label = {'SUPPORTIVE':'지지', 'MIXED':'혼재', 'ADVERSE':'약화',
+             'INSUFFICIENT':'자료 부족'}.get(state, '미산출')
+    trend = {'IMPROVING':'최근 회복', 'DETERIORATING':'최근 악화', 'STABLE':'최근 변화 제한'}.get(change)
+    if trend:
+        return {'ADVERSE':'구조 약세', 'MIXED':'추세 혼재'}.get(state, label) + ' · ' + trend
+    return label
+
+
+def _price_wait_conditions(sc):
+    if not sc:
+        return ''
+    current = ''
+    if sc.get('current_rr_reason') == 'ACTIVE_RESISTANCE_OVERLAP':
+        current = '선택 지지 접근 또는 현재 저항 중첩 해소 확인'
+    elif sc.get('possible_current_barrier') is not None and sc.get('current_rr') is not None:
+        current = '현재 목표 기준 손익비와 중간 장벽 역할 함께 확인'
+    elif sc.get('classification') == 'poor_chase':
+        current = '현재가 기준 손익비 불리'
+    band = ''
+    if sc.get('rr2_intersection') == 'EMPTY':
+        band = '선택 지지에도 손익비 2배 구간 없음 · 지지·목표 구조 변화 확인'
+    elif sc.get('band_reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED':
+        band = '지지 접근 가정의 중간 장벽 역할 확인'
+    elif sc.get('band_reason') == 'SUPPORT_RESISTANCE_OVERLAP':
+        band = '선택 지지와 저항 중첩 해소 확인'
+    return ' · '.join(part for part in (current, band) if part)
+
+
 def final_entry_action(output, model_input, assessment):
     """One action owner for both detailed and cohort presentation."""
     technical = output.get('technical_assessment')
@@ -652,7 +683,15 @@ def final_entry_action(output, model_input, assessment):
         if action in {'신규 매수 검토 가능','조건부 신규 매수 검토 가능'}:
             action = '기술지표 개선 또는 확인 신호 대기'
         elif action != '기술지표 개선 또는 확인 신호 대기':
-            action += ' · 기술지표 약화 추가 확인'
+            action += ' · 기술 구조 약세 추가 확인' if technical.get('change') else ' · 기술지표 약화 추가 확인'
+    conditions = _price_wait_conditions(getattr(assessment, 'scenario', None))
+    if conditions and assessment.quality != 'BLOCKED':
+        if output['new_buyer'] in {'WAIT', 'AVOID'}:
+            action += ' · 가격 관찰: ' + conditions
+        elif action in {'가격 조정 또는 신규 확인 신호 대기', '선택 지지와 손익비 2배 가격 조건 재확인 대기'}:
+            action = conditions + ' 대기'
+        elif '대기' in action:
+            action += ' · 가격 관찰: ' + conditions
     return action
 
 
@@ -692,12 +731,7 @@ def _entry_lines(output, model_input, entry_context, market, session, *, assessm
     lines.append(detail)
     if technical is not None:
         explanation = b2.technical_reason(technical['reason'], technical['evidence_refs'])
-        label = {'SUPPORTIVE': '지지', 'MIXED': '혼재', 'ADVERSE': '약화',
-                 'INSUFFICIENT': '자료 부족'}[technical['state']]
-        change = {'IMPROVING': '회복·개선', 'DETERIORATING': '악화 진행',
-                  'STABLE': '변화 제한'}.get(technical.get('change'))
-        if change:
-            label += ' · ' + change
+        label = _technical_label(technical)
         lines.append(f'기술지표 판단: {label} — {_sentence_lines(explanation)}')
         refs.update(technical['evidence_refs'])
     lines.append(f'최종 신규매수 행동: {action}')
@@ -746,7 +780,11 @@ def _entry_scenario_row(packet, base, assessment, session):
     unit = {'us':'USD', 'kr':'KRW'}[packet.market]
     def display(key, *, ratio=False, pct=False):
         path = 'fields.entry_scenario.' + key
-        if key not in sc:
+        owner, dot, field = key.partition('.')
+        expected = sc.get(owner)
+        if dot:
+            expected = expected.get(field) if isinstance(expected, dict) else None
+        if expected is None:
             return None
         try:
             f, n, r, value = _source_number(fact_id, path, base.source_stock)
@@ -755,12 +793,22 @@ def _entry_scenario_row(packet, base, assessment, session):
         if (f['fact_type'] != 'chart_support_zone' or f['as_of_date'] != session
                 or n.get('ticker') != packet.ticker or f['fields'].get('currency') != unit
                 or f['fields']['entry_scenario'].get('chart_only') is not True
-                or r['unit'] != ('x' if ratio else 'pct' if pct else unit) or number(value) != number(sc[key])):
+                or r['unit'] != ('x' if ratio else 'pct' if pct else unit) or number(value) != number(expected)):
             return None
         hashes.update((digest(f), digest(n), digest(r)))
         paths.append(fact_id + ':' + path)
         return (('2배 미만(반올림 경계)' if number(value) < 2 and f'{value:.2f}' == '2.00'
                  else f'{value:.2f}배') if ratio else f'{value:.2f}%' if pct else _price_display(value, unit))
+    def barrier_range(key):
+        if sc.get(key) == 'SAME_AS_CURRENT_BARRIER':
+            key = 'possible_current_barrier_basis'
+        basis = sc.get(key)
+        if not isinstance(basis, dict):
+            return None
+        frame = {'daily':'일봉', 'weekly':'주봉', 'monthly':'월봉'}.get(basis.get('timeframe'))
+        low, high = display(key + '.zone_low'), display(key + '.zone_high')
+        return f'{frame} {low}–{high}' if frame and low and high else None
+
     target, rr = display('current_target'), display('current_rr', ratio=True)
     if rr and sc.get('classification') in ('conditional', 'poor_chase') and (number(rr.removesuffix('배')) or 0) >= 2:
         rr = '2배 미만(반올림 경계)'
@@ -783,8 +831,12 @@ def _entry_scenario_row(packet, base, assessment, session):
         lines.append(f'저항까지 상승 여력 {up} · 무효화선까지 하락 위험폭 {down}')
     barrier = display('possible_current_barrier')
     if barrier:
-        lines.append(('현재 목표까지 중간 장벽 하단 ' if target else '관찰 장벽 하단 ')
-                     + barrier + ' · 저항 역할 미확정')
+        zone = barrier_range('possible_current_barrier_basis')
+        if zone:
+            lines.append('현재가 기준 관찰 장벽 ' + zone + ' · 저항 역할 미확정')
+        else:
+            lines.append(('현재 목표까지 중간 장벽 하단 ' if target else '관찰 장벽 하단 ')
+                         + barrier + ' · 저항 역할 미확정')
     current_ceiling = display('current_rr2_ceiling_inward')
     if current_ceiling:
         lines.append('현재 목표 고정 RR 2배 수학적 상한 ' + current_ceiling + ' (관찰 지지 아님)')
@@ -801,12 +853,14 @@ def _entry_scenario_row(packet, base, assessment, session):
                      (f' · 중간값 RR {midpoint_rr}' if midpoint_rr else '') +
                      f' · 손익비 2배 상한(내향 표시) {ceiling} · 지지 교집합 {note}')
     elif sc.get('band_reason') or sc.get('invalidation_reason'):
+        blocker = barrier_range('band_blocker_basis')
         lines.append('가정 진입 가격대 미산출: ' +
-                     reason_labels.get(sc.get('band_reason'), '유효한 무효화·저항 조건 미확정'))
+                     reason_labels.get(sc.get('band_reason'), '유효한 무효화·저항 조건 미확정') +
+                     (' (' + blocker + ')' if blocker else ''))
     if not lines:
         return None
     return _row('price', 'selected-support-rr', '\n'.join(lines), facts=(ref,),
-        hashes=tuple(sorted(hashes)), numeric=tuple(paths), formatting='selected-support-scenario-v1')
+        hashes=tuple(sorted(hashes)), numeric=tuple(dict.fromkeys(paths)), formatting='selected-support-scenario-v1')
 
 
 def _provider_reference_row(context):

@@ -287,7 +287,7 @@ def economic_context(view, context, classification, *, original_rows=None):
     comparison_keys = ('metric','current_value','prior_comparable_value','growth_pct',
         'period_start','period_end','prior_period_start','prior_period_end','period_type',
         'currency','statement_basis','issuer_id','source_ticker','source_receipt',
-        'anomaly_cautions','reported_quarter_basis','fiscal_comparability')
+        'anomaly_cautions','reported_quarter_basis','fiscal_comparability','reported_value_basis')
     for row in context['decision_evidence']:
         ref = row['ref_id']
         uses = permissions.get(ref, set())
@@ -380,7 +380,8 @@ def economic_context(view, context, classification, *, original_rows=None):
                 continue
             keys = ('metric','value','period_start','period_end','period_role','period_kind',
                     'current_prior_role','currency','unit','statement_basis','filing_date',
-                    'source_provider','source_document_id','semantic','formal_state')
+                    'source_provider','source_document_id','semantic','formal_state','quality_reason_codes',
+                    'reported_value_basis','valuation_or_recurring_profit_eligible')
             observed.append(dict(ref_id=ref, as_of=row.get('period_end'),
                 kind='REPORTED_ABSOLUTE_CONTEXT_ONLY',
                 observation={k:deepcopy(row[k]) for k in keys if k in row}))

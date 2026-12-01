@@ -194,6 +194,28 @@ def _corroboration(formal, preliminary, metric, occurrence, ticker, cutoff):
     }
 
 
+def _same_statement_cell(cell, occurrence, formal):
+    """Reconcile the selected API occurrence with a cell from its verified filing."""
+    if not cell or not occurrence:
+        return False
+    from app.services.dart_business_tables import amount_digits
+    amount = amount_digits(cell["raw_value"])
+    try:
+        raw_krw = _number(cell["api_raw_value"])
+    except ValueError:
+        return False
+    return (amount is not None and cell["ticker"] == formal.ticker
+            and cell["receipt"] == formal.source_filing_id == occurrence["rcept_no"]
+            and cell["fs_div"] == formal.fs_div == occurrence["fs_div"]
+            and cell["api_occurrence"] == occurrence["source_row_identity"]
+            and cell["account"] == occurrence["account_id"]
+            and cell["period_start"] == occurrence["amount_period_start"]
+            and cell["period_end"] == occurrence["amount_period_end"]
+            and cell["amount_role"] == occurrence["amount_role"]
+            and cell["unit"] == occurrence["currency"] == "KRW"
+            and cell["scale"] > 0 and _number(amount) * cell["scale"] == raw_krw == _number(occurrence["amount"]))
+
+
 def _anomaly_result(row, occurrences, *, revenue_denominator_eligible=True):
     # Pass only exact reported amounts, never a sentinel to enable validation.
     amounts = {}
@@ -219,7 +241,7 @@ def _anomalies(row, occurrences):
 
 def build_reported_observation_quality(*, formal: FinancialSnapshot,
                                      preliminary: FinancialSnapshot | None,
-                                     ticker: str, cutoff: date) -> dict:
+                                     ticker: str, cutoff: date, statement_cells: dict | None = None) -> dict:
     """Keep formal identity and exact dependency taint; never mutate either row."""
     current, prior, errors = {}, {}, {}
     for role, target in (("current", current), ("comparison", prior)):
@@ -245,19 +267,32 @@ def build_reported_observation_quality(*, formal: FinancialSnapshot,
                 if role == "current" else {"status": "UNAVAILABLE", "errors": []}
             unknown = set(reasons) - set().union(*SOFT_DEPENDENCIES.values())
             field_errors.extend(sorted(unknown))
+            table_match = None
             if owned and witness["status"] != "PASS":
-                field_errors.append("extreme_observation_uncorroborated")
+                cells = statement_cells or {}
+                cell, revenue_cell = cells.get(f"{role}.{metric}"), cells.get(f"{role}.revenue")
+                if (witness["status"] == "UNAVAILABLE" and not field_errors and not errors[role, "revenue"]
+                        and _same_statement_cell(cell, occurrence, formal)
+                        and _same_statement_cell(revenue_cell, occurrences["revenue"], formal)
+                        and all(cell[key] == revenue_cell[key] for key in
+                                ("xml_sha256", "statement_group_index", "table", "column"))):
+                    table_match = {"source_type": "SAME_FILING_STATEMENT_TABLE",
+                                   "cell": cell, "revenue_cell": revenue_cell}
+                else:
+                    field_errors.append("extreme_observation_uncorroborated")
             caution = bool(reasons)
             fields[f"{role}.{metric}"] = {
                 "decision_version": DECISION_VERSION, "quality_contract": CONTRACT,
                 "state": "denied" if field_errors else "caution_usable" if caution else "verified_usable",
                 "classification": "INTEGRITY_OR_RECONCILIATION_DENIED" if field_errors else
+                    "SAME_FILING_RECONCILED_EXTREME" if table_match else
                     "CORROBORATED_EXTREME" if owned else "EXACT_REPORTED_WITH_CONTEXT_CAUTION"
                     if caution else "EXACT_REPORTED",
                 "prose_eligible": not field_errors, "source_type": "formal", "provider": "opendart",
                 "quality_reason_codes": reasons, "owned_anomaly_codes": owned,
                 "hard_denial_reasons": sorted(set(field_errors)), "lineage": occurrence,
                 "dependency_fields": [metric], "corroboration": witness,
+                **({"statement_reconciliation": table_match} if table_match else {}),
                 "valuation_or_recurring_profit_eligible": False,
             }
     revenue, operating = fields["current.revenue"], fields["current.operating_income"]

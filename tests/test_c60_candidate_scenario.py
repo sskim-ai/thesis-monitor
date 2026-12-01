@@ -179,7 +179,7 @@ def test_selected_source_scenario_to_renderer_and_denied_number(monkeypatch, mar
                               shadow["timing_context"], ctx, market, fixture.SESSION)
     monkeypatch.setattr(renderer, "stock_plan", lambda *args: accepted)
     text = renderer.stock_message(session, ticker, row, execution_profile=fixture.SOL_HIGH_V1)["text"]
-    assert "선택 지지 무효화선" in text and "가까운 저항 하단" in text and "손익비 2배 상한" in text
+    assert "선택 지지 무효화선" in text and "현재가 손익비에 적용한 ENTRY 적격 저항 하단" in text and "손익비 2배 상한" in text
     assert "2회 연속" in text
     assert len(text.encode("utf-16-le")) // 2 <= 4096
     reg = next(r for r in stock["numeric_registry"] if r["fact_id"] == selected["evidence_ref"].removeprefix("canonical:")

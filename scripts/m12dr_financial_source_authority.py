@@ -59,6 +59,7 @@ def source_quality(bundle):
         preliminary=(FinancialSnapshot.model_validate(inputs["preliminary"])
                      if inputs.get("preliminary") else None),
         ticker=inputs["ticker"], cutoff=date.fromisoformat(inputs["cutoff"]),
+        statement_cells=inputs.get("statement_cells"),
     )
 
 

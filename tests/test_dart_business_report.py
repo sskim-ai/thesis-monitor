@@ -191,3 +191,32 @@ def test_immediately_preceding_business_unit_names_entity_in_order_row():
 def test_projected_sales_table_is_not_reported_as_realized():
     data = sales().replace("사업부문별 누적 연결 매출", "사업부문별 예상 누적 연결 매출")
     assert not parse(report(data))["numbers"]
+
+
+def test_realized_product_and_market_drivers_keep_scope_and_leave_numbers_as_excerpts():
+    sales = "당분기 판매단가는 보급형 제품 구성 확대로 하락했다."
+    demand = "이번 분기는 소매 수요 부진에 따른 할인으로 가격 하락세가 이어졌습니다."
+    volume = "고가 제품 판매 비중 확대로 평균 판매단가는 상승했으나 출하량은 감소하였습니다."
+    prior = "2022년에는 수요 성장에 따라 가구 출하량과 시장 가격이 상승하였습니다."
+    data = ("<P>[유통부문] ■ ㈜가상가구</P><P>" + sales + " " + demand + " " + volume + "</P>"
+            + "<P>" + prior + "</P>")
+    result = parse(report(data))
+    texts = result["texts"]
+    assert {r["source_text"] for r in texts} == {sales, demand, volume}
+    assert all(r["classification"] == "MANAGEMENT_EXPLANATION" and
+               r["excerpt"] == "[유통부문] ■ ㈜가상가구 — " + r["source_text"] for r in texts)
+    assert not result["numbers"]
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("당사는 신뢰할 수 있는 전문성을 바탕으로 경쟁력 있는 서비스를 제공하고 있습니다.", "MANAGEMENT_EXPLANATION"),
+    ("제품 단가 변동으로 매출이 악화될 수 있는 위험이 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("생산시설 증설이 늦어지면 공급에 차질이 발생할 수 있는 위험이 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("주요 사업의 매출을 지탱해 온 시장 수요가 둔화될 수 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("거래처에 대한 공급 확대에 힘입어 신사업 매출이 성장할 수 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("당사의 제품은 주력 시장 수요가 악화될 경우 매출이 감소할 수 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("안정적인 수요처와 맺은 계약은 수익성 개선에 기여할 것으로 예상됩니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+])
+def test_present_capability_and_conditional_outlook_have_different_evidence_roles(text, kind):
+    row, = parse(report(f"<P>{text}</P>"))["texts"]
+    assert row["classification"] == kind and row["excerpt"] == text

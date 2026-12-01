@@ -119,7 +119,8 @@ def project(packet, reference):
             raise ValueError('component_quality_input')
         quality=build_reported_observation_quality(formal=FinancialSnapshot.model_validate(inputs['formal']),
             preliminary=FinancialSnapshot.model_validate(inputs['preliminary']) if inputs.get('preliminary') else None,
-            ticker=inputs['ticker'],cutoff=date.fromisoformat(inputs['cutoff']))
+            ticker=inputs['ticker'],cutoff=date.fromisoformat(inputs['cutoff']),
+            statement_cells=inputs.get('statement_cells'))
         if quality!=bundle['quality']:
             raise ValueError('component_quality_replay')
         qualified.extend(comparative_facts(quality,ticker=packet['ticker'],issuer_id=e['data']['fields']['issuer_id']))

@@ -162,5 +162,5 @@ def test_existing_kis_current_fy1_scope_and_dated_research_are_preserved():
     assert facts[0]['source_kind'] == 'KIS_HOUSE_RESEARCH_NOT_CONSENSUS'
     assert facts[0]['metadata']['estimate_date'] and facts[0]['metadata']['price_date']
     rendered = '\n'.join(row.text for row in valuation_rows(current))
-    assert '2026-09-30 정규장 종가 기준' in rendered and '2026-07-01 추정' in rendered
+    assert 'KIS 비조정 정규장 종가 100원(2026-09-30)' in rendered and '2026-07-01 추정' in rendered
     assert 'KIS 리서치 fPER(FY1)' in rendered

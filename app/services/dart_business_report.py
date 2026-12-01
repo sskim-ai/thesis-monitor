@@ -34,8 +34,22 @@ _TOPICS = (
     ("risk", r"환율\s*변동|원재료\s*가격|위험|지급여력"),
 )
 _TOPICS = [(key, re.compile(rx)) for key, rx in _TOPICS]
-_OUTLOOK = re.compile(r"예상|계획|전망|예정|목표|기대|추진할|예측|하고자|가능할|것으로\s*(보|판단)|(?:할|될|갈|질)\s*것|\s*수\s*있|가능성|겠습니다|추진전략|추진하고|가정할")
+_OUTLOOK = re.compile(
+    r"예상|계획|전망|예정|목표|기대|추진할|예측|하고자|가능할|것으로\s*(보|판단)|(?:할|될|갈|질)\s*것|"
+    r"(?:[가-힣]+될|(?:증가|감소|성장|둔화|상승|하락|확대|축소|악화|발생|변동|지연)할|줄어들|늘어날|미칠|변할)\s*수\s*"
+    r"있(?:는\s*(?:위험|우려|리스크|가능성)|(?!는))|"
+    r"(?:(?:할|될|하는|되는|한|된|인)\s*경우|한다면|된다면|여부에\s*따라|향후).{0,60}수\s*있|"
+    r"가능성|겠습니다|추진전략|추진하고|가정할")
 _CAUSAL = re.compile(r"영향|기인|때문|에\s*따[라른]|힘입|에\s*따른|에\s*의해|원인|일회성|덕분|기여|반영")
+# Unlike a present product description or a forecast, these are changes already
+# reported for a period. Keep causal statements as attributed explanations.
+_REALIZED = re.compile(r"(?:했|하였|되었|됐|졌|늘었|줄었|올랐|내렸|보였|나타났)(?:습니다|다)[.]?$")
+_UNIT_OR_MIX = re.compile(r"출하|판매량|판매\s*(?:단가|가격|비중)|평균\s*판매가|(?<![A-Z])ASP(?![A-Z])|제품\s*(?:구성|믹스|비중)", re.I)
+_SUPPLY_DEMAND = re.compile(r"수요|수급|공급")
+_PRICE_OR_EARNINGS = re.compile(r"가격|단가|원가|매출|이익|손익|수익성")
+_DRIVER_LINK = re.compile(r"(?:확대|축소|증가|감소|개선|악화|변화|부진|강세|약세)(?:로|에|하여|하면서)|인해|인하여")
+_PERIOD_SIGNAL = re.compile(r"당(?:기|분기|반기)|이번\s*(?:분기|반기)|[1-4]\s*분기|전\s*(?:분기|년)\s*(?:대비|동기)")
+_PRODUCT_SECTION = re.compile(r"주요\s*제품|매출\s*및|판매\s*(?:실적|현황)")
 _REPORTED = re.compile(r"증가|감소|개선|하락|성장|상승|확대|축소|개시|완료|체결|변동")
 _LIMIT = re.compile(r"비공개|영업비밀|기재하지|보안관계|산출\s*중")
 _NO_SEGMENT_DISCLOSURE = re.compile(r"(?:보고)?부문별.{0,140}(?:(?:별도\s*)?공시하지|분류하여\s*집계하지)\s*않")
@@ -230,8 +244,20 @@ def _sentences(raw, heading=""):
     return sentences, _continuing_heading(heading)
 
 
-def _text_candidate(sentence, section, scope, line, prefix):
+def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
     matched = [topic for topic, rx in _TOPICS if rx.search(sentence)]
+    years = re.findall(r"(?:20|['’])(\d{2})\s*년", sentence)
+    # An unlabelled annual result in a market-history paragraph can refer to an
+    # earlier year. Prefer a stated period or the filing's own sales/product section.
+    period = (report_end[2:4] in years if years else
+              _PERIOD_SIGNAL.search(sentence) or _PRODUCT_SECTION.search(section)
+              or re.search(r"출하량|판매량", sentence) and re.search(r"단가|판매\s*비중|가격|ASP", sentence, re.I))
+    causal = _CAUSAL.search(sentence)
+    driver = (period and (_UNIT_OR_MIX.search(sentence)
+                          or _SUPPLY_DEMAND.search(sentence) and _PRICE_OR_EARNINGS.search(sentence))
+              and _REPORTED.search(sentence) and _REALIZED.search(sentence) and (causal or _DRIVER_LINK.search(sentence)))
+    if driver and not matched:
+        matched = ["operating_driver"]
     if (not matched or re.search(r"(참조|참고)하시|다음과 같", sentence) and "structure" not in matched
             or not re.search(r"(다[.?!]?|함[.]?|음[.]?|되었습니다[.]?|입니다[.]?)$", sentence)):
         return None
@@ -248,14 +274,19 @@ def _text_candidate(sentence, section, scope, line, prefix):
         classification = "MANAGEMENT_OUTLOOK_OR_ESTIMATE"
     elif _LIMIT.search(sentence):
         classification = "DISCLOSURE_LIMIT"
-    elif _CAUSAL.search(sentence) or re.search(r"경쟁력|경쟁우위|산정|산출|평가합니다", sentence):
+    elif driver or causal or re.search(r"경쟁력|경쟁우위|산정|산출|평가합니다", sentence):
         classification = "MANAGEMENT_EXPLANATION"
     score = (10 + min(3, len(matched)) + 6 * bool(_REPORTED.search(sentence))
-             + 6 * bool(_CAUSAL.search(sentence)) - 8 * (classification == "MANAGEMENT_OUTLOOK_OR_ESTIMATE")
+             + 6 * bool(causal) - 8 * (classification == "MANAGEMENT_OUTLOOK_OR_ESTIMATE")
              + 30 * (topic in ("one_off", "structure", "productivity"))
              + 14 * ("순증감액" in sentence) + 5 * bool(re.search(r"당사|당분기|당기|당반기|지난해|전년|당사의|기록|시현", sentence))
              + 5 * bool(re.search(r"인해|회복|증감|물량|전년|신규\s*(거래|계약|수주)", sentence))
              - 8 * bool(re.search(r"환경에 노출|파생상품|하는 산업|통계|국내총생산|한국경제", sentence)))
+    if driver and classification == "MANAGEMENT_EXPLANATION":
+        # Separate changes can apply to different products in the same paragraph.
+        # Deduplicate the original scoped sentence and retain room for other topics.
+        topic = ("operating_driver", prefix, sentence)
+        score += 22
     return score, topic, dict(section=section, scope=scope, line=line, source_text=sentence,
                               classification=classification, excerpt=f"{prefix} — {sentence}" if prefix else sentence)
 
@@ -281,10 +312,14 @@ def _notes(text):
 
 def _select(candidates, limit):
     selected, seen = [], set()
-    contracts = 0
+    contracts = drivers = 0
     for score, key, obj in sorted(candidates, key=lambda x: -x[0]):
         if key in seen:
             continue
+        if isinstance(key, tuple) and key[0] == "operating_driver":
+            if drivers == 3:
+                continue
+            drivers += 1
         if obj.get("classification") == "CONTRACT_TERMS":
             if contracts == 3:
                 continue
@@ -329,7 +364,7 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                             last_heading = _continuing_heading(paragraph)
                         business_heading = last_heading
                     for sentence, rel, prefix in sentences:
-                        row = _text_candidate(sentence, section, scope, lineno(p + rel), prefix)
+                        row = _text_candidate(sentence, section, scope, lineno(p + rel), prefix, end)
                         if row:
                             texts.append(row)
                     previous = (previous + [paragraph])[-2:]
@@ -344,7 +379,7 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                             if len(cell.text) < 35 or not cell.tag == "TE":
                                 continue
                             for sentence, _, prefix in _sentences(cell.text)[0]:
-                                candidate = _text_candidate(sentence, section, scope, cell.line, prefix)
+                                candidate = _text_candidate(sentence, section, scope, cell.line, prefix, end)
                                 if candidate:
                                     score, topic, obj = candidate
                                     texts.append((score + (5 if scope == "consolidated" else -4), topic, obj))
