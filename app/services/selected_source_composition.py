@@ -92,6 +92,10 @@ class SelectedSourceRunBinding(SourceRunBinding):
 def raw_owner_binding(inputs):
     financial=inputs['financial_inputs']
     binding=dict(technical=inputs['technical_inputs']['receipts'],financial=financial['receipts'])
+    if inputs.get('filing_close_inputs'):
+        binding['filing_close'] = digest(inputs['filing_close_inputs']['receipt'])
+    if financial.get('acquisition', {}).get('dart_prior_annual', {}).get('status') == 'RETAINED':
+        binding['dart_prior_annual'] = digest(financial['acquisition']['dart_prior_annual'])
     if inputs.get('retained_history') is not None:
         binding['retained_multiple_history'] = digest(inputs['retained_history'])
     issuer=financial.get('issuer_business')
@@ -163,7 +167,7 @@ def validate_composition(seed,*,stock_inputs,market_inputs,composition_metadata,
     return seed
 
 
-def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id):
+def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id,filing_closes=None):
     from app.services.canonical_source_replay import stock_inputs,market_inputs,publication_inputs,read
     from app.services.canonical_source_inputs import fresh_authority_inputs
     from app.services.fresh_financial_stock_owner import assemble_fresh_stock
@@ -193,6 +197,9 @@ def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id):
     optional=us_night_optional(frozen)
     pub=replay_fresh_publications(**context['publications'])
     night=None if context['night'] is None else replay_night(**context['night'])
+    for ticker, close in (filing_closes or {}).items():
+        if ticker in inputs:
+            inputs[ticker]['filing_close_inputs'] = close
     rows={t:assemble_fresh_stock(**i) for t,i in inputs.items()}
     native={m:selected_market_packet(v['native_aggregate']) for m,v in markets.items()}
     versions={f'class-c/local-{plan.market}.json':sha256_bytes(encoded(local)+b'\n')}

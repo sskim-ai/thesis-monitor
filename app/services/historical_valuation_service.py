@@ -202,6 +202,8 @@ _HISTORY_FIELDS = {'PER': 'trailing_pe', 'PBR': 'price_to_book'}
 
 def kr_daily_observation(view):
     """Store each observed quote with only the denominator actually available to it."""
+    from app.services.unified_snapshot_contract import digest
+
     official = {}
     for metric, proof in (view.get('official_per_share') or {}).items():
         published = proof.get('publication_date')
@@ -214,6 +216,9 @@ def kr_daily_observation(view):
             continue
         official[metric] = {k: proof[k] for k in ('method', 'value', 'period_end', 'publication_date',
                                                   'simple_multiple', 'evidence_refs')}
+        quote = proof.get('price_basis_evidence') or {}
+        if quote.get('numerator') is not None:
+            official[metric].update(price=quote['numerator'], price_ref=digest(quote))
     provider = {}
     for row in view['metrics']:
         native = row.get('native_snapshot')
@@ -350,17 +355,19 @@ def _own_weekly_history(observations, *, view, metric, proof):
             day = date.fromisoformat(item['session'])
             period = date.fromisoformat(row['period_end'])
             published = date.fromisoformat(row['publication_date'])
-            value = float(item['price']) / float(row['value'])
+            price = row.get('price', item['price'])
+            price_ref = row.get('price_ref', item['price_ref'])
+            value = float(price) / float(row['value'])
             if (not period <= published < day or item['session'] > view['price_session']
                     or not math.isfinite(value) or value <= 0
                     or not math.isclose(value, float(row['simple_multiple']), abs_tol=0.000051)):
                 continue
         except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
             continue
-        if not isinstance(item.get('price_ref'), str) or len(item['price_ref']) != 64:
+        if not isinstance(price_ref, str) or len(price_ref) != 64:
             continue
         point_source = dict(security_id=item['security_id'], currency=item['currency'], session=item['session'],
-                            price=item['price'], price_ref=item['price_ref'], metric=metric, denominator=row)
+                            price=price, price_ref=price_ref, metric=metric, denominator=row)
         by_day[day][(value, row['period_end'])] = dict(metric=value, source=digest(point_source))
     points = [HistoricalValuationObservation(ticker=view['ticker'], observation_date=day,
                   **{field: next(iter(variants.values()))['metric']})

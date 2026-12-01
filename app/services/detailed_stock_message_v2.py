@@ -947,7 +947,9 @@ def _cited_official_values(diagnostics, output, facts=None):
             registry_key = ref + ':' + bound['registry']['field_path']
             row = dict(family=family, denominator=True, **proof, source_ref=ref, registry_key=registry_key,
                 provider=current['provider'], filings=current['filing_accessions'], quote=current['numerator'],
-                quote_label={'close': '종가', 'regular_close': '정규장 종가', 'adjusted_close': '조정 종가'}[current['price_basis']],
+                quote_label=('KIS 비조정 정규장 종가' if current.get('price_comparison_basis') ==
+                    'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK' else
+                    {'close': '종가', 'regular_close': '정규장 종가', 'adjusted_close': '조정 종가'}[current['price_basis']]),
                 quote_session=current['price_session'], input_sha256=digest(bound))
             for other_ref, other in selected:
                 if other.get('source_kind') == 'ATOMIC_PROVIDER_SNAPSHOT' and other['metric'] == family:

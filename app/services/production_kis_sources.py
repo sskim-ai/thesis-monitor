@@ -51,3 +51,10 @@ def replay_current_kis(root, frozen, outcome, plan):
     if first != second:
         raise ValueError("production_kis_owner_replay_drift")
     return first
+
+
+def filing_close_inputs(root, kis_view):
+    """Expose the already replayed KIS price and its exact daily response to the stock owner."""
+    return {row['security_code']: dict(receipt=row['price'],
+                raw=(root / 'kis' / 'price' / (row['security_code'] + '.body')).read_bytes())
+            for row in (kis_view or {}).get('rows', ()) if row.get('price')}

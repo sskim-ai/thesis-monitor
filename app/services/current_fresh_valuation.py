@@ -5,6 +5,7 @@ used here. A reported-business projection does not confer denominator rights.
 """
 
 from datetime import date, datetime
+from math import isfinite
 import json
 from typing import Literal
 
@@ -160,7 +161,17 @@ class CurrentValuationView(ContractModel):
                 if comparable and (not method['qualified'] or method['currency'] != self.currency
                         or not method.get('price_basis_evidence')):
                     raise ValueError('official_denominator_quote_basis_unproven')
-                expected = self.price / method['value'] if comparable and method['value'] > 0 else None
+                quote = method.get('price_basis_evidence') or {}
+                numerator = self.price
+                if 'numerator' in quote:
+                    numerator = quote['numerator']
+                    if (self.currency != 'KRW' or quote.get('method') != 'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK'
+                            or quote.get('price_basis') != 'regular_close'
+                            or quote.get('quote_session') != self.price_session.isoformat()
+                            or isinstance(numerator, bool) or not isinstance(numerator, (float,int))
+                            or not isfinite(numerator) or numerator <= 0):
+                        raise ValueError('official_denominator_independent_quote_unproven')
+                expected = numerator / method['value'] if comparable and method['value'] > 0 else None
                 if expected != method.get('simple_multiple'):
                     raise ValueError('official_denominator_simple_multiple_mismatch')
             if any(metric.status != 'UNAVAILABLE' and metric.native_snapshot is None for metric in self.metrics):
@@ -424,7 +435,8 @@ class OfficialCurrentMultiple(ContractModel):
     evidence_refs: tuple[str, ...] = Field(min_length=1)
     price_basis_receipts: dict[str, str]
     share_basis: Literal['FILING_CONFIRMED_COMMON_SECURITY'] = 'FILING_CONFIRMED_COMMON_SECURITY'
-    price_comparison_basis: Literal['MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'] = 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'
+    price_comparison_basis: Literal['MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC',
+                                    'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK'] = 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'
 
     @model_validator(mode='after')
     def filing_and_quote(self):
@@ -435,7 +447,12 @@ class OfficialCurrentMultiple(ContractModel):
                 or self.value != self.numerator / self.denominator):
             raise ValueError('official_current_multiple_basis_mismatch')
         roles = self.price_basis_receipts
-        if (not {'adjusted_weekly', 'unadjusted_weekly_valuation'} <= roles.keys()
+        required = {'adjusted_weekly', 'unadjusted_weekly_valuation'}
+        if self.price_comparison_basis == 'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK':
+            if self.provider != 'opendart' or self.price_basis != 'regular_close':
+                raise ValueError('official_current_kis_regular_price_mismatch')
+            required.update({'adjusted_daily', 'kis_regular_daily'})
+        if (not required <= roles.keys()
                 or any(len(h) != 64 or any(c not in '0123456789abcdef' for c in h) for h in roles.values())):
             raise ValueError('official_current_price_role_receipts_missing')
         return self
@@ -453,7 +470,8 @@ def official_current_bindings(view):
     if (not methods or view.price is None or not scope.get('source_cutoff') or basis is None
             or basis.status != 'METHOD_SPECIFIC_PRICE_BASIS_QUALIFIED'
             or basis.denominator_adjustment_basis != 'AS_REPORTED_FILING_SHARE_BASIS'
-            or basis.corporate_action_split_basis != 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'):
+            or basis.corporate_action_split_basis not in {'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC',
+                                                         'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK'}):
         return {}
     # The existing financial scope receipt binds its actual financial plan cutoff.
     # Older stored scopes keep their original, provider-only current fact set.
@@ -518,8 +536,10 @@ def official_current_bindings(view):
                 currency=view.currency, denominator_unit=view.currency+'/share', denominator=row['value'],
                 denominator_period_start=row.get('period_start'), denominator_period_end=row['period_end'],
                 publication_date=row['publication_date'], source_cutoff=scope['source_cutoff'],
-                numerator=view.price, price_session=view.price_session, price_basis=view.price_basis,
-                value=row['simple_multiple'], security_basis_sha256=basis.basis_sha256,
+                numerator=quote.get('numerator', view.price), price_session=view.price_session,
+                price_basis=quote.get('price_basis', view.price_basis),
+                price_comparison_basis=quote['method'], value=row['simple_multiple'],
+                security_basis_sha256=basis.basis_sha256,
                 price_context_sha256=view.price_context_sha256, occurrence_ids=refs,
                 evidence_refs=row['evidence_refs'], price_basis_receipts=quote.get('role_receipts', {}))
         except (KeyError, ValueError):

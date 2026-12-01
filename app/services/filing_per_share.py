@@ -386,7 +386,39 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
     return methods
 
 
-def weekly_price_basis(technical):
+KIS_FILING_CLOSE_BASIS = 'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK'
+_WEEK_PRICES = ('open', 'high', 'low', 'close')
+
+
+def _kis_daily_basis(inputs, subject):
+    from scripts.kis_current_fy1_owner import PRICE, PRICE_BASIS
+
+    ticker, security_id, _, target = subject
+    price, raw = inputs['receipt'], inputs['raw']
+    if (price.get('contract') != PRICE or price.get('state') != 'QUALIFIED'
+            or price.get('receipt_sha256') != digest({k:v for k,v in price.items() if k != 'receipt_sha256'})
+            or (price.get('security_code'), price.get('canonical_security_id'), price.get('session_date')) !=
+               (ticker, security_id, target)
+            or price.get('market') != 'KRX' or price.get('currency') != 'KRW'
+            or price.get('fid_org_adj_prc') != '0' or price.get('price_basis') != PRICE_BASIS
+            or not price.get('current_session_complete') or sha256_bytes(raw) != price.get('raw_response_sha256')):
+        return None
+    import json
+    rows = {}
+    for item in json.loads(raw)['output']:
+        day = date.fromisoformat(item['stck_bsop_date']).isoformat()
+        if day in rows or item.get('sht_cd', ticker) != ticker:
+            return None
+        o,h,l,c = map(Decimal,(item[k] for k in ('stck_oprc','stck_hgpr','stck_lwpr','stck_clpr')))
+        if not all(x.is_finite() for x in (o,h,l,c)) or not 0 < l <= min(o,c) <= max(o,c) <= h:
+            return None
+        rows[day] = dict(zip(_WEEK_PRICES,(o,h,l,c)))
+    if target not in rows or rows[target]['close'] != Decimal(price['close']):
+        return None
+    return price, rows
+
+
+def weekly_price_basis(technical, *, filing_close=None):
     """Read both previously verified weekly wires; retain observations only in memory."""
     import json
     out = {'role_receipts': {}}
@@ -416,6 +448,13 @@ def weekly_price_basis(technical):
             out['market']=entry.get('market')
             out['target_session']=entry.get('latest_completed_session')
     out['subject'] = subject
+    if filing_close and out.get('market') == 'kr':
+        try:
+            selected = _kis_daily_basis(filing_close, subject)
+        except (KeyError, ValueError, TypeError, InvalidOperation):
+            selected = None
+        if selected:
+            out['kis_daily'] = selected
     return out
 
 
@@ -441,6 +480,58 @@ def _current_week_key(series, session, raw_week, quote):
           min(daily[d]['low'] for d in days),daily[session]['close'])
     if ohlc[-1]==quote and ohlc==tuple(weekly[k] for k in ('open','high','low','close')):
         return days[0]
+    return None
+
+
+def _kr_regular_basis(row, price, series):
+    """Bind the regular raw close only when all completed sessions explain the raw week."""
+    from app.services.price_structure_wave_fibonacci_v3_service import _calendar_for_range
+
+    receipt, kis = series['kis_daily']
+    session = str(price['as_of_date'])
+    end = _date(row['period_end'])
+    target = _date(session)
+    if not end or not target or end > target or session != receipt['session_date']:
+        return 'INVALID_QUOTE_DENOMINATOR_PERIOD'
+    monday = target - timedelta(days=target.weekday())
+    _, cal = _calendar_for_range('KR', start=monday, end=target)
+    days = [d.date().isoformat() for d in cal.sessions_in_range(monday,target)]
+    adjusted_hash, adjusted = series['adjusted_weekly']
+    raw_hash, raw = series['unadjusted_weekly_valuation']
+    daily_hash, daily = series['adjusted_daily']
+    if not days or days[-1] != session or any(d not in kis or d not in daily for d in days):
+        return 'KIS_KIWOOM_COMPLETED_REGULAR_SESSIONS_NOT_ALIGNED'
+    week = days[0]
+    if week not in raw or week not in adjusted:
+        return 'KIS_KIWOOM_COMPLETED_REGULAR_SESSIONS_NOT_ALIGNED'
+    kis_week = (kis[week]['open'], max(kis[d]['high'] for d in days), min(kis[d]['low'] for d in days),
+                kis[session]['close'])
+    if kis_week != tuple(raw[week][k] for k in _WEEK_PRICES):
+        return 'KIS_REGULAR_DAILY_AND_KIWOOM_RAW_WEEK_OHLC_CONFLICT'
+    # Exact intraday ranges confirm the share unit on each current-week
+    # session. The unadjusted daily/weekly pair owns the closing definition.
+    if any(kis[d][k] != daily[d][k] for d in days for k in ('open','high','low')):
+        return 'KIS_KIWOOM_DAILY_PRICE_SHARE_BASIS_UNRESOLVED'
+    # Independently match the preceding adjusted/raw history across the filing
+    # instant. The current week's raw daily aggregation supplies its own anchor.
+    anchors = [d for d in raw if end-timedelta(days=16) <= _date(d) <= end-timedelta(days=7)]
+    if not anchors:
+        return 'UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING'
+    first = max(anchors)
+    dates = sorted(d for d in raw if first <= d <= week)
+    if (not dates or dates[-1]!=week or dates!=sorted(d for d in adjusted if first<=d<=week)
+            or any((_date(b)-_date(a)).days>12 for a,b in zip(dates,dates[1:]))):
+        return 'PRICE_BASIS_WINDOW_INCOMPLETE'
+    if (any(raw[d][k]!=adjusted[d].get(k) for d in dates[:-1] for k in _WEEK_PRICES)
+            or any(raw[week][k]!=adjusted[week][k] for k in ('open','high','low'))):
+        return 'ADJUSTED_AND_UNADJUSTED_FILING_TO_QUOTE_BASIS_DIFFER'
+    if _current_week_key(series, session, adjusted, price['current_price']) is None:
+        return 'KIWOOM_ADJUSTED_WEEK_DAILY_OHLC_CONFLICT'
+    row['price_basis_evidence'] = dict(method=KIS_FILING_CLOSE_BASIS, first_week=first, last_week=week,
+        quote_session=session, observations=len(dates), numerator=float(kis[session]['close']),
+        price_basis='regular_close',
+        source_sha256=[adjusted_hash,raw_hash,daily_hash,receipt['raw_response_sha256']],
+        role_receipts={**series['role_receipts'],'kis_regular_daily':receipt['source_receipt_sha256']})
     return None
 
 
@@ -530,12 +621,19 @@ def official_methods(inputs, raw_scope, security, price, *, issuer_bridge=None, 
         if not row['qualified']:
             continue
         problem=_quote_basis(row,price,price_basis_series)
+        if dart and price_basis_series and 'kis_daily' in price_basis_series:
+            kis_close = price_basis_series['kis_daily'][1][str(price['as_of_date'])]['close']
+            if problem or kis_close != price['current_price']:
+                problem = _kr_regular_basis(row,price,price_basis_series)
+                if problem:
+                    row.pop('price_basis_evidence', None)
         if problem:
             row['reasons'].append(problem)
         else:
             row['quote_basis_comparable']=True
             if row['value']>0:
-                row['simple_multiple']=price['current_price']/row['value']
+                numerator=row['price_basis_evidence'].get('numerator',price['current_price'])
+                row['simple_multiple']=numerator/row['value']
         if row['value']<=0:
             row['reasons'].append('NONPOSITIVE_DENOMINATOR_NOT_MEANINGFUL')
     return methods

@@ -137,3 +137,21 @@ def test_nci_hybrid_is_not_deducted_from_parent_equity():
     assert evaluate(notes=nci_rows(7,3,10))['value']==120/45
     assert not evaluate(notes=nci_rows(8,3,10))['qualified']
     assert not evaluate(notes=nci_rows(-1,11,10))['qualified']
+
+
+def test_end_outstanding_supports_no_issued_minus_treasury_when_cfs_class_capital_reconciles():
+    cap=note('ifrs-full_IssuedCapital',30,'보통주자본금')
+    outstanding=note('ifrs-full_NumberOfSharesOutstanding',45,'기말 보통주 유통주식수 (단위: 주)')
+    assert evaluate(shares='',notes=cap+outstanding)['value'] == 120/45
+    assert not evaluate(shares='',notes=cap+outstanding.replace('기말 보통주 유통주식수','가중평균 유통주식수'))['qualified']
+
+
+def test_class_equity_reconciles_before_using_class_outstanding_shares():
+    ordinary=note('ifrs-full_EquityAttributableToOwnersOfParent',100,'보통주 귀속자본')
+    preferred=cell('ifrs-full_EquityAttributableToOwnersOfParent',20,CTX+ORDINARY.replace('Ordinary','Preference'))
+    ordinary=ordinary.replace('</TR></TABLE></TABLE-GROUP>',preferred+'</TR></TABLE></TABLE-GROUP>')
+    shares=supply()
+    for key, common, pref in [('ISU_STK3',50,20),('TRS_STK',5,2),('FLT_STK',45,18)]:
+        shares=shares.replace(cell(key,'-')+cell('SUM_'+key,common),cell(key,pref)+cell('SUM_'+key,common+pref))
+    assert evaluate(shares=shares,notes=ordinary)['value'] == 100/45
+    assert not evaluate(shares=shares,notes=ordinary.replace('>20<','>19<'))['qualified']

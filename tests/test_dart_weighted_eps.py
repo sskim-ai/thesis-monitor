@@ -73,6 +73,8 @@ def test_parent_profit_requires_fy_corroboration_and_actual_current_ordinary_inc
     # The annual producer issued this corroboration from the same fiscal
     # dividend table. No current book/closing share operand is an EPS input.
     annual['fiscal_dividend_corroboration'] = {'term':'제6기','other_class_lines':[12]}
+    assert calculate(xml,proof,obs,annual) is None
+    annual['fiscal_common_paid_in_capital'] = {'capital_line': 9, 'par_line': 17}
     assert calculate(xml,proof,obs,annual)[0]['qualified']
     assert calculate(xml,proof,obs,dict(annual,current_parent_income=850)) is None
     assert calculate(xml,proof,obs,dict(annual,current_and_prior_same_share_basis=False)) is None
@@ -84,3 +86,45 @@ def test_dates_and_fixed_applied_share_denominator_must_match_the_current_period
     for updates in (dict(period_end='2025-11-30'),dict(period_start='2025-04-01'),
                     dict(weighted_shares=90, reported_eps=20),dict(period_end='2024-12-31')):
         assert calculate(xml,proof,obs,dict(annual,**updates)) is None
+
+
+def test_independent_fy_operand_requires_a_comparative_share_basis_and_cutoff():
+    from hashlib import sha256
+
+    xml, proof, rows, annual = sample()
+    prior = dict(annual, source=dict(proof, receipt_no='20260331000001', filing_date='2026-03-31',
+                  xml_sha256='a'*64, retrieved_at='2026-04-01T12:00:00+09:00'),
+                  denominator_basis='ANNUAL_REPORTED_WEIGHTED_SHARES')
+
+    def replay(document, observations, current, other=prior):
+        return weighted_trailing_eps(document, [], observations, source=current,
+            period_end='2026-09-30', cutoff='2026-12-01T09:00:00+09:00', separate_annual=other)
+
+    assert not replay(xml,rows,proof)
+    disclosure = ('<P>전기 연간 및 당분기 보통주 기본주당이익에 동일한 보통주 기준을 적용하였습니다.</P>'
+                  '</SECTION-2>').encode()
+    new_xml = xml.replace(b'</SECTION-2></SECTION-1></BODY>',disclosure+b'</SECTION-1></BODY>')
+    new_proof = dict(proof, xml_sha256=sha256(new_xml).hexdigest())
+    new_rows = eps_evidence(new_xml,new_proof,dict(corp_code=proof['corp_code'],ticker=proof['ticker'],
+        canonical_security_id='ordinary-ex'))['observations']
+    result, operands = replay(new_xml,new_rows,new_proof)
+    assert result['qualified']
+    assert [r['annual_evidence']['source']['receipt_no'] for r in operands if 'annual_evidence' in r] == ['20260331000001']*2
+    for updates in (dict(filing_date='2026-12-02'), dict(corp_code='87654321')):
+        assert not replay(new_xml,new_rows,new_proof,dict(prior,source=dict(prior['source'],**updates)))
+
+
+def test_reads_annual_ordinary_weight_and_signed_income_without_dividend_disclosure():
+    from app.services.dart_weighted_eps import annual_weighted_operands
+
+    rows = [[th('구분'), th('당기')],
+            [td('보통주 귀속 손익 (단위: 원)'), td('(1,800)', f'ACODE="ifrs-full_ProfitLossAttributableToOrdinaryEquityHoldersOfParentEntity" ACONTEXT="CFY2025dFY{ORDINARY}" ADECIMAL="INF"')],
+            [td('가중평균 유통보통주식수 (단위: 주)'), td('100', f'ACODE="ifrs-full_WeightedAverageShares" ACONTEXT="CFY2025dFY{ORDINARY}" ADECIMAL="INF"')],
+            [td('보통주 기본주당손실 (단위: 원)'), td('(18)', f'ACODE="ifrs-full_BasicEarningsLossPerShare" ACONTEXT="CFY2025dFY{ORDINARY}" ADECIMAL="INF"')]]
+    xml = raw_section(table(rows), '3. 연결재무제표 주석').replace(b'11013', b'11011').replace(
+        b'20260930', b'20251231').replace(b'20260101', b'20250101').replace('분기보고서'.encode(), '사업보고서'.encode())
+    src = dict(corp_code='12345678',ticker='EXAMPLE',filing_date='2026-03-31',report_code='11011',
+        receipt_no='20260331000001',xml_name='example.xml',zip_sha256='1'*64,xml_sha256=sha256(xml).hexdigest())
+    parsed = eps_evidence(xml,src,dict(corp_code=src['corp_code'],ticker=src['ticker'],canonical_security_id='ordinary-ex'))
+    selected = annual_weighted_operands(xml,parsed['observations'],src)
+    assert (selected['value'],selected['weighted_shares'],selected['period_end']) == (-1800,100,'2025-12-31')

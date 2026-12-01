@@ -233,6 +233,16 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
             user_agent=settings.sec_user_agent if plan['market'] == 'us' else None)
         try:
             value = await collect(reader)
+            store = getattr(dispatcher, 'dart_report_store', None)
+            report = value.get('dart_report', {})
+            if store is not None and report.get('status') in {'CAPTURED', 'RETAINED'}:
+                from app.services.bounded_financial_projection import _raw
+                from app.services.retained_dart_annual import retain_prior_annual
+
+                rows = [item for receipt in reader.receipts if receipt['stage']=='discovery'
+                        and not receipt.get('failure_class') for item in
+                        json.loads(_raw(path, receipt['artifact'], reader.receipts)).get('list', ())]
+                retain_prior_annual(store, plan, report['filing'], rows, path, value)
         finally:
             durable_json(path/'owner-receipts.json', reader.receipts, exclusive=True)
             durable_json(path/'owner-acquisition.json', reader.output_state, exclusive=True)

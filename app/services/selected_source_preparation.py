@@ -70,13 +70,14 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
     from app.services.model_execution_plan import compile_model_plan
     from app.services.research_no_send_run import MarketResearchChild
     market=frozen['selected_market']
-    args=build_source_replay_inputs(Path(root),frozen,outcome,policy,binding_factory=SelectedSourceRunBinding,
-        prospective_owners={market:registration_owner})
-    whole=compose_source_owners(**args)
-    kis=None
+    kis, filing_closes = None, None
     if market=='kr':
-        from app.services.production_kis_sources import replay_current_kis
+        from app.services.production_kis_sources import replay_current_kis, filing_close_inputs
         kis=replay_current_kis(Path(root),frozen,outcome,kis_plan)
+        filing_closes=filing_close_inputs(Path(root),kis)
+    args=build_source_replay_inputs(Path(root),frozen,outcome,policy,binding_factory=SelectedSourceRunBinding,
+        prospective_owners={market:registration_owner},filing_closes=filing_closes)
+    whole=compose_source_owners(**args)
     projections={}
     for ticker,item in args['stock_inputs'].items():
         fin=item['fresh_financial_binding']['financial_inputs']

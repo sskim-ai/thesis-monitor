@@ -29,7 +29,8 @@ class SecurityValuationBasisReceipt(ContractModel):
     listing_exchange: str | None
     currency: str
     price_adjustment_basis: str
-    corporate_action_split_basis: Literal['UNRESOLVED', 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'] = 'UNRESOLVED'
+    corporate_action_split_basis: Literal['UNRESOLVED', 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC',
+                                          'KIS_REGULAR_DAILY_WITH_KIWOOM_RAW_WEEK'] = 'UNRESOLVED'
     denominator_adjustment_basis: Literal['UNRESOLVED', 'AS_REPORTED_FILING_SHARE_BASIS'] = 'UNRESOLVED'
     as_of: date
     security_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -182,14 +183,15 @@ def unresolved_basis(*, ticker, run_id, security, price, inventory, issuer_bridg
     if methods and not qualified:
         values['denial_reasons'] = tuple(sorted({r for row in methods.values() for r in row['reasons']})) or tuple(reasons)
     if qualified:
-        comparable = any(r['quote_basis_comparable'] for r in qualified)
+        comparable = [r['price_basis_evidence'].get('method', 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC')
+                      for r in qualified if r['quote_basis_comparable']]
         refs = set(values['provenance_refs'])
         for row in qualified:
             refs.update(row['evidence_refs'])
             refs.update(row.get('price_basis_evidence', {}).get('source_sha256', []))
         values.update(status='METHOD_SPECIFIC_PRICE_BASIS_QUALIFIED' if comparable else 'FILING_DENOMINATOR_QUALIFIED',
             denominator_adjustment_basis='AS_REPORTED_FILING_SHARE_BASIS',
-            corporate_action_split_basis='MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC' if comparable else 'UNRESOLVED',
+            corporate_action_split_basis=(comparable[0] if comparable else 'UNRESOLVED'),
             provenance_refs=tuple(sorted(refs)),
             denial_reasons=tuple(sorted({r for row in methods.values() for r in row['reasons']})))
     return SecurityValuationBasisReceipt(**values, basis_sha256=digest(values))

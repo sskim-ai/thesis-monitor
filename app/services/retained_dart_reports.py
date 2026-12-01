@@ -95,7 +95,9 @@ class DartReportStore:
         return directory
 
     def find(self, plan, filing):
-        if (plan['provider'] != 'opendart' or filing['role'] != 'current'
+        role = filing['role']
+        if (plan['provider'] != 'opendart'
+                or not (role == 'current' or role == 'fiscal_operand' and filing['report_code'] == '11011')
                 or (plan['issuer'], plan['ticker']) != (filing['corp_code'], filing['ticker'])):
             raise ValueError('dart_retained_current_selection_required')
         directory = self._directory(filing)

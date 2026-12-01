@@ -7,7 +7,8 @@ from app.services.dart_business_report import _ATTR, _cover, plain
 from app.services.unified_snapshot_contract import digest
 
 _CFS = '_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember'
-_ORDINARY = '_ifrs-full_ClassesOfShareCapitalAxis_ifrs-full_OrdinarySharesMember'
+_CLASSES = '_ifrs-full_ClassesOfShareCapitalAxis_'
+_ORDINARY = _CLASSES + 'ifrs-full_OrdinarySharesMember'
 _AXIS = '_ifrs-full_ComponentsOfEquityAxis_'
 _PARENT = 'ifrs-full_EquityAttributableToOwnersOfParentMember'
 _NCI = 'ifrs-full_NoncontrollingInterestsMember'
@@ -30,7 +31,8 @@ _NOTE_KEYS = {
     'ifrs-full_NumberOfSharesIssued', 'ifrs-full_NumberOfSharesOutstanding',
     'ifrs-full_SharesInEntityHeldByEntityOrByItsSubsidiariesOrAssociates', 'ifrs-full_IssuedCapital',
     'dart_IssuedCapitalOfCommonStock', 'dart_IssuedCapitalOfPreferredStock',
-    'dart_HybridBonds', 'dart_ConsiderationConversionRightsCapitalSurplus',
+    'dart_HybridBonds', 'dart_ConsiderationConversionRightsCapitalSurplus', 'ifrs-full_Equity',
+    'ifrs-full_EquityAttributableToOwnersOfParent',
 }
 _NOTE_CELL = re.compile(r'<TE\b(?=[^<>]*\bACODE="(?:' + '|'.join(map(re.escape, sorted(_NOTE_KEYS))) +
     r')")([^<>]*)>([\d,().\-\s]+)</TE>')
@@ -105,6 +107,7 @@ def _statutory(group, offset, kind, end, line):
         if classes.count('보통주') != 1:
             return None
         counts = {}
+        multiple_classes = False
         for key, name in [('ISU_STK3','issued'),('TRS_STK','treasury'),('FLT_STK','outstanding')]:
             values = [c for _,c in by_code.get(key, ())]
             total = [c for _,c in by_code.get('SUM_'+key, ())]
@@ -115,11 +118,10 @@ def _statutory(group, offset, kind, end, line):
             if any(n is None or n < 0 for n in nums) or sum(nums) != aggregate:
                 return None
             i = classes.index('보통주')
-            if nums[i] != aggregate:
-                return {'reason':'MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY'}
+            multiple_classes |= nums[i] != aggregate
             counts[name] = dict(values[i], value=nums[i], table=kind, unit='주', scale=1)
         if counts['issued']['value'] - counts['treasury']['value'] == counts['outstanding']['value'] > 0:
-            return counts
+            return dict(counts, multiple_classes=True) if multiple_classes else counts
         return {'reason':'INCONSISTENT_REPORTED_END_SHARE_COUNTS'}
     # Voting totals by themselves are not share counts for BPS. Use the issued
     # common population and only independently identified treasury exclusions.
@@ -183,6 +185,45 @@ def _notes(doc, ctx, line):
     return notes
 
 
+def _allocated_common_equity(notes, ctx, parent):
+    """Reconcile reported owner equity by share class in one closing CFS table."""
+    groups = {}
+    for row in notes:
+        root = ctx if row['concept'] == 'ifrs-full_EquityAttributableToOwnersOfParent' else ctx + _AXIS + _PARENT
+        if (row['concept'] not in {'ifrs-full_EquityAttributableToOwnersOfParent', 'ifrs-full_Equity'}
+                or row['unit'] not in _SCALE or not row['context'].startswith(root + _CLASSES)):
+            continue
+        klass = row['context'].removeprefix(root + _CLASSES)
+        if not re.fullmatch(r'[A-Za-z0-9-]+_[A-Za-z0-9-]+Member', klass):
+            continue
+        groups.setdefault((row['table_line'], row['concept']), {}).setdefault(klass, []).append(row)
+    totals = []
+    for classes in groups.values():
+        if (len(classes) < 2 or _ORDINARY.removeprefix(_CLASSES) not in classes
+                or any(len(group) != 1 for group in classes.values())):
+            continue
+        amounts = [group[0] for group in classes.values()]
+        if sum(row['value'] * row['scale'] for row in amounts) == parent:
+            ordinary = classes[_ORDINARY.removeprefix(_CLASSES)][0]
+            totals.append((ordinary['value'] * ordinary['scale'], amounts))
+    return totals[0] if totals and len({value for value, _ in totals}) == 1 else None
+
+
+_END_LABELS = {
+    'ifrs-full_NumberOfSharesOutstanding': ('outstanding', r'(?:기말)?(?:보통주)?유통(?:보통)?주식수'),
+    'ifrs-full_NumberOfSharesIssued': ('issued', r'(?:기말|총)?(?:보통주)?발행(?:보통)?주식수'),
+    'ifrs-full_SharesInEntityHeldByEntityOrByItsSubsidiariesOrAssociates': ('treasury', r'(?:기말)?자기주식수'),
+}
+
+
+def _end_count_cell(row, ctx):
+    if row['context'] != ctx+_ORDINARY or row['unit'] != '주' or row['concept'] not in _END_LABELS:
+        return None
+    key, pattern = _END_LABELS[row['concept']]
+    label = _SHARES.sub('',row['row']).replace(' ','')
+    return key if re.fullmatch(pattern, label) else None
+
+
 def common_book_basis(xml, source, rows):
     """Read only the caller's verified current XML/API artifacts; never infer a class from a ticker."""
     observed = []
@@ -214,16 +255,21 @@ def common_book_basis(xml, source, rows):
                      or (c['context'].startswith(ctx+'_ifrs-full_ClassesOfShareCapitalAxis_')
                          and c['context'] != ctx+_ORDINARY and c['concept'] in
                          ('ifrs-full_NumberOfSharesIssued','ifrs-full_NumberOfSharesOutstanding','ifrs-full_IssuedCapital')))]
-    if other_classes:
-        observed.append(other_classes[0])
-        return reject('MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY')
-    for s in stocks:
-        if s.get('reason'):
-            return reject(s['reason'])
     if len(equities) != 1:
         return reject('PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED')
     equity = equities[0]
     parent = equity[_PARENT]
+    class_required = bool(other_classes) or any(s.get('multiple_classes') for s in stocks)
+    class_required |= any(s.get('reason') == 'MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY'
+                          for s in stocks)
+    allocated = _allocated_common_equity(notes, ctx, parent['value']) if class_required else None
+    if class_required and not allocated:
+        observed.extend(other_classes[:1])
+        return reject('MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY')
+    for s in stocks:
+        if s.get('reason') and s['reason'] != 'MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY':
+            return reject(s['reason'])
+    stocks = [s for s in stocks if not s.get('reason')]
     hybrid = equity.get(_HYBRID,{}).get('value',0)
     hybrid_rows = [c for c in notes if c['concept']=='dart_HybridBonds' and c['value'] != 0]
     if hybrid < 0:
@@ -243,9 +289,27 @@ def common_book_basis(xml, source, rows):
             observed.append(here[0])
             return reject('OTHER_EQUITY_CLAIM_ALLOCATION_UNRESOLVED')
     conversion = [n for n in notes if n['concept']=='dart_ConsiderationConversionRightsCapitalSurplus' and n['value']]
+    count_notes = {key: [n for n in notes if _end_count_cell(n, ctx)==key]
+                   for key in ('issued','treasury','outstanding')}
     if conversion:
-        observed.append(conversion[0])
-        return reject('OTHER_EQUITY_CLAIM_ALLOCATION_UNRESOLVED')
+        observed.extend(conversion[:1])
+        reasons = ['OTHER_EQUITY_CLAIM_ALLOCATION_UNRESOLVED']
+        if not stocks and not (count_notes['outstanding'] or count_notes['issued'] and count_notes['treasury']):
+            reasons.append('END_COMMON_OUTSTANDING_OR_ISSUED_LESS_TREASURY_UNRESOLVED')
+        return dict(qualified=False, observations=observed, reasons=reasons)
+    if not stocks and count_notes['outstanding']:
+        if any(len({r['value'] for r in vals}) > 1 for vals in count_notes.values()):
+            return reject('INCONSISTENT_REPORTED_END_SHARE_COUNTS')
+        explicit = {key: vals[0] for key, vals in count_notes.items() if vals}
+        shares = explicit['outstanding']['value']
+        if (shares <= 0 or 'issued' in explicit and explicit['issued']['value'] < shares
+                or {'issued','treasury'} <= explicit.keys()
+                and explicit['issued']['value']-explicit['treasury']['value'] != shares):
+            return reject('INCONSISTENT_REPORTED_END_SHARE_COUNTS')
+        if allocated or any(n['context']==ctx+_ORDINARY and n['concept'] in
+                ('ifrs-full_IssuedCapital','dart_IssuedCapitalOfCommonStock') and n['unit'] in _SCALE
+                and n['value']*n['scale']==equity[_CAPITAL]['value'] > 0 for n in notes):
+            stocks.append(explicit)
     if not stocks:
         cap = [n for n in notes if n['context']==ctx+_ORDINARY and n['concept'] in
                ('ifrs-full_IssuedCapital','dart_IssuedCapitalOfCommonStock') and n['unit'] in _SCALE
@@ -265,25 +329,15 @@ def common_book_basis(xml, source, rows):
             return reject('INCONSISTENT_REPORTED_END_SHARE_COUNTS')
         stocks.append(dict(issued=issued[0],treasury=own[0],ordinary_capital=cap[0],
                            outstanding=dict(value=total,derivation='ISSUED_LESS_TREASURY')))
-    if len({(s['issued']['value'],s['treasury']['value'],s['outstanding']['value']) for s in stocks})!=1:
+    if any(len({s[key]['value'] for s in stocks if key in s}) > 1 for key in ('issued', 'treasury', 'outstanding')):
         return reject('INCONSISTENT_REPORTED_END_SHARE_COUNTS')
     chosen = stocks[0]
     # Require the written row meaning as well as its tag. Dividend populations
     # and beginning-of-period counts are sometimes tagged as outstanding/issued.
-    for n in notes:
-        if n['context'] != ctx+_ORDINARY or n['unit'] != '주':
-            continue
-        labels = {
-            'ifrs-full_NumberOfSharesOutstanding': ('outstanding', r'(?:기말)?(?:보통주)?유통(?:보통)?주식수'),
-            'ifrs-full_NumberOfSharesIssued': ('issued', r'(?:기말|총)?(?:보통주)?발행(?:보통)?주식수'),
-            'ifrs-full_SharesInEntityHeldByEntityOrByItsSubsidiariesOrAssociates': ('treasury', r'(?:기말)?자기주식수'),
-        }
-        if n['concept'] in labels:
-            key, pattern = labels[n['concept']]
-            label = _SHARES.sub('',n['row']).replace(' ','')
-            if re.fullmatch(pattern, label) and n['value'] != chosen[key]['value']:
-                observed.append(n)
-                return reject('INCONSISTENT_REPORTED_END_SHARE_COUNTS')
+    for key, counts in count_notes.items():
+        if key in chosen and any(n['value'] != chosen[key]['value'] for n in counts):
+            observed.extend(counts[:1])
+            return reject('INCONSISTENT_REPORTED_END_SHARE_COUNTS')
     matches = []
     for row in rows:
         raw = row.get('source_occurrence',{})
@@ -303,7 +357,9 @@ def common_book_basis(xml, source, rows):
     # A BS occurrence suffices when both official statements report the same balance.
     chosen_api = min(matches,key=lambda r:r['source_occurrence']['sj_div']!='BS')
     occurrence = 'valuation-occurrence:'+digest(chosen_api)
-    common = parent['value'] - hybrid
+    if allocated and hybrid:
+        return reject('OTHER_EQUITY_CLAIM_ALLOCATION_UNRESOLVED')
+    common = allocated[0] if allocated else parent['value'] - hybrid
     bps = Decimal(common)/Decimal(chosen['outstanding']['value'])
     return dict(qualified=True, method='DART_COMMON_PARENT_EQUITY_OVER_END_OUTSTANDING', value=float(bps),
                 currency='KRW', period_start=end, period_end=end, publication_date=source['filing_date'],
@@ -311,4 +367,5 @@ def common_book_basis(xml, source, rows):
                 observations=observed, reasons=[], operands=dict(common_equity_krw=common,
                     parent_equity=parent, hybrid_deduction_krw=hybrid, closing_components=equity, shares=chosen,
                     api_artifact_sha256=chosen_api['raw_sha256'], api_row=chosen_api['source_row_ordinal'],
-                    api_column='thstrm_amount', xml_member=source.get('xml_name'), bps_unrounded=str(bps)))
+                    api_column='thstrm_amount', xml_member=source.get('xml_name'), bps_unrounded=str(bps),
+                    **({'reported_class_allocations': allocated[1]} if allocated else {})))

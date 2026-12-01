@@ -429,6 +429,54 @@ def _annual_summary_operands(grid, refs, unit_block, note_block, table_bounds, d
     return operands
 
 
+def _fiscal_capital_support(doc, operand, line):
+    """Reconcile the comparative paid-in capital to a reported ordinary par basis."""
+    from app.services.dart_business_report import _ATTR, _ROW
+
+    fiscal = date.fromisoformat(operand['period_end'])
+    term = compact(operand['fiscal_term'])
+    capital = []
+    events = []
+    for chapter, section, start, stop in _areas(doc):
+        if '재무' not in chapter or not ('요약' in section or '증권의 발행' in section):
+            continue
+        for kind, at, end in _blocks(doc, start, stop):
+            raw = doc[at:end]
+            if kind != 'table':
+                continue
+            if '요약' in section and at == operand['table_offset']:
+                grid = _grid(raw, at, line)
+                if grid:
+                    col = operand['column'] - 1
+                    capital.extend((amount_digits(row[col].text), row[col].line) for row in grid
+                                   if re.fullmatch(r'(?:\d+[.]?)?(?:납입)?자본금', compact(row[0].text)))
+            if 'INC_DT' not in raw or 'INC_PAR_AMT' not in raw:
+                continue
+            for row in _ROW.finditer(raw):
+                fields = {}
+                for cell in _CELL.finditer(row[1]):
+                    attrs = dict(_ATTR.findall(cell[2]))
+                    key = attrs.get('ACODE') or attrs.get('AUNIT')
+                    fields[key] = (attrs.get('AUNITVALUE') or plain(cell[3]),
+                                   line(at+row.start(1)+cell.start()))
+                if not {'INC_DT', 'INC_STK_KND', 'INC_PAR_AMT'} <= fields.keys():
+                    continue
+                try:
+                    day = date.fromisoformat(fields['INC_DT'][0])
+                except ValueError:
+                    continue
+                par = amount_digits(fields['INC_PAR_AMT'][0])
+                if day <= fiscal and par is not None:
+                    events.append((day, fields['INC_STK_KND'][0], Decimal(par), fields['INC_PAR_AMT'][1]))
+    if len(capital) != 1 or capital[0][0] is None or not events:
+        return None
+    day, share_class, par, par_line = max(events)
+    if share_class != '보통주' or par <= 0 or Decimal(capital[0][0]) != par * operand['weighted_shares']:
+        return None
+    return dict(fiscal_term=term, capital_line=capital[0][1], par_line=par_line, issuance_date=day.isoformat(),
+                ordinary_par_krw=str(par), paid_in_capital_krw=capital[0][0])
+
+
 def _parent_eps_corroboration(doc, operand, line):
     """Check the FY owner EPS against the issuer's comparative dividend disclosure."""
     term = compact(operand['fiscal_term'])
@@ -575,7 +623,11 @@ def eps_evidence(xml, proof, security):
             evidence = _parent_eps_corroboration(doc, operand, line)
             if not evidence:
                 continue
+            capital = _fiscal_capital_support(doc, operand, line)
+            if not capital:
+                continue
             operand['fiscal_dividend_corroboration'] = evidence
+            operand['fiscal_common_paid_in_capital'] = capital
         checked_operands.append(operand)
     return dict(observations=observations[:96],annual_references=annual[:32],annual_operands=checked_operands,
                 reasons=[] if observations else empty['reasons'])

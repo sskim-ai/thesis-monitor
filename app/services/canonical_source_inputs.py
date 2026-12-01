@@ -29,14 +29,14 @@ def fresh_authority_inputs(stock, inputs):
 def build_source_replay_inputs(root, frozen, outcome, policy, *, binding_factory, completed_close_sources=None,
                               stock_reader=stock_inputs, market_reader=market_inputs,
                               publication_reader=publication_inputs, cycle_owners=None, prospective_owners=None,
-                              class_c_bridge=None):
+                              class_c_bridge=None, filing_closes=None):
     if frozen.get('scope')=='SELECTED_ORIGINAL_RESEARCH_V1':
         from app.services.selected_source_composition import SelectedSourceRunBinding,build_inputs
         if (binding_factory is not SelectedSourceRunBinding or cycle_owners is not None
                 or class_c_bridge is not None or completed_close_sources is not None):
             raise ValueError('selected_source_explicit_binding_and_memory_registration_required')
         return build_inputs(root,frozen,outcome,policy,prospective_owners=prospective_owners,
-            master_id=frozen.get('master_id'))
+            master_id=frozen.get('master_id'), filing_closes=filing_closes)
     if class_c_bridge is not None:
         if cycle_owners is not None or prospective_owners is not None:
             raise ValueError('class_c_bridge_mixed_owner_route_denied')
@@ -80,6 +80,9 @@ def build_source_replay_inputs(root, frozen, outcome, policy, *, binding_factory
     pub, night = replay_fresh_publications(**context['publications']), replay_night(**context['night'])
     from app.services.latest_published_fx import display_receipt
     fx = display_receipt(pub, frozen['context_sessions']['kr_fx'] if frozen.get('scope')=='US14_ONLY' else frozen["sessions"]["kr"])
+    for ticker, close in (filing_closes or {}).items():
+        if ticker in inputs:
+            inputs[ticker]['filing_close_inputs'] = close
     rows = {t: assemble_fresh_stock(**i) for t, i in inputs.items()}
     event_errors = [t for t, row in rows.items()
                     if str(row.get("event_view", {}).get("binding", {}).get("denial") or "").startswith("event_owner_error:")]

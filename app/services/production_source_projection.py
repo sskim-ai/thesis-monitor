@@ -13,7 +13,7 @@ from app.services.unified_snapshot_contract import digest
 from app.services.unified_stock_acquisition import UNIVERSE
 
 
-def replay_source_owners(root, frozen, outcome, policy, *, runtime_policy_sha256):
+def replay_source_owners(root, frozen, outcome, policy, *, runtime_policy_sha256, filing_closes=None):
     root = Path(root)
     plan = ProductionRequestPlan.model_validate(frozen["plan"])
     if (frozen["generation_id"] != plan.attempt_id or frozen["frozen_at"] != plan.frozen_at.isoformat()
@@ -26,7 +26,7 @@ def replay_source_owners(root, frozen, outcome, policy, *, runtime_policy_sha256
             runtime_source_policy_sha256=runtime_policy_sha256, **values)
 
     args = build_source_replay_inputs(root, frozen, outcome, policy,
-        binding_factory=binding_factory)
+        binding_factory=binding_factory, filing_closes=filing_closes)
     first, second = compose_source_owners(**args), compose_source_owners(**args)
     if first != second or set(first["packets"]) != {plan.market}:
         raise ValueError("production_canonical_source_replay_drift")

@@ -236,8 +236,9 @@ class CanonicalProductionSourceBackend:
         verify_collection_seal(root, seal, frozen)
         self.guard()
         kis_view = replay_current_kis(root, frozen, outcome, kis_plan) if kis_plan is not None else None
+        from app.services.production_kis_sources import filing_close_inputs
         args, whole = replay_source_owners(root, frozen, outcome, POLICY,
-                                          runtime_policy_sha256=request["policy_sha256"])
+            runtime_policy_sha256=request["policy_sha256"], filing_closes=filing_close_inputs(root, kis_view))
         coverage = coverage_from_owned_sources(root, frozen, whole,
             collection_seal_sha256=seal["receipt_sha256"], kis_plan=kis_plan, kis_view=kis_view,
             kis_root=root / "kis" if kis_plan is not None else None)

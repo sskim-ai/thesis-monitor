@@ -62,12 +62,15 @@ def _raw_denominator_scope(inputs, security, registry, projection=None):
     if plan['security'] != security:
         raise ValueError('valuation_denominator_source_security_mismatch')
     rows, sources = [], []
-    report, note = None, {}
+    report, prior_annual, note = None, None, {}
     if plan['provider'] == 'opendart':
         from app.services.dart_report_artifact import verified_dart_report
+        from app.services.retained_dart_annual import verified_prior_annual
         report = verified_dart_report(plan, inputs.get('acquisition') or {}, inputs['directory'], inputs['receipts'])
         if report and report[1]['filing_date'] <= plan['cutoff'][:10]:
             note = _dart_share_note(*report)
+            prior_annual = verified_prior_annual(plan, inputs['acquisition'], inputs['directory'],
+                                                 inputs['receipts'], report[1]['filing'])
         else:
             report = None
     directory = Path(inputs['directory']).resolve()
@@ -123,7 +126,7 @@ def _raw_denominator_scope(inputs, security, registry, projection=None):
     if plan['provider'] == 'opendart':
         identity = dart_ordinary_identity(plan, security)
         result['traded_security_type'] = identity
-        methods = _dart_methods(rows, security, identity, report, note, plan, projection or {})
+        methods = _dart_methods(rows, security, identity, report, note, plan, projection or {}, prior_annual)
         result['official_per_share'] = methods
         if any(method['qualified'] for method in result['official_per_share'].values()):
             result.update(status='QUALIFIED_FILING_DENOMINATOR', reason='SAME_RECEIPT_CLASS_AND_PERIOD_RECONCILED')
@@ -311,11 +314,11 @@ def _dart_xml_occurrence(observation, source):
         filing_context=context, security_basis='UNRESOLVED', split_basis='UNRESOLVED')
 
 
-def _dart_methods(rows, security, identity, artifact, note, plan, projection):
+def _dart_methods(rows, security, identity, artifact, note, plan, projection, prior_annual=None):
     from app.services.dart_common_bps import common_book_basis
     from app.services.dart_eps_evidence import eps_evidence
     from app.services.dart_ttm_eps import reported_quarter_ttm
-    from app.services.dart_weighted_eps import weighted_trailing_eps
+    from app.services.dart_weighted_eps import annual_weighted_operands, weighted_trailing_eps
 
     # The canonical identity is immutable. Only the local type comparison uses
     # its normalized spelling; every accession and occurrence keeps its original hash.
@@ -328,13 +331,14 @@ def _dart_methods(rows, security, identity, artifact, note, plan, projection):
         return {'PER': eps, 'PBR': book}
     xml, source = artifact
     inventory = eps_evidence(xml, source, security)
-    def bind(observations):
+    def bind(observations, default_source=source):
         linked = []
         for value in observations:
-            candidate = _dart_xml_occurrence(value, source)
+            evidence_source = value.get('annual_evidence', {}).get('source', default_source)
+            candidate = _dart_xml_occurrence(value, evidence_source)
             rows.append(candidate)
             linked.append({**value, 'occurrence_id': 'valuation-occurrence:' + digest(candidate),
-                           'retrieved_at': source['retrieved_at']})
+                           'retrieved_at': evidence_source['retrieved_at']})
         return linked
     bound = bind(inventory['observations'])
     annual_refs = bind(inventory['annual_references'])
@@ -351,12 +355,29 @@ def _dart_methods(rows, security, identity, artifact, note, plan, projection):
             annual_reasons = eps['reasons'] if source['report_code'] == '11011' else []
             ttm = reported_quarter_ttm(bound, security=ordinary, period_end=note['end'], cutoff=plan['cutoff'])
             if not ttm['qualified']:
-                weighted = weighted_trailing_eps(xml, inventory.get('annual_operands', []), bound,
-                    source=source, period_end=note['end'], cutoff=plan['cutoff'])
+                fiscal = None
+                if prior_annual:
+                    annual_xml, annual_source = prior_annual
+                    annual_rows = eps_evidence(annual_xml, annual_source, security)['observations']
+                    fiscal = annual_weighted_operands(annual_xml, annual_rows, annual_source)
+                contiguous = inventory.get('annual_operands', [])
+                if prior_annual and not fiscal:
+                    contiguous = [item for item in contiguous if item['period_end'][:4] !=
+                                  str(prior_annual[1]['business_year'])]
+                weighted = weighted_trailing_eps(xml, contiguous, bound, source=source,
+                    period_end=note['end'], cutoff=plan['cutoff'], separate_annual=fiscal)
+                if not weighted:
+                    if prior_annual:
+                        ttm['reasons'].append('DART_FY_CROSS_FILING_BASIS_UNRESOLVED' if fiscal else
+                                              'DART_FY_ORDINARY_EARNINGS_OR_WEIGHTS_UNRESOLVED')
+                    elif plan.get('dart_business_report'):
+                        ttm['reasons'].append('DART_VERIFIED_PRIOR_ANNUAL_OR_SAME_FILING_OPERANDS_MISSING')
                 if weighted:
                     selected, cells = weighted
                     refs = [r['occurrence_id'] for r in bind(cells)]
-                    selected.update(occurrence_ids=refs, evidence_refs=[source['xml_sha256'], *refs])
+                    source_refs = dict.fromkeys([source['xml_sha256'], *(c['annual_evidence']['source']['xml_sha256']
+                        for c in cells if c.get('annual_evidence', {}).get('source'))])
+                    selected.update(occurrence_ids=refs, evidence_refs=[*source_refs, *refs])
                     ttm.update(selected)
                     ttm.pop('missing_quarter_periods', None)
             ttm['observations'] = eps['observations'] + bound
