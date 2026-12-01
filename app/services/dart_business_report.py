@@ -36,10 +36,19 @@ _TOPICS = (
 _TOPICS = [(key, re.compile(rx)) for key, rx in _TOPICS]
 _OUTLOOK = re.compile(
     r"예상|계획|전망|예정|목표|기대|추진할|예측|하고자|가능할|것으로\s*(보|판단)|(?:할|될|갈|질)\s*것|"
-    r"(?:[가-힣]+될|(?:증가|감소|성장|둔화|상승|하락|확대|축소|악화|발생|변동|지연)할|줄어들|늘어날|미칠|변할)\s*수\s*"
-    r"있(?:는\s*(?:위험|우려|리스크|가능성)|(?!는))|"
-    r"(?:(?:할|될|하는|되는|한|된|인)\s*경우|한다면|된다면|여부에\s*따라|향후).{0,60}수\s*있|"
-    r"가능성|겠습니다|추진전략|추진하고|가정할")
+    r"가능성|겠습니다|추진전략|추진하고|가정할|수\s*있")
+# A modal normally marks a possible outcome. Exempt only an attributive
+# capability in a description of a service or resource already in use.
+_CAPABILITY_MODIFIER = re.compile(
+    r"수\s*있도록\s*지원(?=하며|하고|합니다)|신뢰할\s*수\s*있는|부담할\s*수\s*있는(?=\s*(?:책임|한도))|"
+    r"(?:이용|사용|활용|대응|처리|제공|생산)할\s*수\s*있는"
+    r"(?=\s*(?:경쟁력\s*있는\s*)?(?:기능|서비스|기술|설비|역량|능력|제품|시스템|시설))")
+_CURRENT_ACTIVITY = re.compile(
+    r"(?:제공|운영|보유|사용|활용|지원|생산|확보)(?:하고\s*있습니다|합니다)|(?:갖추고|되고)\s*있습니다|요구됩니다")
+_CONDITION = re.compile(
+    r"향후|앞으로|내년|내달|차기|다음\s*(?:해|달|월|분기|반기|사업연도)|"
+    r"(?<![가-힣])(?!(?:화면|반면|측면|표면|도면|단면|국면|서면|대면|비대면)\b)[가-힣]+면(?=[\s,])|"
+    r"(?:될|할|하는|되는|한|된|인)\s*경우|여부에\s*따라")
 _CAUSAL = re.compile(r"영향|기인|때문|에\s*따[라른]|힘입|에\s*따른|에\s*의해|원인|일회성|덕분|기여|반영")
 # Unlike a present product description or a forecast, these are changes already
 # reported for a period. Keep causal statements as attributed explanations.
@@ -270,7 +279,10 @@ def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
         return None
     topic = matched[0]
     classification = "COMPANY_REPORTED_OBSERVATION"
-    if _OUTLOOK.search(sentence):
+    outlook_text = sentence
+    if _CURRENT_ACTIVITY.search(sentence) and not _CONDITION.search(sentence):
+        outlook_text = _CAPABILITY_MODIFIER.sub("", sentence)
+    if _OUTLOOK.search(outlook_text):
         classification = "MANAGEMENT_OUTLOOK_OR_ESTIMATE"
     elif _LIMIT.search(sentence):
         classification = "DISCLOSURE_LIMIT"

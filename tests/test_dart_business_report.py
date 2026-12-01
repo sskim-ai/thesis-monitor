@@ -209,6 +209,10 @@ def test_realized_product_and_market_drivers_keep_scope_and_leave_numbers_as_exc
 
 
 @pytest.mark.parametrize(("text", "kind"), [
+    ("이에 따라 보험회사는 위험의 규모 대비 자사가 부담할 수 있는 책임한도액을 정하고 그 한도액을 초과하는 부분은 재보험을 통하여 다른 보험회사에 보상책임을 전가함으로써 경영의 안정성을 확보하고 있습니다.", "MANAGEMENT_EXPLANATION"),
+    ("또한 차량 및 전력시스템의 전장화 확대에 따라 다양한 시스템 환경에 대응할 수 있는 기술력과 품질 안정성이 요구됩니다.", "MANAGEMENT_EXPLANATION"),
+    ("가맹점이 신규 고객 유치와 단골 관리를 수행할 수 있도록 지원하며 연동 비중이 확대되고 있습니다.", "COMPANY_REPORTED_OBSERVATION"),
+    ("반면 당사는 고객이 화면 조작에 이용할 수 있는 경쟁력 있는 서비스를 제공합니다.", "MANAGEMENT_EXPLANATION"),
     ("당사는 신뢰할 수 있는 전문성을 바탕으로 경쟁력 있는 서비스를 제공하고 있습니다.", "MANAGEMENT_EXPLANATION"),
     ("제품 단가 변동으로 매출이 악화될 수 있는 위험이 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
     ("생산시설 증설이 늦어지면 공급에 차질이 발생할 수 있는 위험이 있습니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
@@ -220,3 +224,23 @@ def test_realized_product_and_market_drivers_keep_scope_and_leave_numbers_as_exc
 def test_present_capability_and_conditional_outlook_have_different_evidence_roles(text, kind):
     row, = parse(report(f"<P>{text}</P>"))["texts"]
     assert row["classification"] == kind and row["excerpt"] == text
+
+
+@pytest.mark.parametrize("text", [
+    "원재료 가격 상승으로 수익성이 나빠질 수 있습니다.",
+    "경쟁사 증설로 원가 경쟁력이 떨어질 수 있습니다.",
+    "원재료 가격 상승은 수익성이 악화될 수 있는 요인입니다.",
+    "주요 고객의 주문 감소는 매출 성장을 제약할 수 있습니다.",
+    "제품 수요가 감소하면 매출에 큰 영향을 줄 수 있습니다.",
+    "주력 제품의 수익성이 높아질 수 있습니다.",
+    "당분기 매출은 증가했으나 수요가 감소하면 수익성이 나빠질 수 있습니다.",
+    "당사는 신뢰할 수 있는 서비스를 제공하고 있으나 수익성이 악화될 수 있습니다.",
+    "고객이 매출 관리를 수행할 수 있도록 지원하며 수익성은 개선될 수 있습니다.",
+    "매출이 증가하면 활용할 수 있는 서비스를 제공합니다.",
+    "시장 경쟁력이 높아지면 고객이 사용할 수 있는 서비스를 제공합니다.",
+    "당사는 내년부터 매출 관리에 이용할 수 있는 서비스를 제공합니다.",
+    "당사는 다음 분기부터 매출 관리에 이용할 수 있는 서비스를 제공합니다.",
+])
+def test_possible_business_outcomes_remain_issuer_outlook(text):
+    row, = parse(report(f"<P>{text}</P>"))["texts"]
+    assert (row["classification"], row["source_text"]) == ("MANAGEMENT_OUTLOOK_OR_ESTIMATE", text)
