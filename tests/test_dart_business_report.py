@@ -244,3 +244,35 @@ def test_present_capability_and_conditional_outlook_have_different_evidence_role
 def test_possible_business_outcomes_remain_issuer_outlook(text):
     row, = parse(report(f"<P>{text}</P>"))["texts"]
     assert (row["classification"], row["source_text"]) == ("MANAGEMENT_OUTLOOK_OR_ESTIMATE", text)
+
+
+def test_realized_margin_causes_and_specific_risk_compete_with_generic_risk():
+    gain = "이번 분기는 계약 확대에 따른 서비스 매출 증가로 전분기대비 흑자 전환하였습니다."
+    loss = "이번 분기는 운임 상승과 재료비 증가 영향으로 전년동기대비 적자 전환하였습니다."
+    constraint = "최근 투자 지출의 증가로 장기 현금흐름에 대한 불확실성이 확대되었습니다."
+    generic = "당사는 여러 자금 조달 수단을 이용하는 과정에서 이자율 위험에 노출되어 있습니다."
+    other = ["연결회사는 하나의 단일 영업부문으로 구성되어 있습니다.",
+             "생산 가능한 근로시간을 기준으로 설비의 가동률을 산정합니다.",
+             "당기 중 연구 인력의 보강으로 생산능력이 크게 확대되었습니다.",
+             "기업 고객과의 신규 계약으로 당분기말 수주잔고가 크게 증가하였습니다.",
+             "계획한 임상 시험의 환자 모집을 이번 분기에 완료하였습니다.",
+             "신규 제품 도입을 통해 시장점유율을 확대하고 있습니다."]
+    for sentences in ([generic, gain, loss, constraint, *other], [*other, constraint, loss, gain, generic]):
+        rows = parse(report("".join(f"<P>{s}</P>" for s in sentences)))["texts"]
+        roles = {r["source_text"]: r["classification"] for r in rows}
+        assert len(rows) == 8 and generic not in roles
+        assert roles[gain] == roles[loss] == "MANAGEMENT_EXPLANATION"
+        assert constraint in roles
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("수출 물량 감소에 따른 비용 증가로 수익성이 전분기대비 하락할 것으로 기대됩니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("원재료 가격이 급등하면 신규 계약의 수익성이 하락합니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("조달 비용이 크게 늘어날 경우 공사 수익성이 악화됩니다.", "MANAGEMENT_OUTLOOK_OR_ESTIMATE"),
+    ("이번 분기 설비 가동 중단에 따른 판매량 감소로 매출이 하락하였습니다.", "MANAGEMENT_EXPLANATION"),
+    ("지난 분기와 비교하면 현재 회사는 보유한 매출 관리 서비스를 제공합니다.", "COMPANY_REPORTED_OBSERVATION"),
+])
+def test_operating_effect_keeps_the_reported_or_conditional_role(text, expected):
+    row, = parse(report(f"<P>[서비스부문] ■ 가상회사</P><P>{text}</P>"))["texts"]
+    assert row["classification"] == expected
+    assert row["excerpt"] == f"[서비스부문] ■ 가상회사 — {text}"

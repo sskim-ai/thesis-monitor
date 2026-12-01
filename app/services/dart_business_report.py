@@ -49,6 +49,11 @@ _CONDITION = re.compile(
     r"향후|앞으로|내년|내달|차기|다음\s*(?:해|달|월|분기|반기|사업연도)|"
     r"(?<![가-힣])(?!(?:화면|반면|측면|표면|도면|단면|국면|서면|대면|비대면)\b)[가-힣]+면(?=[\s,])|"
     r"(?:될|할|하는|되는|한|된|인)\s*경우|여부에\s*따라")
+_HYPOTHETICAL_CHANGE = re.compile(
+    r"(?:상승|하락|급등|급락|증가|감소|확대|축소|악화|개선|중단|지연|발생)"
+    r"(?:하면|되면|한다면|된다면|(?:할|될)\s*경우)|"
+    r"(?:늘어나|줄어들|오르|내리|커지|낮아지|높아지)면|"
+    r"(?:늘어날|줄어들|오를|내릴|커질|낮아질|높아질)\s*경우")
 _CAUSAL = re.compile(r"영향|기인|때문|에\s*따[라른]|힘입|에\s*따른|에\s*의해|원인|일회성|덕분|기여|반영")
 # Unlike a present product description or a forecast, these are changes already
 # reported for a period. Keep causal statements as attributed explanations.
@@ -56,7 +61,15 @@ _REALIZED = re.compile(r"(?:했|하였|되었|됐|졌|늘었|줄었|올랐|내�
 _UNIT_OR_MIX = re.compile(r"출하|판매량|판매\s*(?:단가|가격|비중)|평균\s*판매가|(?<![A-Z])ASP(?![A-Z])|제품\s*(?:구성|믹스|비중)", re.I)
 _SUPPLY_DEMAND = re.compile(r"수요|수급|공급")
 _PRICE_OR_EARNINGS = re.compile(r"가격|단가|원가|매출|이익|손익|수익성")
+_OPERATING_FACTOR = re.compile(r"물량|수요|공급|고객|계약|수주|생산|투자|설비|조달|비용|원가|원재료|원료|운임|운반비|인건비|수수료|환율|규제")
+_BUSINESS_OUTCOME = re.compile(r"매출|이익|손익|수익성|채산성|현금\s*흐름|[적흑]자")
 _DRIVER_LINK = re.compile(r"(?:확대|축소|증가|감소|개선|악화|변화|부진|강세|약세)(?:로|에|하여|하면서)|인해|인하여")
+_RESULT_LINK = re.compile(r"영향으로|효과로|때문|기인|힘입|반영|에\s*따[라른]|(?:상승|하락|절감|확보|해지|지연|완화|강화)(?:으?로)")
+# Look for the affected economic outcome, not the word "risk" in isolation.
+_CONSTRAINT = re.compile(
+    r"(?:수익(?:성)?|채산성|사업성(?:과)?|투자\s*회수|성장|현금\s*흐름|마진)"
+    r"(?:[이가은는의]|에(?:\s*대한)?)?\s*(?:불확실|제약|압박|부담|악화|저하|하락)")
+_DISRUPTION = re.compile(r"(?:생산|공급|조달|납품|납기|인허가|가동|공사)(?:[이가은는의]|에)?\s*(?:차질|지연|중단)")
 _PERIOD_SIGNAL = re.compile(r"당(?:기|분기|반기)|이번\s*(?:분기|반기)|[1-4]\s*분기|전\s*(?:분기|년)\s*(?:대비|동기)")
 _PRODUCT_SECTION = re.compile(r"주요\s*제품|매출\s*및|판매\s*(?:실적|현황)")
 _REPORTED = re.compile(r"증가|감소|개선|하락|성장|상승|확대|축소|개시|완료|체결|변동")
@@ -262,11 +275,22 @@ def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
               _PERIOD_SIGNAL.search(sentence) or _PRODUCT_SECTION.search(section)
               or re.search(r"출하량|판매량", sentence) and re.search(r"단가|판매\s*비중|가격|ASP", sentence, re.I))
     causal = _CAUSAL.search(sentence)
-    driver = (period and (_UNIT_OR_MIX.search(sentence)
-                          or _SUPPLY_DEMAND.search(sentence) and _PRICE_OR_EARNINGS.search(sentence))
-              and _REPORTED.search(sentence) and _REALIZED.search(sentence) and (causal or _DRIVER_LINK.search(sentence)))
+    operating_factor = _OPERATING_FACTOR.search(sentence)
+    outcome = _BUSINESS_OUTCOME.search(sentence)
+    unit_or_mix = _UNIT_OR_MIX.search(sentence)
+    product_change = (unit_or_mix
+                      or _SUPPLY_DEMAND.search(sentence) and _PRICE_OR_EARNINGS.search(sentence))
+    link = _DRIVER_LINK.search(sentence)
+    driver = (period and _REALIZED.search(sentence)
+              and (_REPORTED.search(sentence) or re.search(r"[적흑]자(?:로)?\s*전환", sentence))
+              and (product_change and (causal or link)
+                   or operating_factor and outcome and (link or _RESULT_LINK.search(sentence))))
+    constraint = ((not years or report_end[2:4] in years) and operating_factor
+                  and (_CONSTRAINT.search(sentence) or (outcome or unit_or_mix) and _DISRUPTION.search(sentence)))
     if driver and not matched:
         matched = ["operating_driver"]
+    if constraint and not matched:
+        matched = ["operating_constraint"]
     if (not matched or re.search(r"(참조|참고)하시|다음과 같", sentence) and "structure" not in matched
             or not re.search(r"(다[.?!]?|함[.]?|음[.]?|되었습니다[.]?|입니다[.]?)$", sentence)):
         return None
@@ -279,10 +303,11 @@ def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
         return None
     topic = matched[0]
     classification = "COMPANY_REPORTED_OBSERVATION"
-    outlook_text = sentence
+    # Joined comparative periods such as 전년동기대비 do not contain a forecast.
+    outlook_text = re.sub(r"(분기|동기|반기|전기|당기)대비", r"\1 대비", sentence)
     if _CURRENT_ACTIVITY.search(sentence) and not _CONDITION.search(sentence):
-        outlook_text = _CAPABILITY_MODIFIER.sub("", sentence)
-    if _OUTLOOK.search(outlook_text):
+        outlook_text = _CAPABILITY_MODIFIER.sub("", outlook_text)
+    if _OUTLOOK.search(outlook_text) or (outcome and _HYPOTHETICAL_CHANGE.search(sentence) and not _REALIZED.search(sentence)):
         classification = "MANAGEMENT_OUTLOOK_OR_ESTIMATE"
     elif _LIMIT.search(sentence):
         classification = "DISCLOSURE_LIMIT"
@@ -294,10 +319,19 @@ def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
              + 14 * ("순증감액" in sentence) + 5 * bool(re.search(r"당사|당분기|당기|당반기|지난해|전년|당사의|기록|시현", sentence))
              + 5 * bool(re.search(r"인해|회복|증감|물량|전년|신규\s*(거래|계약|수주)", sentence))
              - 8 * bool(re.search(r"환경에 노출|파생상품|하는 산업|통계|국내총생산|한국경제", sentence)))
-    if driver and classification == "MANAGEMENT_EXPLANATION":
+    attributed_driver = driver and classification == "MANAGEMENT_EXPLANATION"
+    if attributed_driver:
         # Separate changes can apply to different products in the same paragraph.
         # Deduplicate the original scoped sentence and retain room for other topics.
         topic = ("operating_driver", prefix, sentence)
+    elif constraint:
+        topic = "risk"
+    elif (topic == "risk" and "위험관리" in section and re.search(r"위험으로서|위험을\s*(?:관리|최소화|회피|정의)", sentence)
+          and not re.search(r"\d+(?:[.,]\d+)?\s*(?:%|원|배)", sentence)):
+        score -= 8
+    if attributed_driver or constraint:
+        # Rank the explanation of a realized result and a specific business
+        # constraint on equal terms. Ranking alone never changes evidence roles.
         score += 22
     return score, topic, dict(section=section, scope=scope, line=line, source_text=sentence,
                               classification=classification, excerpt=f"{prefix} — {sentence}" if prefix else sentence)
