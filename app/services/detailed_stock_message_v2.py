@@ -970,7 +970,9 @@ def _cited_official_values(diagnostics, output, facts=None):
                 rows.append(dict(family=family, denominator=False, method=item['metric'], currency=currency,
                     value=item['value'], period_start=item['period_start'], period_end=item['period_end'],
                     publication_date=item['publication_date'], occurrence_ids=[item['occurrence_id']],
-                    evidence_refs=[item.get('primary_sha256') or item.get('xml_sha256')]))
+                    evidence_refs=[item.get('primary_sha256') or item.get('xml_sha256')],
+                    **({'current_vintage_annual_reference': True}
+                       if item.get('current_vintage_annual_reference') is True else {})))
     return rows
 
 
@@ -986,6 +988,8 @@ def _official_value_line(row):
         measure = '희석 EPS' if 'DILUTED' in row['method'].upper() else '기본 EPS'
         if row['denominator']:
             measure = ('연속 네 분기 합산 ' if 'FOUR_QUARTER' in row['method'] else '연간 ') + measure
+        elif row.get('current_vintage_annual_reference'):
+            measure = f"이번 공시에 기재된 FY{row['period_end'][:4]} 연간 참고 {measure}"
     amount = Decimal(str(row['value']))
     display = _price_display(abs(amount), row['currency'])
     if row['family'] == 'PER':

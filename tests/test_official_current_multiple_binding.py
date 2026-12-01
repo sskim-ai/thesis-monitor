@@ -57,8 +57,10 @@ def _dart_documents(path, plan):
     (path/'statement').write_bytes(data)
     stmt=dict(stage='statement',artifact='statement',request_sha256=digest(req),filing=filing_id,
               raw_sha256=sha256_bytes(data),logical_id=plan['ticker']+':request-002')
-    body=(f'<TR><TD>(단위: 원)</TD><TE ACODE="{RAW["account_id"]}" ACONTEXT="CFY2025dFY{_CLASS_AXIS}">2</TE></TR>')
-    xml=report(body,end='20251231').replace(b'11013',b'11011').replace(b'20260101',b'20250101').replace(b'12345678',plan['issuer'].encode())
+    body=(f'<TABLE><TR><TH>구분</TH><TH>제7기</TH></TR><TR><TD>보통주 기본주당순이익 (단위: 원)</TD>'
+          f'<TE ACODE="{RAW["account_id"]}" ACONTEXT="CFY2025dFY{_CLASS_AXIS}">2</TE></TR></TABLE>')
+    section = f'<SECTION-1><TITLE>III. 재무에 관한 사항</TITLE><SECTION-2><TITLE>3. 연결재무제표 주석</TITLE>{body}</SECTION-2></SECTION-1>'
+    xml=report('',after=section,end='20251231').replace(b'11013',b'11011').replace(b'20260101',b'20250101').replace(b'12345678',plan['issuer'].encode())
     archive=BytesIO()
     with ZipFile(archive,'w') as z:
         z.writestr(filing['receipt_no']+'.xml',xml)
@@ -86,12 +88,12 @@ def source_view(tmp_path, *, metric='PER', ticker='EXAMPLE', security_id='S', ru
     security = security or dict(ticker=ticker,canonical_company_id='EX',canonical_security_id=security_id,
         company_name='Example Inc.',exchange='KRX' if kr else 'NASDAQ',security_type='common_stock',
         issuer_type='domestic_kr' if kr else 'domestic_us',cik=None if kr else '42',
-        corp_code='00123456' if kr else None)
+        corp_code='00123456' if kr else None, country='KR' if kr else 'US')
     ticker=security['ticker']
     plan=dict(ticker=ticker,issuer=security['corp_code' if kr else 'cik'],provider='opendart' if kr else 'sec_edgar',
         market='kr' if kr else 'us',cutoff=session+'T23:00:00+00:00', security=security,run_id=run_id)
     if kr:
-        plan.update(dart_business_report=True)
+        plan.update(dart_business_report=True, identity_sha256=digest(security))
         acq,receipts=_dart_documents(tmp_path,plan)
     else:
         acq,receipts=_sec_documents(tmp_path,plan,metric)
@@ -105,7 +107,23 @@ def source_view(tmp_path, *, metric='PER', ticker='EXAMPLE', security_id='S', ru
         adjusted=role=='adjusted_weekly',canonical_security_id=security['canonical_security_id'],latest_completed_session=session),
         normalized_artifact='bars',normalized_sha256=sha256_bytes(prices))
         for role in ('adjusted_weekly','unadjusted_weekly_valuation')}
-    series=weekly_price_basis(dict(ticker=ticker,receipts=weekly,artifacts={'bars':prices}))
+    artifacts = {'bars': prices}
+    if kr:
+        from app.services.price_structure_wave_fibonacci_v3_service import _calendar_for_range
+        completed = date.fromisoformat(session)
+        start = completed - timedelta(days=completed.weekday())
+        _, cal = _calendar_for_range('KR', start=start, end=completed)
+        sessions = [d.date().isoformat() for d in cal.sessions_in_range(start, completed)]
+        # Weekly source uses the first session of the week; daily closes prove the actual target day.
+        days = encoded([dict(date=d, **{k:price for k in ('open','high','low','close')}) for d in sessions])
+        prices = encoded([{**r, 'date':sessions[0]} if r['date']==session else r for r in rows])
+        artifacts = {'bars':prices, 'daily':days}
+        for receipt in weekly.values():
+            receipt['entry']['market'] = 'kr'
+            receipt['normalized_sha256'] = sha256_bytes(prices)
+        weekly['adjusted_daily'] = dict(weekly['adjusted_weekly'], entry=dict(weekly['adjusted_weekly']['entry'],
+            role='adjusted_daily'), normalized_artifact='daily', normalized_sha256=sha256_bytes(days))
+    series=weekly_price_basis(dict(ticker=ticker,receipts=weekly,artifacts=artifacts))
     return derive_current_valuation(ticker=ticker,run_id=run_id,security=security,price=quote,native_input=native_input,
         projection=projection or dict(fields=[],snapshots=[],quality_bundles=[dict(source_generation_id=run_id,source_inputs=dict(ticker=ticker))]),
         denominator_source_inputs=dict(plan=plan,acquisition=acq,directory=tmp_path,receipts=receipts),
@@ -123,7 +141,7 @@ def test_official_ratio_has_independent_filing_and_close_bindings(tmp_path,curre
     proof=fact['official_current_multiple']
     assert fact['fact_id']==f'official-current-valuation:{view.security_id}:{metric}'
     assert proof['value']==20/denominator and proof['denominator_unit']==currency+'/share'
-    assert proof['filing_accessions'] and len(proof['price_basis_receipts'])==2
+    assert proof['filing_accessions'] and len(proof['price_basis_receipts'])==(3 if currency == 'KRW' else 2)
 
 
 def test_pre_fix_source_and_mutated_source_cutoff_do_not_gain_facts(tmp_path):

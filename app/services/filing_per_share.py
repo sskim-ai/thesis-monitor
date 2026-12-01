@@ -420,7 +420,8 @@ def weekly_price_basis(technical):
 
 
 def _current_week_key(series, session, raw_week, quote):
-    if session in raw_week and raw_week[session]['close']==quote:
+    kr_session = series.get('market') == 'kr'
+    if not kr_session and session in raw_week and raw_week[session]['close']==quote:
         return session
     # Most providers key a partial weekly row to the first session. Prove its
     # cutoff using all actual daily sessions and all four prices, not its label.
@@ -460,6 +461,8 @@ def _quote_basis(row, price, series):
     # the reporting instant, and require contemporaneous raw price equivalence.
     anchors=[d for d in b if end-timedelta(days=16)<=_date(d)<=end-timedelta(days=7)]
     last=_current_week_key(series,session,b,price['current_price'])
+    if not last and series.get('market') == 'kr':
+        return 'DART_UNADJUSTED_WEEK_OHLC_NOT_MATCHED_TO_COMPLETED_DAILY_SESSIONS'
     if not anchors or not last:
         return 'UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING'
     first=max(anchors)
@@ -470,11 +473,12 @@ def _quote_basis(row, price, series):
     if any(not isinstance(b[d].get(k),(float,int)) or b[d][k]<=0 or b[d][k]!=a[d].get(k)
            for d in dates for k in ('open','high','low','close')):
         return 'ADJUSTED_AND_UNADJUSTED_FILING_TO_QUOTE_BASIS_DIFFER'
+    daily_used = last != session or series.get('market') == 'kr'
     row['price_basis_evidence']=dict(method='MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC',
         first_week=first,last_week=last,quote_session=session,observations=len(dates),
-        source_sha256=[adjusted_sha,raw_sha]+([series['adjusted_daily'][0]] if last!=session else []),
+        source_sha256=[adjusted_sha,raw_sha]+([series['adjusted_daily'][0]] if daily_used else []),
         role_receipts={role:sha for role,sha in series.get('role_receipts',{}).items()
-                       if role!='adjusted_daily' or last!=session})
+                       if role!='adjusted_daily' or daily_used})
     return None
 
 
@@ -486,10 +490,23 @@ def official_methods(inputs, raw_scope, security, price, *, issuer_bridge=None, 
             inputs['plan']['ticker'], security.get('canonical_security_id'), inputs['plan'].get('run_id'),
             str(price.get('as_of_date'))):
         price_basis_series = None
+    dart = inputs['plan']['provider'] == 'opendart'
+    security_type = security.get('security_type')
+    if dart:
+        from app.services.fresh_valuation_capability import dart_ordinary_identity
+        identity = dart_ordinary_identity(inputs['plan'], security)
+        stored_identity = raw_scope.get('traded_security_type')
+        legacy_common = (stored_identity is None and security_type == 'common_stock'
+                         and raw_scope.get('security_sha256') == digest(security)
+                         and raw_scope.get('plan_sha256') == digest(inputs['plan']))
+        security_type = identity['normalized_type'] if identity == stored_identity or legacy_common else None
+        if price_basis_series and (price_basis_series.get('market') != 'kr'
+                                   or 'adjusted_daily' not in price_basis_series):
+            price_basis_series = None
     blocked=None
     if issuer_bridge or security.get('security_type') in ('adr','ads') or security.get('issuer_type')=='adr':
         blocked='DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION'
-    elif (identity_conflict or security.get('security_type')!='common_stock' or
+    elif (identity_conflict or security_type!='common_stock' or
           inputs['plan']['provider']=='sec_edgar' and security.get('cik') and
           str(security['cik']).zfill(10)!=str(inputs['plan']['issuer']).zfill(10)):
         blocked='TRADED_COMMON_SECURITY_IDENTITY_UNRESOLVED'
@@ -505,9 +522,11 @@ def official_methods(inputs, raw_scope, security, price, *, issuer_bridge=None, 
             methods[key] = row
     for row in methods.values():
         if blocked:
-            observed=row['observations']
-            row.update(empty_method(blocked))
-            row['observations']=observed
+            observed = row['observations']
+            row.clear()
+            row.update(empty_method(blocked), observations=observed)
+            if dart:
+                row['traded_share_class_unmatched'] = True
         if not row['qualified']:
             continue
         problem=_quote_basis(row,price,price_basis_series)

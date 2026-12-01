@@ -28,7 +28,7 @@ def denominator_scope(projection, *, security, issuer_bridge=None, source_inputs
         reason = 'ISSUER_BRIDGE_HAS_NO_SECURITY_VALUATION_AUTHORITY'
     else:
         reason = 'CURRENT_PROJECTION_OMITS_SECURITY_OWNED_DENOMINATORS'
-    raw_scope = _raw_denominator_scope(source_inputs, security, registry) if source_inputs else None
+    raw_scope = _raw_denominator_scope(source_inputs, security, registry, projection) if source_inputs else None
     receipt = dict(contract='fresh-valuation-denominator-scope-v1',
         ticker=security['ticker'], security_sha256=digest(security), projection_sha256=digest(projection),
         registry=registry, registry_sha256=digest(registry), source_projection_contract=CONTRACT,
@@ -51,7 +51,7 @@ def denominator_scope(projection, *, security, issuer_bridge=None, source_inputs
     return receipt
 
 
-def _raw_denominator_scope(inputs, security, registry):
+def _raw_denominator_scope(inputs, security, registry, projection=None):
     """Project exact denominator candidates without inferring share dimensions.
 
     Keep the raw account row and its parent filing together. Class evidence
@@ -62,7 +62,14 @@ def _raw_denominator_scope(inputs, security, registry):
     if plan['security'] != security:
         raise ValueError('valuation_denominator_source_security_mismatch')
     rows, sources = [], []
-    note = _dart_share_note(inputs) if plan['provider'] == 'opendart' else {}
+    report, note = None, {}
+    if plan['provider'] == 'opendart':
+        from app.services.dart_report_artifact import verified_dart_report
+        report = verified_dart_report(plan, inputs.get('acquisition') or {}, inputs['directory'], inputs['receipts'])
+        if report and report[1]['filing_date'] <= plan['cutoff'][:10]:
+            note = _dart_share_note(*report)
+        else:
+            report = None
     directory = Path(inputs['directory']).resolve()
     for receipt in inputs['receipts']:
         if receipt.get('failure_class') or receipt.get('stage') not in {'companyfacts', 'statement'}:
@@ -93,6 +100,10 @@ def _raw_denominator_scope(inputs, security, registry):
                 if str(raw.get('corp_code', '')) != plan['issuer']:
                     raise ValueError('valuation_denominator_issuer_mismatch')
                 metric = exact.get(str(raw.get('account_id', '')).lower())
+                if (_dart_sce_parent(raw) and filing and filing['role'] == 'current'
+                        and (receipt.get('filing') or {}).get('basis') == 'CFS'
+                        and note.get('receipt_no') == filing['receipt_no']):
+                    metric = 'owners_parent_equity'
                 if metric:
                     ctx = _dart_filing_context(raw, metric, filing, (receipt.get('filing') or {}).get('basis'), note)
                     candidate = dict(metric=metric, semantic=raw['account_id'], source_row_ordinal=ordinal,
@@ -110,8 +121,10 @@ def _raw_denominator_scope(inputs, security, registry):
                      'NO_MISSING_QUARTER_OR_ANNUAL_INTERIM_SYNTHESIS'],
         absence_scope='Acquired structured source only; does not assert absence in all issuer filings.')
     if plan['provider'] == 'opendart':
-        result['official_per_share'] = {'PER': _dart_official_eps(rows, security),
-                                        'PBR': _dart_official_bps(rows, security, note)}
+        identity = dart_ordinary_identity(plan, security)
+        result['traded_security_type'] = identity
+        methods = _dart_methods(rows, security, identity, report, note, plan, projection or {})
+        result['official_per_share'] = methods
         if any(method['qualified'] for method in result['official_per_share'].values()):
             result.update(status='QUALIFIED_FILING_DENOMINATOR', reason='SAME_RECEIPT_CLASS_AND_PERIOD_RECONCILED')
     result['receipt_sha256'] = digest(result)
@@ -155,21 +168,33 @@ _CLASS_AXIS = ('_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-f
                '_ifrs-full_ClassesOfShareCapitalAxis_ifrs-full_OrdinarySharesMember')
 
 
-def _dart_share_note(inputs):
-    from app.services.dart_business_report import _ATTR, _cover
-    from app.services.dart_report_artifact import verified_dart_report
+def dart_ordinary_identity(plan, security):
+    """Normalize only the type label of the exact frozen domestic ordinary listing."""
+    original = str(security.get('security_type') or '')
+    spelling = re.sub(r'[ _-]+', '_', original.strip().lower())
+    matched = (spelling == 'common_stock' and plan.get('provider') == 'opendart'
+        and plan.get('market') == 'kr' and security.get('country') == 'KR' and security.get('exchange') == 'KRX'
+        and security.get('issuer_type') in ('krx', 'domestic_kr') and security.get('canonical_security_id')
+        and security.get('ticker') == plan.get('ticker') and security.get('corp_code') == plan.get('issuer')
+        and security.get('share_class') in (None, '', security['ticker'], 'common_stock', '보통주')
+        and not security.get('adr_identifier') and not security.get('adr_ratio')
+        and security == plan.get('security') and digest(security) == plan.get('identity_sha256'))
+    return dict(raw_type=original, normalized_type='common_stock' if matched else None,
+                reason='FROZEN_KRX_COMMON_STOCK_SPELLING' if matched else 'TRADED_ORDINARY_SECURITY_UNRESOLVED',
+                security_sha256=digest(security))
 
-    plan = inputs['plan']
-    artifact = verified_dart_report(plan, inputs.get('acquisition') or {}, inputs['directory'], inputs['receipts'])
-    if not artifact:
-        return {}
-    raw, proof = artifact
+
+def _dart_share_note(raw, proof):
+    from app.services.dart_business_report import _ATTR, _cover
     try:
         doc = raw.decode('utf-8-sig')
-        start, end, _ = _cover(doc, plan['issuer'], proof['report_code'])
+        start, end, _ = _cover(doc, proof['corp_code'], proof['report_code'])
     except ValueError:
         return {}
     values, won_per_share, book = {}, set(), {}
+    endings = {'11011': ('FY', 'Y'), '11012': ('H', 'HA', 'HQ'),
+               '11013': ('FQ', 'FQA'), '11014': ('TQA', 'TQQ')}[proof['report_code']]
+    current_instants = {'CFY' + end[:4] + 'e' + suffix for suffix in endings}
     for cell in re.finditer(r'<TE\b([^<>]*)>([\s\d(),.\-]+)</TE>', doc):
         attrs = dict(_ATTR.findall(cell[1]))
         concept, context = attrs.get('ACODE'), attrs.get('ACONTEXT', '')
@@ -177,7 +202,7 @@ def _dart_share_note(inputs):
             continue
         period = context.removesuffix(_CLASS_AXIS)
         if concept in ('ifrs-full_NumberOfSharesOutstanding', 'ifrs-full_EquityAttributableToOwnersOfParent'):
-            if re.fullmatch('CFY' + end[:4] + r'e(?:TQA|H[A]?|FY|Y)', period):
+            if period in current_instants:
                 # The header in this very row supplies the scale. Never borrow a
                 # unit from another note, infer common equity, or use issued shares.
                 from app.services.dart_business_tables import _numeric
@@ -203,6 +228,11 @@ def _dart_share_note(inputs):
                 values=values, won_per_share=won_per_share, book=book)
 
 
+def _dart_sce_parent(row):
+    return (row.get('sj_div') == 'SCE' and row.get('account_id') == 'ifrs-full_Equity'
+            and row.get('account_detail') == '자본의 구성요소 [도메인]|지배기업의 소유주에게 귀속되는 지분 [구성요소]')
+
+
 def _dart_filing_context(row, metric, filing, basis, note):
     from app.services.kr_financial_lineage_service import opendart_field_lineage
 
@@ -210,6 +240,14 @@ def _dart_filing_context(row, metric, filing, basis, note):
             or str(row.get('bsns_year')) != str(filing['business_year']) or row.get('reprt_code') != filing['report_code']):
         return {}
     context = dict(publication_date=filing['receipt_date'], statement_basis=basis, role=filing['role'])
+    if (_dart_sce_parent(row) and metric == 'owners_parent_equity' and basis == 'CFS'
+            and filing['role'] == 'current' and note.get('receipt_no') == filing['receipt_no']
+            and row.get('currency') == 'KRW' and re.fullmatch(r'-?\d+', str(row.get('thstrm_amount') or ''))):
+        # The component names the parent interest. Its amount is usable only
+        # when independently matched to the same instant in the verified XML balance.
+        instant = dict(source_column='thstrm_amount', value=int(row['thstrm_amount']),
+                       period_type='INSTANT', period_start=None, period_end=note['end'])
+        return {**context, **instant, 'observations': [instant]}
     records = []
     for column in ('thstrm_amount', 'thstrm_add_amount'):
         if row.get(column) in (None, '', '-') or (metric not in _DART_EPS and column != 'thstrm_amount'):
@@ -257,7 +295,81 @@ def _dart_column_contexts(context):
                'observations': [observation]}
 
 
-def _dart_official_eps(rows, security):
+def _dart_xml_occurrence(observation, source):
+    # The existing inventory hashes an occurrence envelope. Retain the original
+    # cell and its parser reference inside that envelope and bind its period to
+    # the same verified report that supplied the bytes.
+    original = {**observation, 'rcept_no': source['receipt_no'], 'reprt_code': source['report_code']}
+    context = dict(period_start=observation['period_start'], period_end=observation['period_end'],
+                   period_type=(observation['period_type'] if observation['period_type'] != 'FISCAL_TERM_ONLY' else 'UNRESOLVED'),
+                   role=observation['role'], publication_date=source['filing_date'],
+                   statement_basis=observation['statement_basis'])
+    return dict(metric=observation['metric'], semantic=observation.get('xml_concept') or observation['metric'],
+        source_row_ordinal=observation['line'], source_occurrence=original, raw_sha256=source['xml_sha256'],
+        filing_context=context, security_basis='UNRESOLVED', split_basis='UNRESOLVED')
+
+
+def _dart_methods(rows, security, identity, artifact, note, plan, projection):
+    from app.services.dart_common_bps import common_book_basis
+    from app.services.dart_eps_evidence import eps_evidence
+    from app.services.dart_ttm_eps import reported_quarter_ttm
+
+    # The canonical identity is immutable. Only the local type comparison uses
+    # its normalized spelling; every accession and occurrence keeps its original hash.
+    ordinary = {**security, 'security_type': identity['normalized_type']}
+    eps = _dart_official_eps(rows, ordinary)
+    book = _dart_official_bps(rows, ordinary, note)
+    if not artifact or not note:
+        for method in (eps, book):
+            method['reasons'].append('CURRENT_DART_REPORT_OR_VERIFIED_COVER_MISSING')
+        return {'PER': eps, 'PBR': book}
+    xml, source = artifact
+    inventory = eps_evidence(xml, source, security)
+    def bind(observations):
+        linked = []
+        for value in observations:
+            candidate = _dart_xml_occurrence(value, source)
+            rows.append(candidate)
+            linked.append({**value, 'occurrence_id': 'valuation-occurrence:' + digest(candidate),
+                           'retrieved_at': source['retrieved_at']})
+        return linked
+    bound = bind(inventory['observations'])
+    annual_refs = bind(inventory['annual_references'])
+    if identity['normalized_type']:
+        eps = _dart_official_eps(rows, ordinary, xml_rows=bound)
+        fallback = common_book_basis(xml, source, rows)
+        if any(len(amounts) > 1 for amounts in note['book'].values()) or (
+                book['qualified'] and fallback['qualified'] and book['value'] != fallback['value']):
+            book = dict(qualified=False, observations=fallback['observations'],
+                        reasons=['CONFLICTING_SAME_INSTANT_COMMON_BOOK_OPERANDS'])
+        elif not book['qualified']:
+            book = fallback
+        if not eps['qualified']:
+            annual_reasons = eps['reasons'] if source['report_code'] == '11011' else []
+            ttm = reported_quarter_ttm(bound, security=ordinary, period_end=note['end'], cutoff=plan['cutoff'])
+            ttm['observations'] = eps['observations'] + bound
+            if not ttm['qualified']:
+                ttm['reasons'].extend(annual_reasons)
+            eps = ttm
+        else:
+            eps['observations'].extend(bound)
+        if not eps['qualified']:
+            eps['reasons'] = list(dict.fromkeys(eps['reasons'] + inventory['reasons']))
+    else:
+        eps['observations'].extend(bound)
+    eps['annual_references'] = annual_refs
+    # A current-vintage summary of an older year remains a reference even when
+    # the latest full selected statement is unavailable or the existing policy marks it stale.
+    denial = next((r['reason'] for r in projection.get('denials', ()) if r.get('reason') in
+                  ('EXISTING_FINANCIAL_FRESHNESS_STALE', 'LATEST_SELECTED_PERIOD_UNAVAILABLE_NO_OLDER_SUBSTITUTION')), None)
+    if denial:
+        for method in (eps, book):
+            if method['qualified']:
+                method.update(qualified=False, reasons=[denial], value=None, occurrence_ids=[], evidence_refs=[])
+    return {'PER': eps, 'PBR': book}
+
+
+def _dart_official_eps(rows, security, *, xml_rows=None):
     observed = []
     for row in rows:
         ctx = row.get('filing_context', {})
@@ -275,6 +387,15 @@ def _dart_official_eps(rows, security):
     for metric in ('diluted_eps', 'basic_eps'):
         annual = [o for o in observed if o['metric'] == metric and o['period_type'] == 'ANNUAL'
                   and o.get('subject_class') == 'ORDINARY' and o.get('currency') == 'KRW' and o['xml_unit_confirmed']]
+        if xml_rows is not None:
+            # Pair all current API annual occurrences with a financial statement
+            # cell for the same ordinary class, profit scope, period and accession.
+            api = [r for r in observed if r['metric'] == metric and r['period_type'] == 'ANNUAL'
+                   and r['currency'] == 'KRW']
+            xml = [r for r in xml_rows if r['metric'] == metric and r['period_type'] == 'ANNUAL'
+                   and r['role'] == 'current' and r['subject_class'] == 'ORDINARY' and r['profit_scope'] == 'TOTAL'
+                   and r['currency'] == 'KRW' and r['unit'] == 'KRW/shares' and r['unit_scale'] == 1]
+            annual = [*xml, *api] if xml and api else []
         if not annual:
             continue
         if len({(o['period_start'], o['period_end'], o['value'], o['accession']) for o in annual}) != 1:
@@ -302,11 +423,12 @@ def _dart_official_bps(rows, security, note):
     # Only a class-attributed balance can be matched, even when an unallocated
     # parent balance and an exact end share count are both present.
     matches = [r for r in rows if r['metric'] == 'owners_parent_equity' and r['source_occurrence'].get('rcept_no')
-               == note.get('receipt_no') and r.get('filing_context', {}).get('statement_basis') == 'CFS'
-               and r['filing_context'].get('period_end') == note.get('end')
-               and any(o['period_type'] == 'INSTANT' and o['value'] in equity
-                       for o in r['filing_context'].get('observations', ()))]
-    if not matches and len(equity) == 1:
+               == note.get('receipt_no') and r['source_occurrence'].get('currency') == 'KRW'
+               and r.get('filing_context', {}).get('statement_basis') == 'CFS'
+               and r['filing_context'].get('role') == 'current' and r['filing_context'].get('period_end') == note.get('end')
+               and r['filing_context'].get('period_type') == 'INSTANT']
+    balances = {o['value'] for r in matches for o in r['filing_context'].get('observations', ())}
+    if len(equity) == 1 and balances != equity:
         reasons.append('COMMON_EQUITY_CFS_ACCOUNT_NOT_RECONCILED')
     if reasons:
         return dict(qualified=False, reasons=reasons, observations=[])

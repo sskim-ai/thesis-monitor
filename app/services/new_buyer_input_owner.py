@@ -151,22 +151,51 @@ def _filing_eps_observations(proof):
             and r.get('period_start') and r.get('period_end') and r.get('publication_date')
             and ((r.get('context_id') and r.get('primary_sha256'))
                  or (r.get('subject_class') == 'ORDINARY' and r.get('xml_sha256')))]
-    if not rows:
+    if proof.get('traded_share_class_unmatched'):
         return []
-    rows.sort(key=lambda r: (r['period_end'], r['metric'] == 'diluted_eps',
-                              r['period_start']), reverse=True)
-    current = rows[0]
-    role = current.get('role') or current.get('period_type')
-    end = date.fromisoformat(current['period_end'])
-    comparable = [r for r in rows if r['metric'] == current['metric'] and r['accession'] == current['accession']
-                  and (r.get('role') or r.get('period_type')) == role
-                  and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
+    def supported_dart(row):
+        return (row.get('metric') in ('basic_eps', 'diluted_eps')
+                and row.get('subject_class') == 'ORDINARY' and row.get('statement_basis') == 'CFS'
+                and row.get('profit_scope') == 'TOTAL' and row.get('xml_unit_confirmed') is True
+                and row.get('currency') == 'KRW' and row.get('unit') == 'KRW/shares' and row.get('unit_scale') == 1
+                and row.get('period_start') and row.get('period_end') and row.get('xml_sha256')
+                and row.get('publication_date') and row.get('occurrence_id'))
+    def period_type(row):
+        return row.get('period_type') or row.get('role')
+    annual = []
+    if 'annual_references' in proof:
+        rows = [r for r in rows if supported_dart(r)]
+        annual = [r for r in proof['annual_references'] if supported_dart(r)
+                  and r.get('method') == 'CURRENT_VINTAGE_SUMMARY_REFERENCE'
+                  and r.get('historical_public_vintage') is False and period_type(r) == 'ANNUAL']
+        # Check same-method summary cells against each other and against any
+        # comparable EPS note in this report. Neither can override a conflict.
+        groups = {}
+        def share_period(r):
+            return r['accession'], r['metric'], r['period_start'], r['period_end']
+        for r in rows + annual:
+            groups.setdefault(share_period(r), set()).add(r['value'])
+        rows = [r for r in rows if len(groups[share_period(r)]) == 1]
+        annual = [r for r in annual if len(groups[share_period(r)]) == 1]
+    current_rows = [r for r in rows if 'annual_references' not in proof or r.get('role') == 'current']
+    send = []
+    if current_rows:
+        current = max(current_rows, key=lambda r:(r['period_end'],r['metric'] == 'diluted_eps',r['period_start']))
+        end = date.fromisoformat(current['period_end'])
+        comparable = [r for r in rows if r['metric'] == current['metric'] and r['accession'] == current['accession']
+                      and period_type(r) == period_type(current)
+                      and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
+        send = [current, *sorted(comparable, key=lambda r:r['period_end'], reverse=True)[:1]]
+    if annual:
+        prior = max(annual, key=lambda r:(r['period_end'], r['metric'] == 'diluted_eps'))
+        send.append({**prior, 'current_vintage_annual_reference': True})
     result = []
-    for row in [current, *comparable[:1]]:
+    for row in send:
         item = {k: deepcopy(row[k]) for k in ('metric', 'value', 'period_start', 'period_end',
             'publication_date', 'accession', 'occurrence_id', 'context_id', 'unit', 'currency',
             'subject_class', 'dimensions', 'primary_sha256', 'xml_sha256', 'role', 'period_type',
-            'precision_check', 'numerator_concept', 'numerator_note', 'distinct_entity_income_concepts') if k in row}
+            'precision_check', 'numerator_concept', 'numerator_note', 'distinct_entity_income_concepts',
+            'current_vintage_annual_reference', 'profit_scope', 'statement_basis', 'table_line', 'line', 'column') if k in row}
         if row.get('reported_components'):
             item['reported_components'] = {name: {k: comp[k] for k in ('value','decimals') if k in comp}
                                            for name, comp in row['reported_components'].items()}

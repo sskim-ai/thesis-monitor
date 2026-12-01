@@ -162,6 +162,21 @@ def test_shared_filing_or_one_constituent_does_not_select_combined_bps():
         assert _cited_official_values(diagnostics, {'official_valuation_refs':{'PBR':partial}}) == []
 
 
+def test_cited_annual_reference_keeps_annual_period_and_later_filing_date():
+    from app.services.detailed_stock_message_v2 import _cited_official_values, _official_value_line
+
+    observation = dict(metric='basic_eps', occurrence_id='earlier-year', value=1025, currency='KRW',
+        period_start='2025-01-01', period_end='2025-12-31', publication_date='2026-11-16',
+        xml_sha256='quarterly-filing', current_vintage_annual_reference=True)
+    diagnostics = {'official': {'PER': {'filing_observations': [observation]}}}
+    assert _cited_official_values(diagnostics, {'official_valuation_refs': {'PER': []}}) == []
+    row, = _cited_official_values(diagnostics, {'official_valuation_refs': {'PER': ['earlier-year']}})
+    text = _official_value_line(row)
+    assert row['denominator'] is False
+    assert '이번 공시에 기재된 FY2025 연간 참고 기본 EPS 1,025원' in text
+    assert '2025-01-01~2025-12-31, 공시일 2026-11-16' in text
+
+
 def test_distinct_canonical_and_official_weekly_origins_keep_their_own_bands():
     from copy import deepcopy
     from types import SimpleNamespace
