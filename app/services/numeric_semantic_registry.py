@@ -74,6 +74,7 @@ _DART_BUSINESS_MEASURES = {
     'production_capacity': ('생산능력', ('배치',)),
     'production_output': ('생산실적', ('배치',)),
     'utilization_rate': ('가동률', ('pct',)),
+    'regulatory_common_equity_tier1_ratio': ('보통주자본비율(CET1)', ('pct',)),
     'opening_backlog': ('기초 수주잔고', _REPORT_CURRENCIES),
     'new_orders': ('신규 수주', _REPORT_CURRENCIES),
     'delivered_orders': ('공시 납품·기납액', _REPORT_CURRENCIES),

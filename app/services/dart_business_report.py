@@ -77,6 +77,8 @@ _LIMIT = re.compile(r"비공개|영업비밀|기재하지|보안관계|산출\s*
 _NO_SEGMENT_DISCLOSURE = re.compile(r"(?:보고)?부문별.{0,140}(?:(?:별도\s*)?공시하지|분류하여\s*집계하지)\s*않")
 _GENERIC_FX = re.compile(r"(?:외환|환율\s*변동)\s*위험에\s*노출되어\s*있습니다[.]?$")
 _NOTE_TEXT = re.compile(r"^(?:[※*]|주\s*\d{0,2}\s*[).:])|별도재무제표 기준|부가가치세|VAT|영업비밀|보안관계")
+_TABLE_OWNER_ROLE = re.compile(r"\[(?:지배회사|(?:주요\s*)?종속회사)에\s*관한\s*사항\]")
+_INLINE_TABLE_OWNER = re.compile(r"<(?:주요\s*)?종속(?:회사|기업)\s+([^<>\n]{1,60})>")
 
 
 def plain(raw):
@@ -394,6 +396,7 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
         for section, scope, a, b in _scoped(doc, chapter, sub, begin, stop):
             previous = []
             business_heading = ""
+            table_owner, awaiting_owner = "", False
             blocks = list(_blocks(doc, a, b))
             for i, (kind, p, q) in enumerate(blocks):
                 raw = doc[p:q]
@@ -401,6 +404,15 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                     paragraph = plain(raw)
                     if not paragraph:
                         continue
+                    if owner := _INLINE_TABLE_OWNER.fullmatch(paragraph):
+                        table_owner, awaiting_owner = owner[1], False
+                    elif _TABLE_OWNER_ROLE.fullmatch(paragraph):
+                        table_owner, awaiting_owner = "", True
+                    elif _SCOPE_MARKER.fullmatch(paragraph):
+                        table_owner = paragraph[1:-1].strip() if awaiting_owner else ""
+                        awaiting_owner = False
+                    elif awaiting_owner:
+                        awaiting_owner = False
                     lead = source_heading(previous[-1]) if previous else ""
                     # Company headings span data tables. Unit/period hints stay local to each table.
                     sentences, last_heading = _sentences(raw, business_heading or lead)
@@ -434,6 +446,7 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                     previous.append(head)
                     continue
                 notes = []
+                qualifiers = []
                 for k, x, y in blocks[i+1:i+4]:
                     chunk = doc[x:y]
                     if k == "text":
@@ -445,8 +458,18 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                         content = " ".join(dict.fromkeys(c.text for r in _grid(chunk, x, lineno) for c in r))
                         notes = _notes(content)
                     break
+                for k, x, y in blocks[i+1:i+4]:
+                    if k != "text":
+                        break
+                    content = plain(doc[x:y])
+                    if not content:
+                        continue
+                    if not _NOTE_TEXT.match(content):
+                        break
+                    qualifiers.append(content)
                 text_rows, numeric_rows = project_table(rows, section, scope, previous, notes, start, end, term,
-                                                        next((s for s in reversed(previous) if source_heading(s)), ""))
+                    next((s for s in reversed(previous) if source_heading(s)), ""),
+                    table_owner=table_owner, qualifiers=qualifiers)
                 texts.extend(text_rows)
                 numbers.extend(numeric_rows)
                 previous = []

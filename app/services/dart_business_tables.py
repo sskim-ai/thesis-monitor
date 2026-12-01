@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
 
 _AMOUNT = re.compile(r"[-+−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _SCALE = {"조원": 10**12, "억원": 10**8, "백만원": 10**6, "천원": 1000, "원": 1,
           "백만달러": 10**6, "천달러": 1000, "달러": 1, "USD": 1}
 _MONEY = "|".join(_SCALE)
-_HEADER_WORDS = re.compile(r"구분|품목|영업부문|사업부문|해당회사|제\d+기|당분기|기초|사업$")
+_HEADER_WORDS = re.compile(r"구분|품목|영업부문|사업부문|해당회사|제\d+기|당분기|기초|사업|사업소(?:\(사업부문\))?|사업장")
 _DATE = re.compile(r"(20\d\d)[.년/-]\s*(\d{1,2})[.월/-]\s*(\d{1,2})\s*일?")
 _ORDER_METRICS = (("이월수주잔액", "opening_backlog"), ("당기수주금액", "new_orders"),
                   ("순증감액", "net_order_change"), ("수주잔고", "closing_backlog"))
@@ -127,6 +128,88 @@ def _number(metric, subject, value, units, raw_unit, period, cell, header, row_h
                 source_text=f"{row_header} | {header} | {cell.text}")
 
 
+def _reported_ratio(raw, numerator, denominator):
+    """Use the printed percent only after reconciling its disclosed operands."""
+    literal = raw.rstrip("%％").strip()
+    digits = amount_digits(literal)
+    if digits is None or not 0 <= numerator <= denominator or denominator <= 0:
+        return None
+    printed = Decimal(digits)
+    if (Decimal(numerator) * 100 / Decimal(denominator)).quantize(
+            Decimal(1).scaleb(printed.as_tuple().exponent), rounding=ROUND_HALF_UP) != printed:
+        return None
+    return float(printed)
+
+
+def _operating_day_ratios(rows, headers, section, scope, owner, raw_unit, notes, start, end):
+    if (len(headers) != 4 or not owner
+            or not re.fullmatch(r"\(?단위[:：]일[,·][%％]\)?", compact(raw_unit))):
+        return []
+    site, available, operating, ratio = map(compact, headers)
+    if (not re.fullmatch(r"사업소(?:\(사업부문\))?|사업장|시설", site)
+            or not re.fullmatch(r"(?:연간)?누계가동가능일(?:수)?", available)
+            or not re.fullmatch(r"(?:연간)?누계실제가동일(?:수)?", operating)
+            or not re.fullmatch(r"(?:평균)?가동률(?:\([%％]\)|\*)?", ratio)):
+        return []
+    proof_note = next((n for n in notes if
+        re.search(r"(?:실제)?가동일(?:수)?[÷/].{0,8}가동가능일", compact(n))), None)
+    if not proof_note:
+        return []
+    span = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    observed = []
+    for name, planned, used, rate in rows:
+        possible, actual = _numeric(planned.text), _numeric(used.text)
+        if (not name.text or compact(name.text) in {"계", "합계", "소계", "총계"}
+                or len(name.text) > 60 or type(possible) is not int or type(actual) is not int
+                or possible > span or not rate.text.endswith(("%", "％"))):
+            continue
+        value = _reported_ratio(rate.text, actual, possible)
+        if value is None:
+            continue
+        period = ("report_to_date", start, end)
+        subject = f"{owner} / {name.text}"
+        record = _number("utilization_rate", subject, value, ("pct", 1), raw_unit, period,
+                         rate, headers[-1], name.text, section, scope, [proof_note])
+        record["source_text"] += f" | {headers[2]} {used.text} / {headers[1]} {planned.text}"
+        observed.append((63, ("utilization_rate", subject, scope, period), record))
+    return observed
+
+
+def _regulatory_capital_ratio(rows, headers, section, scope, owner, prior, raw_unit, qualifiers,
+                              start, end, term):
+    if (not owner or not any(re.search(r"BIS\s*기준.*자기자본비율", text, re.I) for text in prior)
+            or not re.fullmatch(rf"\(?단위[:：](?:십억원|{_MONEY})[,·][%％](?:[,·]%p)?\)?", compact(raw_unit))
+            or not any(re.search(r"(?:Basel|바젤)\s*(?:III|Ⅲ|3)\b", text, re.I) for text in qualifiers)):
+        return []
+    current = [i for i, label in enumerate(headers[1:], 1) if _current(label, term, start, end)]
+    measures = {compact(r[0].text).lower(): r for r in rows}
+    matched = [(m, row) for label, row in measures.items()
+               if (m := re.fullmatch(r"보통주자본비율\(([a-z]+\d*)/([a-z]+\d*)\)", label))]
+    if len(measures) != len(rows) or len(current) != 1 or len(matched) != 1:
+        return []
+    index = current[0]
+    formula, ratio = matched[0]
+    capital = measures.get(f"보통주자본({formula[1]})")
+    risk = measures.get(f"위험가중자산({formula[2]})")
+    if not capital or not risk:
+        return []
+    own, weighted = _numeric(capital[index].text), _numeric(risk[index].text)
+    if type(own) is not int or type(weighted) is not int:
+        return []
+    value = _reported_ratio(ratio[index].text, own, weighted)
+    if value is None:
+        return []
+    notes = ["바젤 자본적정성 기준"]
+    if "잠정" in headers[index] or any("잠정" in n for n in qualifiers):
+        notes.append("잠정 기준 공시")
+    period = ("point_in_time", end, end)
+    metric = "regulatory_common_equity_tier1_ratio"
+    record = _number(metric, owner, value, ("pct", 1), raw_unit, period, ratio[index],
+                     headers[index], ratio[0].text, section, scope, notes)
+    record["source_text"] += f" | {capital[0].text} {capital[index].text} / {risk[0].text} {risk[index].text}"
+    return [(67, (metric, owner, scope, period), record)]
+
+
 def _contracts(rows, section, scope, prior, end):
     if len(rows[0]) != 2:
         return [], []
@@ -195,7 +278,8 @@ def _contracts(rows, section, scope, prior, end):
     return texts, [(52 + len(numeric)*12, (r["metric"], subject, scope), r) for r in numeric]
 
 
-def project_table(rows, section, scope, prior, notes, start, end, term, owner_heading):
+def project_table(rows, section, scope, prior, notes, start, end, term, owner_heading, *,
+                  table_owner="", qualifiers=()):
     texts, numbers = _contracts(rows, section, scope, prior, end)
     n = _header_rows(rows)
     if not 0 < n < len(rows):
@@ -207,9 +291,14 @@ def project_table(rows, section, scope, prior, notes, start, end, term, owner_he
     caption = next((s for s in reversed(prior) if "단위" not in s), "")
     if re.search(r"예상|계획|전망|목표|추정", caption) and len(caption) <= 110:
         return texts, numbers
-    labels = [s for s in prior if "단위" in s and len(s) <= 220]
+    labels = [s for s in prior if re.search(r"단위\s*[:：]", s) and len(s) <= 220]
     raw_unit = labels[-1] if len(labels) == 1 else ""
     units = _unit(raw_unit)
+    if scope == "business_section":
+        numbers.extend(_operating_day_ratios(rows[n:], headers, section, scope,
+                                             table_owner, raw_unit, notes, start, end))
+        numbers.extend(_regulatory_capital_ratio(rows[n:], headers, section, scope,
+            table_owner, prior, raw_unit, qualifiers, start, end, term))
     if scope == "business_section":
         basis = " ".join([*prior, *headers[:2], *notes])
         separate = re.search(r"별도(재무제표)?\s*기준|지배회사의 내용", basis)
