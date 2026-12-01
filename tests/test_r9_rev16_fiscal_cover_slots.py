@@ -384,9 +384,18 @@ def test_unknown_same_accession_attachment_is_not_resolved_by_another_link():
 
 
 @pytest.mark.parametrize(
-    "issue", [None, "parser", "acquisition", "missing_index", "unresolved_purpose"]
+    "issue,expected_reason,blocked_field_state",
+    [
+        (None, None, "SOURCE_COMPLETE_NO_QUALIFIED_FIELD"),
+        ("parser", "EXACT_PARSER_OR_LINEAGE_UNRESOLVED", "PURPOSE_OR_FIELD_UNRESOLVED"),
+        ("acquisition", "FROZEN_SOURCE_PLAN_INCOMPLETE", "ACQUISITION_INCOMPLETE"),
+        ("missing_index", "FROZEN_DOCUMENT_SLOTS_INCOMPLETE", "PURPOSE_OR_FIELD_UNRESOLVED"),
+        ("unresolved_purpose", "PURPOSE_UNRESOLVED", "PURPOSE_OR_FIELD_UNRESOLVED"),
+    ],
 )
-def test_partial_field_availability_requires_complete_exact_owner(issue):
+def test_proven_pair_survives_but_sibling_absence_requires_complete_exact_owner(
+    issue, expected_reason, blocked_field_state
+):
     from app.services.sec_financial_source_completeness import completeness, field_completeness
 
     p, f, sources, docs, indexes = graph_fixture()
@@ -413,11 +422,24 @@ def test_partial_field_availability_requires_complete_exact_owner(issue):
         "fields": {"revenue": {"status": "PASS"}, "operating_income": {"status": "BLOCKED"}}
     }
     result = field_completeness(selection, docs, complete)
+    assert complete["bounded_plan_complete"] is (issue is None)
+    if expected_reason:
+        assert expected_reason in complete["reasons"]
+    else:
+        assert not complete["reasons"]
     assert result["fields"]["revenue"]["state"] == "QUALIFIED_CURRENT_PRIOR_PAIR"
-    assert result["partial_field_consumption_allowed"] is (issue is None)
-    assert (
-        result["fields"]["operating_income"]["state"] == "SOURCE_COMPLETE_NO_QUALIFIED_FIELD"
-    ) is (issue is None)
+    assert result["partial_field_consumption_allowed"]
+    assert result["fields"]["operating_income"]["state"] == blocked_field_state
+    revenue = result["field_claim_limits"]["revenue"]
+    missing = result["field_claim_limits"]["operating_income"]
+    assert revenue["reported_comparison"] and revenue["growth_claim"]
+    assert not missing["reported_comparison"] and not missing["growth_claim"]
+    assert all(
+        not limits["zero_imputation"] and not limits["valuation_or_per_share_grant"]
+        for limits in result["field_claim_limits"].values()
+    )
+    ineligible = {**complete, "current_generation_eligible": False}
+    assert not field_completeness(selection, docs, ineligible)["partial_field_consumption_allowed"]
 
 
 def test_newer_inline_field_gap_blocks_older_metric_fallback():
