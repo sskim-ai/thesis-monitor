@@ -9,6 +9,7 @@ from scripts.kis_eps_wire_calibration import digest
 CONTRACT = 'newbuyer-qualified-valuation-context-v2'
 PROMPT_VERSION = 'newbuyer-b2-v2-qualified-multiple-context-v2'
 SCHEMA_VERSION = 'newbuyer-b2-v2-closed-output-v1'
+BUSINESS_METHOD_PROMPT_SUFFIX = '-business-method-link-v1'
 PROMPT = '''Judge only the NewBuyer fundamental/valuation attractiveness in this frozen shadow request.
 Use only the provided qualified usable valuation facts. SUPPORTIVE, NEUTRAL and
 BURDENSOME are economic MODEL_JUDGED interpretations, not source facts.
@@ -210,6 +211,21 @@ economic reason in economic_reason. If none is selectable, do not repeat
 backend source-availability or selection-restriction notices.
 Finish complete, concise Korean sentences well below the character limit.
 """
+    if BUSINESS_METHOD_PROMPT_SUFFIX in model_input.get('prompt_version', ''):
+        prompt += '''
+Start economic_reason with a concrete operating driver and any evidenced counterpoint.
+Trace its supported implications for recurring earnings, cash, reinvestment or dilution,
+then explain why the earnings or common book basis fits or limits the method. If a method
+review uses that driver, cite the original observation in the review and, when the schema
+allows it, in the economic judgment. Keep issuer attribution, subject and comparison period.
+Separate realized price, volume or mix from contract consideration, milestones, recognized
+sales and cash received. Use imprecise amounts or ranges only as qualitative context.
+Base suitability on actual capital, return, regulatory, cyclical or development evidence.
+Do not normalize from a sector label. If the evidence cannot establish recurrence or value,
+explain that limit without inventing a basis or repeating backend availability notices.
+Separate the current price judgment, any adopted historical scenario and the condition that
+would change the economic action. Keep Holder and technical timing independent.
+'''
     if 'native_technical_context' not in model_input:
         return prompt
     prompt = ('Judge NewBuyer fundamental/valuation attractiveness and, separately, the supplied native technical evidence.'

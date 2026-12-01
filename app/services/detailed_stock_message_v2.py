@@ -13,6 +13,7 @@ from app.services.unified_snapshot_contract import ContractModel, digest
 from app.services import new_buyer_v2_contract as b2
 from app.services import new_buyer_request_owner as canonical
 from app.services.entry_price_basis import frame_matches_price
+from app.services.filing_excerpt_display import ordinary_filing_quote, qualitative_filing_excerpt
 
 
 class DetailedStockMessagePlanV2(ContractModel):
@@ -1052,8 +1053,9 @@ def _economic_price_projection(context, output):
     cited = business_refs | {ref for method in methods.values() for ref in method['evidence_refs']}
     economy = context.get('economic_context', {})
     business = economy.get('business_assessment') or {}
+    assessments = (*business.get('risk_materiality', ()), *business.get('facets', ()))
     # One accepted CORE explanation whose full evidentiary basis B2 actually cited.
-    thesis = next((r for r in (*business.get('risk_materiality', ()), *business.get('facets', ()))
+    thesis = next((r for r in assessments
                    if r.get('evidence_refs') and set(r['evidence_refs']) <= cited), None)
     inputs = {}
     if not diagnostics['arithmetic_count']:
@@ -1066,6 +1068,12 @@ def _economic_price_projection(context, output):
         business_evidence_refs=sorted(business_refs), decision_business_refs=economy.get('business_reason_refs', {}),
         official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(diagnostics, output, context.get('qualified_usable_valuation_facts')),
         inputs=inputs)
+    if b2.BUSINESS_METHOD_PROMPT_SUFFIX in context.get('prompt_version', ''):
+        projection['business_method_links'] = {
+            name: match for name, method in methods.items()
+            if (match := next((row for row in assessments if row.get('evidence_refs')
+                and set(row['evidence_refs']) <= set(method['evidence_refs'])), None))
+        }
     if archive := diagnostics.get('archive_history'):
         projection['archive_history'] = archive
         if any('exclusion_counts' in sample for sample in archive.values()):
@@ -1248,18 +1256,34 @@ def _economic_price_lines(projection, *, compact=False):
             if gap and not projection['arithmetic_count']:
                 lines.insert(0, gap)
             lines.extend(_archive_coverage_line(family, sample) for family, sample in sorted(archive.items()))
-    lines.extend(_official_value_line(row) for row in projection['official_values'])
+    official = [_official_value_line(row) for row in projection['official_values']]
     labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법', 'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
     order = sorted(methods, key=lambda method: (method != family, methods[method]['suitability'] != 'PRIMARY', method))
-    for method in (order[:1] if compact and 'archive_outcome' not in projection else order):
+    linked = projection.get('business_method_links')
+    reviews = []
+    shown_business_reasons = set()
+    for method in (order[:1] if compact and ('archive_outcome' not in projection or linked is not None) else order):
         result = methods[method]
-        lines.append(f"{method} {labels[result['suitability']]} · {result['reason']}")
+        if linked is not None and not compact and method in linked:
+            cause = linked[method]
+            reason = cause['reason']
+            if reason != result['reason'] and reason not in shown_business_reasons:
+                label = _business_reason_label(cause)
+                reviews.append(f'{method} 판단에 사용한 {label} · {reason}')
+                shown_business_reasons.add(reason)
+        reviews.append(f"{method} {labels[result['suitability']]} · {result['reason']}")
     thesis = projection['business']
-    if thesis:
-        title = {'CURRENT_MATERIAL': '현재 중대 위험', 'ORDINARY_BURDEN': '일반 사업 부담',
-                 'UNRESOLVED': '사업 위험의 중요도 미확정'}.get(thesis.get('assessment'), '사업 판단 근거')
-        lines.append(title + ' · ' + thesis['reason'])
-    return lines
+    business_line = []
+    if thesis and (linked is None or compact or thesis not in linked.values()):
+        business_line.append(_business_reason_label(thesis) + ' · ' + thesis['reason'])
+    if linked is not None:
+        return business_line + reviews + official + lines
+    return lines + official + reviews + business_line
+
+
+def _business_reason_label(assessment):
+    return {'CURRENT_MATERIAL': '현재 중대 위험', 'ORDINARY_BURDEN': '일반 사업 부담',
+            'UNRESOLVED': '사업 위험의 중요도 미확정'}.get(assessment.get('assessment'), '사업 판단 근거')
 
 
 def _historical_price_row(context, output, assessment, *, scenario_row=None):
@@ -1282,6 +1306,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         thesis = projection['business'] or {}
         refs = set(projection['business_evidence_refs']) | set(thesis.get('evidence_refs', ()))
         refs.update(ref for citations in projection['official_refs'].values() for ref in citations)
+        if 'business_method_links' in projection:
+            refs.update(ref for method in projection['methods'].values() for ref in method['evidence_refs'])
         hashes = {h for item in projection['official_values'] for h in item['evidence_refs'] if h}
         hashes.update(s['archive_sha256'] for s in projection.get('archive_history', {}).values()
                       if s.get('archive_sha256'))
@@ -1399,6 +1425,7 @@ def _sentence_lines(text):
 
 def _cited_filing_rows(context, output, source):
     """Only show filing evidence used by the accepted economic judgment."""
+    causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in context.get('prompt_version', '')
     available = {r['ref_id']: r for r in context.get('economic_context', {}).get('observations', ())}
     native = {r['ref_id']: r for r in source['packet']['stocks'][0].get('reported_filing_context', ())}
     rows = []
@@ -1406,6 +1433,8 @@ def _cited_filing_rows(context, output, source):
     cited = list(output['valuation_context'].get('business_evidence_refs', ()))
     methods = output.get('economic_price_review', {}).get('method_reviews', {})
     cited.extend(ref for method in sorted(methods) for ref in methods[method]['evidence_refs'])
+    if causal_display:
+        cited.extend(output.get('reason_evidence_refs', ()))
     axes = context.get('economic_context', {}).get('business_reason_refs', {})
     cited.extend(ref for axis in ('overall', 'holder') for ref in axes.get(axis, ()))
     for ref in dict.fromkeys(cited):
@@ -1455,6 +1484,8 @@ def _cited_filing_rows(context, output, source):
                         f"({period}, {record['document']})")
             keys = (ref + ':' + reg['field_path'],)
         elif kind in ('FILING_EXCERPT_CONTEXT_ONLY', 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY'):
+            if causal_display and digest(record) != ref:
+                continue
             label = {'COMPANY_REPORTED_OBSERVATION': '회사 보고 내용', 'MANAGEMENT_EXPLANATION': '회사의 원인 설명',
                      'MANAGEMENT_OUTLOOK_OR_ESTIMATE': '경영진 전망·계획 또는 추정', 'CONTRACT_TERMS':'계약 조건',
                      'DEVELOPMENT_STATUS':'개발 진행 단계', 'DISCLOSURE_LIMIT':'공시 제한·미확정 사항'}[record['classification']]
@@ -1465,20 +1496,30 @@ def _cited_filing_rows(context, output, source):
                 if record['classification'] == 'CONTRACT_TERMS':
                     # Each separately labelled contract clause comes from a distinct source cell.
                     excerpts = record['excerpt'].split(' / ')
-            quotations = []
+            dart = kind == 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
+            if causal_display:
+                period = record.get('report_end')
+                scope = {'consolidated': '연결', 'separate': '별도'}.get(record.get('statement_basis'))
+                text += ''.join(f' · {part}' for part in (f'보고기간 말 {period}' if period else None, scope) if part)
+            display = []
+            undisplayed = False
             for literal in excerpts:
-                measured = literal
-                if kind == 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY':
-                    # Report periods, product identifiers and clinical phase names are labels.
-                    measured = re.sub(r'(?<![A-Za-z0-9])[A-Za-z]+-\d+[A-Za-z]*(?![A-Za-z0-9])'
-                        r'|임상\s*\d+(?:/\d+)?\s*상|제\s*\d+\s*기|[1-4]\s*분기', '', literal)
-                if literal.strip() and not any(c.isdigit() for c in measured):
-                    quotations.append('“' + literal + '”')
-            if not quotations:
+                if ordinary_filing_quote(literal, dart=dart, preserve_period_labels=causal_display):
+                    display.append('“' + literal + '”')
+                elif causal_display and literal.strip():
+                    summary = qualitative_filing_excerpt(literal, dart=dart,
+                                                         classification=record['classification'])
+                    if summary:
+                        display.append('회사 설명 요지 · ' + summary)
+                    else:
+                        undisplayed = True
+            if undisplayed:
+                display.append('표시 보류 · 등록 수치와 연결되지 않은 원문 구절은 해당 공시 참조')
+            if not display:
                 continue
             filing = (record.get('source_document_id') or ref, record['raw_artifact_sha256'], text)
             position, prior_quotes = filing_quotes.get(filing, (len(rows), ()))
-            combined_quotes = tuple(dict.fromkeys((*prior_quotes, *quotations)))
+            combined_quotes = tuple(dict.fromkeys((*prior_quotes, *display)))
             filing_quotes[filing] = position, combined_quotes
             text += '\n' + '\n'.join(combined_quotes)
             if prior_quotes:

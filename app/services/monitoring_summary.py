@@ -264,8 +264,12 @@ def _render(market, completed, cutoff, rows):
             technical = f"지지 {row['support']} | RR2 {row['rr2']}"
             if 'price_review' in row:
                 from app.services.detailed_stock_message_v2 import _economic_price_lines
-                lines.append(technical)
-                lines.extend(_economic_price_lines(row['price_review'], compact=True))
+                review = row['price_review']
+                economics = _economic_price_lines(review, compact=True)
+                if 'business_method_links' in review:
+                    lines.extend((*economics, technical))
+                else:
+                    lines.extend((technical, *economics))
             else:
                 lines.append(technical + f" | 경제 {row['economic_preferred']}")
             if row.get('invalidation'):

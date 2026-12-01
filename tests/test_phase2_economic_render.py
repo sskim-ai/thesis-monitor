@@ -7,8 +7,10 @@ import pytest
 from app.services import production_message_renderer as renderer
 from app.services.monitoring_summary import summary_message, verify_summary_message
 from app.services.new_buyer_input_owner import historical_price_context
+from app.services.new_buyer_v2_contract import BUSINESS_METHOD_PROMPT_SUFFIX, prompt_for
 from app.services.preopen_base import PreopenBase
 from app.services.preopen_briefing import preopen_window, render_briefing
+from app.services.unified_snapshot_contract import digest
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 from tests.test_c44_renderer_replay import synthetic_renderer_case
 from tests.test_c61_economic_judgment import outputs
@@ -74,6 +76,11 @@ def test_frozen_decision_through_summary_and_next_open(monkeypatch, selection, s
         configure_b2=configure, choose_response=choose)
     monkeypatch.setattr(renderer, 'stock_plan', lambda *_: accepted)
     detail=renderer.stock_message(session,ticker,result,execution_profile=SOL_HIGH_V1,include_summary=True)
+    model_input = request['provider_request']['input']
+    assert BUSINESS_METHOD_PROMPT_SUFFIX in model_input['prompt_version']
+    old_input = dict(model_input, prompt_version=model_input['prompt_version'].replace(BUSINESS_METHOD_PROMPT_SUFFIX, ''))
+    assert 'concrete operating driver' in prompt_for(model_input)
+    assert 'concrete operating driver' not in prompt_for(old_input)
     row = detail['summary_row']
     review = row['price_review']
     assert row['economic']=='ATTRACTIVE' and row['action'] in detail['text']
@@ -86,6 +93,8 @@ def test_frozen_decision_through_summary_and_next_open(monkeypatch, selection, s
     else:
         assert method_reason in detail['text']
         assert review['methods']['PER']['evidence_refs'][0]==business_ref
+        assert review['business_method_links']['PER']['evidence_refs'] == [business_ref]
+        assert detail['text'].index(business_reason) < detail['text'].index(method_reason)
     if selection=='SELECT':
         candidate = request['provider_request']['input']['historical_price_context']['candidates'][0]
         assert {k: candidate[k] for k in review['candidate']} == review['candidate']
@@ -105,6 +114,7 @@ def test_frozen_decision_through_summary_and_next_open(monkeypatch, selection, s
     messages = json.loads(json.dumps([market, summary, detail], sort_keys=True))
     verify_summary_message(messages=messages, market='us', subjects=subjects, omitted=omitted)
     assert expected in summary['text'] and business_reason in summary['text']
+    assert summary['text'].index(business_reason) < summary['text'].index(expected)
     if selection == 'NO_CANDIDATES':
         assert '기준 종가로 계산한 PBR 4.00배' in summary['text'] and '공시 희석 EPS -$0.48' in summary['text']
     assert f"가격 검토 완료 1종목 · 가치 시나리오 채택 {int(selection=='SELECT')} · 선호 경계 선택 {int(side!='NONE')}" in summary['text']
@@ -112,8 +122,11 @@ def test_frozen_decision_through_summary_and_next_open(monkeypatch, selection, s
                        rows=summary['summary_binding']['rows'])
     at = datetime.fromisoformat('2026-11-24T08:50:00-05:00')
     opened=render_briefing('us',preopen_window('us',at),base,dict(market=[],events={},coverage=[]),at)
-    assert summary['text'] in opened[1]['text'] and detail['text'] in opened[2]['text']
-    assert row['action'] in summary['text'] and 'OTHER — B2 타임아웃' in opened[1]['text']
+    assert opened[1]['base_content_sha256'] == digest(summary['text'])
+    assert opened[2]['base_content_sha256'] == digest(detail['text'])
+    assert summary['text'] == messages[1]['text'] and detail['text'] == messages[2]['text']
+    assert detail['text'] in opened[2]['text'] and business_reason in opened[2]['text']
+    assert row['action'] in summary['text'] and 'OTHER · 본 분석 시간 초과' in opened[1]['text']
 
 
 def test_restricted_price_cites_gate_separately_from_method_suitability():
@@ -302,4 +315,6 @@ def test_registered_current_filing_through_price_selection_and_next_open(tmp_pat
             break
     assert window.base_session==day
     opened=render_briefing(market,window,base,dict(market=[],events={},coverage=[]),at)
-    assert expected in opened[1]['text'] and expected in opened[2]['text']
+    assert opened[1]['base_content_sha256'] == digest(summary['text'])
+    assert opened[2]['base_content_sha256'] == digest(detail.text)
+    assert expected in opened[2]['text']

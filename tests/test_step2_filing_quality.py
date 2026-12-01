@@ -9,6 +9,7 @@ from app.services.bounded_financial_projection import _sec_context_fields, repor
 from app.services.canonical_monitoring_input import economic_context, pass_a_filing_context
 from app.services.detailed_stock_message_v2 import _cited_filing_rows, _sentence_lines
 from app.services.event_relevance_service import operating_headline_lead
+from app.services.new_buyer_v2_contract import BUSINESS_METHOD_PROMPT_SUFFIX
 from app.services.reported_filing_context import extract_filing, select_observations
 from app.services.unified_snapshot_contract import digest
 
@@ -87,6 +88,48 @@ def test_same_document_explanations_share_one_caption_and_keep_both_refs():
                for item in observations if item['ref_id'] in refs)
     assert row.source_fact_ids == tuple(refs)
     assert row.source_hashes[:2] == tuple(refs)
+
+
+def test_source_bound_management_cause_survives_an_unregistered_measure():
+    paragraph = (b'<p>Cloud revenue increased by 18% due to higher shipments, partially offset by '
+                 b'lower selling prices during the quarter ended September 30, 2026.</p>')
+    view = source(RAW.replace(b'</html>', paragraph + b'</html>'))
+    economic = economy(view)
+    item = next(row for row in economic['observations'] if 'partially offset' in row['observation'].get('excerpt', ''))
+    ref = item['ref_id']
+    out = dict(valuation_context=dict(business_evidence_refs=[ref]), reason_evidence_refs=[ref])
+    assert _cited_filing_rows(dict(economic_context=economic), out, view) == []
+    context = dict(economic_context=economic, prompt_version=BUSINESS_METHOD_PROMPT_SUFFIX)
+    [row] = _cited_filing_rows(context, out, view)
+    assert '회사의 원인 설명' in row.text and '회사 설명 요지 · Cloud revenue increased' in row.text
+    assert 'higher shipments, partially offset by lower selling prices' in row.text
+    assert 'September 30, 2026' in row.text
+    assert '18%' not in row.text and '“' not in row.text and not row.numeric_registry_keys
+    assert row.source_fact_ids == (ref,)
+    native = next(row for row in view['packet']['stocks'][0]['reported_filing_context'] if row['ref_id'] == ref)
+    assert row.source_hashes == (ref, native['observation']['raw_artifact_sha256'])
+    native['observation']['excerpt'] = native['observation']['excerpt'].replace('Cloud', 'Subsidiary')
+    assert _cited_filing_rows(context, out, view) == []
+
+
+@pytest.mark.parametrize('verb,label', [
+    (b'remain in', '회사 설명 요지 · We expect production margins to remain within the stated range'),
+    (b'exceed', '표시 보류'),
+])
+def test_outlook_range_is_not_converted_to_a_point_or_a_realized_observation(verb, label):
+    paragraph = (b'<p>We expect production margins to ' + verb + b' the high 20% range until capacity '
+                 b'expands, although the schedule depends on regulatory approval.</p>')
+    view = source(RAW.replace(b'</html>', paragraph + b'</html>'))
+    economic = economy(view)
+    ref = next(row['ref_id'] for row in economic['observations']
+               if 'high 20%' in row['observation'].get('excerpt', ''))
+    context = dict(economic_context=economic, prompt_version=BUSINESS_METHOD_PROMPT_SUFFIX)
+    [row] = _cited_filing_rows(context, {'valuation_context': {'business_evidence_refs': [ref]}}, view)
+    assert '경영진 전망·계획 또는 추정' in row.text and label in row.text
+    assert '20%' not in row.text
+    if verb == b'remain in':
+        assert 'although the schedule depends on regulatory approval.' in row.text
+    assert row.source_fact_ids == (ref,) and not row.numeric_registry_keys
 
 
 @pytest.mark.parametrize('old,new', [
