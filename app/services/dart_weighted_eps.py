@@ -3,14 +3,18 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
-from app.services.dart_business_report import _ATTR, _CELL, _ROW, plain
+from app.services.dart_business_report import _ATTR, _CELL, _ROW, _grid, plain
 from app.services.dart_business_tables import amount_digits, compact
+from app.services.dart_eps_evidence import _LINKED_RATIO, _ORDINARY, _table_header
 from app.services.dart_ttm_eps import _available
 
 
 METHOD = 'DART_TRAILING_WEIGHTED_ORDINARY_BASIC_EPS'
 _INCOME = 'ifrs-full_ProfitLossAttributableToOrdinaryEquityHoldersOfParentEntity'
+_PARENT_INCOME = 'ifrs-full_ProfitLossAttributableToOwnersOfParent'
 _WEIGHT = 'ifrs-full_WeightedAverageShares'
+_MONEY_SCALES = {'원': 0, 'KRW': 0, '천원': 3, '백만원': 6, '억원': 8}
+_DECLARED_UNITS = re.compile(r'(?:단위[:：]|[（(])(원|KRW|천원|백만원|억원|USD|달러|EUR|유로|천주|주)[）)]')
 
 
 def _reported_ratio(income, shares, printed, places=None):
@@ -19,6 +23,62 @@ def _reported_ratio(income, shares, printed, places=None):
     literal = Decimal(str(printed))
     rounding = Decimal(1).scaleb(literal.as_tuple().exponent if places is None else -places)
     return (Decimal(income) / shares).quantize(rounding, rounding=ROUND_HALF_UP) == literal
+
+
+def _local_units(doc, offset):
+    # A caption applies only to the next adjacent table of the same group.
+    end = doc.rfind('</TABLE>', max(0, offset-7000), offset)
+    if end < 0 or doc[end+len('</TABLE>'):offset].strip():
+        return set(), None
+    start = doc.rfind('<TABLE', max(0, offset-7000), end)
+    if start < 0 or not re.match(r'<TABLE(?=[\s>])', doc[start:end]):
+        return set(), None
+    group = doc.rfind('<TABLE-GROUP', 0, start)
+    if group < 0 or group < doc.rfind('</TABLE-GROUP>', 0, start):
+        return set(), None
+    heading = _table_header(doc[start:end+len('</TABLE>')])
+    return (set(_DECLARED_UNITS.findall(compact(heading[1]))), doc.count('\n',0,start)+1) if heading else (set(), None)
+
+
+def _operand_cell(table, line_offset, grid_row, raw_row, column, context, eps_row):
+    cell = grid_row[column]
+    if cell.context != context or cell.fact not in (_INCOME, _PARENT_INCOME, _WEIGHT):
+        return None
+    # Match the actual tagged cell before reading precision or sign. The grid
+    # determines the logical column independently of merged labels.
+    tagged = []
+    for match in _CELL.finditer(raw_row[1]):
+        attrs = dict(_ATTR.findall(match[2]))
+        if attrs.get('ACODE') == cell.fact and attrs.get('ACONTEXT') == context:
+            tagged.append((attrs, match))
+    if len(tagged) != 1:
+        return None
+    attrs, match = tagged[0]
+    if attrs.get('ANEGATED', 'N') != 'N' or cell.text != plain(match[3]):
+        return None
+    label = compact(' '.join(dict.fromkeys(c.text for c in grid_row[:column] if c.text and not c.context)))
+    if ('희석' in label and cell.fact != _WEIGHT
+            or re.search(r'우선주|종류주|재작성전|미조정', label)):
+        return None
+    if cell.fact in (_INCOME, _PARENT_INCOME) and ('계속영업' in label) != ('중단영업' in label):
+        return None
+    literal = plain(match[3])
+    digits = amount_digits(literal)
+    if digits is None:
+        return None
+    if cell.fact == _PARENT_INCOME:
+        # A parent-profit amount in another financial statement or an
+        # undimensioned column does not establish ordinary entitlement.
+        if ('주석' not in eps_row['section'] or not re.search(r'귀속|지분',label)
+                or not context.endswith(_ORDINARY) and not _LINKED_RATIO.search(compact(eps_row['row_header']))):
+            return None
+    return dict(value=Decimal(digits),source_literal=literal,row_header=label,
+        line=line_offset+table.count('\n',0,raw_row.start(1)+match.start()),
+        xml_concept=cell.fact, precision=attrs.get('ADECIMAL'))
+
+
+def _numbered_operand(label, mark):
+    return bool(re.search(r'[（(]' + mark + r'[）)]', label))
 
 
 def _interim_operands(doc, row):
@@ -37,40 +97,59 @@ def _interim_operands(doc, row):
     if table_end < 0:
         return None
     table = doc[offset:table_end]
-    found = {}
-    for index, match in enumerate(_ROW.finditer(table), 1):
-        cells = list(_CELL.finditer(match[1]))
-        # Match the physical tagged cell by context, not by its ordinal alone:
-        # disclosures sometimes merge descriptive header cells.
-        for col, c in enumerate(cells, 1):
-            attrs = dict(_ATTR.findall(c[2]))
-            fact = attrs.get('ACODE')
-            if fact not in (_INCOME, _WEIGHT) or attrs.get('ACONTEXT') != row['xml_context']:
-                continue
-            if fact in found or attrs.get('ANEGATED', 'N') != 'N' or col != row['column']:
-                return None
-            label = compact(' '.join(plain(h[3]) for h in cells[:col-1] if 'ACONTEXT=' not in h[2]))
-            explicit = set(re.findall(r'단위[:：]([^）)]+)[）)]', label))
-            explicit.update(re.findall(r'[（(](원|천원|백만원|억원|USD|달러|천주|주)[）)]',label))
-            if fact == _INCOME:
-                won = explicit == {'원'} if explicit else (
-                    row.get('caption_table_line') and compact(row['unit_evidence']) == '(단위:원)')
-                if (not won or attrs.get('ADECIMAL') not in ('0','INF')
-                        or any(word in label for word in ('희석','계속영업','중단영업','우선주'))):
-                    return None
-            elif (explicit != {'주'} or attrs.get('ADECIMAL') != 'INF' or '가중평균' not in label
-                    or any(word in label for word in ('희석','우선주'))):
-                return None
-            literal = plain(c[3])
-            digits = amount_digits(compact(literal))
-            if digits is None or Decimal(digits) != Decimal(digits).to_integral_value():
-                return None
-            found[fact] = dict(value=int(Decimal(digits)), source_literal=literal, row_header=label,
-                               row_index=index, line=row['table_line'] + table.count('\n',0,match.start(1)+c.start()),
-                               column=col, xml_concept=fact, table_offset=offset)
-    if set(found) != {_INCOME,_WEIGHT}:
+    grid = _grid(table, offset, lambda position: 1)
+    column = row['column'] - 1
+    if not grid or column >= len(grid[0]):
         return None
-    income, shares = found[_INCOME], found[_WEIGHT]
+    found = {}
+    note_units, note_line = _local_units(doc, offset)
+    if not note_units and row.get('caption_table_line'):
+        note_units = set(_DECLARED_UNITS.findall(compact(row['unit_evidence'])))
+        note_line = row['caption_table_line']
+    if note_units & {'USD','달러','EUR','유로'}:
+        return None
+    explicit_ordinary = any(cells[column].fact == _INCOME and cells[column].context == row['xml_context']
+                            for cells in grid)
+    for index, (cells, raw) in enumerate(zip(grid, _ROW.finditer(table), strict=True),1):
+        item = _operand_cell(table, row['table_line'], cells, raw, column, row['xml_context'], row)
+        if item is None:
+            continue
+        if explicit_ordinary and item['xml_concept'] == _PARENT_INCOME:
+            continue
+        label, precision = item['row_header'], item.pop('precision')
+        units = set(_DECLARED_UNITS.findall(label))
+        kind = 'shares' if item['xml_concept'] == _WEIGHT else 'income'
+        if kind in found:
+            return None
+        if kind == 'income':
+            declared = units or note_units
+            scale = _MONEY_SCALES.get(next(iter(declared))) if len(declared) == 1 else None
+            if scale is None or precision not in ({'0','INF'} if scale == 0 else {str(-scale)}):
+                return None
+            amount = item['value'] * 10**scale
+            unit_line = item['line'] if units else note_line
+        else:
+            # A numbered EPS equation labels the exact share cell even where
+            # the financial note's currency caption is the only table unit.
+            equation = _LINKED_RATIO.search(compact(row['row_header']))
+            numbered = equation and _numbered_operand(label, equation[2])
+            if ((units != {'주'} and (units or not numbered)) or precision != 'INF'
+                    or '가중평균' not in label or '희석' in label):
+                return None
+            amount, scale = item['value'], 0
+            unit_line = item['line']
+        if amount != amount.to_integral_value():
+            return None
+        found[kind] = dict(item,value=int(amount),row_index=index,column=row['column'],table_offset=offset,
+                           source_scale=10**scale,unit_line=unit_line)
+    if set(found) != {'income','shares'}:
+        return None
+    income, shares = found['income'], found['shares']
+    if income['xml_concept'] == _PARENT_INCOME and not row['xml_context'].endswith(_ORDINARY):
+        equation = _LINKED_RATIO.search(compact(row['row_header']))
+        if (not equation or not _numbered_operand(income['row_header'],equation[1])
+                or not _numbered_operand(shares['row_header'],equation[2])):
+            return None
     if not _reported_ratio(income['value'], shares['value'], row['value'], row['displayed_decimal_places']):
         return None
     return dict(period_start=row['period_start'], period_end=row['period_end'],

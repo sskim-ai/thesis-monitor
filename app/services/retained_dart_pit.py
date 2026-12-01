@@ -4,6 +4,7 @@ from calendar import monthrange
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
+from fractions import Fraction
 import json
 from math import isfinite
 from pathlib import Path
@@ -97,6 +98,36 @@ def verified_discovery_page(raw, request, receipt, *, security):
                 received_at=receipt['finished_at'], from_date=query['bgn_de'], to_date=query['end_de'],
                 page_no=page_number, total_page=total_pages, total_count=int(payload.get('total_count') or 0),
                 receipt_sha256=digest(receipt))
+
+
+def verified_codex_discovery_page(raw, wire, *, security):
+    """Adapt a preserved independent wire record to the existing list validator."""
+    attempt, result = wire['attempt'], wire['result']
+    if (attempt['endpoint'] != 'list.json' or attempt['subject'] != security['ticker']
+            or result['error'] is not None or result['provider_status'] != json.loads(raw).get('status')):
+        raise ValueError('archive_codex_discovery_mismatch')
+    request = dict(method='GET', url='https://opendart.fss.or.kr/api/list.json', params=attempt['params'])
+    receipt = dict(HTTP_status=result['http'], finished_at=result['at'], raw_sha256=result['raw']['sha256'],
+                   request_sha256=digest(request))
+    page = verified_discovery_page(raw, request, receipt, security=security)
+    return dict(page, receipt_sha256=digest(wire), capture_kind='INDEPENDENT_CODEX_LEDGER',
+                derived_request_sha256=receipt['request_sha256'], derived_receipt_sha256=page['receipt_sha256'])
+
+
+def check_independent_codex_capture(raw, wire, *, endpoint, ticker, params):
+    """Verify the original auth-redacted transport pair before adapting it."""
+    attempt, result = wire['attempt'], wire['result']
+    start, finish = (datetime.fromisoformat(row['at']) for row in (attempt, result))
+    if (attempt['event'] != 'ATTEMPT' or result['event'] != 'RESULT'
+            or attempt['number'] != result['number'] or attempt['endpoint'] != endpoint
+            or result['endpoint'] != endpoint or attempt['subject'] != ticker or result['subject'] != ticker
+            or attempt['params'] != params or attempt.get('attempt') != 1 or attempt.get('retry') is not False
+            or result['transport_outcome'] != 'RESPONSE_CONFIRMED' or result['http'] != 200
+            or result['bytes'] != len(raw) or result['raw']['bytes'] != len(raw)
+            or result['raw']['sha256'] != sha256_bytes(raw)
+            or start.utcoffset() is None or finish.utcoffset() is None or start > finish):
+        raise ValueError('archive_codex_original_capture_mismatch')
+    return finish
 
 
 def discovery_windows(pages):
@@ -193,7 +224,53 @@ def verified_store_report(store, plan, filing, *, dataset_frozen_at):
     return xml, proof
 
 
-def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_frozen_at):
+def verified_codex_report(document, filing):
+    raw, origin = document['raw'], document['proof']
+    retrieved_at = check_origin(filing,origin,raw)['finished_at']
+    xml, proof = _archive_report(raw,filing,retrieved_at=retrieved_at,origin_sha256=origin['pin']['origin_sha256'])
+    proof['locator'] = dict(document['locator'],archive_member=proof['xml_name'],origin_sha256=proof['origin_sha256'])
+    return xml, proof
+
+
+def retained_split_proof(action):
+    """Admit a bounded same-security pre-split quote epoch from exact KIS evidence."""
+    from scripts.kis_exact_action_guard import ACTION, VARIANTS, _dates
+    from scripts.kis_eps_wire_calibration import verified
+    if not action or action.get('contract') != ACTION or action.get('query_status') != 'COMPLETE':
+        return None
+    verified(action,ACTION)
+    variants = action['variants']
+    if (set(variants) != set(VARIANTS) or any(f['state'] != 'COMPLETE_QUERY' for f in variants.values())
+            or any(v['returned_exact_security_rows'] for key,v in variants.items() if key != 'rev_split')):
+        return None
+    family = variants['rev_split']
+    rows = family['returned_exact_security_rows']
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    try:
+        record, = _dates(row['record_date'])
+        first_new, = _dates(row['list_dt'])
+        halt_first, halt_last = _dates(row['td_stop_dt'])
+        before, after = (int(row[field]) for field in ('inter_bf_face_amt','inter_af_face_amt'))
+        beginning = date.fromisoformat(family['guard_envelope']['start'])
+        last = date.fromisoformat(action['price_date'])
+    except (KeyError,ValueError,TypeError):
+        return None
+    if (row['sht_cd'] != action['security_code'] or not beginning <= halt_first <= record <= halt_last < first_new <= last
+            or min(before,after) <= 0 or before == after):
+        return None
+    ratio = Fraction(before,after)
+    return dict(kind='KIS_EXACT_SPLIT_PRE_QUOTE_EPOCH', source_sha256=family['source_hashes'],
+                receipt_sha256=action['receipt_sha256'], security_id=action['canonical_security_id'],
+                window_start=beginning.isoformat(), window_end=last.isoformat(), record_date=record.isoformat(),
+                first_new_quote_session=first_new.isoformat(), halt_start=halt_first.isoformat(),
+                halt_end=halt_last.isoformat(), face_before=before, face_after=after,
+                ratio_numerator=ratio.numerator, ratio_denominator=ratio.denominator,
+                captured_at=max(p['retrieved_at'] for p in family['pages']))
+
+
+def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_frozen_at, split=None):
     """Assign bars to actual exchange week ends and anchor unchanged share units."""
     series = weekly_price_basis(technical)
     if not series or series.get('market') != 'kr':
@@ -202,6 +279,8 @@ def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_
     cutoff = datetime.fromisoformat(dataset_frozen_at)
     if cutoff.utcoffset() is None:
         raise ValueError('archive_price_time_missing')
+    if split and (split['security_id'] != security_id or datetime.fromisoformat(split['captured_at']) > cutoff):
+        split = None
     price_day = date.fromisoformat(target)
     assessment = min(date.fromisoformat(assessment_session),price_day)
     first = min(date.fromisoformat(day) for day in series['unadjusted_weekly_valuation'][1])
@@ -237,40 +316,61 @@ def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_
             if day not in bars or bars[day][0] != tuple(row[k] for k in _OHLC):
                 raise ValueError('archive_weekly_normalized_raw_disagreement')
         inputs[role] = bars, max(captures)
+    raw, raw_capture = inputs['unadjusted_weekly_valuation']
+    adjusted, adj_capture = inputs['adjusted_weekly']
+    if split:
+        listing = date.fromisoformat(split['first_new_quote_session'])
+        new_quotes = (d[0].isoformat() for d in sessions.values() if listing <= d[0] and d[-1] <= assessment)
+        if not cal.is_session(listing) or not any(key in series['unadjusted_weekly_valuation'][1]
+                and key in series['adjusted_weekly'][1] and raw[key][0] == adjusted[key][0] for key in new_quotes):
+            split = None
     prices, share_bases = [], {}
-    epoch = None
+    epoch = epoch_kind = None
     for dates in sessions.values():
         label, last = dates[0].isoformat(), dates[-1]
         if last > assessment or last > price_day:
             break
-        raw, raw_capture = inputs['unadjusted_weekly_valuation']
-        adjusted, adj_capture = inputs['adjusted_weekly']
         raw_bar = raw.get(label)
         adj_bar = adjusted.get(label)
         if label not in series['unadjusted_weekly_valuation'][1] or not raw_bar:
-            epoch = None
+            epoch = epoch_kind = None
             continue
         opening, high, low, close = raw_bar[0]
         if not 0 < low <= min(opening,close) <= max(opening,close) <= high:
-            epoch = None
+            epoch = epoch_kind = None
             continue
-        compatible = (label in series['adjusted_weekly'][1] and adj_bar and raw_bar[0] == adj_bar[0])
+        mode = None
+        if label in series['adjusted_weekly'][1] and adj_bar:
+            halt_week = split and label <= split['halt_end'] and last.isoformat() >= split['halt_start']
+            old_week = split and split['window_start'] <= label and last.isoformat() < split['halt_start']
+            if old_week and all(raw_value * split['ratio_denominator'] == adjusted_value * split['ratio_numerator']
+                                for raw_value,adjusted_value in zip(raw_bar[0],adj_bar[0],strict=True)):
+                mode = 'KIS_EXACT_SPLIT_PRE_QUOTE_EPOCH'
+            elif not halt_week and not old_week and raw_bar[0] == adj_bar[0]:
+                mode = 'RAW_ADJUSTED_OHLC_EQUAL'
         evidence = [raw_bar[1], series['role_receipts']['unadjusted_weekly_valuation']]
-        if compatible:
+        basis_proof = split if mode == 'KIS_EXACT_SPLIT_PRE_QUOTE_EPOCH' else None
+        if mode:
             basis_ref = series['role_receipts']['adjusted_weekly']
             evidence.extend([adj_bar[1], basis_ref])
-            if epoch is None:
-                epoch = digest(dict(security_id=security_id, first_completed_week=last.isoformat(),
-                                    raw_role=series['role_receipts']['unadjusted_weekly_valuation'],
-                                    adj_role=basis_ref))
+            if basis_proof:
+                evidence.extend([basis_proof['receipt_sha256'], *basis_proof['source_sha256']])
+            if epoch is None or mode != epoch_kind:
+                binding = dict(security_id=security_id, first_completed_week=last.isoformat(),
+                               raw_role=series['role_receipts']['unadjusted_weekly_valuation'],adj_role=basis_ref)
+                if basis_proof:
+                    binding['split_action'] = basis_proof['receipt_sha256']
+                epoch, epoch_kind = digest(binding), mode
             for day in dates:
-                share_bases[day.isoformat()] = epoch
+                share_bases[day.isoformat()] = (dict(epoch=epoch, before=basis_proof['halt_start']) if basis_proof else epoch)
         else:
-            epoch = None
+            epoch = epoch_kind = None
         prices.append(dict(session=last.isoformat(), price=close, currency='KRW', security_id=security_id,
                            basis=KOREAN_REGULAR_BASIS, share_basis=epoch, source_sha256=raw_bar[1],
                            captured_at=max(raw_capture, adj_capture).isoformat(), evidence_refs=evidence,
                            week_label=label, opening=opening, high=high, low=low))
+        if basis_proof:
+            prices[-1]['share_basis_evidence'] = basis_proof
     return prices, share_bases
 
 
@@ -328,6 +428,8 @@ def project_archive_filings(security, plan, catalog, reports, statements, share_
                    discovery_evidence_refs=sorted(set(entry['discovery_evidence_refs'])),
                    original_receipt_no=entry.get('original_receipt_no'))
         findings.append(row)
+        if entry.get('document_unavailable'):
+            row['document_unavailable'] = entry['document_unavailable']
         report = reports.get(accession)
         if not report:
             continue
@@ -349,6 +451,10 @@ def project_archive_filings(security, plan, catalog, reports, statements, share_
         anchor = [day for day in share_bases if end-timedelta(days=16) <= date.fromisoformat(day)
                   <= end-timedelta(days=7)]
         basis = share_bases[max(anchor)] if anchor else None
+        # A later filing can retrospectively present split-adjusted share units.
+        # Only filings themselves published before the halt may use the old epoch.
+        if isinstance(basis,dict):
+            basis = basis['epoch'] if filing['receipt_date'] < basis['before'] else None
         annuals = sorted((candidate for candidate in known if candidate['report_code']=='11011'
                           and candidate['business_year'] == filing['business_year']-1
                           and candidate['period_end'] < period_end),

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.detailed_stock_message_v2 import _economic_price_projection, _historical_price_row
+from app.services.detailed_stock_message_v2 import _economic_price_lines, _economic_price_projection, _historical_price_row
 from app.services.monitoring_summary import _preopen_stock, summary_message, verify_summary_message
 from app.services.preopen_base import PreopenBase
 from app.services.preopen_briefing import preopen_window, render_briefing
@@ -96,3 +96,24 @@ def test_archive_decision_is_carried_with_its_exact_candidate_and_sample(outcome
     briefing = render_briefing('kr', preopen_window('kr', at), prior, dict(market=[],events={},coverage=[]), at)
     assert summary['text'] in briefing[1]['text'] and detail.text in briefing[2]['text']
     assert '기술 확인 대기' in briefing[1]['text']
+
+
+def test_archive_diagnostics_distinguish_earnings_from_book_value_and_market_price():
+    def sample(exclusions, nonpositive=0):
+        return dict(target_weeks=261, valid_weeks=8, nonpositive_weeks=nonpositive, exclusion_counts=exclusions)
+
+    context = dict(economic_price_diagnostics=dict(arithmetic_count=0, selectable_count=0, selection_limits=[],
+        provider={}, official={
+            'PER': dict(denominator_status='NONPOSITIVE', history_status='INSUFFICIENT'),
+            'PBR': dict(denominator_status='QUALIFIED', history_status='INSUFFICIENT',
+                        reported_per_share={'quote_basis_comparable': False})},
+        archive_history={
+            'PER': sample({'UNRESOLVED_INCOMPLETE_DISCOVERY': 4, 'MISSING_DEPENDENT_FILING_ORIGINAL': 10}, 2),
+            'PBR': sample({'CONFLICT_FILING_VERSION': 3, 'UNRESOLVED_DENOMINATOR_PRICE_SHARE_BASIS': 19})}))
+    projection = _economic_price_projection(context, {})
+    lines = _economic_price_lines(projection, compact=True)
+    per = next(line for line in lines if line.startswith('PER 공시'))
+    pbr = next(line for line in lines if line.startswith('PBR 공시'))
+    assert all(piece in per for piece in ('현재 EPS 비양수', '비양수 분모 2주', '과거 공시 목록 미확인', '해당 버전 원문 미확보'))
+    assert all(piece in pbr for piece in ('현재 공식 가격·주식 기준 미확정', '정정·원표 상충', '유효 역사 표본 부족'))
+    assert '비양수' not in pbr and '원문 미확보' not in pbr

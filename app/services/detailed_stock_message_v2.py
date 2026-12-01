@@ -1066,6 +1066,16 @@ def _economic_price_projection(context, output):
         inputs=inputs)
     if archive := diagnostics.get('archive_history'):
         projection['archive_history'] = archive
+        if any('exclusion_counts' in sample for sample in archive.values()):
+            projection['archive_method_status'] = {
+                metric: dict(denominator=data['denominator_status'],
+                             quote_comparable=(data.get('reported_per_share') or {}).get('quote_basis_comparable'),
+                             history=data['history_status'],
+                             candidates=sum(b2.price_method(row) == metric for row in historical.get('candidates', ())),
+                             method_review=methods.get(metric, {}).get('suitability'))
+                for metric, data in diagnostics['official'].items()
+                if metric in archive
+            }
         if candidate is not None:
             outcome = ('PREFERRED_BOUNDARY_SELECTED' if projection['preferred_boundary'] in ('LOW', 'HIGH')
                        else 'VALUE_RANGE_SELECTED')
@@ -1143,6 +1153,38 @@ def _archive_coverage_line(family, sample):
     return line
 
 
+_PIT_EXCLUSION_LABELS = (
+    ('과거 공시 목록 미확인', ('UNRESOLVED_INCOMPLETE_DISCOVERY', 'MISSING_PUBLIC_FILING')),
+    ('해당 버전 원문 미확보', ('MISSING_FILED_VERSION_ORIGINAL', 'MISSING_DEPENDENT_FILING_ORIGINAL')),
+    ('정정·원표 상충', ('CONFLICT_FILING_VERSION', 'CONFLICT_DENOMINATOR', 'UNRESOLVED_DEPENDENT_FILING_SUPERSEDED')),
+    ('가격·주식 기준 미확정', ('UNRESOLVED_DENOMINATOR_PRICE_SHARE_BASIS', 'UNRESOLVED_PRICE_BASIS',
+                            'UNRESOLVED_PRICE_CAPTURE_TIME', 'MISSING_PRICE', 'CONFLICT_SAME_SESSION_PRICE',
+                            'CONFLICT_SAME_SESSION_REGULAR_AND_ARCHIVE')),
+)
+
+
+def _archive_method_line(family, sample, state):
+    metric = 'EPS' if family == 'PER' else 'BPS'
+    status = []
+    if state['denominator'] == 'NONPOSITIVE':
+        status.append(f'현재 {metric} 비양수')
+    elif state['denominator'] != 'QUALIFIED':
+        status.append(f'현재 공시 {metric} 미확정')
+    elif state['quote_comparable'] is False:
+        status.append('현재 공식 가격·주식 기준 미확정')
+    if state['history'] != 'QUALIFIED':
+        status.append('같은 방법의 유효 역사 표본 부족')
+    excluded = sample.get('exclusion_counts', {})
+    status.extend(label for label, reasons in _PIT_EXCLUSION_LABELS if any(excluded.get(code) for code in reasons))
+    if any(count for code, count in excluded.items()
+           if code.startswith(('DART_', 'NO_', 'COMMON_', 'UNRESOLVED_DENOMINATOR_', 'MISSING_DENOMINATOR'))
+           and code != 'UNRESOLVED_DENOMINATOR_PRICE_SHARE_BASIS'):
+        status.append('과거 공시 분모 검증 미충족')
+    if state['candidates'] and state['method_review'] is None:
+        status.append('방법 선택 미관측')
+    return _archive_coverage_line(family, sample) + ''.join(f' · {message}' for message in status)
+
+
 def _candidate_denominator_period_line(candidate):
     period = candidate.get('current_denominator_period')
     if not period or not period.get('period_end') or not period.get('publication_date'):
@@ -1193,12 +1235,17 @@ def _economic_price_lines(projection, *, compact=False):
     else:
         lines = ['가격 후보 검토 후 가치 시나리오 미선택']
     if archive := projection.get('archive_history'):
-        outcome = projection['archive_outcome']
-        gap = {'FILING_BASIS_UNAVAILABLE': '공시 분모 또는 가격·주식 기준 미확보',
-               'HISTORICAL_DISTRIBUTION_INSUFFICIENT': '적격 역사분포 부족으로 산출 보류'}.get(outcome)
-        if gap and not projection['arithmetic_count']:
-            lines.insert(0, gap)
-        lines.extend(_archive_coverage_line(family, sample) for family, sample in sorted(archive.items()))
+        if state := projection.get('archive_method_status'):
+            lines.extend(_archive_method_line(family, sample, state[family]) for family, sample in sorted(archive.items())
+                         if family in state)
+        else:
+            # Previously frozen Summary rows were signed with the earlier text.
+            outcome = projection['archive_outcome']
+            gap = {'FILING_BASIS_UNAVAILABLE': '공시 분모 또는 가격·주식 기준 미확보',
+                   'HISTORICAL_DISTRIBUTION_INSUFFICIENT': '적격 역사분포 부족으로 산출 보류'}.get(outcome)
+            if gap and not projection['arithmetic_count']:
+                lines.insert(0, gap)
+            lines.extend(_archive_coverage_line(family, sample) for family, sample in sorted(archive.items()))
     lines.extend(_official_value_line(row) for row in projection['official_values'])
     labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법', 'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
     order = sorted(methods, key=lambda method: (method != family, methods[method]['suitability'] != 'PRIMARY', method))

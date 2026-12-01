@@ -58,7 +58,8 @@ def test_trailing_ordinary_earnings_and_exact_share_days_when_share_weights_diff
 
 
 @pytest.mark.parametrize('invalid', [
-    dict(precision='0'), dict(income_fact='ProfitLossAttributableToOwnersOfParent'), dict(unit='천원'),
+    dict(precision='0'), dict(income_fact='ProfitLossAttributableToOwnersOfParent',
+                            share_class=ORDINARY.split('_ifrs-full_ClassesOfShareCapitalAxis')[0]), dict(unit='천원'),
     dict(share_class=ORDINARY.replace('OrdinarySharesMember','PreferredSharesMember')),
     dict(label='기말 보통주식수'), dict(fy_income=1000), dict(prior_income=300),
 ])
@@ -128,3 +129,42 @@ def test_reads_annual_ordinary_weight_and_signed_income_without_dividend_disclos
     parsed = eps_evidence(xml,src,dict(corp_code=src['corp_code'],ticker=src['ticker'],canonical_security_id='ordinary-ex'))
     selected = annual_weighted_operands(xml,parsed['observations'],src)
     assert (selected['value'],selected['weighted_shares'],selected['period_end']) == (-1800,100,'2025-12-31')
+
+
+@pytest.mark.parametrize('member,headline,income,weight,eps,unit,precision,expected', [
+    (ORDINARY, '보통주', '1,800','1,000,000','1,800','백만원','-6',1_800_000_000),
+    (ORDINARY, '보통주', '1,800','1,000,000','1,800','백만원','0',None),
+    (ORDINARY, '우선주', '1,800','1,000,000','1,800','백만원','-6',None),
+    (ORDINARY, '보통주', '1,800','1,000,000','1,000','백만원','-6',None),
+    (ORDINARY.split('_ifrs-full_ClassesOfShareCapitalAxis')[0] +
+        '_ifrs-full_ClassesOfOrdinarySharesAxis_entity12345678_OrdinarySharesByTypeMember',
+        '누적', '1,800','100','18','원','0',1800),
+    (ORDINARY.split('_ifrs-full_ClassesOfShareCapitalAxis')[0] +
+        '_ifrs-full_ClassesOfOrdinarySharesAxis_entity12345678_OrdinarySharesByTypeMember',
+        '누적', '1,800','100','18','달러','0',None),
+])
+def test_annual_eps_note_requires_class_scaled_currency_and_published_ratio(member,headline,income,weight,eps,unit,precision,expected):
+    from app.services.dart_weighted_eps import annual_weighted_operands
+
+    def f(value, concept, accuracy):
+        return td(value, f'ACODE="ifrs-full_{concept}" ACONTEXT="CFY2025dFY{member}" ADECIMAL="{accuracy}"')
+
+    rows = [
+        [th(''), th(''), th(headline)],
+        [td('기본주당이익', 'ROWSPAN="2"'), td('지배기업소유주지분순이익 (①)'),
+         f(income, 'ProfitLossAttributableToOwnersOfParent', precision)],
+        [td('가중평균유통주식수 (②)'), f(weight, 'WeightedAverageShares', 'INF')],
+        [td(''), td('기본주당순이익 (①÷②) (단위: 원)'), f(eps, 'BasicEarningsLossPerShare', 'INF')],
+    ]
+    data = '<TABLE-GROUP>' + table([[td('당기'), td(f'(단위: {unit})')]]) + table(rows) + '</TABLE-GROUP>'
+    xml = raw_section(data,'3. 연결재무제표 주석').replace(b'11013', b'11011').replace(
+        b'20260930', b'20251231').replace(b'20260101', b'20250101').replace('분기보고서'.encode(), '사업보고서'.encode())
+    src = dict(corp_code='12345678',ticker='EXAMPLE',filing_date='2026-03-31',report_code='11011',
+        receipt_no='20260331000001',xml_name='example.xml',zip_sha256='1'*64,xml_sha256=sha256(xml).hexdigest())
+    evidence = eps_evidence(xml,src,dict(corp_code=src['corp_code'],ticker=src['ticker'],canonical_security_id='ordinary-ex'))
+    selected = annual_weighted_operands(xml,evidence['observations'],src)
+    if expected is None:
+        assert selected is None
+    else:
+        assert selected['value'] == expected and selected['weighted_shares'] == int(weight.replace(',',''))
+        assert selected['reported_income']['column'] == 3

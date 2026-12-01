@@ -15,6 +15,8 @@ from app.services.unified_snapshot_contract import digest
 _CONCEPT = re.compile(r'ifrs-full_(Basic|Diluted)EarningsLossPerShare(FromContinuingOperations|FromDiscontinuedOperations)?$')
 _CONTEXT = re.compile(r'([CP])FY(\d{4})d(TQQ|TQA|HQ|HA|FQ|FQA|FY|Y)_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember(.*)$')
 _ORDINARY = '_ifrs-full_ClassesOfShareCapitalAxis_ifrs-full_OrdinarySharesMember'
+_ORDINARY_AXIS = re.compile(r'_ifrs-full_ClassesOfOrdinarySharesAxis_([A-Za-z0-9-]+)_([A-Za-z0-9]+Member)')
+_LINKED_RATIO = re.compile(r'[（(]([①-⑳])[÷／/]([①-⑳])[）)]')
 _DATE_RANGE = re.compile(r'[(]?(20\d\d)[./-](\d{1,2})[./-](\d{1,2})\.?[~∼–](20\d\d)[./-](\d{1,2})[./-](\d{1,2})\.?[)]?')
 _MONTH_RANGE = re.compile(r'[(]?(20\d\d)년(\d{1,2})월[~∼–](\d{1,2})월[)]?')
 _WON = re.compile(r'(?:단위[:：]원[)）]|[（(]원[）)]|(?:^|[\d)])원$)')
@@ -106,6 +108,17 @@ def _income_scope(label):
     return 'TOTAL'
 
 
+def _ordinary_axis(suffix, header, label, area, corp_code):
+    member = _ORDINARY_AXIS.fullmatch(suffix)
+    if not member:
+        return False
+    # DART also allows issuer-defined subcategories on the ordinary-share axis.
+    # With no explicit class heading, require the member to identify the same
+    # issuer, denote ordinary shares and be part of a note's printed EPS ratio.
+    return '보통주' in header or ('주석' in area and member[1] == 'entity' + corp_code
+                              and 'OrdinaryShares' in member[2] and bool(_LINKED_RATIO.search(label)))
+
+
 def _summary_basis(label):
     label = compact(label)
     return 'CFS' if re.search(r'연결요약재무|요약연결재무', label) else None
@@ -122,7 +135,9 @@ def _table_header(raw):
     if not unit:
         return None
     other = [compact(p) for p in parts if p != unit]
-    if not all(_SUMMARY_TITLE.search(p) or re.fullmatch(r'제\d+기(?:[1-4]분기|반기)?|(?:당|전)(?:분기|반기|기)|(?:기본|희석)?주당(?:순)?(?:이익|손익|손실)',p)
+    if not all(_SUMMARY_TITLE.search(p) or re.fullmatch(
+            r'제\d+기(?:[1-4]분기|반기)?|(?:당|전)(?:분기|반기|기)|'
+            r'(?:기본|희석)?주당(?:순)?(?:이익|손익|손실)(?:의?(?:계산|산정)(?:방법|내역))?',p)
                for p in other):
         return None
     return ' '.join(parts), unit
@@ -206,17 +221,15 @@ def _rows(grid, table_offset, table_line, area, caption, bounds, common, blocked
             dates = dated[i][0] if dated[i] else None
             if context:
                 suffix = context[4]
-                # An issuer extension can use the standard ordinary-share class axis.
-                # Require both that specific axis and an explicit ordinary column header.
-                ordinary_axis = re.fullmatch(r'_ifrs-full_ClassesOfOrdinarySharesAxis_[A-Za-z0-9-]+_[A-Za-z0-9]+Member',suffix)
-                if suffix not in ('',_ORDINARY) and not (ordinary_axis and '보통주' in header):
+                ordinary_axis = _ordinary_axis(suffix, header, label, area, common['corp_code'])
+                if suffix not in ('',_ORDINARY) and not ordinary_axis:
                     continue
                 coded = _covered_period(context,headers[i],start,end,term)
                 if not coded or dates and dates!=coded:
                     continue
                 dates = coded
             else:
-                suffix = ''
+                suffix, ordinary_axis = '', False
             duration = _duration(dates) if dates else None
             if dates and (not duration or dates[1] > end):
                 continue
@@ -224,7 +237,7 @@ def _rows(grid, table_offset, table_line, area, caption, bounds, common, blocked
                 continue
             if re.search(r'우선주|종류주',header) or '우선주' in label:
                 continue
-            subject = 'ORDINARY' if suffix==_ORDINARY or '보통주' in header+row_label else 'UNRESOLVED'
+            subject = 'ORDINARY' if suffix==_ORDINARY or ordinary_axis or '보통주' in header+row_label else 'UNRESOLVED'
             if summary and (dates and (duration!='ANNUAL' or dates[1]>=start) or
                             not dates and (not term or not re.search(r'제\s*\d+\s*기',header) or
                             not any(int(n)<int(term) for n in re.findall(r'제\s*(\d+)\s*기',header)))):
