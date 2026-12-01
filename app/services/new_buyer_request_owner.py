@@ -39,6 +39,55 @@ def _link_reported_eps(reference, observations):
                 field['period_equivalence'] = 'NOT_ESTABLISHED_PROVIDER_TTM_VS_REPORTED_DURATION'
 
 
+def economic_price_diagnostics(official, model_input, blocked=()):
+    """Describe source availability and existing selection gates after exact ref filtering."""
+    result = dict(official=deepcopy(official), provider={})
+    reference = model_input.get('provider_reference_context', {})
+    direct = {r['metric']: r for r in reference.get('direct', ())}
+    histories = {r['metric']: r for r in reference.get('history', ())}
+    candidates = model_input.get('historical_price_context', {}).get('candidates', ())
+    selectable = set(contract.selectable_candidate_ids(model_input))
+    for method, row in result['official'].items():
+        per_share = row.get('reported_per_share')
+        if per_share and set(blocked).intersection(
+                (per_share.get('evidence_refs') or []) + (per_share.get('occurrence_ids') or [])):
+            del row['reported_per_share']
+            row.update(denominator_status='BASIS_UNRESOLVED',
+                       reasons=sorted(set(row['reasons']) | {'SOURCE_USE_RESTRICTED'}))
+        if 'filing_observations' in row:
+            row['filing_observations'] = [r for r in row['filing_observations']
+                if not {r['occurrence_id'], r.get('primary_sha256'), r.get('xml_sha256')} & set(blocked)]
+        denominator = v1.number(direct.get(method, {}).get('value'))
+        window = histories.get(method, {}).get('recent_five_years') or {}
+        provider = dict(
+            denominator_status='MISSING' if denominator is None else
+                               'QUALIFIED' if denominator > 0 else 'NONPOSITIVE',
+            history_status='QUALIFIED' if window.get('price_sample_sufficient') else
+                           'INSUFFICIENT' if method in histories else 'MISSING',
+            denominator_occurrences=int(method in direct),
+            history_observations=window.get('positive_periods', 0),
+            reasons=[])
+        if provider['denominator_status'] != 'QUALIFIED':
+            provider['reasons'].append('PROVIDER_DENOMINATOR_' + provider['denominator_status'])
+        if provider['history_status'] != 'QUALIFIED':
+            provider['reasons'].append('PROVIDER_HISTORY_' + provider['history_status'])
+        result['provider'][method] = provider
+        rows = [r for r in candidates if contract.price_method(r) == method]
+        origins = ((row, 'OFFICIAL_PIT_WEEKLY'), (provider, 'PROVIDER_QUARTERLY_REFERENCE'))
+        canonical_rows = [r for r in rows if r.get('origin', 'CANONICAL_HISTORICAL') == 'CANONICAL_HISTORICAL']
+        if canonical_rows:
+            canonical = dict(denominator_status='QUALIFIED', history_status='QUALIFIED')
+            result.setdefault('canonical_history', {})[method] = canonical
+            origins += ((canonical, 'CANONICAL_HISTORICAL'),)
+        for detail, origin in origins:
+            method_rows = [r for r in rows if r.get('origin', 'CANONICAL_HISTORICAL') == origin]
+            detail.update(arithmetic_count=len(method_rows),
+                          selectable_count=sum(r['candidate_id'] in selectable for r in method_rows))
+    result.update(arithmetic_count=len(candidates), selectable_count=len(selectable),
+                  selection_limits=contract.price_selection_limits(model_input))
+    return result
+
+
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
                   step2_quality=False):
@@ -122,6 +171,19 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         retained = {r['ref_id'] for r in economic['observations']}
         economic['relationships'] = [r for r in economic.get('relationships', ())
                                      if set(r['source_refs']) <= retained]
+        if 'business_assessment' in economic:
+            from scripts.m12ds_r4_r4_policy import visible_business_assessment
+            scoped = visible_business_assessment(economic['business_assessment'], retained)
+            economic['business_assessment'] = {key: [r for r in rows if not any(token in r['reason']
+                for token in legacy_tokens)] for key, rows in scoped.items()}
+            if 'business_reason_refs' in economic:
+                available = {ref for rows in economic['business_assessment'].values()
+                             for r in rows for ref in r['evidence_refs']}
+                economic['business_reason_refs'] = {axis: [ref for ref in refs if ref in available]
+                                                    for axis, refs in economic['business_reason_refs'].items()}
+        classification = economic.get('classification', {})
+        if not set(classification.get('archetype_context_refs', ())) <= retained:
+            classification.pop('archetype_context_refs', None)
         model_input['economic_context'] = economic
         model_input['prompt_version'] += '-economic-context'
         model_input['schema_version'] += '-economic-reason'
@@ -166,21 +228,33 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                 and (row.get('origin')!='PROVIDER_QUARTERLY_REFERENCE'
                      or set(row['evidence_refs'])<=reference_refs)
                 and not any(token in value for value in _strings(row) for token in legacy_tokens)]
+            groups = {}
             if 'provider_method_conflict' in historical:
-                # The surviving provider references, not a removed method,
-                # own any displayed conflict after existing source denials.
-                rows = [r for r in historical['candidates']
-                    if r.get('origin')=='PROVIDER_QUARTERLY_REFERENCE']
-                comparable = [r for r in rows if r['a_selected_tier']] or [
-                    r for r in rows if r['quantile_band']=='P50_P75']
-                historical['provider_method_conflict'] = (len(comparable)>1 and (
-                    max(v1.number(r['low']) for r in comparable)>min(v1.number(r['high']) for r in comparable)
-                    or len({r['relation_to_price'] for r in comparable
-                            if r['relation_to_price']!='UNRESOLVED'})>1))
+                groups['provider_method_conflict'] = ('PROVIDER_QUARTERLY_REFERENCE',)
+            if 'official_price_diagnostics' in subject:
+                groups['method_conflict'] = ('CANONICAL_HISTORICAL', 'OFFICIAL_PIT_WEEKLY')
+            for field, origins in groups.items():
+                historical[field] = False
+                for origin in origins:
+                    rows = [r for r in historical['candidates']
+                            if r.get('origin', 'CANONICAL_HISTORICAL') == origin]
+                    comparable = [r for r in rows if r['a_selected_tier']] or [
+                        r for r in rows if r['quantile_band'] == 'P50_P75']
+                    if len({r['method_family'] for r in comparable}) > 1 and (
+                            max(v1.number(r['low']) for r in comparable) > min(v1.number(r['high']) for r in comparable)
+                            or len({r['relation_to_price'] for r in comparable
+                                    if r['relation_to_price'] != 'UNRESOLVED'}) > 1):
+                        historical[field] = True
+                        break
             if historical['candidates']:
                 model_input['historical_price_context'] = historical
                 model_input['prompt_version'] += '-historical-price-context'
                 model_input['schema_version'] += '-historical-price-review'
+        if 'official_price_diagnostics' in subject:
+            model_input['economic_price_diagnostics'] = economic_price_diagnostics(
+                subject['official_price_diagnostics'], model_input, blocked)
+            model_input['prompt_version'] += '-price-methods'
+            model_input['schema_version'] += '-price-methods'
     branches = contract.capabilities(model_input)
     model_input.update(allowed_stances=sorted({r['stance'] for r in branches}),
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),

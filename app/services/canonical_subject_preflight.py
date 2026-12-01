@@ -62,6 +62,8 @@ def preflight_subject(stock, authority, local, *, generation, cutoff, defer_b=Fa
             uses=('CONTEXT', 'OVERALL_DIRECTION'), source_refs=[r['ref_id'] for r in metadata])
         core_input['economic_context'] = economic_context(view,
             dict(decision_evidence=metadata, source_use_projection=permissions), {})
+        if core_input['economic_context']['observations']:
+            core_input['business_assessment_version'] = 1
     recovery = c.limitation_catalog(stock, chain["authority"]) if mode == "UNKNOWN_LIMIT" else {}
     row = {"ticker": stock["ticker"], "market": stock["market"], "decision_mode": mode,
         "source_assembly": stock["status"], "source_packet_sha256": io.digest(stock["packet"]),

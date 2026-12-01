@@ -119,6 +119,7 @@ def test_registered_collector_reuses_original_ports_in_order(tmp_path,monkeypatc
     request_plan=compiled['plan']
     events=[]
     ledger=SimpleNamespace(state=lambda:{'plans':{'us':request_plan.plan_sha256}},worker_binding=lambda:{'original':'ledger'},
+        identity={'approval_sha256':'a'*64},
         source_captured=lambda m:events.append('captured'),source_owned=lambda c:events.append('owned'))
     frozen=dict(scope='SELECTED_ORIGINAL_RESEARCH_V1',generation_id=request_plan.generation_id,
         plan=request_plan.model_dump(mode='json'),shared_run_ledger=ledger.worker_binding())
@@ -126,7 +127,7 @@ def test_registered_collector_reuses_original_ports_in_order(tmp_path,monkeypatc
     durable_json(root/'production-frozen-source-plan.json',frozen,exclusive=True)
     child=SimpleNamespace(verify=lambda:events.append('child.verify'),plan=SimpleNamespace(validate=lambda:events.append('plan.validate')),
         owner=SimpleNamespace(close=lambda:events.append('closed')))
-    monkeypatch.setattr(reg,'require_generation',lambda *args:None)
+    monkeypatch.setattr(reg,'require_generation',lambda *args,purpose:None)
     monkeypatch.setattr(backend,'require_captured_phase',lambda *args:events.append('stocks'))
     monkeypatch.setattr(backend,'market_inputs',lambda *args:events.append('market'))
     monkeypatch.setattr(backend,'seal_collection',lambda *args,**kwargs:events.append('seal') or {})

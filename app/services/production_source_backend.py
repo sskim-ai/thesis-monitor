@@ -177,6 +177,11 @@ class CanonicalProductionSourceBackend:
         run_ledger.source_captured(plan.market)
         require_captured_phase(root, frozen, outcome, 'stocks')
         market_inputs(root, frozen, outcome, policy)
+        regular_kr = (plan.market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr'
+                      and root.name == 'source' and root.parent.name == 'kr-' + frozen['sessions']['kr'])
+        if regular_kr:
+            from app.services.historical_valuation_service import freeze_kr_history
+            await _source_sync(freeze_kr_history, root, frozen['sessions']['kr'], plan.subjects)
         seal = await _source_sync(seal_collection, root,
             seal_path=root.parent/'source-seal.json', frozen=frozen, outcome=outcome)
         verify_collection_seal(root, seal, frozen)
@@ -188,6 +193,10 @@ class CanonicalProductionSourceBackend:
         try:
             child.verify()
             child.plan.validate()
+            if regular_kr:
+                from app.services.historical_valuation_service import retain_kr_observations
+                proof['kr_multiple_observations_sha256'] = await _source_sync(retain_kr_observations, root,
+                    frozen['sessions']['kr'], proof['whole']['packets']['kr']['stocks'])
             run_ledger.source_owned(child)
         except BaseException:
             child.owner.close()

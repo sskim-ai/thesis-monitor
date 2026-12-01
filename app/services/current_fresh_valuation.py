@@ -116,19 +116,24 @@ class CurrentValuationView(ContractModel):
     financial_projection_sha256: str
     owner_output_sha256: str
     metrics: tuple[CurrentMultiple, ...]
-    historical_distribution: Literal['UNAVAILABLE_NO_CURRENT_COMPATIBLE_OWNER'] = 'UNAVAILABLE_NO_CURRENT_COMPATIBLE_OWNER'
+    historical_distribution: Literal['UNAVAILABLE_NO_CURRENT_COMPATIBLE_OWNER', 'QUALIFIED_METHOD_SPECIFIC_WEEKLY_PIT'] = 'UNAVAILABLE_NO_CURRENT_COMPATIBLE_OWNER'
     overall_direction_use: Literal[False] = False
     unadjusted_price_binding: dict | None = None
     denominator_scope_receipt: dict | None = None
     security_basis_receipt: SecurityValuationBasisReceipt | None = None
     denominator_candidate_inventory: tuple[dict, ...] = ()
     provider_reference_context: dict | None = None
+    official_per_share: dict | None = None
+    retained_multiple_history: dict | None = None
 
     @model_serializer(mode='wrap')
     def omit_absent_provider_reference(self, handler):
         result = handler(self)
         if self.provider_reference_context is None:
             result.pop('provider_reference_context', None)
+        for name in ('official_per_share', 'retained_multiple_history'):
+            if getattr(self, name) is None:
+                result.pop(name, None)
         return result
 
     @model_validator(mode='after')
@@ -143,6 +148,21 @@ class CurrentValuationView(ContractModel):
                     or receipt.price_adjustment_basis != self.price_basis
                     or receipt.candidate_inventory_sha256 != digest(self.denominator_candidate_inventory)):
                 raise ValueError('valuation_view_basis_binding_mismatch')
+            official = self.official_per_share or {}
+            selected = {r['occurrence_id'] for r in self.denominator_candidate_inventory if r['selected']}
+            if selected != {ref for method in official.values() if method['qualified'] for ref in method['occurrence_ids']}:
+                raise ValueError('official_denominator_selected_occurrence_mismatch')
+            for method in official.values():
+                if method['qualified'] and (not method['occurrence_ids'] or not method['evidence_refs']
+                        or method['value'] is None or not method['period_end'] or not method['publication_date']):
+                    raise ValueError('official_denominator_lineage_missing')
+                comparable = method.get('quote_basis_comparable',False)
+                if comparable and (not method['qualified'] or method['currency'] != self.currency
+                        or not method.get('price_basis_evidence')):
+                    raise ValueError('official_denominator_quote_basis_unproven')
+                expected = self.price / method['value'] if comparable and method['value'] > 0 else None
+                if expected != method.get('simple_multiple'):
+                    raise ValueError('official_denominator_simple_multiple_mismatch')
             if any(metric.status != 'UNAVAILABLE' and metric.native_snapshot is None for metric in self.metrics):
                 raise ValueError('valuation_unresolved_basis_cannot_display_number')
         for metric in self.metrics:
@@ -172,7 +192,7 @@ class CurrentValuationView(ContractModel):
 
 def derive_current_valuation(*, ticker, run_id, security, price, projection, issuer_bridge=None,
                              native_input=None, unadjusted_price_binding=None, denominator_source_inputs=None,
-                             price_state=None):
+                             price_state=None, price_basis_series=None, retained_history=None):
     if security['ticker'] != ticker or not security.get('canonical_security_id'):
         raise ValueError('valuation_security_identity_mismatch')
     unavailable = price_state is not None and price_state['state'] != 'AVAILABLE'
@@ -224,12 +244,22 @@ def derive_current_valuation(*, ticker, run_id, security, price, projection, iss
     from app.services.fresh_valuation_capability import denominator_scope
     scope = denominator_scope(projection, security=security, issuer_bridge=issuer_bridge,
                               source_inputs=denominator_source_inputs)
-    inventory = candidate_inventory(scope.get('raw_source_projection'))
+    from app.services.filing_per_share import official_methods
+    methods = official_methods(denominator_source_inputs, scope.get('raw_source_projection'), security, price,
+        issuer_bridge=issuer_bridge, identity_conflict=bool(basis.identity_warning or basis.is_depositary_security),
+        price_basis_series=price_basis_series)
+    if methods:
+        for key, row in methods.items():
+            scope['metrics'][key] = dict(status='QUALIFIED_FILING_DENOMINATOR' if row['qualified'] else 'UNAVAILABLE',
+                denial_reason=None if row['qualified'] else next(iter(row['reasons']), None),
+                owned_denominator_refs=row['occurrence_ids'], denial_reasons=row['reasons'],
+                quote_basis_comparable=row['quote_basis_comparable'])
+        scope['receipt_sha256'] = digest({k:v for k,v in scope.items() if k!='receipt_sha256'})
+    inventory = candidate_inventory(scope.get('raw_source_projection'), methods=methods)
     basis_receipt = unresolved_basis(ticker=ticker, run_id=run_id, security=security, price=price,
-                                    inventory=inventory, issuer_bridge=issuer_bridge)
-    # The bounded revenue/operating-income/net-income collector deliberately
-    # grants no EPS/book/share denominator entitlement. Preserve that boundary
-    # even when companyfacts happens to contain extra financial fields.
+                                    inventory=inventory, issuer_bridge=issuer_bridge, methods=methods)
+    # Native provider ratios and independently corroborated filing denominators
+    # retain separate methods, dates and source evidence.
     reason = 'FRESH_REPORTED_BUSINESS_SCOPE_HAS_NO_QUALIFIED_VALUATION_DENOMINATOR'
     if not price_owned:
         reason = 'TRADED_SECURITY_UNADJUSTED_PRICE_BASIS_UNQUALIFIED'
@@ -269,13 +299,17 @@ def derive_current_valuation(*, ticker, run_id, security, price, projection, iss
         if native_input is not None:
             metrics = _native_metrics(metrics, native_input, ticker=ticker, run_id=run_id,
                                       price=price, security=security)
-    return CurrentValuationView(ticker=ticker, security_id=security['canonical_security_id'], run_id=run_id,
+    view = CurrentValuationView(ticker=ticker, security_id=security['canonical_security_id'], run_id=run_id,
         currency=price['currency'], price=current_price, price_session=price['as_of_date'],
         price_basis=price['price_basis'], price_context_sha256=digest(price), security_sha256=digest(security),
         financial_projection_sha256=digest(projection), owner_output_sha256=digest(snapshot.model_dump(mode='json')),
         metrics=metrics, unadjusted_price_binding=unadjusted_price_binding, denominator_scope_receipt=scope,
         security_basis_receipt=basis_receipt, denominator_candidate_inventory=tuple(inventory),
-        provider_reference_context=reference)
+        provider_reference_context=reference, official_per_share=methods)
+    if retained_history is not None:
+        from app.services.historical_valuation_service import attach_retained_history
+        view = attach_retained_history(view, retained_history)
+    return view
 
 
 def _native_metrics(metrics, inputs, *, ticker, run_id, price, security):

@@ -87,6 +87,8 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
     side = review.get('preferred_boundary', 'NONE')
     boundary = number(selected.get(side.lower())) if selected and side in ('LOW', 'HIGH') else None
     candidate_row = next((row for row in plan.rows if row.row_id == 'valuation:historical-price-context'), None)
+    if boundary is not None and 'economic_price_diagnostics' in context:
+        boundary = boundary.quantize(number(1 if currency == 'KRW' else '.01'), rounding=ROUND_FLOOR)
     if (boundary is None or boundary <= 0 or not candidate_row
             or selected.get('candidate_sha256') not in candidate_row.source_hashes):
         boundary = None
@@ -94,8 +96,8 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
     comparable = (boundary is not None and selected.get('currency') == quote.get('currency') == currency
                   and close is not None and quote.get('as_of') == session and quote.get('basis') == valuation.price_basis
                   and number(quote.get('value')) == number(close)
-                  and (selected.get('origin') != 'PROVIDER_QUARTERLY_REFERENCE'
-                       or selected.get('quote_basis_comparable') is True))
+                  and (selected.get('quote_basis_comparable') is True
+                       or 'economic_price_diagnostics' not in context and not selected.get('origin')))
     economics = dict(candidate_id=review.get('candidate_id'), origin=selected.get('origin', 'HISTORICAL_REFERENCE') if selected else None,
         side=side, price=float(boundary) if boundary is not None else None,
         price_basis=valuation.price_basis if comparable else None,
@@ -122,7 +124,7 @@ def _rr_basis(quality, rr, target, barrier):
 
 def accepted_stock_summary(packet, plan, entry_context):
     from app.services.detailed_stock_message_v2 import (
-        _completed_price_session, _entry_assessment, final_entry_action,
+        _completed_price_session, _economic_price_projection, _entry_assessment, final_entry_action,
     )
     from app.services.kr_forward_valuation_message import KrForwardMessagePlan
     from app.services.detailed_stock_message_service import reference_price_display
@@ -178,8 +180,10 @@ def accepted_stock_summary(packet, plan, entry_context):
             ceiling = ceiling.quantize(precision,rounding=ROUND_FLOOR)
             if ceiling > 0:
                 economic = price(float(ceiling))+' 이하 선호'
-                if selected.get('origin')=='PROVIDER_QUARTERLY_REFERENCE' and not selected.get('quote_basis_comparable'):
+                if (('economic_price_diagnostics' in context or selected.get('origin')=='PROVIDER_QUARTERLY_REFERENCE')
+                        and selected.get('quote_basis_comparable') is not True):
                     economic += '(조건부·가격기준 미확정)'
+    projection = _economic_price_projection(context, output)
     action_class = ('REVIEW_NOW' if action=='신규 매수 검토 가능'
                     else 'CONDITIONAL' if action.startswith('조건부 신규 매수 검토 가능')
                     else 'AVOID' if output['new_buyer']=='AVOID' else 'WAIT')
@@ -189,7 +193,7 @@ def accepted_stock_summary(packet, plan, entry_context):
         economic=output['new_buyer'],technical=state,entry_quality=assessment.quality,
         rr=rr_text, **({'rr_basis': rr_basis} if rr_basis else {}), support=(price(entries['tactical_watch_low'])+'–'+price(entries['tactical_watch_high']) if support else '미산출'),
         rr2=rr2,economic_preferred=economic,action=action,action_class=action_class,
-        plan_sha256=plan.acceptance_sha256,
+        **({'price_review': projection} if projection is not None else {}), plan_sha256=plan.acceptance_sha256,
         preopen=_preopen_stock(packet, plan, base, context, output, assessment, session, selected,
                                support, scenario, value))
 
@@ -205,6 +209,12 @@ def _render(market, completed, cutoff, rows):
         f'분석 완료 {len(done)}/{len(rows)} · 신규매수 검토 가능 {immediate+conditional} (일반 {immediate}, 조건부 {conditional})',
         f"기업·가격 매력 {counts['ATTRACTIVE']} · 대기 {counts['WAIT']} · 회피 {counts['AVOID']} · 미완료/제한 {len(rows)-len(done)}",
         '가격은 기준 종가·관찰 구간이며 매수 주문가가 아님. RR2는 기존 구조 유지 전제.']
+    reviews = [row['price_review'] for row in done if 'price_review' in row]
+    if reviews:
+        adopted = sum(review['candidate'] is not None for review in reviews)
+        boundaries = sum(review['candidate'] is not None and review['preferred_boundary'] in ('LOW', 'HIGH')
+                         for review in reviews)
+        lines.append(f'가격 검토 완료 {len(reviews)}종목 · 가치 시나리오 채택 {adopted} · 선호 경계 선택 {boundaries}')
     for group,title in (('ATTRACTIVE','기업·가격 매력 있음'),('WAIT','경제적 조건 대기'),('AVOID','신규매수 회피'),('LIMIT','분석 미완료·제한')):
         selected = [r for r in rows if (r.get('economic')==group if group!='LIMIT' else r['status']!='COMPLETE')]
         if not selected:
@@ -220,9 +230,15 @@ def _render(market, completed, cutoff, rows):
                 lines.append(row['ticker']+' — '+label)
                 continue
             rr_note = ' (' + row['rr_basis'] + ')' if row.get('rr_basis') else ''
-            lines.extend((f"{row['ticker']} {row['price']} | {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']} · RR {row['rr']}{rr_note}",
-                f"지지 {row['support']} | RR2 {row['rr2']} | 경제 {row['economic_preferred']}",
-                row['action']))
+            lines.append(f"{row['ticker']} {row['price']} | {row['overall']} · 보유 {row['holder']} · 기술 {row['technical']} · RR {row['rr']}{rr_note}")
+            technical = f"지지 {row['support']} | RR2 {row['rr2']}"
+            if 'price_review' in row:
+                from app.services.detailed_stock_message_v2 import _economic_price_lines
+                lines.append(technical)
+                lines.extend(_economic_price_lines(row['price_review'], compact=True))
+            else:
+                lines.append(technical + f" | 경제 {row['economic_preferred']}")
+            lines.append(row['action'])
     return '\n'.join(lines)
 
 

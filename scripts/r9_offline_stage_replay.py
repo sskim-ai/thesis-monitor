@@ -24,10 +24,12 @@ def core_inputs(result, generation, raw):
     src = data['core_input']
     schema = c.schemas.core_schema({t: src})
     c._require(not pre.owner.validate_json_schema({'cores': {t: raw}}, schema), 'offline_core_schema')
-    core = c.policy.materialize_core(t, raw, src['metadata'], src['authority'], src['frozen_fact_fields'])
+    core = c.policy.materialize_core(t, raw, src['metadata'], src['authority'], src['frozen_fact_fields'],
+        economic_context=src.get('economic_context') if src.get('business_assessment_version') == 1 else None)
     cat, sub, chain = pre.subject_inputs(data['view'], data['source_authority'], data['view_receipt'],
                                        generation=generation, atomic=core['atomic_claims'])
-    gate = pre.a_input(data['view'], cat, sub, chain, data['source_authority'])
+    gate = pre.a_input(data['view'], cat, sub, chain, data['source_authority'],
+                       business_assessment=core.get('business_assessment'))
     c._require(gate['receipt']['status'] == 'PASS', 'offline_a_input')
     ctx = gate['model_context']
     schema_a = pre.owner.future_pass_a_batch_schema(subjects=[t], subject_contexts={t: ctx},
@@ -56,10 +58,14 @@ def a_inputs(result, state, raw):
         require_source_use=True)
     c._require(semantic['status'] == 'PASS', 'offline_a_batch_semantic:' + str(semantic))
     cap = c.policy.axis_capability(state['core'], state['chain'], state['cat'], state['sub']['decision_evidence'])
-    ctx, entries, valuation = pre.b_input(result['prepared']['view'], state['cat'], state['sub'], state['chain'], rows[0], cap)
+    ctx, entries, valuation = pre.b_input(result['prepared']['view'], state['cat'], state['sub'], state['chain'], rows[0], cap,
+                                        business_assessment=state['core'].get('business_assessment'))
     ctx['r2_core_effects'] = state['core']['effects']
+    schema = c.decision_schema('EVIDENCE_BASED', cap, valuation, entries, {})
+    if 'business_assessment' in ctx.get('economic_context', {}):
+        schema = c.schemas.with_business_reason_refs(schema, ctx['economic_context']['business_assessment'])
     return dict(**state, a=rows[0], a_receipt=dict(materialization=receipt, semantic=semantic), cap=cap, b_context=ctx, entries=entries,
-                ranges=valuation, b_schema=c.decision_schema('EVIDENCE_BASED', cap, valuation, entries, {}))
+                ranges=valuation, b_schema=schema)
 
 
 def replay_stages(result, generation, outputs):

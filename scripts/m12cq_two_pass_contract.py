@@ -80,6 +80,7 @@ class PassAClassification(FrozenModel):
     archetype: Archetype
     archetype_confidence: Confidence
     archetype_supporting_claim_refs: tuple[str, ...] = Field(min_length=1, max_length=6)
+    archetype_context_refs: tuple[str, ...] | None = Field(default=None, max_length=4)
     archetype_rationale: str = Field(min_length=1, max_length=600)
     valuation_regime_tier: ValuationRegimeTier
     tier_supporting_claim_refs: tuple[str, ...] = Field(max_length=6)

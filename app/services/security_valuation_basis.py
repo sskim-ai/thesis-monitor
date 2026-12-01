@@ -19,11 +19,7 @@ UnavailableState = Literal[
 
 
 class SecurityValuationBasisReceipt(ContractModel):
-    """A denial receipt, not an assertion of authority by the caller.
-
-    The currently acquired source routes have no class/split materializer.
-    QUALIFIED is deliberately not representable until that owner is present.
-    """
+    """Bound source decision, including partial, method-specific filing qualification."""
     contract: Literal['security-valuation-basis-v1'] = 'security-valuation-basis-v1'
     ticker: str
     run_id: str
@@ -33,15 +29,15 @@ class SecurityValuationBasisReceipt(ContractModel):
     listing_exchange: str | None
     currency: str
     price_adjustment_basis: str
-    corporate_action_split_basis: Literal['UNRESOLVED'] = 'UNRESOLVED'
-    denominator_adjustment_basis: Literal['UNRESOLVED'] = 'UNRESOLVED'
+    corporate_action_split_basis: Literal['UNRESOLVED', 'MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC'] = 'UNRESOLVED'
+    denominator_adjustment_basis: Literal['UNRESOLVED', 'AS_REPORTED_FILING_SHARE_BASIS'] = 'UNRESOLVED'
     as_of: date
     security_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     price_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     candidate_inventory_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     provenance_refs: tuple[str, ...]
-    status: Literal['UNAVAILABLE_SECURITY_BASIS'] = 'UNAVAILABLE_SECURITY_BASIS'
-    denial_reasons: tuple[str, ...] = Field(min_length=1)
+    status: Literal['UNAVAILABLE_SECURITY_BASIS', 'FILING_DENOMINATOR_QUALIFIED', 'METHOD_SPECIFIC_PRICE_BASIS_QUALIFIED'] = 'UNAVAILABLE_SECURITY_BASIS'
+    denial_reasons: tuple[str, ...]
     overall_direction_use: Literal[False] = False
     security_valuation_transfer: Literal[False] = False
     basis_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -63,19 +59,19 @@ class ValuationCandidate(ContractModel):
     filing_accession: str | None
     period_start: str | None
     period_end: str | None
-    period_type: Literal['DURATION_UNRESOLVED', 'INSTANT', 'UNRESOLVED']
+    period_type: Literal['DURATION_UNRESOLVED', 'INSTANT', 'UNRESOLVED', 'ANNUAL', 'QUARTER', 'INTERIM_CUMULATIVE']
     source_fiscal_period_label: str | None
     statement_basis: str
     currency_unit: str | None
-    security_class_dimensions: Literal['UNRESOLVED'] = 'UNRESOLVED'
-    split_basis: Literal['UNRESOLVED'] = 'UNRESOLVED'
+    security_class_dimensions: Literal['UNRESOLVED', 'FILING_CONFIRMED_COMMON_SECURITY'] = 'UNRESOLVED'
+    split_basis: Literal['UNRESOLVED', 'AS_REPORTED_FILING_SHARE_BASIS'] = 'UNRESOLVED'
     publication_date: str | None
     revision_state: Literal['LATEST_REPORTED_OCCURRENCE', 'SUPERSEDED_OCCURRENCE', 'UNRESOLVED']
-    selected: Literal[False] = False
-    exclusion_reasons: tuple[str, ...] = Field(min_length=1)
+    selected: bool = False
+    exclusion_reasons: tuple[str, ...]
 
 
-def candidate_inventory(raw_scope):
+def candidate_inventory(raw_scope, *, methods=None):
     """Inventory every row before selection; never annualize interim EPS.
 
     Only exact same-period/concept/unit/basis occurrences have a revision
@@ -99,6 +95,11 @@ def candidate_inventory(raw_scope):
         elif not sec and row.get('sj_div') == 'BS':
             # The account endpoint supplies no verified instant context here.
             period_type = 'UNRESOLVED'
+        ctx = candidate.get('filing_context', {})
+        if ctx:
+            start, end = ctx.get('period_start'), ctx.get('period_end')
+            publication = ctx.get('publication_date')
+            period_type = ctx.get('period_type') or period_type
         reasons = ['SECURITY_CLASS_DIMENSIONS_UNRESOLVED', 'SPLIT_BASIS_UNRESOLVED']
         if period_type in {'UNRESOLVED', 'DURATION_UNRESOLVED'}:
             reasons.append('EXACT_DENOMINATOR_PERIOD_UNQUALIFIED')
@@ -115,7 +116,7 @@ def candidate_inventory(raw_scope):
             filing_accession=row.get('accn') if sec else row.get('rcept_no'),
             period_start=start, period_end=end, period_type=period_type,
             source_fiscal_period_label=row.get('fp') if sec else row.get('reprt_code'),
-            statement_basis='UNRESOLVED' if sec else row.get('fs_div') or 'UNRESOLVED',
+            statement_basis=ctx.get('statement_basis') or row.get('fs_div') or 'UNRESOLVED',
             currency_unit=candidate.get('unit') if sec else row.get('currency'),
             publication_date=publication, revision_state='UNRESOLVED', exclusion_reasons=tuple(reasons)))
     groups = {}
@@ -131,17 +132,31 @@ def candidate_inventory(raw_scope):
             states[candidate.occurrence_id] = ('LATEST_REPORTED_OCCURRENCE'
                 if candidate.publication_date == latest else 'SUPERSEDED_OCCURRENCE')
     output = []
+    selected = {ref for row in (methods or {}).values() if row['qualified'] for ref in row['occurrence_ids']}
+    checked = {r['occurrence_id']: r for m in (methods or {}).values() for r in m.get('observations', [])
+               if r.get('occurrence_id') and r.get('context_id')}
     for candidate in candidates:
         state = states.get(candidate.occurrence_id, 'UNRESOLVED')
         reasons = candidate.exclusion_reasons
         if state == 'SUPERSEDED_OCCURRENCE':
             reasons += ('NEWER_SAME_PERIOD_OCCURRENCE_EXISTS_NO_STALE_FALLBACK',)
-        output.append(ValuationCandidate.model_validate({**candidate.model_dump(),
+        value = candidate.model_dump()
+        observation = checked.get(candidate.occurrence_id)
+        if observation:
+            value.update(period_type=observation['role'], statement_basis='SEC_SAME_ACCESSION_INLINE_STATEMENT',
+                         security_class_dimensions='FILING_CONFIRMED_COMMON_SECURITY')
+            reasons = tuple(r for r in reasons if r not in ('SECURITY_CLASS_DIMENSIONS_UNRESOLVED',
+                                                            'EXACT_DENOMINATOR_PERIOD_UNQUALIFIED'))
+        if candidate.occurrence_id in selected:
+            value.update(selected=True, security_class_dimensions='FILING_CONFIRMED_COMMON_SECURITY',
+                         split_basis='AS_REPORTED_FILING_SHARE_BASIS')
+            reasons = ()
+        output.append(ValuationCandidate.model_validate({**value,
             'revision_state': state, 'exclusion_reasons': reasons}).model_dump(mode='json'))
     return output
 
 
-def unresolved_basis(*, ticker, run_id, security, price, inventory, issuer_bridge=None):
+def unresolved_basis(*, ticker, run_id, security, price, inventory, issuer_bridge=None, methods=None):
     reasons = ['NO_ACQUIRED_SECURITY_CLASS_SPLIT_AUTHORITY_OWNER']
     if issuer_bridge:
         reasons.append('ISSUER_BRIDGE_CANNOT_GRANT_SECURITY_VALUATION')
@@ -158,11 +173,24 @@ def unresolved_basis(*, ticker, run_id, security, price, inventory, issuer_bridg
         candidate_inventory_sha256=digest(inventory),
         provenance_refs=tuple(sorted({row['source_sha256'] for row in inventory})),
         denial_reasons=tuple(reasons))
-    # Include model defaults in the digest without allowing a caller to sign a
-    # QUALIFIED state; the type admits only the acquired route's actual scope.
+    # Preserve the v1 receipt shape when the captured sources yield no denominator.
     values.update(contract='security-valuation-basis-v1', corporate_action_split_basis='UNRESOLVED',
         denominator_adjustment_basis='UNRESOLVED', status='UNAVAILABLE_SECURITY_BASIS',
         overall_direction_use=False, security_valuation_transfer=False)
+    qualified = [r for r in (methods or {}).values() if r['qualified']]
+    if methods and not qualified:
+        values['denial_reasons'] = tuple(sorted({r for row in methods.values() for r in row['reasons']})) or tuple(reasons)
+    if qualified:
+        comparable = any(r['quote_basis_comparable'] for r in qualified)
+        refs = set(values['provenance_refs'])
+        for row in qualified:
+            refs.update(row['evidence_refs'])
+            refs.update(row.get('price_basis_evidence', {}).get('source_sha256', []))
+        values.update(status='METHOD_SPECIFIC_PRICE_BASIS_QUALIFIED' if comparable else 'FILING_DENOMINATOR_QUALIFIED',
+            denominator_adjustment_basis='AS_REPORTED_FILING_SHARE_BASIS',
+            corporate_action_split_basis='MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC' if comparable else 'UNRESOLVED',
+            provenance_refs=tuple(sorted(refs)),
+            denial_reasons=tuple(sorted({r for row in methods.values() for r in row['reasons']})))
     return SecurityValuationBasisReceipt(**values, basis_sha256=digest(values))
 
 

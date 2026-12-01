@@ -47,7 +47,8 @@ class CanonicalMonitoringDomain:
         self.validate_limits(raw,'core',spec,dest)
         inputs = p.read(Path(request['directory'])/'subject-context.json')
         accepted = {t:c.policy.materialize_core(t,raw['cores'][t],inputs[t]['metadata'],inputs[t]['authority'],
-                    inputs[t]['frozen_fact_fields']) for t in self.partition(spec)}
+                    inputs[t]['frozen_fact_fields'], economic_context=inputs[t].get('economic_context')
+                    if inputs[t].get('business_assessment_version') == 1 else None) for t in self.partition(spec)}
         p.write(dest/'accepted.json',accepted)
         self.cores.update(accepted)
 
@@ -62,7 +63,8 @@ class CanonicalMonitoringDomain:
                     continue
                 self.chain(t,self.cores[t]['atomic_claims'])
                 d = self.prepared[t]
-                gate=pre.a_input(d['view'],self.catalogs[t],self.subjects[t],self.chains[t],d['source_authority'])
+                gate=pre.a_input(d['view'],self.catalogs[t],self.subjects[t],self.chains[t],d['source_authority'],
+                                 business_assessment=self.cores[t].get('business_assessment'))
                 self.receipt(self.sealed/'pre-a'/f'{t}.json',gate['receipt'])
                 self.actx[t]=contexts[t]=gate['model_context']
             schema=owner.future_pass_a_batch_schema(subjects=evidence,subject_contexts=self.actx,
@@ -101,11 +103,14 @@ class CanonicalMonitoringDomain:
                     contexts[t]=self.limit_context(t)
                     continue
                 cap=c.policy.axis_capability(self.cores[t],self.chains[t],self.catalogs[t],self.subjects[t]['decision_evidence'])
-                ctx,entries,valuation=pre.b_input(self.prepared[t]['view'],self.catalogs[t],self.subjects[t],self.chains[t],self.arows[t],cap)
+                ctx,entries,valuation=pre.b_input(self.prepared[t]['view'],self.catalogs[t],self.subjects[t],self.chains[t],self.arows[t],cap,
+                    business_assessment=self.cores[t].get('business_assessment'))
                 ctx['r2_core_effects']=self.cores[t]['effects']
                 self.caps[t],self.ranges[t],self.entries[t]=cap,valuation,entries
                 self.bctx[t]=contexts[t]=ctx
                 schemas[t]=c.decision_schema('EVIDENCE_BASED',cap,valuation,entries,{})
+                if 'business_assessment' in ctx.get('economic_context', {}):
+                    schemas[t] = c.schemas.with_business_reason_refs(schemas[t], ctx['economic_context']['business_assessment'])
                 snapshot_context = self.valuation_context(t)
                 if snapshot_context is not None:
                     from app.services.provider_valuation_calibration_context import with_axis_refs

@@ -139,7 +139,7 @@ def fresh_stock_baseline(technical_inputs):
     return json.loads(encoded(assemble_stock(**tech)))
 
 
-def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs=None, event_inputs=None,
+def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs=None, event_inputs=None, retained_history=None,
                          source_window=None, reported_comparison_context=False, reported_comparison_business=False):
     """Rebuild all owners; never accept a caller's prebuilt stock or quality."""
     if type(reported_comparison_business) is not bool:
@@ -256,8 +256,11 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
         raise ValueError('fresh_valuation_generation_policy_mismatch')
     if valuation_inputs is not None and window is not None and valuation_inputs['cutoff'] > window.business_availability_cutoff:
         raise ValueError('valuation_window_after_business_availability')
+    from app.services.filing_per_share import weekly_price_basis
     valuation = derive_current_valuation(ticker=fp['ticker'], run_id=plan.run_id,
         security=fp['security'], price=stock['current_price_context'], projection=valuation_projection,
+        price_basis_series=weekly_price_basis(tech),
+        retained_history=retained_history,
         issuer_bridge=bridge, native_input=valuation_inputs, unadjusted_price_binding=price_binding,
         denominator_source_inputs=fin, price_state=(None if baseline.get('completed_bar_reference_price',{}).get('availability')=='AVAILABLE'
             else baseline.get('current_price_state')))

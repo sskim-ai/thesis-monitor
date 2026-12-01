@@ -14,6 +14,12 @@ def synthetic_outputs(result, generation, local):
     core = dict(claims=[dict(effect=o['effect'], text='Synthetic source interpretation.',
         evidence_refs=[o['source_ref']], observation_ids=[key], materiality='CONTEXT_ONLY')
         for key, o in list(obs.items())[:8]])
+    if result['prepared']['core_input'].get('business_assessment_version') == 1:
+        from scripts.m12ds_r4_r4_policy import ADVERSE
+        core['business_assessment'] = dict(facets=[], risk_materiality=[
+            dict(observation_id=claim['observation_ids'][0], assessment='UNRESOLVED',
+                 reason='합성 검증에 사용한 실제 비교 근거.', evidence_refs=claim['evidence_refs'])
+            for claim in core['claims'] if claim['effect'] in ADVERSE])
     state = core_inputs(result, generation, core)
     a = pre.synthetic_shape_probe(state['a_schema'])
     state = a_inputs(result, state, a)

@@ -867,11 +867,181 @@ def _provider_reference_row(context):
         formatting='provider-native-quarterly-reference-v1')
 
 
+def _cited_official_values(diagnostics, output):
+    """A single quarterly occurrence cannot stand in for a combined EPS or BPS."""
+    rows = []
+    for family, refs in sorted(output.get('official_valuation_refs', {}).items()):
+        data = diagnostics['official'][family]
+        proof = data.get('reported_per_share') or {}
+        ids = set(proof.get('occurrence_ids') or ())
+        complete = bool(ids and ids <= set(refs))
+        if complete:
+            rows.append(dict(family=family, denominator=True, **proof))
+        for item in data.get('filing_observations', ()):
+            if item['occurrence_id'] not in refs:
+                continue
+            if complete and (item['period_start'], item['period_end'], item['value']) == (
+                    proof.get('period_start'), proof['period_end'], proof['value']):
+                continue
+            currency = item.get('currency') or {'USD/shares': 'USD'}.get(item.get('unit'))
+            if currency in ('USD', 'KRW') and item['metric'] in ('basic_eps', 'diluted_eps'):
+                rows.append(dict(family=family, denominator=False, method=item['metric'], currency=currency,
+                    value=item['value'], period_start=item['period_start'], period_end=item['period_end'],
+                    publication_date=item['publication_date'], occurrence_ids=[item['occurrence_id']],
+                    evidence_refs=[item.get('primary_sha256') or item.get('xml_sha256')]))
+    return rows
+
+
+def _official_value_line(row):
+    from app.services.price_structure_v3_renderer_service import _price_display
+
+    period = row['period_end']
+    if row.get('period_start'):
+        period = row['period_start'] + '~' + period
+    if row['family'] == 'PBR':
+        measure = '기말 보통주 BPS'
+    else:
+        measure = '희석 EPS' if 'DILUTED' in row['method'].upper() else '기본 EPS'
+        if row['denominator']:
+            measure = ('연속 네 분기 합산 ' if 'FOUR_QUARTER' in row['method'] else '연간 ') + measure
+    amount = Decimal(str(row['value']))
+    display = _price_display(abs(amount), row['currency'])
+    if row['family'] == 'PER':
+        # EPS is published per share and may have finer precision than a tradable quote.
+        decimals = max(0 if row['currency'] == 'KRW' else 2, -amount.as_tuple().exponent)
+        literal = f'{abs(amount):,.{decimals}f}'
+        display = literal + '원' if row['currency'] == 'KRW' else '$' + literal
+    line = f"공시 {measure} {'-' if amount < 0 else ''}{display} ({period}, 공시일 {row['publication_date']})"
+    if row.get('quote_basis_comparable') is True and row.get('simple_multiple') is not None:
+        line += f" · 기준 종가로 계산한 {row['family']} {row['simple_multiple']:,.2f}배"
+    return line
+
+
+def _economic_price_projection(context, output):
+    """Keep the accepted method decision with the exact backend candidate for Summary and the next open."""
+    diagnostics = context.get('economic_price_diagnostics')
+    if diagnostics is None:
+        return None
+    historical = context.get('historical_price_context') or {}
+    review = output.get('economic_price_review') or {}
+    selected = next((r for r in historical.get('candidates', ())
+                     if r['candidate_id'] == review.get('candidate_id')), None)
+    candidate = None
+    if selected is not None:
+        candidate = {k: selected[k] for k in ('candidate_id', 'candidate_sha256', 'method_family',
+            'currency', 'low', 'high', 'evidence_refs')}
+        candidate.update(origin=selected.get('origin'), quote_basis_comparable=selected.get('quote_basis_comparable') is True)
+    methods = review.get('method_reviews', {})
+    business_refs = set(output.get('valuation_context', {}).get('business_evidence_refs', ()))
+    cited = business_refs | {ref for method in methods.values() for ref in method['evidence_refs']}
+    economy = context.get('economic_context', {})
+    business = economy.get('business_assessment') or {}
+    # One accepted CORE explanation whose full evidentiary basis B2 actually cited.
+    thesis = next((r for r in (*business.get('risk_materiality', ()), *business.get('facets', ()))
+                   if r.get('evidence_refs') and set(r['evidence_refs']) <= cited), None)
+    inputs = {}
+    if not diagnostics['arithmetic_count']:
+        for origin in ('official', 'provider'):
+            inputs[origin] = {method: dict(denominator_status=data['denominator_status'],
+                history_status=data['history_status']) for method, data in diagnostics[origin].items()}
+    return dict(candidate=candidate, preferred_boundary=review.get('preferred_boundary', 'NONE'),
+        arithmetic_count=diagnostics['arithmetic_count'], selectable_count=diagnostics['selectable_count'],
+        selection_limits=diagnostics['selection_limits'], methods=methods, business=thesis,
+        business_evidence_refs=sorted(business_refs), decision_business_refs=economy.get('business_reason_refs', {}),
+        official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(diagnostics, output),
+        inputs=inputs)
+
+
+def _price_input_gaps(inputs):
+    denominator = {'NONPOSITIVE': '주당지표가 양수가 아님', 'BASIS_UNRESOLVED': '주당지표 기준 미확정',
+                   'MISSING': '주당지표 미확보'}
+    history = {'INSUFFICIENT': '역사배수 표본 부족', 'MISSING': '역사배수 미확보'}
+    reasons = []
+    for source, label in (('official', '공식'), ('provider', '공급자')):
+        grouped = {}
+        for method in ('PER', 'PBR'):
+            data = inputs[source].get(method)
+            if data is None:
+                continue
+            gaps = [s for s in (denominator.get(data['denominator_status']),
+                                history.get(data['history_status'])) if s]
+            if gaps:
+                grouped.setdefault('·'.join(gaps), []).append(method)
+        reasons.extend(label + ' ' + '/'.join(families) + ' ' + gap for gap, families in grouped.items())
+    return ', '.join(reasons)
+
+
+_PRICE_ORIGIN = {
+    'CANONICAL_HISTORICAL': '기존 적격 역사배수',
+    'OFFICIAL_PIT_WEEKLY': '공시·완료장 종가 주간 이력',
+    'PROVIDER_QUARTERLY_REFERENCE': '공급자 분기',
+}
+
+
+def _economic_price_lines(projection, *, compact=False):
+    from decimal import ROUND_FLOOR
+    from app.services.new_buyer_base_contract import number
+    from app.services.price_structure_v3_renderer_service import _price_display
+
+    candidate = projection['candidate']
+    methods = projection['methods']
+    side = projection['preferred_boundary']
+    family = None
+    if candidate:
+        family = b2.price_method(candidate)
+        currency = candidate['currency']
+        low, high = (_price_display(candidate[key], currency) for key in ('low', 'high'))
+        origin = _PRICE_ORIGIN.get(candidate['origin'], '역사적')
+        line = f'조건부 경제적 가치 시나리오({origin} {family}) {low}–{high}'
+        if not candidate['quote_basis_comparable']:
+            line += ' · 현재가와 동일 가격 기준 미확정'
+        lines = [line]
+        if side == 'NONE':
+            lines.append('경제적 선호 경계 미선택')
+        else:
+            boundary = number(candidate[side.lower()])
+            boundary = boundary.quantize(number(1 if currency == 'KRW' else '.01'), rounding=ROUND_FLOOR)
+            lines.append('경제적 선호 경계(' + ('하단' if side == 'LOW' else '상단') + ') '
+                         + (_price_display(boundary, currency) if boundary > 0 else '표시 정밀도 미만'))
+    elif not projection['arithmetic_count']:
+        gaps = _price_input_gaps(projection['inputs'])
+        lines = ['가격 후보 미생성' + (' · ' + gaps if gaps else '')]
+    elif not projection['selectable_count']:
+        limits = {'ACTIVE_RISK': '현재 중대 위험', 'BUSINESS_GATE': '기업 근거 요건',
+                  'CONFIDENCE_VETO': '확신 제한', 'VALUATION_UNRESOLVED': '가치평가 미확정'}
+        causes = [limits[k] for k in projection['selection_limits'] if k in limits]
+        lines = ['가격 후보 선택 제한' + (' · ' + '·'.join(causes) if causes else '')]
+    else:
+        lines = ['가격 후보 검토 후 가치 시나리오 미선택']
+    lines.extend(_official_value_line(row) for row in projection['official_values'])
+    labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법', 'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
+    order = sorted(methods, key=lambda method: (method != family, methods[method]['suitability'] != 'PRIMARY', method))
+    for method in (order[:1] if compact else order):
+        result = methods[method]
+        lines.append(f"{method} {labels[result['suitability']]} · {result['reason']}")
+    thesis = projection['business']
+    if thesis:
+        title = {'CURRENT_MATERIAL': '현재 중대 위험', 'ORDINARY_BURDEN': '일반 사업 부담',
+                 'UNRESOLVED': '사업 위험의 중요도 미확정'}.get(thesis.get('assessment'), '사업 판단 근거')
+        lines.append(title + ' · ' + thesis['reason'])
+    return lines
+
+
 def _historical_price_row(context, output, assessment, *, scenario_row=None):
     """Render only the exact frozen deterministic candidates, never model numbers."""
     historical = context.get('historical_price_context')
+    projection = _economic_price_projection(context, output)
     if not historical or not historical['candidates']:
-        return None
+        if projection is None:
+            return None
+        thesis = projection['business'] or {}
+        refs = set(projection['business_evidence_refs']) | set(thesis.get('evidence_refs', ()))
+        refs.update(ref for citations in projection['official_refs'].values() for ref in citations)
+        hashes = {h for item in projection['official_values'] for h in item['evidence_refs'] if h}
+        hashes.add(digest(projection))
+        return _row('valuation', 'historical-price-context', '\n'.join(_economic_price_lines(projection)),
+            facts=tuple(sorted(refs)), hashes=tuple(sorted(hashes)),
+            formatting='accepted-economic-price-review')
     from decimal import ROUND_FLOOR
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
@@ -883,8 +1053,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
     combined = False
     methods = {'HISTORICAL_TRAILING_PE_QUANTILE':'PER', 'HISTORICAL_PB_QUANTILE':'PBR'}
     for family, label in methods.items():
-        for origin in (None,'PROVIDER_QUARTERLY_REFERENCE'):
-            rows = [r for r in candidates if r['method_family']==family and r.get('origin')==origin]
+        for origin in (None, *_PRICE_ORIGIN):
+            rows = [r for r in candidates if r['method_family'] == family and r.get('origin') == origin]
             if not rows:
                 continue
             row = next((r for r in rows if r['a_selected_tier']), None)
@@ -894,27 +1064,33 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
             relation = {'BELOW':'현재가 하단 미만','INSIDE':'현재가 범위 안','ABOVE':'현재가 상단 초과',
                         'UNRESOLVED':'현재가와 동일 가격 기준 미확정'}[row['relation_to_price']]
             band = row['quantile_band'].replace('_','–')
-            name = f'Finnhub 분기 {label}' if origin else f'역사적 {label}'
+            name = _PRICE_ORIGIN.get(origin, '역사적') + ' ' + label
+            if origin == 'PROVIDER_QUARTERLY_REFERENCE':
+                name = 'Finnhub 분기 ' + label
             lines.append(f'{name} 참고({band}): {low}–{high} · {relation}')
             used.append(row)
     if historical['method_conflict']:
         lines.append('평가 방법 상충 · 단일 가치 범위 미확정')
     if historical.get('provider_method_conflict'):
         lines.append('공급자 PER·PBR 참고 범위 상충 · 단일 가치 범위 미확정')
+    if projection is not None:
+        lines.extend(_economic_price_lines(projection))
     if selected is not None:
         used.append(selected)
         label = methods[selected['method_family']]
         if selected.get('origin')=='PROVIDER_QUARTERLY_REFERENCE':
             label = 'Finnhub 분기 '+label
         low, high = (_price_display(selected[k], currency) for k in ('low','high'))
-        lines.append(f'조건부 경제적 가치 시나리오({label}): {low}–{high} · 이익·자본 및 배수 가정 유지 전제')
+        if projection is None:
+            lines.append(f'조건부 경제적 가치 시나리오({label}): {low}–{high} · 이익·자본 및 배수 가정 유지 전제')
         if review['preferred_boundary'] in ('LOW','HIGH'):
             ceiling = number(selected[review['preferred_boundary'].lower()])
             precision = number(1 if currency == 'KRW' else '0.01')
             ceiling = ceiling.quantize(precision, rounding=ROUND_FLOOR)
             if ceiling > 0:
-                lines.append('경제적 선호 가격 상한: ' + _price_display(float(ceiling), currency)
-                             + ' · 현재 투자 매력의 자동 제한 아님')
+                if projection is None:
+                    lines.append('경제적 선호 가격 상한: ' + _price_display(float(ceiling), currency)
+                                 + ' · 현재 투자 매력의 자동 제한 아님')
                 sc = assessment.scenario or {}
                 # Use the very same registered numeric bounds already approved
                 # by the C60 scenario renderer. Do not expose denied numbers
@@ -922,8 +1098,8 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
                 registry_keys = {sc.get('evidence_ref', '').removeprefix('canonical:')
                                  + ':fields.entry_scenario.' + key for key in ('rr2_low','rr2_high')}
                 if (output['new_buyer'] != 'AVOID' and assessment.quality != 'BLOCKED'
-                        and (selected.get('origin')!='PROVIDER_QUARTERLY_REFERENCE'
-                             or selected.get('quote_basis_comparable') is True)
+                        and (selected.get('quote_basis_comparable') is True
+                             or projection is None and not selected.get('origin'))
                         and sc.get('rr2_intersection') == 'DISPLAYABLE'
                         and context.get('selected_entry_scenario') == sc
                         and sc.get('currency') == currency
@@ -937,7 +1113,7 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
                         lines.append('경제적 선호·기술 RR 조건의 관찰 구간: ' + note
                                      + ' · 투자 논지 및 기술 구조 유지 전제')
                         combined = True
-    else:
+    elif projection is None:
         selectable = (context['business_gate']['v2_business_gate_pass']
                       and not context['active_risk_refs'] and not context['confidence_veto_refs']
                       and context['valuation_evaluability']['evaluability_state'] == 'EVALUABLE')
@@ -945,6 +1121,13 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
                      else '기존 기업·가치평가 조건에 따른 경제적 시나리오 선택 제한')
     refs = {ref for row in used for ref in row['evidence_refs']}
     hashes = {row['candidate_sha256'] for row in used}
+    if projection is not None:
+        refs.update(projection['business_evidence_refs'])
+        refs.update(ref for citations in projection['official_refs'].values() for ref in citations)
+        refs.update((projection['business'] or {}).get('evidence_refs', ()))
+        refs.update(ref for method in projection['methods'].values() for ref in method['evidence_refs'])
+        hashes.add(digest(projection))
+        hashes.update(h for item in projection['official_values'] for h in item['evidence_refs'] if h)
     if combined:
         refs.add(assessment.scenario['evidence_ref'])
         hashes.add(scenario_row.acceptance_sha256)
@@ -965,7 +1148,12 @@ def _cited_filing_rows(context, output, source):
     available = {r['ref_id']: r for r in context.get('economic_context', {}).get('observations', ())}
     native = {r['ref_id']: r for r in source['packet']['stocks'][0].get('reported_filing_context', ())}
     rows = []
-    for ref in dict.fromkeys(output['valuation_context'].get('business_evidence_refs', ())):
+    cited = list(output['valuation_context'].get('business_evidence_refs', ()))
+    methods = output.get('economic_price_review', {}).get('method_reviews', {})
+    cited.extend(ref for method in sorted(methods) for ref in methods[method]['evidence_refs'])
+    axes = context.get('economic_context', {}).get('business_reason_refs', {})
+    cited.extend(ref for axis in ('overall', 'holder') for ref in axes.get(axis, ()))
+    for ref in dict.fromkeys(cited):
         item = available.get(ref)
         if ref not in native or item is None or item['kind'] != native[ref]['kind']:
             continue

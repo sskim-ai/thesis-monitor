@@ -34,7 +34,8 @@ from tests.test_r9_rev7_detailed_renderer import inputs as detailed_inputs
 
 
 def synthetic_renderer_case(market, *, target_session="2026-11-23", include_support=False,
-                            support_timeframe="daily", filing_view=None, cited_refs=()):
+                            support_timeframe="daily", filing_view=None, cited_refs=(),
+                            configure_b2=None, choose_response=None):
     """Compose existing fictional fixtures into one frozen renderer input."""
     ticker = "123456" if market == "kr" else "C44_SYNTHETIC"
     currency = "KRW" if market == "kr" else "USD"
@@ -150,6 +151,8 @@ def synthetic_renderer_case(market, *, target_session="2026-11-23", include_supp
     if filing_view:
         subject["economic_context"] = deepcopy(context["economic_context"])
         data["step2_quality"] = True
+    if configure_b2:
+        configure_b2(data, subject)
     data["v1_request"]["output_schema"] = b1.output_schema(subject)
     data["v1_request"]["request_sha256"] = digest({
         key: value for key, value in data["v1_request"].items() if key != "request_sha256"})
@@ -162,7 +165,9 @@ def synthetic_renderer_case(market, *, target_session="2026-11-23", include_supp
     data["census"] = blocker_census([coverage_row], expected_subjects=[ticker])
     data.update(coverage_sha=data["coverage"]["receipt_sha256"], census_sha=data["census"]["receipt_sha256"])
     request = b2.build_request(**data)
-    if filing_view:
+    if choose_response:
+        response = choose_response(request)
+    elif filing_view:
         from tests.test_newbuyer_b2_contract import instantiate
         fields = next(branch["properties"] for branch in request["output_schema"]["anyOf"]
                       if branch["properties"]["new_buyer"]["const"] == "ATTRACTIVE")

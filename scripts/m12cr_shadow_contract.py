@@ -194,6 +194,12 @@ def _quality_judgment_schema(context: Mapping[str, object]) -> dict[str, object]
     return {"anyOf": branches}
 
 
+def _archetype_context_refs(context):
+    assessment = context['business_assessment']
+    return sorted({ref for row in assessment['facets'] + assessment['risk_materiality']
+                   for ref in row['evidence_refs']} | {r['ref_id'] for r in context.get('filing_context_only', ())})
+
+
 def _pass_a_row_schema(
     context: Mapping[str, object], *, source_use_input: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
@@ -225,6 +231,9 @@ def _pass_a_row_schema(
         "directional_data_quality_judgment": _quality_judgment_schema(context),
         "classification_summary": _string(maximum=700),
     }
+    if 'business_assessment' in context:
+        context_refs = _archetype_context_refs(context)
+        common['archetype_context_refs'] = _string_array(values=context_refs, maximum=min(4, len(context_refs)))
     branch_refs = {
         ValuationRegimeTier.CONSERVATIVE.value: tier_refs,
         ValuationRegimeTier.BASE.value: tier_refs,
@@ -609,13 +618,19 @@ def validate_future_pass_a_shape(
     for ticker in subjects:
         row = rows.get(ticker) if isinstance(rows, Mapping) else None
         row_errors: list[str] = []
-        if not _exact_keys(row, PASS_A_MODEL_FIELDS):
+        context = subject_contexts[ticker]
+        fields = (*PASS_A_MODEL_FIELDS, 'archetype_context_refs') if 'business_assessment' in context else PASS_A_MODEL_FIELDS
+        if not _exact_keys(row, fields):
             row_errors.append("PA_ROW_EXACT_FIELDS")
             per_ticker[ticker] = row_errors
             errors.extend(f"{ticker}:{item}" for item in row_errors)
             continue
         assert isinstance(row, Mapping)
-        context = subject_contexts[ticker]
+        if 'business_assessment' in context:
+            refs = row['archetype_context_refs']
+            if (not _valid_ref_list(refs, allowed=set(_archetype_context_refs(context)), minimum=0, maximum=4)
+                    or _has_duplicate_strings(refs)):
+                row_errors.append('PA_ARCHETYPE_CONTEXT_REF_OWNERSHIP')
         claim_refs = set(context.get("eligible_claim_refs") or ())
         premium_refs = set(context.get("premium_eligible_claim_refs") or ())
         if row.get("archetype") not in {item.value for item in Archetype}:
@@ -749,7 +764,9 @@ def materialize_future_pass_a(
             "data_quality_reason": quality["reason"],
             "data_quality_evidence_refs": quality["evidence_refs"],
         }
-        normalized.append(PassAClassification.model_validate(row).model_dump(mode="json"))
+        if 'archetype_context_refs' in choice:
+            row['archetype_context_refs'] = list(choice['archetype_context_refs'])
+        normalized.append(PassAClassification.model_validate(row).model_dump(mode="json", exclude_unset=True))
     envelope = PassABatchOutput(
         contract=PASS_A_CONTRACT,
         generation_id="offline-m12cr",

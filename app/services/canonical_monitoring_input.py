@@ -153,18 +153,36 @@ def subject_inputs(view, authority, receipt, *, generation, atomic=()):
         directional_disclosure_quality_refs=sorted(set(cat["material_disclosure_failure_refs"] + cat["positive_quality_refs"])))
     return cat, sub, chain
 
-def a_input(view, cat, sub, chain, authority):
+def a_input(view, cat, sub, chain, authority, *, business_assessment=None):
     gate = preflight_current_pass_a_subject(ticker=view["ticker"], source_generation_id=chain["source_generation_id"],
         execution_generation_id=chain["execution_generation_id"], catalog=cat, source_packet=sub,
         authority=chain["authority"], projection=chain["projection"], binding=chain["binding"], expectation=chain["expectation"],
         prohibited_pass_a_source_refs=authority["pass_a_visibility_exclusions"])
 
     final = gate['model_context']
-    if final and (compatible := pass_a_filing_context(view, final)):
+    if final:
         from app.services.unified_snapshot_contract import digest
-        final['filing_context_only'] = compatible
-        gate['receipt']['final_model_view_sha256'] = digest(final)
+        compatible = pass_a_filing_context(view, final)
+        if compatible:
+            final['filing_context_only'] = compatible
+        if business_assessment:
+            scoped = pass_a_business_assessment(final, business_assessment)
+            if any(scoped.values()) or compatible:
+                final['business_assessment'] = scoped
+        if compatible or 'business_assessment' in final:
+            gate['receipt']['final_model_view_sha256'] = digest(final)
     return gate
+
+
+def pass_a_business_assessment(final, assessment):
+    from scripts.m12cq_two_pass_contract import pass_a_leakage_scan
+    eligible = {r['ref_id'] for r in final['eligible_non_price_evidence']}
+    eligible &= {r['ref_id'] for r in final['source_use_projection']['source_permissions']
+                 if 'PASS_A_ARCHETYPE' in set(r['allowed_uses']) - set(r.get('prohibited_uses', ()))}
+    scoped = c.policy.visible_business_assessment(
+        assessment, eligible | {r['ref_id'] for r in final.get('filing_context_only', ())})
+    return {key: [r for r in rows if pass_a_leakage_scan([r])['status'] == 'PASS']
+            for key, rows in scoped.items()}
 
 
 def pass_a_filing_context(view, final):
@@ -409,14 +427,18 @@ def economic_context(view, context, classification, *, original_rows=None):
                 'Service groups can differ from accounting segments. Never sum overlapping scopes. '
                 'Undisclosed or pending figures remain unresolved. Excerpts and notes confer no independent numeric authority.')
         scope['filing_scope'] = ' '.join(guidance)
+    frozen_classification = {k: deepcopy(classification[k]) for k in ('archetype', 'valuation_regime_tier')
+                             if k in classification}
+    refs = classification.get('archetype_context_refs') or []
+    if refs and set(refs) <= {r['ref_id'] for r in observed}:
+        frozen_classification['archetype_context_refs'] = list(refs)
     return dict(observations=observed, relationships=relations,
                 **({'unverified_headlines_to_check': leads[:2]} if leads else {}),
                 **scope,
-                classification={k: deepcopy(classification[k]) for k in ('archetype','valuation_regime_tier')
-                                if k in classification})
+                classification=frozen_classification)
 
 
-def b_input(view, cat, sub, chain, classification, capability):
+def b_input(view, cat, sub, chain, classification, capability, *, business_assessment=None):
     range_subject, entries, exclusions = eligible_range_inputs(sub, cat["entry_catalog"], chain)
     valuation = valuation_policy(range_subject, classification, sub["security_valuation_basis_state"],
         historical_context_only=view.get('contract') == 'fresh-financial-stock-owner-v1')
@@ -452,5 +474,11 @@ def b_input(view, cat, sub, chain, classification, capability):
             for row in rows:
                 row.pop('basis_proofs', None)
     if view.get('contract') == 'fresh-financial-stock-owner-v1':
-        ctx['economic_context'] = economic_context(view, ctx, classification, original_rows=sub['decision_evidence'])
+        from app.services.new_buyer_input_owner import official_price_diagnostics
+        ctx['official_price_diagnostics'] = official_price_diagnostics(view, sub)
+        economic = economic_context(view, ctx, classification, original_rows=sub['decision_evidence'])
+        if business_assessment is not None:
+            economic['business_assessment'] = c.policy.visible_business_assessment(
+                business_assessment, {r['ref_id'] for r in economic['observations']})
+        ctx['economic_context'] = economic
     return ctx, entries, valuation

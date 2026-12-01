@@ -371,6 +371,11 @@ def stock_inputs(root, frozen, policy, outcome, *, subjects=None, cycle_owners=N
                         security=frozen['candidate']['financial_plans'][ticker]['security'], policy=policy)
                 item['event_inputs'] = _stock_event_inputs(root, frozen, outcome, market=market,
                     ticker=ticker, window=window)
+                if market == 'kr' and (path / 'prior-multiple-history.json').is_file():
+                    from app.services.historical_valuation_service import read_frozen_kr_history
+                    prior = read_frozen_kr_history(path, ticker=ticker, session=session)
+                    if prior is not None:
+                        item['retained_history'] = prior
                 inputs[ticker] = item
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 errors[ticker] = dict(error_class=type(exc).__name__, reason=str(exc))

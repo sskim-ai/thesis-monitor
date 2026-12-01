@@ -113,6 +113,90 @@ def absolute_discount(context):
                 valuation_sha256=digest(value), option_id=option['option_id'])
 
 
+def _filing_eps_observations(proof):
+    """Keep a reported period and its same-role prior-year comparison, independent of TTM eligibility."""
+    from datetime import date
+    rows = [r for r in proof.get('observations', ())
+            if r.get('metric') in ('basic_eps', 'diluted_eps') and r.get('occurrence_id')
+            and r.get('period_start') and r.get('period_end') and r.get('publication_date')
+            and ((r.get('context_id') and r.get('primary_sha256'))
+                 or (r.get('subject_class') == 'ORDINARY' and r.get('xml_sha256')))]
+    if not rows:
+        return []
+    rows.sort(key=lambda r: (r['period_end'], r['metric'] == 'diluted_eps',
+                              r['period_start']), reverse=True)
+    current = rows[0]
+    role = current.get('role') or current.get('period_type')
+    end = date.fromisoformat(current['period_end'])
+    comparable = [r for r in rows if r['metric'] == current['metric'] and r['accession'] == current['accession']
+                  and (r.get('role') or r.get('period_type')) == role
+                  and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
+    result = []
+    for row in [current, *comparable[:1]]:
+        item = {k: deepcopy(row[k]) for k in ('metric', 'value', 'period_start', 'period_end',
+            'publication_date', 'accession', 'occurrence_id', 'context_id', 'unit', 'currency',
+            'subject_class', 'dimensions', 'primary_sha256', 'xml_sha256', 'role', 'period_type',
+            'precision_check', 'numerator_concept', 'numerator_note', 'distinct_entity_income_concepts') if k in row}
+        if row.get('reported_components'):
+            item['reported_components'] = {name: {k: comp[k] for k in ('value','decimals') if k in comp}
+                                           for name, comp in row['reported_components'].items()}
+        result.append(item)
+    return result
+
+
+def official_price_diagnostics(view, subject):
+    """Summarize the filing and own-history paths without sending the raw inventory to B2."""
+    valuation = view.get('valuation_view') or {}
+    quote = subject.get('current_price') or {}
+    close = contract.number(quote.get('value'))
+    same_quote = (close is not None and close > 0 and close == contract.number(valuation.get('price'))
+                  and quote.get('currency') == valuation.get('currency')
+                  and quote.get('as_of') == valuation.get('price_session')
+                  and quote.get('basis') == valuation.get('price_basis'))
+    inventory = valuation.get('denominator_candidate_inventory') or ()
+    source = valuation.get('official_per_share') or {}
+    feasibility = {row['method_family']: row for row in subject.get('method_feasibility', ())}
+    retained = (valuation.get('retained_multiple_history') or {}).get('methods', {})
+    methods = {
+        'PER': ('HISTORICAL_TRAILING_PE_QUANTILE', {'basic_eps', 'diluted_eps'}),
+        'PBR': ('HISTORICAL_PB_QUANTILE', {'common_equity', 'owners_parent_equity',
+                                           'common_shares_outstanding'}),
+    }
+    result = {}
+    for method, (family, components) in methods.items():
+        proof = source.get(method) or {}
+        occurrences = sum(row.get('metric') in components for row in inventory)
+        reasons = list(proof.get('reasons') or ())
+        own = retained.get(method) or {}
+        history_observations = (own.get('statistics') or {}).get('deduplicated_observation_count') or 0
+        history_status = own.get('status', 'MISSING')
+        history_reasons = list(own.get('reasons') or ())
+        if not own:
+            # Existing catalog absence can confirm a gap. Its positive history belongs to
+            # its own basis and cannot qualify a different filing denominator.
+            history_reasons = [r for r in feasibility.get(family, {}).get('rejected_reasons', ())
+                               if r.startswith('MISSING_HISTORICAL_')]
+        value = contract.number(proof.get('value'))
+        denominator_status = 'BASIS_UNRESOLVED' if occurrences else 'MISSING'
+        if proof.get('qualified') and value is not None:
+            denominator_status = 'QUALIFIED' if value > 0 else 'NONPOSITIVE'
+        row = dict(denominator_occurrences=occurrences, denominator_status=denominator_status,
+                   history_status=history_status, history_observations=history_observations,
+                   reasons=sorted(set(reasons + history_reasons)))
+        if method == 'PER' and (observations := _filing_eps_observations(proof)):
+            row['filing_observations'] = observations
+        if proof.get('qualified') and value is not None:
+            row['reported_per_share'] = {k: deepcopy(proof.get(k)) for k in
+                ('method', 'value', 'currency', 'period_start', 'period_end', 'publication_date',
+                 'occurrence_ids', 'evidence_refs', 'quote_basis_comparable')}
+            comparable = same_quote and proof.get('quote_basis_comparable') is True
+            row['reported_per_share']['quote_basis_comparable'] = comparable
+            if comparable and proof.get('simple_multiple') is not None:
+                row['reported_per_share']['simple_multiple'] = proof['simple_multiple']
+        result[method] = row
+    return result
+
+
 def historical_price_context(context):
     """Project existing source-use qualified candidates, not a new price owner.
 
@@ -164,6 +248,8 @@ def historical_price_context(context):
         row = {k: deepcopy(candidate[k]) for k in ('candidate_id','method_family','quantile_band',
                     'low','high','currency','formula_inputs','evidence_refs','assumptions')}
         row['relation_to_price'] = 'BELOW' if current < low else 'ABOVE' if current > high else 'INSIDE'
+        if 'official_price_diagnostics' in context:
+            row.update(origin='CANONICAL_HISTORICAL', quote_basis_comparable=True)
         row['a_selected_tier'] = audit['eligible_for_selected_tier']
         row['candidate_sha256'] = digest(candidate)
         candidates.append(row)
@@ -373,12 +459,30 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
         subject['technical_structure_context'] = technical_structure_context(context, selected, scenario)
     if 'economic_context' in context:
         subject['economic_context'] = deepcopy(context['economic_context'])
+        economic = subject['economic_context']
+        if 'business_assessment' in economic:
+            from scripts.m12ds_r4_r4_policy import visible_business_assessment
+            visible = {r['ref_id'] for r in economic['observations']}
+            scoped = visible_business_assessment(core['business_assessment'], visible)
+            if scoped != economic['business_assessment']:
+                raise ValueError('shadow_frozen_business_assessment')
+            if 'business_reason_refs' in accepted:
+                allowed = {ref for rows in scoped.values() for row in rows for ref in row['evidence_refs']}
+                selected = accepted['business_reason_refs']
+                if set(selected) != {'overall', 'holder'} or any(not set(refs) <= allowed for refs in selected.values()):
+                    raise ValueError('shadow_frozen_business_reason_refs')
+                economic['business_reason_refs'] = deepcopy(selected)
         subject['economic_context']['overall_reason_class'] = accepted.get('overall_reason_class')
         historical = historical_price_context(context)
+        if 'official_price_diagnostics' in context:
+            subject['official_price_diagnostics'] = deepcopy(context['official_price_diagnostics'])
         reference = native_reference_for_b2(context, valuation_view, forward_view)
         if reference is not None:
             subject['provider_reference_context'] = reference
             historical = append_native_reference_candidates(historical,reference,context)
+        if 'official_price_diagnostics' in context:
+            from app.services.historical_valuation_service import append_official_history_candidates
+            historical = append_official_history_candidates(historical, valuation_view, context)
         if historical is not None:
             subject['historical_price_context'] = historical
     request = dict(contract=contract.CONTRACT, prompt=contract.PROMPT, subject=subject,

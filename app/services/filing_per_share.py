@@ -1,0 +1,522 @@
+"""Join captured companyfacts occurrences to the issuer's same-accession primary XBRL."""
+from collections import defaultdict
+from copy import deepcopy
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+import math
+import re
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+from app.services.bounded_financial_projection import _raw, sec_base
+from app.services.unified_run_artifacts import sha256_bytes
+from app.services.unified_snapshot_contract import digest
+
+_XBRL = '{http://www.xbrl.org/2003/instance}'
+_DIM = '{http://xbrl.org/2006/xbrldi}'
+_IX = '{http://www.xbrl.org/2013/inlineXBRL}'
+_EDGAR = re.compile(r'https?://xbrl.sec.gov/dei/\d{4}(?:-\d{2}-\d{2})?')
+_GAAP = re.compile(r'https?://fasb.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?')
+_EPS = {'EarningsPerShareDiluted': 'diluted_eps', 'EarningsPerShareBasic': 'basic_eps'}
+_SUPPLEMENT = {'NetIncomeLossAvailableToCommonStockholdersBasic',
+               'NetIncomeLossAvailableToCommonStockholdersDiluted', 'NetIncomeLoss',
+               'WeightedAverageNumberOfDilutedSharesOutstanding',
+               'WeightedAverageNumberOfSharesOutstandingBasic', 'PreferredStockSharesOutstanding'}
+_BOOK = {'StockholdersEquity': 'common_equity', 'CommonStockSharesOutstanding': 'common_shares_outstanding'}
+_CLASS = re.compile(r'\b(?:common stock|capital stock|ordinary shares)\b', re.I)
+
+
+def empty_method(reason):
+    return dict(value=None, qualified=False, quote_basis_comparable=False, simple_multiple=None,
+                currency=None, period_start=None, period_end=None, publication_date=None,
+                evidence_refs=[], occurrence_ids=[], reasons=[reason], observations=[], method=None)
+
+
+def _date(s):
+    try:
+        return date.fromisoformat(s)
+    except (ValueError, TypeError):
+        return None
+
+
+def period_role(start, end):
+    if start is None:
+        return 'INSTANT' if _date(end) else 'UNRESOLVED'
+    a, b = _date(start), _date(end)
+    if not a or not b:
+        return 'UNRESOLVED'
+    # Accommodate 52/53-week filers. Durations are checked again for contiguous TTM.
+    days = (b-a).days + 1
+    if 350 <= days <= 378:
+        return 'ANNUAL'
+    if 77 <= days <= 105:
+        return 'QUARTER'
+    return 'INTERIM_CUMULATIVE' if 106 <= days < 350 else 'UNRESOLVED'
+
+
+def _document(raw, issuer):
+    # SEC primary iXBRL is XHTML. Ambiguous prefix rebindings never identify a fact.
+    namespace = {}
+    parser = ET.iterparse(BytesIO(raw), events=('start-ns', 'end'))
+    for event, item in parser:
+        if event == 'start-ns':
+            prefix, url = item
+            namespace[prefix] = url if namespace.get(prefix, url) == url else ''
+    root = parser.root
+    def name(q):
+        prefix, _, local = (q or '').partition(':')
+        return namespace.get(prefix, ''), local
+
+    contexts = {}
+    for ctx in root.iter(_XBRL+'context'):
+        key = ctx.get('id')
+        entity = ctx.find('./'+_XBRL+'entity/'+_XBRL+'identifier')
+        if (not key or entity is None or entity.get('scheme') not in
+                ('http://www.sec.gov/CIK', 'https://www.sec.gov/CIK') or
+                str(entity.text).zfill(10) != str(issuer).zfill(10)):
+            continue
+        period = ctx.find(_XBRL+'period')
+        if period is None:
+            continue
+        dims = tuple((c.get('dimension'), c.text) for c in ctx.iter(_DIM+'explicitMember'))
+        complex_context = any(c.tag in (_DIM+'typedMember', _XBRL+'scenario') for c in ctx.iter())
+        segments = list(ctx.iter(_XBRL+'segment'))
+        if any(any(c.tag != _DIM+'explicitMember' for c in segment) for segment in segments):
+            complex_context = True
+        value = (period.findtext(_XBRL+'startDate'), period.findtext(_XBRL+'endDate') or
+                 period.findtext(_XBRL+'instant'), dims, complex_context)
+        contexts[key] = value if key not in contexts else None
+
+    def measure(q):
+        uri, key = name(q)
+        if uri == 'http://www.xbrl.org/2003/iso4217' and re.fullmatch('[A-Z]{3}',key):
+            return key
+        return 'shares' if (uri, key) == (_XBRL[1:-1], 'shares') else None
+
+    units = {}
+    for unit in root.iter(_XBRL+'unit'):
+        key = unit.get('id')
+        materials = [measure(n.text) for n in unit.iter(_XBRL+'measure')]
+        value = materials[0] if len(materials) == 1 and unit.find(_XBRL+'measure') is not None else None
+        divide = unit.find(_XBRL+'divide')
+        if divide is not None and len(materials)==2 and all(materials):
+            num=divide.findtext('./'+_XBRL+'unitNumerator/'+_XBRL+'measure')
+            den=divide.findtext('./'+_XBRL+'unitDenominator/'+_XBRL+'measure')
+            if num and den and measure(num)==materials[0] and measure(den)=='shares':
+                value=materials[0]+'/shares'
+        units[key] = value if key not in units else None
+
+    # Certain EPS notes explicitly label the same GAAP concept as basic and
+    # diluted earnings. Treat generic net income as an EPS operand only there.
+    eps_income_cells = set()
+    xhtml = '{http://www.w3.org/1999/xhtml}'
+    for tr in root.iter(xhtml+'tr'):
+        first = tr.find(xhtml+'td')
+        if first is None:
+            continue
+        label = ' '.join(' '.join(first.itertext()).split())
+        if re.fullmatch(r'net (?:income|loss)(?: \(loss\))?\s*[–—:,-]\s*basic and diluted', label, re.I):
+            eps_income_cells.update(id(n) for n in tr.iter(_IX+'nonFraction'))
+    listings = defaultdict(dict)
+    amounts = defaultdict(list)
+    for node in root.iter():
+        if node.tag not in (_IX+'nonFraction', _IX+'nonNumeric'):
+            continue
+        uri, concept = name(node.get('name'))
+        key = node.get('contextRef')
+        ctx = contexts.get(key)
+        if not ctx or ctx[3]:
+            continue
+        if (_EDGAR.fullmatch(uri) and node.tag == _IX+'nonNumeric' and
+                concept in ('TradingSymbol', 'Security12bTitle')):
+            literal = ' '.join(''.join(node.itertext()).split())
+            if listings[key].get(concept, literal) != literal:
+                literal = ''
+            listings[key][concept] = literal
+        if (not _GAAP.fullmatch(uri) or node.tag != _IX+'nonFraction' or
+                concept not in _EPS.keys() | _BOOK.keys() | _SUPPLEMENT):
+            continue
+        unit = units.get(node.get('unitRef'))
+        if not unit or node.get('continuedAt') or node.get('{http://www.w3.org/2001/XMLSchema-instance}nil') in ('true','1'):
+            continue
+        value = ''.join(node.itertext()).strip()
+        fmt_uri, fmt = name(node.get('format'))
+        if node.get('format') and not re.fullmatch(r'https?://www.xbrl.org/inlineXBRL/transformation/\d{4}-\d{2}-\d{2}',fmt_uri):
+            continue
+        if fmt == 'fixed-zero':
+            value = '0'
+        elif fmt not in ('', 'num-dot-decimal'):
+            continue
+        if not re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?', value):
+            continue
+        if node.get('sign','') not in ('','-') or not re.fullmatch(r'-?\d{1,2}',node.get('scale','0')):
+            continue
+        scale = int(node.get('scale','0'))
+        if abs(scale)>12:
+            continue
+        amount = Decimal(node.get('sign','')+value.replace(',','')).scaleb(scale)
+        amounts[(concept, ctx[0],ctx[1],unit)].append(dict(value=amount, dims=ctx[2], context_id=key,
+                    cell=node.get('id'), decimals=node.get('decimals'), eps_note_income=id(node) in eps_income_cells))
+    return listings, contexts, amounts
+
+
+def _rounding_interval(amount, decimals):
+    if decimals == 'INF':
+        return amount, amount
+    if not re.fullmatch(r'-?\d{1,2}', decimals or ''):
+        return None
+    half = Decimal('0.5').scaleb(-int(decimals))
+    return amount - half, amount + half
+
+
+def _eps_check(eps, numerator, shares):
+    intervals = [_rounding_interval(row['value'], row['decimals']) for row in (eps, numerator, shares)]
+    if None in intervals or intervals[2][0] <= 0:
+        return 'PRECISION_OR_POSITIVE_WEIGHTED_SHARES_UNAVAILABLE'
+    reported, earnings, weights = intervals
+    ratios = [n/d for n in earnings for d in weights]
+    return ('CONSISTENT_WITH_REPORTED_PRECISION' if max(ratios) >= reported[0] and min(ratios) <= reported[1]
+            else 'REPORTED_EPS_AND_ATTRIBUTABLE_OPERANDS_CONFLICT')
+
+
+def _reported(raw, plan, filing, candidates):
+    listings, contexts, amounts = _document(raw, plan['issuer'])
+    tick = plan['ticker']
+    equity = {key:r for key,r in listings.items() if _CLASS.search(r.get('Security12bTitle',''))
+              and not re.search(r'preferred|depositary|depository',r['Security12bTitle'],re.I)}
+    target = [k for k,r in equity.items() if r.get('TradingSymbol') == tick]
+    if not target:
+        return [], 'FILING_COMMON_SECURITY_TITLE_AND_TRADING_SYMBOL_UNMATCHED'
+    # One listed class alone does not exclude unlisted classes. A class-qualified
+    # title needs matching stock-class dimensions on the financial fact.
+    named = any(re.search(r'\bclass\s+\w+',equity[k]['Security12bTitle'],re.I) for k in target)
+    multi = len({x.get('TradingSymbol') for x in equity.values()})>1 or named
+    if any('classofstockaxis' in str(axis).lower() and re.search(r'class[a-z0-9_]commonstock|commonstockclass[a-z0-9_]',str(member),re.I)
+           for v in contexts.values() if v for axis,member in v[2]):
+        multi=True
+    target_dims = {contexts[k][2] for k in target}
+    def matches(rows):
+        # No business segment, exchange, debt instrument or unrelated axis can prove a share class.
+        if not multi:
+            return [r for r in rows if not r['dims']]
+        return [r for r in rows if r['dims'] in target_dims and len(r['dims'])==1 and
+                str(r['dims'][0][0]).split(':')[-1]=='StatementClassOfStockAxis']
+    primary_hash=sha256_bytes(raw)
+    output = []
+    for c in candidates:
+        raw_row = c['source_occurrence']
+        ns, _, tag = c['semantic'].partition(':')
+        if ns != 'us-gaap' or tag not in _EPS.keys() | _BOOK.keys() or raw_row.get('filed')!=filing['filingDate']:
+            continue
+        start,end,unit = raw_row.get('start'),raw_row.get('end'),c.get('unit')
+        required = ('USD/shares' if tag in _EPS else 'USD' if tag=='StockholdersEquity' else 'shares')
+        if unit != required:
+            continue
+        rr = matches(amounts.get((tag,start,end,unit),[]))
+        try:
+            val = Decimal(str(raw_row['val']))
+        except (InvalidOperation, KeyError):
+            continue
+        if not val.is_finite() or not math.isfinite(float(val)) or not rr or {r['value'] for r in rr}!={val}:
+            continue
+        src=rr[0]
+        obs=dict(value=float(val), metric=c['metric'], semantic=c['semantic'],period_start=start,period_end=end,
+                 publication_date=filing['filingDate'], accession=filing['accessionNumber'],
+                 occurrence_id='valuation-occurrence:'+digest(c), primary_sha256=primary_hash,
+                 context_id=src['context_id'], cell=src['cell'], unit=unit, role=period_role(start,end),
+                 source_sha256=c['raw_sha256'], title=equity[target[0]]['Security12bTitle'],
+                 dimensions=list(src['dims']))
+        if tag in _EPS:
+            # Retain the reported EPS directly. Any optional arithmetic check
+            # names the actual numerator; total profit is never substituted.
+            num = ('NetIncomeLossAvailableToCommonStockholdersDiluted' if tag=='EarningsPerShareDiluted'
+                   else 'NetIncomeLossAvailableToCommonStockholdersBasic')
+            den = ('WeightedAverageNumberOfDilutedSharesOutstanding' if tag=='EarningsPerShareDiluted'
+                   else 'WeightedAverageNumberOfSharesOutstandingBasic')
+            operands, source_operands = {}, {}
+            for concept,u in ((num,'USD'),(den,'shares'),('NetIncomeLoss','USD')):
+                hits=[x for x in amounts.get((concept,start,end,u),[]) if x['context_id']==src['context_id']]
+                if hits and len({r['value'] for r in hits})==1:
+                    operand=next((r for r in hits if r['eps_note_income']), hits[0])
+                    source_operands[concept]=operand
+                    operands[concept]=dict(value=float(operand['value']),cell=operand['cell'],
+                                           decimals=operand['decimals'])
+            obs['reported_components']=operands
+            numerator=source_operands.get(num)
+            if not numerator and source_operands.get('NetIncomeLoss',{}).get('eps_note_income'):
+                num='NetIncomeLoss'
+                numerator=source_operands[num]
+                obs['numerator_note']='Net income – Basic and Diluted'
+            if numerator and den in source_operands:
+                obs['numerator_concept']=num
+                obs['precision_check']=_eps_check(src,numerator,source_operands[den])
+            # A multi-class EPS can coexist with a different aggregate income.
+            # Keep the latter clearly scoped and outside the per-class equation.
+            aggregate={}
+            for concept in ('NetIncomeLoss','NetIncomeLossAvailableToCommonStockholdersBasic'):
+                hits=[r for r in amounts.get((concept,start,end,'USD'),[]) if not r['dims']]
+                if hits and len({r['value'] for r in hits})==1:
+                    aggregate[concept]=dict(value=float(hits[0]['value']),context_id=hits[0]['context_id'],cell=hits[0]['cell'])
+            if len(aggregate)==2 and len({v['value'] for v in aggregate.values()})>1:
+                obs['distinct_entity_income_concepts']=aggregate
+        if tag=='StockholdersEquity':
+            pref = [r for r in amounts.get(('PreferredStockSharesOutstanding',None,end,'shares'),[])
+                    if not r['dims']]
+            obs['zero_preferred_outstanding'] = bool(pref and {r['value'] for r in pref}=={0})
+        output.append(obs)
+    return output, ('SECURITY_CLASS_DIMENSIONS_UNRESOLVED' if multi else
+                    'MATCHING_INLINE_VALUE_UNIT_CONTEXT_REQUIRED')
+
+
+def _ttm(rows, end, *, price=None, series=None):
+    for metric in ('diluted_eps','basic_eps'):
+        same = [r for r in rows if r['metric']==metric and
+                r.get('precision_check')!='REPORTED_EPS_AND_ATTRIBUTABLE_OPERANDS_CONFLICT']
+        annual = [r for r in same if r['period_end']==end and r['role']=='ANNUAL']
+        if len(annual)==1:
+            return annual, 'ANNUAL_REPORTED_'+metric.upper()
+        quarters=[]
+        until = _date(end)
+        while until and len(quarters)<4:
+            candidates=[r for r in same if r['period_end']==until.isoformat() and r['role']=='QUARTER']
+            if len(candidates)!=1:
+                break
+            r=candidates[0]
+            quarters.insert(0,r)
+            until=_date(r['period_start'])-timedelta(days=1)
+        if (len(quarters)!=4 or period_role(quarters[0]['period_start'],end)!='ANNUAL'
+                or len({(r['unit'],r['title'],str(r.get('dimensions'))) for r in quarters})!=1):
+            continue
+        if len({r['accession'] for r in quarters})>1:
+            first = dict(currency='USD',period_end=quarters[0]['period_end'])
+            if not price or _quote_basis(first,price,series):
+                return [],'CROSS_FILING_SPLIT_COMPARABILITY_UNRESOLVED'
+        return quarters,'FOUR_QUARTER_REPORTED_'+metric.upper()
+    return [],None
+
+
+def _selected(rows, value, method, currency):
+    return dict(value=value, qualified=True, quote_basis_comparable=False, simple_multiple=None,
+                currency=currency, period_start=rows[0]['period_start'], period_end=rows[-1]['period_end'],
+                publication_date=max(r['publication_date'] for r in rows), method=method,
+                occurrence_ids=[r['occurrence_id'] for r in rows], reasons=[],
+                evidence_refs=sorted({h for r in rows for h in (r['primary_sha256'],r['source_sha256'])}))
+
+
+def sec_methods(inputs, raw_scope, price=None, series=None):
+    plan=inputs['plan']
+    acq=inputs['acquisition']
+    cutoff=plan['cutoff'][:10]
+    filings=[f for f in acq.get('selected_filings',[]) if f.get('role')=='current' and f.get('filingDate','')<=cutoff]
+    def empty(reason):
+        return {m:empty_method(reason) for m in ('PER','PBR')}
+    if not filings:
+        return empty('CURRENT_PRIMARY_FILING_AT_CUTOFF_UNAVAILABLE')
+    filing=max(filings,key=lambda f:(f['reportDate'],f['filingDate']))
+    if filing['form'].split('/')[0] not in ('10-K','10-Q'):
+        return empty('COMPATIBLE_DOMESTIC_SECURITY_PRIMARY_STATEMENT_UNAVAILABLE')
+    doc_by_accession=defaultdict(list)
+    for d in acq.get('documents',[]):
+        f=d['filing']
+        if (f not in acq['selected_filings'] or f['form'].split('/')[0] not in ('10-K','10-Q')
+                or f['filingDate']>cutoff or not _date(f['reportDate'])
+                or not 0<=(_date(filing['reportDate'])-_date(f['reportDate'])).days<=380
+                or d.get('url')!=sec_base(plan,f)+f['primaryDocument']):
+            continue
+        doc_by_accession[f['accessionNumber']].append(d)
+    if len(doc_by_accession[filing['accessionNumber']])!=1:
+        return empty('SAME_ACCESSION_PRIMARY_DOCUMENT_UNAVAILABLE')
+    cs=raw_scope.get('candidate_occurrences',[])
+    # A newer known restatement cannot be replaced with the older local document.
+    latest=defaultdict(set)
+    for c in cs:
+        r=c['source_occurrence']
+        if r.get('filed','9999')<=cutoff:
+            key=(c['semantic'],c.get('unit'),r.get('start'),r.get('end'))
+            latest[key].add((r['filed'],r['accn'],str(r.get('val'))))
+    eligible=defaultdict(list)
+    for c in cs:
+        r=c['source_occurrence']
+        key=(c['semantic'],c.get('unit'),r.get('start'),r.get('end'))
+        versions=latest.get(key,set())
+        last=max((v[0] for v in versions),default=None)
+        if last and r.get('filed')==last and sum(v[0]==last for v in versions)==1:
+            eligible[r['accn']].append(c)
+    obs=[]
+    reason='MATCHING_INLINE_VALUE_UNIT_CONTEXT_REQUIRED'
+    for accession, docs in doc_by_accession.items():
+        if len(docs)!=1 or not eligible.get(accession):
+            continue
+        doc=docs[0]
+        raw=_raw(Path(inputs['directory']),doc['artifact'],inputs['receipts'])
+        try:
+            observations, why=_reported(raw,plan,doc['filing'],eligible[accession])
+        except ET.ParseError:
+            observations, why=[], 'PRIMARY_INLINE_XBRL_UNREADABLE'
+        obs.extend(observations)
+        if accession==filing['accessionNumber']:
+            reason=why
+    methods=empty(reason)
+    end=filing['reportDate']
+    eps=[r for r in obs if r['metric'] in ('basic_eps','diluted_eps')]
+    rows,method=_ttm(eps,end,price=price,series=series)
+    if rows:
+        methods['PER'].update(_selected(rows,float(sum(Decimal(str(r['value'])) for r in rows)),method,'USD'))
+    elif eps:
+        methods['PER']['reasons']=[method or 'ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING']
+        if any(r.get('precision_check')=='REPORTED_EPS_AND_ATTRIBUTABLE_OPERANDS_CONFLICT' for r in eps):
+            methods['PER']['reasons'].append('REPORTED_EPS_AND_ATTRIBUTABLE_OPERANDS_CONFLICT')
+    book=[r for r in obs if r['period_end']==end and r['role']=='INSTANT']
+    eq=[r for r in book if r['metric']=='common_equity']
+    shares=[r for r in book if r['metric']=='common_shares_outstanding']
+    if len(eq)==len(shares)==1 and eq[0]['context_id']==shares[0]['context_id'] and shares[0]['value']>0 and eq[0]['zero_preferred_outstanding']:
+        methods['PBR'].update(_selected(eq+shares,eq[0]['value']/shares[0]['value'],
+                                       'SAME_INSTANT_COMMON_EQUITY_OVER_OUTSTANDING','USD'))
+    elif book:
+        methods['PBR']['reasons']=[r for r,bad in (
+            ('PARENT_EQUITY_EXCLUDING_NONCONTROLLING_INTEREST_MISSING',len(eq)!=1),
+            ('COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED',len(eq)==1 and not eq[0]['zero_preferred_outstanding']),
+            ('SAME_INSTANT_OUTSTANDING_COMMON_SHARES_UNPROVEN',len(shares)!=1 or shares[0]['value']<=0),
+            ('EQUITY_SHARE_CONTEXT_MISMATCH',bool(eq and shares and eq[0]['context_id']!=shares[0]['context_id']))) if bad]
+    # Keep the model input bounded. The exact occurrence inventory remains on Source.
+    for key, observations in (('PER',eps),('PBR',book)):
+        methods[key]['observations']=sorted(observations,key=lambda r:(
+            r['metric']=='diluted_eps',r['period_end'],r['period_start'] or ''),reverse=True)[:8]
+    return methods
+
+
+def weekly_price_basis(technical):
+    """Read both previously verified weekly wires; retain observations only in memory."""
+    import json
+    out = {'role_receipts': {}}
+    subject = None
+    for key, adjusted in (('adjusted_weekly',True), ('unadjusted_weekly_valuation',False), ('adjusted_daily',True)):
+        receipt=technical['receipts'].get(key,{})
+        entry=receipt.get('entry',{})
+        if (receipt.get('status')!='CAPTURED' or entry.get('role')!=key or
+                entry.get('subject')!=technical['ticker'] or entry.get('adjusted') is not adjusted):
+            if key == 'adjusted_daily':
+                continue
+            return None
+        owner = (entry['subject'], entry.get('canonical_security_id'), receipt.get('run_id'),
+                 entry.get('latest_completed_session'))
+        if not all(owner) or subject is not None and subject != owner:
+            return None
+        subject = owner
+        out['role_receipts'][key] = digest(receipt)
+        raw=technical['artifacts'][receipt['normalized_artifact']]
+        if sha256_bytes(raw)!=receipt['normalized_sha256']:
+            raise ValueError('valuation_weekly_source_hash_mismatch')
+        rows=json.loads(raw)
+        if len(rows)!=len({r['date'] for r in rows}):
+            return None
+        out[key]=(receipt['normalized_sha256'],{r['date']:r for r in rows})
+        if key == 'adjusted_daily':
+            out['market']=entry.get('market')
+            out['target_session']=entry.get('latest_completed_session')
+    out['subject'] = subject
+    return out
+
+
+def _current_week_key(series, session, raw_week, quote):
+    if session in raw_week and raw_week[session]['close']==quote:
+        return session
+    # Most providers key a partial weekly row to the first session. Prove its
+    # cutoff using all actual daily sessions and all four prices, not its label.
+    if ('adjusted_daily' not in series or series.get('target_session')!=session
+            or series.get('market') not in ('us','kr')):
+        return None
+    from app.services.price_structure_wave_fibonacci_v3_service import _calendar_for_range
+    end=_date(session)
+    start=end-timedelta(days=end.weekday())
+    _,cal=_calendar_for_range(series['market'].upper(),start=start,end=end)
+    days=[s.date().isoformat() for s in cal.sessions_in_range(start,end)]
+    daily=series['adjusted_daily'][1]
+    if not days or days[-1]!=session or days[0] not in raw_week or any(d not in daily for d in days):
+        return None
+    weekly=raw_week[days[0]]
+    ohlc=(daily[days[0]]['open'],max(daily[d]['high'] for d in days),
+          min(daily[d]['low'] for d in days),daily[session]['close'])
+    if ohlc[-1]==quote and ohlc==tuple(weekly[k] for k in ('open','high','low','close')):
+        return days[0]
+    return None
+
+
+def _quote_basis(row, price, series):
+    if price.get('price_basis') not in ('close','regular_close','adjusted_close'):
+        return 'UNRECOGNIZED_TRADED_PRICE_BASIS'
+    if row['currency']!=price['currency']:
+        return 'QUOTE_DENOMINATOR_CURRENCY_MISMATCH'
+    if not series:
+        return 'UNADJUSTED_AND_ADJUSTED_SHARE_BASIS_HISTORY_MISSING'
+    adjusted_sha,a=series['adjusted_weekly']
+    raw_sha,b=series['unadjusted_weekly_valuation']
+    session=str(price['as_of_date'])
+    end=_date(row['period_end'])
+    if not end or not _date(session) or end>_date(session):
+        return 'INVALID_QUOTE_DENOMINATOR_PERIOD'
+    # Weekly dates can denote the week start. Anchor a fully closed week before
+    # the reporting instant, and require contemporaneous raw price equivalence.
+    anchors=[d for d in b if end-timedelta(days=16)<=_date(d)<=end-timedelta(days=7)]
+    last=_current_week_key(series,session,b,price['current_price'])
+    if not anchors or not last:
+        return 'UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING'
+    first=max(anchors)
+    dates=sorted(d for d in b if first<=d<=session)
+    if (not dates or dates[-1]!=last or dates!=sorted(d for d in a if first<=d<=session) or
+            any((_date(y)-_date(x)).days>12 for x,y in zip(dates,dates[1:]))):
+        return 'PRICE_BASIS_WINDOW_INCOMPLETE'
+    if any(not isinstance(b[d].get(k),(float,int)) or b[d][k]<=0 or b[d][k]!=a[d].get(k)
+           for d in dates for k in ('open','high','low','close')):
+        return 'ADJUSTED_AND_UNADJUSTED_FILING_TO_QUOTE_BASIS_DIFFER'
+    row['price_basis_evidence']=dict(method='MATCHED_ADJUSTED_AND_RAW_WEEKLY_OHLC',
+        first_week=first,last_week=last,quote_session=session,observations=len(dates),
+        source_sha256=[adjusted_sha,raw_sha]+([series['adjusted_daily'][0]] if last!=session else []),
+        role_receipts={role:sha for role,sha in series.get('role_receipts',{}).items()
+                       if role!='adjusted_daily' or last!=session})
+    return None
+
+
+def official_methods(inputs, raw_scope, security, price, *, issuer_bridge=None, identity_conflict=False,
+                     price_basis_series=None):
+    if not inputs or not raw_scope:
+        return None
+    if price_basis_series and price_basis_series.get('subject') != (
+            inputs['plan']['ticker'], security.get('canonical_security_id'), inputs['plan'].get('run_id'),
+            str(price.get('as_of_date'))):
+        price_basis_series = None
+    blocked=None
+    if issuer_bridge or security.get('security_type') in ('adr','ads') or security.get('issuer_type')=='adr':
+        blocked='DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION'
+    elif (identity_conflict or security.get('security_type')!='common_stock' or
+          inputs['plan']['provider']=='sec_edgar' and security.get('cik') and
+          str(security['cik']).zfill(10)!=str(inputs['plan']['issuer']).zfill(10)):
+        blocked='TRADED_COMMON_SECURITY_IDENTITY_UNRESOLVED'
+    if blocked and inputs['plan']['provider']!='opendart':
+        return {key:empty_method(blocked) for key in ('PER','PBR')}
+    if inputs['plan']['provider']=='sec_edgar':
+        methods=sec_methods(inputs,raw_scope,price,price_basis_series)
+    else:
+        methods = {}
+        for key in ('PER', 'PBR'):
+            row = empty_method('DART_TRAILING_PERIOD_OR_COMMON_SHARE_BASIS_UNRESOLVED')
+            row.update(deepcopy(raw_scope.get('official_per_share', {}).get(key, {})))
+            methods[key] = row
+    for row in methods.values():
+        if blocked:
+            observed=row['observations']
+            row.update(empty_method(blocked))
+            row['observations']=observed
+        if not row['qualified']:
+            continue
+        problem=_quote_basis(row,price,price_basis_series)
+        if problem:
+            row['reasons'].append(problem)
+        else:
+            row['quote_basis_comparable']=True
+            if row['value']>0:
+                row['simple_multiple']=price['current_price']/row['value']
+        if row['value']<=0:
+            row['reasons'].append('NONPOSITIVE_DENOMINATOR_NOT_MEANINGFUL')
+    return methods

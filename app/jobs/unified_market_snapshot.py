@@ -840,6 +840,8 @@ async def run_registered(settings, *, source, model=None, mode='SOURCE_ONLY', cl
         if record_market_terminal:
             ledger = source['run_ledger']
             if getattr(ledger, 'identity', {}).get('plan_http_market') == child.market:
+                if child.market == 'kr' and proof.get('kr_multiple_observations_sha256'):
+                    result['kr_multiple_observations_sha256'] = proof['kr_multiple_observations_sha256']
                 state = ledger.state()
                 budget = state['runtime']['http_budget']
                 result['source_http'] = dict(request_plan_sha256=state['plans'][child.market], max_http=budget['total'],

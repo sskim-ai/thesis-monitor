@@ -19,7 +19,7 @@ _TOPICS = {
     'operations': r'\b(?:revenues?|sales|profit(?:ability)?|margin|pricing|utilization|volumes?|shipments?)\b',
     'investment': r'\b(?:capacit(?:y|ies)|capital expenditures?|production|manufacturing|facilit(?:y|ies)|construction)\b',
     'customers': r'\b(?:contracts?|agreements?|customer commitments?|deliver(?:ed|ies)|commercialization)\b',
-    'cash': r'\b(?:cash flows?|working capital|capital returns?|repurchases?|dividends?)\b',
+    'cash': r'\b(?:cash flows?|cash outflows?|cash used in|working capital|capital returns?|repurchases?|dividends?)\b',
 }
 _TOPIC_WORDS = {k: re.compile(v, re.I) for k, v in _TOPICS.items()}
 _EXPLANATION = re.compile(r'\b(?:driven by|due (?:primarily )?to|attributable to|resulted from|reflect(?:ed|ing)|as a result of)\b', re.I)
@@ -29,6 +29,10 @@ _SKIP = re.compile(r'\b(?:forward.looking statements?|safe harbor|table of conte
 _SENTENCE = re.compile(r'(?<=[.!?])\s+(?=[A-Z(•])')
 _FUTURE_ALLOCATION = re.compile(r'\b(?:to be made|authorized .{0,110}repurchases?|authorization to repurchase)\b', re.I)
 _ACCOUNTING_BOILERPLATE = re.compile(r'\b(?:which were as follows|classified as at FVTOCI|objective is achieved by)\b', re.I)
+_FORM_INSTRUCTION = re.compile(
+    r'\b(?:section|part|item|schedule)\s+(?:[ivxlcdm]+|[a-z]|\d+[a-z]?)\s+'
+    r'(?:must|should|shall)\s+(?:also\s+)?be\s+(?:completed|filled (?:in|out))\b'
+    r'|\b(?:participant|grantee)\s+(?:shall|will)\s+have no rights? by reason of\b', re.I)
 _METRICS = {
     'RevenueFromContractWithCustomerExcludingAssessedTax': 'segment_revenue',
     'Revenues': 'segment_revenue', 'Revenue': 'segment_revenue',
@@ -82,7 +86,7 @@ class _FilingDocument(InlineDocument):
         for sentence in sentences:
             if (not 48 <= len(sentence) <= 520 or not sentence.endswith(('.', '!'))
                     or '\ufffd' in sentence or not sentence[0].isupper() or _SKIP.search(sentence)
-                    or _ACCOUNTING_BOILERPLATE.search(sentence)
+                    or _ACCOUNTING_BOILERPLATE.search(sentence) or _FORM_INSTRUCTION.search(sentence)
                     or re.search(r'\b(?:[A-Z]\.){2,}$|\b(?:Inc|Corp|Ltd)\.$', sentence)):
                 continue
             topics = [key for key, regex in _TOPIC_WORDS.items() if regex.search(sentence)]
@@ -102,6 +106,9 @@ class _FilingDocument(InlineDocument):
                      + bool(re.search(r'\d', sentence)) + len(topics)
                      + 2 * bool(re.search(r'\b(?:demand|segment|shipments|billable|pricing|customer engagement)\b', sentence, re.I))
                      + 3 * ('mix' in topics and bool(re.search(r'\b(?:up|down) from\b', sentence, re.I)))
+                     + 3 * ('cash' in topics and not outlook and bool(re.search(
+                         r'\b(?:operating cash outflow|net cash used in operating|cash flows? from operating)\b',
+                         sentence, re.I)))
                      - 3 * outlook)
             self.excerpts.setdefault(sentence, (score, topics, kind, self.ordinal))
 

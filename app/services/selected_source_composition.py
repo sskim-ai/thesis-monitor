@@ -92,6 +92,8 @@ class SelectedSourceRunBinding(SourceRunBinding):
 def raw_owner_binding(inputs):
     financial=inputs['financial_inputs']
     binding=dict(technical=inputs['technical_inputs']['receipts'],financial=financial['receipts'])
+    if inputs.get('retained_history') is not None:
+        binding['retained_multiple_history'] = digest(inputs['retained_history'])
     issuer=financial.get('issuer_business')
     if issuer and 'dependency' in issuer['source_inputs']:
         aux=issuer['source_inputs']

@@ -105,6 +105,13 @@ SELL restriction, exact quality limits, and frozen Overall/Holder. Low multiples
 do not prove cheapness, high multiples alone do not prove burden. No implied EPS, target,
 new ratio or price range. Use Korean qualitative prose, without unbound numbers.
 """
+    if 'business_assessment' in model_input.get('economic_context', {}):
+        prompt += """
+Evaluate the accepted CORE earnings, growth, cash and per-share assessments in choosing
+valuation methods. Cite the original observations underlying the business reasoning.
+Weigh ORDINARY_BURDEN against the price; CURRENT_MATERIAL retains the frozen risk decision.
+Keep issuer explanations and outlook distinct from realized operating evidence.
+"""
     if model_input.get('economic_context', {}).get('filing_scope'):
         prompt += """
 When an issuer filing explains your economic judgment, identify the product, segment or
@@ -151,6 +158,24 @@ create business eligibility, waive missing qualified metrics, override a quality
 or confidence veto, or offset active material risk or SELL. Neither historical
 prices nor technical timing mechanically determine the economic stance.
 '''
+    if 'economic_price_diagnostics' in model_input:
+        prompt += """
+Distinguish reported current multiples, a directly comparable close divided by a qualified
+official per-share amount, and each source's conditional historical ranges. Evaluate each
+generated method (PER or PBR) once across its bands. In method_reviews explain in Korean
+why the earnings or book basis, cash conversion, business change and opposite evidence make
+the method representative or unsuitable and why you used or declined its range. If you use a
+reported filing amount, cite its occurrence in official_valuation_refs for that method. A
+matched quarter, interim or annual EPS retains its own duration. Same-context components
+retain their separate concepts; total profit does not establish common EPS earnings.
+Use only a qualified reported_per_share for a direct multiple. Cite the
+supplied relevant source, candidate, or business refs in evidence_refs. Consult accepted
+business_assessment if supplied. Missing official PIT history does not invalidate a provider
+scenario. A noncomparable quote cannot support a distance or technical intersection.
+A selected ID with NONE accepts the scenario without choosing a preferred edge. For LOW or
+HIGH justify that specific edge in economic_reason. Selection limits apply to every method.
+Do not use missing ranges or a preferred edge as a current valuation or stance veto.
+"""
     if model_input.get('step2_quality_version') == 1:
         prompt += """
 Use actual business observations, including cash generation, capital allocation,
@@ -311,6 +336,65 @@ def historical_price_refs(model_input):
             for ref in [row['candidate_id'], *row['evidence_refs']]} | provider_reference_refs(model_input)
 
 
+def price_method(candidate):
+    return {'HISTORICAL_TRAILING_PE_QUANTILE': 'PER',
+            'HISTORICAL_PB_QUANTILE': 'PBR'}[candidate['method_family']]
+
+
+def price_selection_limits(model_input):
+    limits = []
+    if model_input['active_risk_refs']:
+        limits.append('ACTIVE_RISK')
+    if not model_input['business_gate']['v2_business_gate_pass']:
+        limits.append('BUSINESS_GATE')
+    if model_input['confidence_veto_refs']:
+        limits.append('CONFIDENCE_VETO')
+    if model_input['valuation_evaluability']['evaluability_state'] != 'EVALUABLE':
+        limits.append('VALUATION_UNRESOLVED')
+    return limits
+
+
+def selectable_candidate_ids(model_input):
+    if price_selection_limits(model_input):
+        return []
+    return [row['candidate_id'] for row in
+            model_input.get('historical_price_context', {}).get('candidates', ())]
+
+
+def official_valuation_refs(model_input):
+    result = {}
+    for method, proof in model_input.get('economic_price_diagnostics', {}).get('official', {}).items():
+        refs = set(proof.get('reported_per_share', {}).get('occurrence_ids') or ())
+        refs.update(row['occurrence_id'] for row in proof.get('filing_observations', ()))
+        if refs:
+            result[method] = refs
+    return result
+
+
+def _method_refs(model_input, method):
+    refs = set(economic_refs(model_input)) | set(model_input['active_risk_refs'])
+    refs.update(model_input['qualified_usable_valuation_facts'])
+    official = model_input['economic_price_diagnostics']['official'][method]
+    refs.update(official.get('reported_per_share', {}).get('evidence_refs') or ())
+    refs.update(official_valuation_refs(model_input).get(method, ()))
+    for row in model_input['historical_price_context']['candidates']:
+        if price_method(row) == method:
+            refs.update([row['candidate_id'], *row['evidence_refs']])
+    return refs
+
+
+def _method_reviews_schema(model_input):
+    rows = model_input['historical_price_context']['candidates']
+    methods = {}
+    for method in sorted({price_method(row) for row in rows}):
+        refs = v1.refs(_method_refs(model_input, method), 1)
+        refs['maxItems'] = min(4, refs['maxItems'])
+        methods[method] = v1.obj(dict(
+            suitability=dict(type='string', enum=['PRIMARY', 'SUPPORTING', 'UNSUITABLE', 'INSUFFICIENT']),
+            reason=dict(type='string', minLength=1, maxLength=240), evidence_refs=refs))
+    return v1.obj(methods)
+
+
 def economic_reason(text, refs):
     from app.services.detailed_stock_message_service import _safe_prose
     return _safe_prose(text, refs)
@@ -341,16 +425,18 @@ def output_schema(model_input):
         if current:
             fields['economic_reason'] = dict(type='string', minLength=1,
                 maxLength=600 if model_input.get('step2_quality_version') == 1 else 360)
+        if official_refs := official_valuation_refs(model_input):
+            fields['official_valuation_refs'] = v1.obj(
+                {method: v1.refs(refs, 0) for method, refs in sorted(official_refs.items())})
         if 'provider_reference_context' in model_input:
             fields['provider_reference_refs'] = v1.refs(sorted(provider_reference_refs(model_input)),0)
         if 'historical_price_context' in model_input:
-            eligible = (model_input['business_gate']['v2_business_gate_pass']
-                        and not model_input['active_risk_refs']
-                        and not model_input['confidence_veto_refs'] and not unresolved)
-            ids = [r['candidate_id'] for r in model_input['historical_price_context']['candidates']] if eligible else []
-            fields['economic_price_review'] = v1.obj(dict(
-                candidate_id=dict(type='string', enum=['UNRESOLVED', *ids]),
-                preferred_boundary=dict(type='string', enum=['NONE','LOW','HIGH'] if ids else ['NONE'])))
+            ids = selectable_candidate_ids(model_input)
+            review = dict(candidate_id=dict(type='string', enum=['UNRESOLVED', *ids]),
+                preferred_boundary=dict(type='string', enum=['NONE','LOW','HIGH'] if ids else ['NONE']))
+            if 'economic_price_diagnostics' in model_input:
+                review['method_reviews'] = _method_reviews_schema(model_input)
+            fields['economic_price_review'] = v1.obj(review)
         if 'native_technical_context' in model_input:
             fields['technical_assessment'] = technical_assessment_schema(model_input)
         branches.append(v1.obj(fields))
@@ -379,11 +465,15 @@ def validate_output(output, model_input):
                      or not set(output['reason_evidence_refs']) <= set(economic_refs(model_input)))):
             errors.append('ECONOMIC_WAIT_REF_SCOPE')
         try:
-            economic_reason(output['economic_reason'], sorted(set(economic_refs(model_input))
+            filing_refs = {ref for refs in official_valuation_refs(model_input).values() for ref in refs}
+            economic_reason(output['economic_reason'], sorted(filing_refs | set(economic_refs(model_input))
                 | set(model_input['qualified_usable_valuation_facts']) | set(model_input['active_risk_refs'])
                 | historical_price_refs(model_input)))
         except ValueError:
             errors.append('ECONOMIC_REASON_UNBOUND')
+    for refs in output.get('official_valuation_refs', {}).values():
+        if len(refs) != len(set(refs)):
+            errors.append('DUPLICATE_OFFICIAL_VALUATION_REF')
     if 'provider_reference_context' in model_input:
         selected = output['provider_reference_refs']
         if len(selected)!=len(set(selected)) or not set(selected)<=provider_reference_refs(model_input):
@@ -392,6 +482,21 @@ def validate_output(output, model_input):
         price_review = output['economic_price_review']
         if price_review['candidate_id'] == 'UNRESOLVED' and price_review['preferred_boundary'] != 'NONE':
             errors.append('HISTORICAL_PREFERRED_PRICE_REQUIRES_SELECTED_CANDIDATE')
+        if 'economic_price_diagnostics' in model_input:
+            selected = next((r for r in model_input['historical_price_context']['candidates']
+                             if r['candidate_id'] == price_review['candidate_id']), None)
+            for method, review in price_review['method_reviews'].items():
+                refs = review['evidence_refs']
+                allowed = _method_refs(model_input, method)
+                if len(set(refs)) != len(refs) or not set(refs) <= allowed:
+                    errors.append('PRICE_METHOD_EVIDENCE_SCOPE')
+                try:
+                    economic_reason(review['reason'], allowed)
+                except ValueError:
+                    errors.append('PRICE_METHOD_REASON_UNBOUND')
+                if (selected and price_method(selected) == method
+                        and review['suitability'] in ('UNSUITABLE', 'INSUFFICIENT')):
+                    errors.append('PRICE_METHOD_SELECTION_CONTRADICTS_REVIEW')
     if 'native_technical_context' in model_input:
         technical = output['technical_assessment']
         refs = technical['evidence_refs']

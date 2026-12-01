@@ -165,7 +165,8 @@ def test_actual_b2_request_with_source_owned_valuation(tmp_path, record_property
     from scripts.r9_offline_stage_replay import replay_stages, core_inputs, a_inputs
     from tests.rev28_native_fixtures import native_input
     from tests.rev10_stage_fixtures import synthetic_outputs
-    from tests.test_newbuyer_b2_v2 import outputs, validate
+    from tests.test_c61_economic_judgment import outputs
+    from tests.test_newbuyer_b2_v2 import validate
     from tests.test_newbuyer_b2_v2_coverage import compose
 
     plan = plan_fixture.__wrapped__()

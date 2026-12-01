@@ -38,6 +38,8 @@ _OUTLOOK = re.compile(r"예상|계획|전망|예정|목표|기대|추진할|예�
 _CAUSAL = re.compile(r"영향|기인|때문|에\s*따[라른]|힘입|에\s*따른|에\s*의해|원인|일회성|덕분|기여|반영")
 _REPORTED = re.compile(r"증가|감소|개선|하락|성장|상승|확대|축소|개시|완료|체결|변동")
 _LIMIT = re.compile(r"비공개|영업비밀|기재하지|보안관계|산출\s*중")
+_NO_SEGMENT_DISCLOSURE = re.compile(r"(?:보고)?부문별.{0,140}(?:(?:별도\s*)?공시하지|분류하여\s*집계하지)\s*않")
+_GENERIC_FX = re.compile(r"(?:외환|환율\s*변동)\s*위험에\s*노출되어\s*있습니다[.]?$")
 _NOTE_TEXT = re.compile(r"^(?:[※*]|주\s*\d{0,2}\s*[).:])|별도재무제표 기준|부가가치세|VAT|영업비밀|보안관계")
 
 
@@ -234,6 +236,11 @@ def _text_candidate(sentence, section, scope, line, prefix):
             or not re.search(r"(다[.?!]?|함[.]?|음[.]?|되었습니다[.]?|입니다[.]?)$", sentence)):
         return None
     if re.search(r"재무적 성과에 영향을 미치는 잠재적 위험|위험관리의 목적|위험을 회피할 목적", sentence):
+        return None
+    if _NO_SEGMENT_DISCLOSURE.search(sentence) or (
+            _GENERIC_FX.search(sentence) and not re.search(r"\d|손실|손익|차손|차익|손상|원가율|이익률", sentence)):
+        return None
+    if "최고영업의사결정자" in sentence and re.search(r"제외한.{0,15}자산을.{0,15}부문에\s*배분", sentence):
         return None
     topic = matched[0]
     classification = "COMPANY_REPORTED_OBSERVATION"
