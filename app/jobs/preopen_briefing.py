@@ -19,6 +19,7 @@ from app.services.preopen_briefing import effective_view, preopen_window, render
 from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
 from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
 from app.services.preopen_retained_filing import RetainedSecFiling, attach_retained_sec_filing
+from app.services.preopen_retained_kis import RetainedKisOpening, attach_retained_kis_opening
 from app.services.preopen_sources import collect_preopen_sources
 from app.services.production_delivery import destination_fingerprint
 from app.services.unified_run_artifacts import SECRET_KEY
@@ -36,9 +37,13 @@ async def run_preopen(
     market, *, run_roots, preview_root, clock=utc_now, collect=False,
     shared_lease_path=None, settings=None, recipient_fingerprint=LOCAL_PREVIEW_FINGERPRINT, configuration=None,
     retained_sec_filing=None,
+    retained_kis_opening=None,
 ):
     if retained_sec_filing is not None and (market != 'us' or collect):
         raise ValueError('opening_retained_filing_requires_offline_us')
+    if retained_kis_opening is not None and (
+            market != 'us' or collect or not 1 <= len(retained_kis_opening.receipt_sha256) <= 2):
+        raise ValueError('opening_retained_kis_requires_bounded_offline_us')
     window = preopen_window(market, clock())
     if window is None:
         return {'status': 'NO_RUN', 'reason': 'OUTSIDE_PREOPEN_WINDOW', 'normal_messages_sent': False}
@@ -57,6 +62,7 @@ async def run_preopen(
             opening, market, window, run_roots, delivery_scope, clock=clock, collect=collect,
             shared_lease_path=shared_lease_path, settings=settings, configuration=configuration,
             retained_sec_filing=retained_sec_filing,
+            retained_kis_opening=retained_kis_opening,
         )
 
 
@@ -106,7 +112,8 @@ async def _complete_plan(plan, *, clock, runtime, unavailable):
 
 
 async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *, clock, collect,
-                           shared_lease_path, settings, configuration, retained_sec_filing=None):
+                           shared_lease_path, settings, configuration, retained_sec_filing=None,
+                           retained_kis_opening=None):
     base = read_preopen_base(run_roots[market], market, window.base_session)
     roster = base.query_rows()
     plan = None
@@ -178,6 +185,10 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
     if retained_sec_filing is not None:
         attach_retained_sec_filing(sources, roster, retained_sec_filing,
             base_cutoff=source_scope['base_cutoff'], cutoff=min(window.collection_end, generated_at))
+    if retained_kis_opening is not None:
+        attach_retained_kis_opening(sources, roster, retained_kis_opening, opening / 'source',
+            session=window.opening_session, start=window.collection_start,
+            cutoff=min(window.collection_end, generated_at))
     view = effective_view(market, base, supplements)
     messages = render_briefing(market, window, base, sources, generated_at, effective=view)
     return await freeze_opening(
@@ -218,6 +229,8 @@ def main():
     parser.add_argument('--configuration', type=Path, help='Existing regular config for this market')
     parser.add_argument('--retained-sec-filing', nargs=3, metavar=('SOURCE_DIR', 'SUBMISSIONS_SHA', 'PRIMARY_SHA'),
                         help='Replay one retained SEC opening filing in an offline US preview')
+    parser.add_argument('--retained-kis-opening', nargs='+', metavar='SOURCE_DIR_OR_RECEIPT_SHA',
+                        help='Replay a source directory and one or two KIS WS receipt pins in an offline US preview')
     args = parser.parse_args()
     if args.at and args.at.utcoffset() is None:
         parser.error('--at requires a timezone offset')
@@ -225,6 +238,9 @@ def main():
         parser.error('--collect requires the local regular --configuration and a current clock')
     if args.retained_sec_filing and (args.market != 'us' or args.at is None or args.collect):
         parser.error('--retained-sec-filing requires an offline US --at replay')
+    if args.retained_kis_opening and (args.market != 'us' or args.at is None or args.collect
+            or len(args.retained_kis_opening) not in {2, 3}):
+        parser.error('--retained-kis-opening requires offline US --at, source directory, and one or two receipt pins')
 
     run_roots = {'kr': Path(abspath(args.kr_run_root)), 'us': Path(abspath(args.us_run_root))}
     settings = lease = config = None
@@ -250,6 +266,9 @@ def main():
         configuration=config if args.collect and not args.at else None,
         retained_sec_filing=RetainedSecFiling(Path(args.retained_sec_filing[0]), *args.retained_sec_filing[1:])
             if args.retained_sec_filing else None,
+        retained_kis_opening=RetainedKisOpening(Path(args.retained_kis_opening[0]),
+                                               tuple(args.retained_kis_opening[1:]))
+            if args.retained_kis_opening else None,
     ))
     print(json.dumps(result, ensure_ascii=False, default=str))
 

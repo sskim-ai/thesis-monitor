@@ -133,7 +133,7 @@ def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote
     price, observed, source, latency = observation
     values = dict(value=price, currency=base['currency'], observed_at=observed, source=source,
                   latency_seconds=latency)
-    if quote['adjustment_basis'] != adjustment or close is None or close <= 0:
+    if quote.get('observation_only') is True or quote['adjustment_basis'] != adjustment or close is None or close <= 0:
         return PriceComparison('OBSERVATION_ONLY', **values)
 
     preference, conditional = _preference(base, price)

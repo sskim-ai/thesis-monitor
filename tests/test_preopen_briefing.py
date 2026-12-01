@@ -29,7 +29,7 @@ def _captured_quote(ticker, at):
 
 
 @pytest.mark.parametrize('fault', [None, 'missing_receipt', 'raw_mismatch', 'failed_body', 'wrong_security'])
-def test_opening_observation_remains_separate_from_adjusted_price_comparison(fault):
+def test_normalized_quote_without_original_market_trade_does_not_render(fault):
     now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
     day = date(2026, 11, 27)
     stock = dict(ticker='SYN', status='COMPLETE', economic='ATTRACTIVE', preopen=dict(
@@ -51,12 +51,8 @@ def test_opening_observation_remains_separate_from_adjusted_price_comparison(fau
                    source_receipts=source_receipts)
     _, summary, detail = briefing.render_briefing(
         'us', briefing.preopen_window('us', now), base, sources, now)
-    if fault:
-        assert '장전 실제 가격 미확보' in summary['text']
-        assert '장전 90 USD' not in detail['text']
-    else:
-        assert '장전 가격 관측 1종목 · 종가 비교 0종목 · 신규매수 검토 0종목' in summary['text']
-        assert '장전 90 USD' in detail['text'] and '기준 종가 비교 보류' in detail['text']
+    assert '장전 실제 가격 미확보' in summary['text']
+    assert '장전 90 USD' not in detail['text']
     assert '기준 종가 대비' not in detail['text']
     assert '기존 무효화선 이하' not in detail['text']
     assert detail['base_content_sha256'] == digest(base_text)
@@ -241,7 +237,7 @@ def test_opening_does_not_treat_sec_metadata_as_document_findings():
 
 
 @pytest.mark.parametrize('size', [30, 60, 100])
-def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(size):
+def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(size, monkeypatch):
     from app.services.preopen_delivery import render_preopen_messages
 
     now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
@@ -271,6 +267,9 @@ def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(si
     scope = next(r for r in coverage if r['ticker'] == unsupported_subject and r['topic'] == 'filings')
     scope['unsupported_filing_forms'] = ['40-F']
     quote, quote_coverage, receipt = _captured_quote(quote_subject, now)
+    # Exercise layout with a hypothetical independently verified comparable price.
+    monkeypatch.setattr(briefing, '_quote_from_capture',
+                        lambda _sources, _coverage, ticker: quote if ticker == quote_subject else None)
     messages = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
         dict(market=[], events=events, coverage=[*coverage, quote_coverage], quotes={quote_subject: quote},
              source_receipts=[receipt]), now,
