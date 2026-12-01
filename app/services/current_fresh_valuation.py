@@ -493,7 +493,18 @@ def official_current_bindings(view):
         # EPS rows already carry their unit (DART tags the per-share amount
         # in won). The PBR producer verified the parent equity and ordinary
         # end-share units in the SEC or DART statement before issuing the row.
-        if metric == 'PER':
+        if metric == 'PER' and row['method'] == 'DART_TRAILING_WEIGHTED_ORDINARY_BASIC_EPS':
+            if raw.get('provider') != 'opendart' or row['currency'] != 'KRW':
+                continue
+            # FY plus current YTD less prior YTD: each distinct duration
+            # must contribute both ordinary earnings in won and a share weight.
+            spans = {}
+            for r in occurrences:
+                spans.setdefault((r['period_start'], r['period_end']), []).append((r['metric'], r['currency_unit']))
+            required = {('ordinary_attributable_profit', 'KRW'), ('weighted_average_shares', 'shares')}
+            if len(spans) != 3 or any(len(units) != 2 or set(units) != required for units in spans.values()):
+                continue
+        elif metric == 'PER':
             unit = row['currency'] if raw.get('provider') == 'opendart' else row['currency'] + '/shares'
             if any(r.get('currency_unit') != unit for r in occurrences):
                 continue

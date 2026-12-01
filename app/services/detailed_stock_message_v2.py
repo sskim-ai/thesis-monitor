@@ -987,7 +987,10 @@ def _official_value_line(row):
     else:
         measure = '희석 EPS' if 'DILUTED' in row['method'].upper() else '기본 EPS'
         if row['denominator']:
-            measure = ('연속 네 분기 합산 ' if 'FOUR_QUARTER' in row['method'] else '연간 ') + measure
+            if row['method'] == 'DART_TRAILING_WEIGHTED_ORDINARY_BASIC_EPS':
+                measure = '최근 12개월 보통주 귀속이익과 가중평균 주식수로 계산한 기본 EPS'
+            else:
+                measure = ('연속 네 분기 합산 ' if 'FOUR_QUARTER' in row['method'] else '연간 ') + measure
         elif row.get('current_vintage_annual_reference'):
             measure = f"이번 공시에 기재된 FY{row['period_end'][:4]} 연간 참고 {measure}"
     amount = Decimal(str(row['value']))
@@ -995,6 +998,8 @@ def _official_value_line(row):
     if row['family'] == 'PER':
         # EPS is published per share and may have finer precision than a tradable quote.
         decimals = max(0 if row['currency'] == 'KRW' else 2, -amount.as_tuple().exponent)
+        if row['method'] == 'DART_TRAILING_WEIGHTED_ORDINARY_BASIC_EPS':
+            decimals = min(decimals, 2)
         literal = f'{abs(amount):,.{decimals}f}'
         display = literal + '원' if row['currency'] == 'KRW' else '$' + literal
     line = f"공시 {measure} {'-' if amount < 0 else ''}{display} ({period}, 공시일 {row['publication_date']})"

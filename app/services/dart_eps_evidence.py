@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from calendar import monthrange
 from datetime import date
+from decimal import Decimal
 import re
 
 from app.services.dart_business_report import _areas, _blocks, _CELL, _cover, _grid, plain
@@ -302,9 +303,204 @@ def _resolve_summary_terms(rows, doc, line):
                    reasons=[r for r in row['reasons'] if r!='DURATION_NOT_PRINTED_IN_SUMMARY_COLUMN'])
         row['occurrence_id']='valuation-occurrence:'+digest({k:v for k,v in row.items() if k!='occurrence_id'})
 
+# A balance-sheet share count alone cannot establish the denominator of annual EPS.
+_EPS_SHARES_USED = re.compile(
+    r'(?:가중평균(?:유통)?(?:보통)?주식수|발행(?:보통)?주식총수|유통보통주식수)'
+    r'[:：]?([0-9][0-9,]*)주(?:를|을)(?:적용|사용|기준으로)'
+    r'(?:하여|해|해서)?(?:산출|산정|계산|구한|구하였|했습니다|하였습니다)')
+_PARENT_PROFIT = re.compile(r'(?:지배기업|지배회사|지배주주)(?:의)?(?:소유주)?(?:에게|에)?(?:귀속되는)?(?:지분)?(?:당기)?순(?:이익|손익|손실)(?:\(손실\))?')
+
+
+def _annual_summary_operands(grid, refs, unit_block, note_block, table_bounds, doc, line, bounds):
+    """Use an attached EPS calculation note, dated profit column and exact KRW cells together."""
+    if not refs or not unit_block or not note_block:
+        return []
+    kind, unit_at, unit_end = unit_block
+    table_start, table_end = table_bounds
+    if kind != 'table' or doc[unit_end:table_start].strip():
+        return []
+    caption = _table_header(doc[unit_at:unit_end])
+    if not caption or compact(caption[1]).strip('()（）') not in ('단위:원', '단위：원'):
+        return []
+    kind, note_at, note_end = note_block
+    if not re.fullmatch(r'\s*(?:<P(?:\s[^<>]*)?>)?\s*', doc[table_end:note_at]):
+        return []
+    raw = doc[note_at:note_end]
+    if kind == 'table':
+        cells = list(_CELL.finditer(raw))
+        if len(cells) != 1:
+            return []
+        note_at += cells[0].start()
+        raw = cells[0][3]
+    note_text = compact(plain(raw))
+    # The share count must be used for EPS in the very sentence that names the fiscal
+    # term. Distinct clauses may discuss distributions, issuance, or other share classes.
+    clauses = re.split(r'※|[。;]|[.](?!\d)', note_text)
+    share_notes = []
+    for clause in clauses:
+        if (not _EPS_LABEL.search(clause) or '기본' not in clause or
+                re.search(r'우선주|종류주|계속영업|중단영업|가정|예정|계획|경우|않|대신|제외|가산|차감|조정전|분할전|적용전', clause)):
+            continue
+        uses = _EPS_SHARES_USED.findall(clause)
+        terms = re.search(r'주당(?:분기|반기|당기)?(?:순)?(?:손익|이익|손실)\(([^()]*)\)', clause)
+        if not terms:
+            term = r'제\d+기(?:[1-4]분기|반기)?'
+            terms = re.search(rf'({term}(?:(?:[,·、]|및|와|과){term})+)(?:의|에대한)(?:보통주)?기본(?:및희석)?주당', clause)
+        if terms and len(uses) == len(re.findall(r'\d[\d,]*주(?!당)', clause)) == 1:
+            declared = re.split(r'[,·、]|및|와|과', terms[1])
+            shares = amount_digits(uses[0])
+            if shares and all(re.fullmatch(r'제\d+기(?:[1-4]분기|반기)?', name) for name in declared) and int(shares) > 0:
+                share_notes.append((declared, int(shares), clause))
+    operands = []
+    for ref in refs:
+        term = re.fullmatch(r'제(\d+)기', compact(ref['column_header']))
+        if (not term or ref['period_type'] != 'ANNUAL' or ref['metric'] != 'basic_eps' or
+                ref['profit_scope'] != 'TOTAL' or not ref.get('period_header_line') or
+                not _unit(ref['source_literal'], ref['row_header'], ref['column_header'], caption[1])[0]):
+            continue
+        matching = [(terms, shares, note) for terms, shares, note in share_notes
+                    if compact(ref['column_header']) in terms]
+        if len(matching) != 1:
+            continue
+        declared, shares, note = matching[0]
+        column = ref['column'] - 1
+        periods = [(i, row) for i, row in enumerate(grid[:ref['row_index']-1])
+                   if _range(row[column].text) == (date.fromisoformat(ref['period_start']), date.fromisoformat(ref['period_end']))]
+        if len(periods) != 1:
+            continue
+        period_index, period_row = periods[0]
+        current = [i for i, cell in enumerate(period_row) if _range(cell.text) == bounds[:2]]
+        if len(current) != 1:
+            continue
+        current_column = current[0]
+        current_terms = {compact(row[current_column].text) for row in grid[:period_index]}
+        current_link = any(name in current_terms and re.fullmatch(r'제' + str(bounds[2]) + r'기(?:[1-4]분기|반기)', name)
+                           for name in declared)
+        if not current_link:
+            continue
+        incomes = []
+        for idx, row in enumerate(grid[:ref['row_index'] - 1]):
+            cell = row[column]
+            if idx <= period_index:
+                continue
+            label = compact(row[0].text)
+            subject = 'PARENT'
+            if re.fullmatch(r'(?:지배기업의)?보통주(?:에|에게)?귀속(?:되는)?(?:당기)?순(?:이익|손실|손익)(?:\(손실\))?', label):
+                subject = 'ORDINARY'
+            elif _PARENT_PROFIT.fullmatch(label):
+                pass
+            elif label in ('지배기업의소유주지분', '지배기업소유주지분', '지배주주지분'):
+                # A common summary separately prints parent equity in the balance
+                # sheet. Here this row must be the allocation of total net income.
+                if (not idx or not re.fullmatch(r'(?:연결)?당기순(?:이익|손실)(?:\(손실\))?', compact(grid[idx-1][0].text)) or
+                        not compact(grid[idx+1][0].text).startswith('비지배')):
+                    continue
+                total = amount_digits(grid[idx-1][column].text)
+                nci = amount_digits(grid[idx+1][column].text)
+                owner = amount_digits(cell.text)
+                if any(v is None for v in (total,nci,owner)) or Decimal(total) != Decimal(owner) + Decimal(nci):
+                    continue
+            else:
+                continue
+            eps_title = compact(ref['row_header'])
+            if subject == 'PARENT':
+                owner = r'(?:지배기업|지배회사|지배주주)(?:의)?(?:소유주)?(?:지분에대한|에귀속되는)'
+                if not all(re.search(owner, text) for text in (eps_title, note)):
+                    continue
+            elif '보통주' not in eps_title or '보통주' not in note:
+                continue
+            numeric, current_value = amount_digits(cell.text), amount_digits(row[current_column].text)
+            if numeric is not None and current_value is not None and '.' not in numeric + current_value:
+                incomes.append((subject, int(numeric), cell, row[0].text, int(current_value), row[current_column]))
+        if len(incomes) != 1:
+            continue
+        subject, income, income_cell, label, current_income, current_cell = incomes[0]
+        reported = Decimal(str(ref['value']))
+        tolerance = Decimal(5).scaleb(-1 - ref['displayed_decimal_places'])
+        if abs(Decimal(income) / shares - reported) > tolerance:
+            continue
+        operands.append(dict(period_start=ref['period_start'], period_end=ref['period_end'],
+            value=income, weighted_shares=shares, reported_eps=ref['value'], subject_class=subject,
+            source_role='annual', fiscal_term=ref['column_header'], line=income_cell.line, weight_line=line(note_at), eps_line=ref['line'],
+            period_line=ref['period_header_line'], table_offset=table_start, column=ref['column'],
+            income_literal=income_cell.text, income_label=label, eps_ref=ref['occurrence_id'], unit_line=line(unit_at),
+            current_parent_income=current_income, current_parent_income_line=current_cell.line,
+            current_and_prior_same_share_basis=True, denominator_basis='EXPLICIT_SHARES_USED_FOR_PERIOD_EPS'))
+    return operands
+
+
+def _parent_eps_corroboration(doc, operand, line):
+    """Check the FY owner EPS against the issuer's comparative dividend disclosure."""
+    term = compact(operand['fiscal_term'])
+    year = operand['period_end'][:4]
+    corroboration = []
+    for chapter, section, first, last in _areas(doc):
+        if '재무' not in chapter:
+            continue
+        if '연결재무제표' in compact(section) and ('HybridBonds' in doc[first:last] or 'PreferenceShares' in doc[first:last]):
+            for cell in _CELL.finditer(doc, first, last):
+                attrs = cell[2]
+                if (f'ACONTEXT="PFY{year}' in attrs and '_ConsolidatedMember' in attrs and
+                        ('ComponentsOfEquityAxis_dart_HybridBondsMember' in attrs or
+                         'ACODE="dart_HybridBonds"' in attrs or
+                         '_ClassesOfShareCapitalAxis_ifrs-full_PreferenceSharesMember' in attrs) and
+                        'NoncontrollingInterestsMember' not in attrs):
+                    n = amount_digits(plain(cell[3]))
+                    if n is not None and Decimal(n) != 0:
+                        return None
+        if '배당' not in section:
+            continue
+        for kind, start, end in _blocks(doc, first, last):
+            raw = doc[start:end]
+            if kind != 'table' or '현금배당금총액' not in compact(raw) or '주당' not in raw:
+                continue
+            grid = _grid(raw, start, line)
+            cols = {i for row in grid for i, cell in enumerate(row) if compact(cell.text) == term}
+            if len(cols) != 1 or len(grid[0]) < 3:
+                continue
+            column = cols.pop()
+            if column < 2:
+                continue
+            amounts = {}
+            for row in grid:
+                label = compact(row[0].text)
+                key = label
+                if label == '주당현금배당금(원)' or label == '주당주식배당(주)':
+                    key = label + ':' + compact(row[1].text)
+                if key in amounts and key.startswith(('주당현금배당금','주당주식배당','현금배당금총액','(연결)')):
+                    return None
+                amounts[key] = row[column]
+            def read(key):
+                cell = amounts.get(key)
+                digits = amount_digits(cell.text) if cell else None
+                return Decimal(digits) if digits is not None else None
+            total = read('현금배당금총액(백만원)')
+            ordinary = read('주당현금배당금(원):보통주')
+            period_profit = read('(연결)당기순이익(백만원)')
+            if (total is None or ordinary is None or ordinary <= 0 or total * 10**6 != ordinary * operand['weighted_shares'] or
+                    period_profit is None or abs(period_profit * 10**6 - operand['value']) > 500000 or
+                    read('(연결)주당순이익(원)') != Decimal(str(operand['reported_eps']))):
+                return None
+            cash = {k.partition(':')[2]:c for k,c in amounts.items() if k.startswith('주당현금배당금(원):')}
+            stock = {k.partition(':')[2]:c for k,c in amounts.items() if k.startswith('주당주식배당(주):')}
+            if len(cash) <= 1 or set(cash) != set(stock) or any(not cls for cls in cash):
+                return None
+            other = [group[cls] for group in (cash,stock) for cls in group if cls != '보통주']
+            if any(c.text.strip() != '-' and amount_digits(c.text) != '0' for c in other):
+                return None
+            total_stock = amounts.get('주식배당금총액(백만원)')
+            if not total_stock or any(c.text.strip() != '-' and amount_digits(c.text) != '0'
+                                      for c in (total_stock,stock['보통주'])):
+                return None
+            corroboration.append(dict(term=term, table_line=line(start), total_line=amounts['현금배당금총액(백만원)'].line,
+                ordinary_per_share_line=amounts['주당현금배당금(원):보통주'].line, total_cash_krw=int(total * 10**6),
+                ordinary_cash_krw=str(ordinary), other_class_lines=[c.line for c in other]))
+    return corroboration[0] if len(corroboration) == 1 else None
+
+
 def eps_evidence(xml, proof, security):
     """Receive verified_dart_report output and a frozen security. No fetch or admission of a present denominator."""
-    empty = dict(observations=[],annual_references=[],reasons=['VERIFIED_CFS_EPS_TABLE_UNAVAILABLE'])
+    empty = dict(observations=[],annual_references=[],annual_operands=[],reasons=['VERIFIED_CFS_EPS_TABLE_UNAVAILABLE'])
     if (not xml or not proof or not security.get('canonical_security_id') or
             security.get('ticker') != proof.get('ticker') or security.get('corp_code') != proof.get('corp_code')):
         return empty
@@ -320,7 +516,7 @@ def eps_evidence(xml, proof, security):
     newlines = [m.start() for m in re.finditer('\n',doc)]
     def line(pos):
         return bisect_left(newlines,pos)+1
-    observations, annual = [], []
+    observations, annual, annual_operands = [], [], []
     for chapter, area, begin, finish in _areas(doc):
         summary = '요약' in area
         if '재무' not in chapter or not (summary or '연결재무제표' in compact(area)):
@@ -329,7 +525,10 @@ def eps_evidence(xml, proof, security):
         groups = list(re.finditer(r'</?TABLE-GROUP(?=[\s>])[^<>]*>',doc[begin:finish]))
         starts = [begin + g.start() for g in groups]
         caption, previous_end = '', begin
-        for kind,s,e in _blocks(doc,begin,finish):
+        blocks = _blocks(doc,begin,finish)
+        if summary:
+            blocks = list(blocks)
+        for index, (kind,s,e) in enumerate(blocks):
             raw = doc[s:e]
             if kind=='text':
                 text=plain(raw)
@@ -366,6 +565,17 @@ def eps_evidence(xml, proof, security):
             rows, refs = _rows(grid,s,line(s),area,previous,bounds,common,blocked)
             observations.extend(rows)
             annual.extend(refs)
+            if summary and refs and 0 < index < len(blocks) - 1:
+                annual_operands.extend(_annual_summary_operands(
+                    grid, refs, blocks[index-1], blocks[index+1], (s,e), doc, line, bounds))
     _resolve_summary_terms(annual,doc,line)
-    return dict(observations=observations[:96],annual_references=annual[:32],
+    checked_operands = []
+    for operand in annual_operands:
+        if operand['subject_class'] == 'PARENT':
+            evidence = _parent_eps_corroboration(doc, operand, line)
+            if not evidence:
+                continue
+            operand['fiscal_dividend_corroboration'] = evidence
+        checked_operands.append(operand)
+    return dict(observations=observations[:96],annual_references=annual[:32],annual_operands=checked_operands,
                 reasons=[] if observations else empty['reasons'])

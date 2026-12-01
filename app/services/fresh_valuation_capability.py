@@ -304,7 +304,9 @@ def _dart_xml_occurrence(observation, source):
                    period_type=(observation['period_type'] if observation['period_type'] != 'FISCAL_TERM_ONLY' else 'UNRESOLVED'),
                    role=observation['role'], publication_date=source['filing_date'],
                    statement_basis=observation['statement_basis'])
-    return dict(metric=observation['metric'], semantic=observation.get('xml_concept') or observation['metric'],
+    return dict(**({'unit': observation['unit']} if observation['metric'] in
+                  ('ordinary_attributable_profit', 'weighted_average_shares') else {}),
+        metric=observation['metric'], semantic=observation.get('xml_concept') or observation['metric'],
         source_row_ordinal=observation['line'], source_occurrence=original, raw_sha256=source['xml_sha256'],
         filing_context=context, security_basis='UNRESOLVED', split_basis='UNRESOLVED')
 
@@ -313,6 +315,7 @@ def _dart_methods(rows, security, identity, artifact, note, plan, projection):
     from app.services.dart_common_bps import common_book_basis
     from app.services.dart_eps_evidence import eps_evidence
     from app.services.dart_ttm_eps import reported_quarter_ttm
+    from app.services.dart_weighted_eps import weighted_trailing_eps
 
     # The canonical identity is immutable. Only the local type comparison uses
     # its normalized spelling; every accession and occurrence keeps its original hash.
@@ -347,6 +350,15 @@ def _dart_methods(rows, security, identity, artifact, note, plan, projection):
         if not eps['qualified']:
             annual_reasons = eps['reasons'] if source['report_code'] == '11011' else []
             ttm = reported_quarter_ttm(bound, security=ordinary, period_end=note['end'], cutoff=plan['cutoff'])
+            if not ttm['qualified']:
+                weighted = weighted_trailing_eps(xml, inventory.get('annual_operands', []), bound,
+                    source=source, period_end=note['end'], cutoff=plan['cutoff'])
+                if weighted:
+                    selected, cells = weighted
+                    refs = [r['occurrence_id'] for r in bind(cells)]
+                    selected.update(occurrence_ids=refs, evidence_refs=[source['xml_sha256'], *refs])
+                    ttm.update(selected)
+                    ttm.pop('missing_quarter_periods', None)
             ttm['observations'] = eps['observations'] + bound
             if not ttm['qualified']:
                 ttm['reasons'].extend(annual_reasons)

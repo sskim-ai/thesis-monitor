@@ -117,7 +117,8 @@ def candidate_inventory(raw_scope, *, methods=None):
             period_start=start, period_end=end, period_type=period_type,
             source_fiscal_period_label=row.get('fp') if sec else row.get('reprt_code'),
             statement_basis=ctx.get('statement_basis') or row.get('fs_div') or 'UNRESOLVED',
-            currency_unit=candidate.get('unit') if sec else row.get('currency'),
+            currency_unit=(candidate.get('unit') if sec or candidate['metric'] in
+                           ('ordinary_attributable_profit', 'weighted_average_shares') else row.get('currency')),
             publication_date=publication, revision_state='UNRESOLVED', exclusion_reasons=tuple(reasons)))
     groups = {}
     for candidate in candidates:

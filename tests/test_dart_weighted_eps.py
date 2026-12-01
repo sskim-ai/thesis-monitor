@@ -1,0 +1,86 @@
+from hashlib import sha256
+from decimal import Decimal
+from datetime import date
+import pytest
+
+from app.services.dart_eps_evidence import eps_evidence
+from app.services.dart_weighted_eps import weighted_trailing_eps
+from app.services.detailed_stock_message_v2 import _official_value_line
+from tests.test_dart_business_report import table, td, th
+from tests.test_dart_eps_evidence import ORDINARY, raw_section
+
+
+def sample(*, weight_prior=50, prior_income=400, fy_income=1800, income_fact='ProfitLossAttributableToOrdinaryEquityHoldersOfParentEntity',
+           precision='INF', unit='원', label='가중평균유통보통주식수', share_class=ORDINARY):
+    def cell(val, concept, ctx, digits):
+        return td(str(val), f'ACODE="ifrs-full_{concept}" ACONTEXT="{ctx}{share_class}" ADECIMAL="{digits}"')
+    prefix = ['CFY2026dTQA', 'PFY2025dTQA']
+    rows = [
+        [th('구분'), th('당분기누적'), th('전분기누적')],
+        [td(f'보통주 귀속 당기순손익 (단위: {unit})'),
+         *[cell(v, income_fact, c, '0') for v,c in zip([800, prior_income], prefix)]],
+        [td(f'{label} (단위: 주)'),
+         *[cell(v, 'WeightedAverageShares', c, precision) for v,c in zip([100, weight_prior], prefix)]],
+        [td('보통주 기본주당순이익(단위: 원)'),
+         *[cell(v, 'BasicEarningsLossPerShare', c, 'INF') for v,c in zip([8,8],prefix)]],
+    ]
+    xml = raw_section(table(rows),'3. 연결재무제표 주석')
+    proof = dict(corp_code='12345678', ticker='EXAMPLE', report_code='11014', receipt_no='20261113000001',
+                 filing_date='2026-11-13',xml_name='e.xml',zip_sha256='a'*64,xml_sha256=sha256(xml).hexdigest())
+    bound=eps_evidence(xml,proof,dict(corp_code=proof['corp_code'],ticker=proof['ticker'],
+                                      canonical_security_id='ordinary-ex'))['observations']
+    annual=dict(period_start='2025-01-01',period_end='2025-12-31',value=fy_income,weighted_shares=100,
+        reported_eps=18, subject_class='ORDINARY', line=1,weight_line=2,eps_line=3,
+        current_and_prior_same_share_basis=True,denominator_basis='EXPLICIT_SHARES_USED_FOR_PERIOD_EPS')
+    return xml,proof,bound,annual
+
+
+def calculate(*args, cutoff='2026-12-01'):
+    xml,proof,rows,annual=args
+    return weighted_trailing_eps(xml,[annual],rows,source=proof,period_end='2026-09-30',cutoff=cutoff)
+
+
+def test_trailing_ordinary_earnings_and_exact_share_days_when_share_weights_differ():
+    result,cells=calculate(*sample())
+    # The disclosed as-adjusted FY and current 9m use 100. The prior 9m used 50.
+    # Treasury changes may alter weights. No basis from an unrelated current BPS is needed.
+    days=(date(2026,10,1)-date(2026,1,1)).days
+    share_days=365*100 + days*100 - days*50
+    assert result['value']==float(Decimal(1800+800-400)*365/share_days)
+    assert result['operands']['weighted_share_days']==share_days
+    assert result['period_start']=='2025-10-01' and result['period_end']=='2026-09-30'
+    assert len(cells)==6 and {c['unit'] for c in cells}=={'KRW','shares'}
+    assert (sum(c['metric']=='weighted_average_shares' for c in cells),
+            sum(c['metric']=='ordinary_attributable_profit' for c in cells))==(3,3)
+    line=_official_value_line(dict(family='PER', **result,denominator=True,
+        provider='opendart',quote=90,quote_label='종가',quote_session='2026-12-01',simple_multiple=2.0))
+    assert '최근 12개월' in line and '연간' not in line
+
+
+@pytest.mark.parametrize('invalid', [
+    dict(precision='0'), dict(income_fact='ProfitLossAttributableToOwnersOfParent'), dict(unit='천원'),
+    dict(share_class=ORDINARY.replace('OrdinarySharesMember','PreferredSharesMember')),
+    dict(label='기말 보통주식수'), dict(fy_income=1000), dict(prior_income=300),
+])
+def test_forbidden_period_operands_and_precision(invalid):
+    assert calculate(*sample(**invalid)) is None
+
+
+def test_parent_profit_requires_fy_corroboration_and_actual_current_ordinary_income():
+    xml, proof, obs, annual=sample()
+    annual.update(subject_class='PARENT',current_parent_income=800)
+    assert calculate(xml,proof,obs,annual) is None
+    # The annual producer issued this corroboration from the same fiscal
+    # dividend table. No current book/closing share operand is an EPS input.
+    annual['fiscal_dividend_corroboration'] = {'term':'제6기','other_class_lines':[12]}
+    assert calculate(xml,proof,obs,annual)[0]['qualified']
+    assert calculate(xml,proof,obs,dict(annual,current_parent_income=850)) is None
+    assert calculate(xml,proof,obs,dict(annual,current_and_prior_same_share_basis=False)) is None
+    assert calculate(xml,proof,obs,annual,cutoff='2026-11-01') is None
+
+
+def test_dates_and_fixed_applied_share_denominator_must_match_the_current_period():
+    xml, proof, obs, annual=sample()
+    for updates in (dict(period_end='2025-11-30'),dict(period_start='2025-04-01'),
+                    dict(weighted_shares=90, reported_eps=20),dict(period_end='2024-12-31')):
+        assert calculate(xml,proof,obs,dict(annual,**updates)) is None
