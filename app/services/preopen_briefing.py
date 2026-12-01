@@ -110,15 +110,128 @@ def _price_line(price, zone, zone_label):
     return ' · '.join(fields)
 
 
-def render_briefing(market, window, base, sources, generated_at):
+@dataclass(frozen=True)
+class EffectiveView:
+    messages: tuple
+    rows: tuple
+    supplements: dict
+    metadata: dict
+
+
+def validate_supplement_detail(market, base, ticker, detail):
+    from app.services.monitoring_summary import summary_message
+
+    if (not base.is_current or base.status != 'PARTIAL'
+            or base.omitted.get(ticker, {}).get('status') != 'B2_UNISSUED_TIMEOUT'
+            or detail.get('message_id') != ticker or detail.get('generation_id') != base.generation_id
+            or detail.get('status') != 'PASS' or detail.get('NO_SEND') is not True
+            or detail.get('snapshot_sha256') != base.snapshot_pin
+            or not detail.get('text') or detail.get('content_sha256') != digest(detail['text'])
+            or not detail.get('plan_sha256') or detail.get('summary_row', {}).get('status') != 'COMPLETE'):
+        raise ValueError('preopen_supplement_detail_drift')
+    # Validate the rendered stock in isolation so a bad optional row cannot remove a peer.
+    summary_message(market=market, generation=base.generation_id, subjects=[ticker], messages=[detail],
+        omitted={}, completed=base.session.isoformat(), cutoff=base.terminal['child_binding']['cutoff'])
+
+
+def effective_view(market, base, supplements):
+    from app.services.analysis_report_service import telegram_render_parts
+    from app.services.monitoring_summary import summary_message, verify_summary_message
+    from app.services.preopen_base import _eligible_projection
+
+    messages, rows = base.messages, base.rows
+    originals = {m['message_id']: m for m in messages}
+    summary_id = 'SUMMARY_' + market.upper()
+    prior = originals.get(summary_id)
+    omitted = dict(base.omitted)
+    accepted = {}
+    statuses = {}
+    for ticker, item in (supplements or {}).items():
+        if not base.is_current or not prior or omitted.get(ticker, {}).get('status') != 'B2_UNISSUED_TIMEOUT':
+            continue
+        statuses[ticker] = {k: item[k] for k in ('status', 'completed_at') if k in item}
+        if item.get('status') != 'RENDERED_COMPLETED':
+            continue
+        try:
+            validate_supplement_detail(market, base, ticker, item['message'])
+            stamp = datetime.fromisoformat(item['completed_at'])
+            if stamp.utcoffset() is None or stamp < base.cutoff:
+                raise ValueError('preopen_supplement_timestamp')
+        except (ValueError, TypeError, AttributeError, KeyError):
+            statuses[ticker] = dict(status='RENDER_REJECTED')
+            continue
+        accepted[ticker] = item['message']
+        del omitted[ticker]
+    if accepted:
+        details = [accepted[t] if t in accepted else originals[t] for t in base.subjects if t not in omitted]
+        cutoff = base.terminal['child_binding']['cutoff']
+        summary = summary_message(market=market, generation=base.generation_id, subjects=base.subjects,
+            messages=details, omitted=omitted, completed=base.session.isoformat(), cutoff=cutoff)
+        summary.update(NO_SEND=True, telegram_parts=telegram_render_parts(summary['text']))
+        if 'snapshot_sha256' in prior:
+            summary['snapshot_sha256'] = prior['snapshot_sha256']
+        messages = (originals['MARKET_' + market.upper()], summary, *details)
+        verify_summary_message(messages=messages, market=market, subjects=base.subjects, omitted=omitted,
+            expected_cutoff=cutoff, expected_generation=base.generation_id,
+            expected_completed=base.session.isoformat())
+        rows = tuple(_eligible_projection(r, market, base.session) for r in summary['summary_binding']['rows'])
+    current_summary = next((m for m in messages if m['message_id'] == summary_id), {})
+    metadata = dict(base_completed=sum(r['status']=='COMPLETE' for r in base.rows),
+        base_emitted=sum(t in originals for t in base.subjects), expected_subject_count=len(base.subjects),
+        effective_completed=sum(r['status']=='COMPLETE' for r in rows),
+        effective_emitted=sum(m['message_id'] in base.subjects for m in messages),
+        effective_unissued=sorted(omitted), base_summary_sha256=prior.get('content_sha256') if prior else None,
+        effective_summary_sha256=current_summary.get('content_sha256'), effective_messages_sha256=digest(messages),
+        rendered_completed=len(accepted))
+    return EffectiveView(messages, rows, statuses, metadata)
+
+
+_SUPPLEMENT_STATUS = {
+    'RENDERED_COMPLETED': 'B2 상세 문안 완료',
+    'RENDER_REJECTED': '응답 수락 후 문안 검증 실패',
+    'OUTCOME_UNKNOWN': '이전 시도의 결과 미확인',
+    'LOCK_BUSY': '공유 작업 실행 중으로 보류',
+    'INSUFFICIENT_PREPARATION_WINDOW': '수집 종료까지 준비 시간 부족',
+    'BASE_REQUEST_CONTRACT_INCOMPATIBLE': '기존 요청 호환성 미충족',
+    'BASE_RENDER_INPUT_UNAVAILABLE': '기존 문안 입력 미확보',
+    'TIMEOUT': 'B2 시간 초과',
+    'FAILED': 'B2 처리 실패',
+    'TRANSPORT_TIMEOUT': 'B2 응답 시간 초과',
+    'TRANSPORT_FAILURE': 'B2 호출 실패',
+    'MODEL_BINDING_UNAVAILABLE': '모델 실행 조건 미확인',
+    'CODE_PIN_UNAVAILABLE': '실행 코드와 설정 핀 일치 미확인',
+    'MODEL_ENTITLEMENT_OR_QUOTA_UNAVAILABLE': '모델 이용 권한 또는 한도 미확보',
+    'SUBSCRIPTION_QUOTA_ENTITLEMENT': '모델 구독 또는 사용 한도 제한',
+    'MODEL_AUTHENTICATION_FAILED': '모델 인증 실패',
+    'MODEL_WORKSPACE_MISMATCH': '모델 실행 계정 불일치',
+    'COMMON_MODEL_FAILURE': '공통 모델 오류로 보류',
+    'SEMANTIC_REJECT': 'B2 응답 검증 실패',
+}
+
+
+def _supplement_line(info, base, zone, zone_label):
+    status = info['status']
+    label = _SUPPLEMENT_STATUS.get(status, '처리 보류 또는 실패 (' + status + ')')
+    text = '장전 보충 · ' + label
+    if status == 'RENDERED_COMPLETED':
+        completed = datetime.fromisoformat(info['completed_at']).astimezone(zone)
+        text += (f" · 완료 {completed:%m-%d %H:%M} {zone_label}"
+                 f" · 원래 분석 기준 {base.cutoff.astimezone(zone):%m-%d %H:%M} {zone_label}")
+    return text
+
+
+def render_briefing(market, window, base, sources, generated_at, *, effective=None):
     country = '한국' if market == 'kr' else '미국'
     zone = SEOUL if market == 'kr' else NEW_YORK
     zone_label = 'KST' if market == 'kr' else 'ET'
     market_id = 'MARKET_' + market.upper()
     summary_id = 'SUMMARY_' + market.upper()
-    originals = {m['message_id']: m for m in base.messages}
+    original_base = {m['message_id']: m for m in base.messages}
+    details = effective.messages if effective else base.messages
+    originals = {m['message_id']: m for m in details}
     coverage = sources['coverage']
-    rows = base.rows
+    rows = effective.rows if effective else base.rows
+    supplements = effective.supplements if effective else {}
     market_lines = [
         f'[{country} 장전 브리핑] 개장일 {window.opening_session} · '
         f'{generated_at.astimezone(zone):%H:%M} {zone_label}',
@@ -159,6 +272,8 @@ def render_briefing(market, window, base, sources, generated_at):
         if row['status'].endswith('_UNISSUED_TIMEOUT'):
             state = f"{row['status'].split('_')[0]} 타임아웃 · {state}"
         lines = [f'{ticker} · {state}']
+        if ticker in supplements:
+            lines.append(_supplement_line(supplements[ticker], base, zone, zone_label))
         if result.price.confirmed:
             lines.append(_price_line(result.price, zone, zone_label))
         lines.append(f'오늘 · {result.action}')
@@ -175,10 +290,15 @@ def render_briefing(market, window, base, sources, generated_at):
 
     prior_summary = originals.get(summary_id)
     summary_lines = [f'[{country} 장전 Summary] {window.opening_session}']
+    if supplements:
+        counts = effective.metadata
+        summary_lines.append(f"본 분석 완료 {counts['base_completed']}/{len(rows)}종목 · "
+            f"장전 보충 완료 {counts['rendered_completed']}종목 · 현재 상세 문안 {counts['effective_emitted']}/{len(rows)}종목")
     if base.is_current:
         attractive = sum(row.get('economic') == 'ATTRACTIVE' for row in rows)
         if prior_summary:
-            summary_lines.append(f'본 분석 기업·가격 매력 {attractive}종목 · 기준 {base.session}')
+            origin = '보충 포함' if effective and effective.metadata['rendered_completed'] else '본 분석'
+            summary_lines.append(f'{origin} 기업·가격 매력 {attractive}종목 · 기준 {base.session}')
         if checked_prices:
             summary_lines.append(f'장전 조건 검토 확인 {immediate}종목 · 조건부 {conditional}종목')
         else:
@@ -190,10 +310,14 @@ def render_briefing(market, window, base, sources, generated_at):
     summary_lines.extend(overlays.values())
 
     def message(message_id, sections):
-        original = originals.get(message_id)
+        original = original_base.get(message_id)
         result = {'message_id': message_id, 'text': '\n\n'.join(sections)}
         if original:
             result['base_content_sha256'] = digest(original['text'])
+        if message_id in supplements and message_id in originals:
+            result['supplement_content_sha256'] = digest(originals[message_id]['text'])
+        if effective and effective.metadata['rendered_completed'] and message_id == summary_id:
+            result['effective_content_sha256'] = effective.metadata['effective_summary_sha256']
         return result
 
     messages = [message(market_id, [
@@ -201,7 +325,7 @@ def render_briefing(market, window, base, sources, generated_at):
     ]), message(summary_id, [
         '\n'.join(summary_lines), *([prior_summary['text']] if prior_summary else []),
     ])]
-    for original in base.messages:
+    for original in details:
         ticker = original['message_id']
         if ticker in {market_id, summary_id}:
             continue

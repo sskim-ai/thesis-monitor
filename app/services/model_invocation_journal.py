@@ -220,3 +220,41 @@ def _model_attempt(state, slot, value, *, expected):
             or previous and any(attempt[k] != previous[0][k] for k in pins)):
         raise ValueError('model_journal_attempt_identity_changed')
     state['attempts'][slot] = [*previous, attempt]
+
+
+class SavedB2Journal:
+    """A durable, exclusive slot per target. A missing outcome never grants another use."""
+    def __init__(self, runtime_root, plan):
+        from app.services.research_artifact_budget import plain_path
+        from app.services.unified_run_artifacts import durable_json
+        self.root = plain_path(runtime_root / 'saved-b2-journal' / plan.invocation_run_id)
+        self.plan = plan
+        value = plan.model_dump(mode='json')
+        target = self.root / 'plan.json'
+        try:
+            durable_json(target, value, exclusive=True)
+        except FileExistsError:
+            if json.loads(plain_path(target).read_bytes()) != value:
+                raise ValueError('saved_b2_frozen_plan_drift')
+
+    def reserve(self, ticker, attempt):
+        from app.services.unified_run_artifacts import durable_json
+        slot = self.plan.slot(ticker)
+        intent = self.root / (digest(ticker) + '.intent.json')
+        # Serialize reservation numbers even when a caller races two independent targets.
+        with (self.root / 'plan.json').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sequence = 1 + len(list(self.root.glob('*.intent.json')))
+            if sequence > len(self.plan.targets):
+                raise ValueError('saved_b2_budget_exhausted')
+            durable_json(intent, dict(slot_scope=slot, attempt_id=attempt, physical_call=sequence), exclusive=True)
+            return sequence
+
+    def finish(self, ticker, status, *, result_sha256=None):
+        from app.services.unified_run_artifacts import durable_json
+        if status not in {'ACCEPTED','FAILED','OUTCOME_UNKNOWN'}:
+            raise ValueError('saved_b2_journal_status')
+        key = digest(ticker)
+        intent = json.loads((self.root / (key + '.intent.json')).read_bytes())
+        durable_json(self.root / (key + '.outcome.json'), dict(status=status,
+            intent_sha256=digest(intent), result_sha256=result_sha256), exclusive=True)

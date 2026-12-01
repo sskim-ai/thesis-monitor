@@ -18,6 +18,8 @@ from app.services.research_artifact_budget import ResearchArtifactBudget
 def os_home(monkeypatch, path):
     path.mkdir(parents=True, mode=0o700)
     monkeypatch.setattr(job.pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_dir=str(path)))
+    # The fixture exercises ownership and paths on a small temporary filesystem.
+    monkeypatch.setattr(job.os, 'statvfs', lambda _: SimpleNamespace(f_bavail=16 * 1024**2, f_frsize=1024))
     monkeypatch.setenv('HOME', str(path.parent/'untrusted-launchd-HOME'))
     return path
 
@@ -41,6 +43,22 @@ def test_us_kr_private_generation_roots_pass_original_repository_guard(tmp_path,
             assert not root.is_symlink() and not any((p/'.git').exists() for p in (root,*root.parents))
             assert original_transport_guard(monkeypatch,root).runtime_root==root.resolve()
     assert len(set(roots))==4
+    saved = job._local_model_runtime('preopen-001', reuse_invocation=True)
+    assert job._local_model_runtime('preopen-001', reuse_invocation=True) == saved
+    assert saved not in roots
+
+
+def test_recovery_reads_existing_private_runtime_without_allocation(tmp_path, monkeypatch):
+    home = os_home(monkeypatch, tmp_path / 'os-home')
+    with pytest.raises(FileNotFoundError):
+        job._local_model_runtime('preopen-001', reuse_invocation=True, existing=True)
+    assert not (home / 'Library').exists()
+    saved = job._local_model_runtime('preopen-001', reuse_invocation=True)
+    monkeypatch.setattr(job.os, 'statvfs', lambda _: pytest.fail('recovery does not admit a new invocation'))
+    assert job._local_model_runtime('preopen-001', reuse_invocation=True, existing=True) == saved
+    saved.chmod(0o755)
+    with pytest.raises(ValueError, match='private_directory_required'):
+        job._local_model_runtime('preopen-001', reuse_invocation=True, existing=True)
 
 
 def test_git_ancestor_is_rejected_without_hiding_marker(tmp_path,monkeypatch):
@@ -79,7 +97,7 @@ def test_runtime_failure_precedes_registration_native_and_configuration(tmp_path
     monkeypatch.setattr(job,'_local_model_runtime',rejected)
     # Missing all later configuration fields proves they have not been read.
     with pytest.raises(ValueError,match='SYNTHETIC_RUNTIME_PREFLIGHT_REJECTED'):
-        asyncio.run(job._local_registered_cycle(SimpleNamespace(market='us'),tmp_path,'2026-11-19'))
+        asyncio.run(job._local_registered_cycle(SimpleNamespace(market='us', market_b2_timeout_retry=False, kr_market_timeout_retry=False),tmp_path,'2026-11-19'))
     assert not list(tmp_path.iterdir())
 
 
@@ -87,7 +105,7 @@ def test_actual_caller_preflight_artifact_roots_and_journal_match(tmp_path,monke
     os_home(monkeypatch,tmp_path/'os-home')
     folder=tmp_path/'source-repo';folder.mkdir();(folder/'.git').write_text('synthetic-marker\n')
     def after_preflight():raise RuntimeError('SYNTHETIC_STOP_BEFORE_SOURCE')
-    config=SimpleNamespace(market='kr',source_configuration=SimpleNamespace(read=after_preflight))
+    config=SimpleNamespace(market='kr',market_b2_timeout_retry=False,kr_market_timeout_retry=False,source_configuration=SimpleNamespace(read=after_preflight))
     with pytest.raises(RuntimeError,match='SYNTHETIC_STOP_BEFORE_SOURCE'):
         asyncio.run(job._local_registered_cycle(config,folder,'2026-11-19'))
     receipt=json.loads((folder/'model-runtime-preflight.json').read_bytes())

@@ -1,5 +1,7 @@
 """Read the regular NO_SEND result without reopening Source or model plans."""
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
+from functools import cached_property
 from datetime import date, datetime
 from pathlib import Path
 
@@ -31,6 +33,47 @@ class PreopenBase:
     subjects: tuple[str, ...] = ()
     code_commit: str | None = None
 
+    terminal: dict = field(default_factory=dict, repr=False, compare=False)
+    consumer_dir: Path | None = None
+
+    @property
+    def omitted(self):
+        return self.terminal.get('unissued', {})
+
+    @property
+    def snapshot_pin(self):
+        pins = {m.get('snapshot_sha256') for m in self.messages}
+        if len(pins) != 1:
+            raise ValueError('preopen_snapshot_binding')
+        pin = pins.pop()
+        if not isinstance(pin, str) or not re.fullmatch(r'[a-f0-9]{64}', pin):
+            raise ValueError('preopen_snapshot_pin')
+        return pin
+
+    @cached_property
+    def _original_snapshot(self):
+        if not self.is_current or self.consumer_dir is None or not self.messages:
+            raise ValueError('preopen_current_snapshot_required')
+        pin = self.snapshot_pin
+        snapshot = load_json(plain_path(self.consumer_dir / 'snapshots' / (pin + '.json')))
+        binding = self.terminal['child_binding']
+        collection = snapshot['collection']
+        if (digest(snapshot) != pin or snapshot['child_binding'] != binding
+                or collection['market'] != binding['market']
+                or collection['production_envelope']['generation_id'] != self.generation_id
+                or tuple(collection['production_envelope']['subjects']) != self.subjects
+                or collection['monitoring_input']['source_generation_id'] != self.source_generation_id
+                or digest(collection['monitoring_input']) != binding['consumed_source_sha256']):
+            raise ValueError('preopen_source_snapshot_drift')
+        return snapshot
+
+    def source_snapshot(self):
+        return self._original_snapshot
+
+    def query_rows(self):
+        from app.services.preopen_roster import query_rows
+        return query_rows(self)
+
     @property
     def is_current(self):
         return self.session == self.expected_session and self.status in ACCEPTED.values()
@@ -60,7 +103,9 @@ def _regular_result(directory, market, session):
             return 'FAILED', {}
         if status not in ACCEPTED:
             return 'CORRUPT', {}
-        return ACCEPTED[status], _verified(result, intent, market, session)
+        verified = _verified(result, intent, market, session)
+        return ACCEPTED[status], dict(**verified, terminal=result,
+            consumer_dir=directory / 'results' / 'unified-snapshot-runs' / verified['generation_id'])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return 'CORRUPT', {}
 

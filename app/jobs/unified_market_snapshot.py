@@ -138,6 +138,7 @@ class LocalScheduleConfiguration(ContractModel):
     kr_market_timeout_retry: bool = Field(default=False, strict=True)
     market_b2_timeout_retry: bool = Field(default=False, strict=True)
     all_stage_timeout_retry: bool = Field(default=False, strict=True)
+    preopen_b2_completion_enabled: bool = Field(default=False, strict=True)
     us_night_policy: UsNightPolicy = 'ORIGINAL_CURRENT_PROBE_ONLY'
     one_shot: LocalUsOneShot | None = None
 
@@ -156,6 +157,8 @@ class LocalScheduleConfiguration(ContractModel):
             value.pop('us_night_policy', None)
         if self.one_shot is None:
             value.pop('one_shot', None)
+        if not self.preopen_b2_completion_enabled:
+            value.pop('preopen_b2_completion_enabled', None)
         if not self.all_stage_timeout_retry:
             value.pop('all_stage_timeout_retry', None)
         return value
@@ -194,7 +197,34 @@ def _local_lock(path, *, existing=False):
         os.close(fd)
 
 
-def _local_model_runtime(execution):
+def _verify_local_code_pin(config):
+    head = subprocess.check_output(['/usr/bin/git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+    dirty = subprocess.check_output(['/usr/bin/git', '-C', str(ROOT), 'status', '--porcelain', '--',
+        'app', 'scripts', 'docs/operations'], text=True)
+    if head != config.code_commit or dirty:
+        raise ValueError('local_schedule_clean_code_pin_required')
+    return head
+
+
+def _local_model_binding(config):
+    from app.services.codex_runtime_binding import binding_from_json, parent_environment, validate_binding
+    from app.services.vnext_execution_profile import SOL_HIGH_V1
+
+    binding = json.loads(config.model_binding.read())
+    bound = binding_from_json(binding)
+    # Use the reviewed CLI's existing environment, not launchd's default PATH.
+    # Keep override variables visible so validate_binding can still reject them.
+    reviewed = parent_environment(bound)
+    for key in ('HOME', 'PATH', 'CODEX_HOME'):
+        if key in reviewed:
+            os.environ[key] = reviewed[key]
+        elif key == 'CODEX_HOME':
+            os.environ.pop(key, None)
+    validate_binding(bound, str(bound.executable), profile=SOL_HIGH_V1)
+    return binding
+
+
+def _local_model_runtime(execution, *, reuse_invocation=False, existing=False):
     """Private generation scratch outside Git, independent of launchd HOME."""
     from app.services.research_artifact_budget import FREE_GUARD
 
@@ -207,18 +237,28 @@ def _local_model_runtime(execution):
     base = _absolute_local_path(str(home/'Library/Application Support/ThesisMonitor/private-model-runtime'))
     if any((p/'.git').exists() for p in (base.resolve(), *base.resolve().parents)):
         raise ValueError('production_model_input_root_inside_repository')
-    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if existing and not reuse_invocation:
+        raise ValueError('local_model_runtime_existing_invocation_required')
+    if not existing:
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = base.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError('local_model_runtime_private_directory_required')
-    fs = os.statvfs(base)
-    if fs.f_bavail*fs.f_frsize < FREE_GUARD:
-        raise ValueError('local_model_runtime_free_space_guard')
-    runtime = Path(tempfile.mkdtemp(prefix=execution+'-', dir=base))
+    if not existing:
+        fs = os.statvfs(base)
+        if fs.f_bavail*fs.f_frsize < FREE_GUARD:
+            raise ValueError('local_model_runtime_free_space_guard')
+    if reuse_invocation:
+        runtime = _absolute_local_path(str(base / execution))
+        if not existing:
+            runtime.mkdir(mode=0o700, exist_ok=True)
+    else:
+        runtime = Path(tempfile.mkdtemp(prefix=execution+'-', dir=base))
     info = runtime.lstat()
-    if (runtime.is_symlink() or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700
+    if (not stat.S_ISDIR(info.st_mode) or runtime.is_symlink() or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700
             or any((p/'.git').exists() for p in (runtime.resolve(), *runtime.resolve().parents))):
-        runtime.rmdir()
+        if not reuse_invocation:
+            runtime.rmdir()
         raise ValueError('local_model_runtime_private_directory_required')
     return runtime
 
@@ -309,7 +349,6 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     from app.config import Settings
     from app.macro.providers.market import MARKET_SYMBOLS
     from app.services import prospective_class_c_owner as registration
-    from app.services.codex_runtime_binding import binding_from_json, parent_environment, validate_binding
     from app.services.kiwoom_global_lane import configured_lane
     from app.services.production_source_configuration import ProductionSourceConfiguration
     from app.services.production_source_backend import runtime_code_identity
@@ -320,7 +359,6 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     from app.services.selected_source_registration import capture_approved_markets, database_target
     from app.services.unified_run_artifacts import durable_json, sha256_bytes
     from app.services.unified_stock_acquisition import UNIVERSE
-    from app.services.vnext_execution_profile import SOL_HIGH_V1
 
     # Automatic content identity for this run, not a reviewed-code allowlist or
     # a claim that the acquired data is current. The scheduler keeps its Git pin.
@@ -370,18 +408,8 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         max_models=max_models,market_timeout_retry_cap=market_retry_cap,b2_retry_policy=retry_policy,
         before_registration_and_financial_HTTP=True), exclusive=True)
     source_config = ProductionSourceConfiguration.model_validate_json(config.source_configuration.read())
-    binding = json.loads(config.model_binding.read())
-    bound = binding_from_json(binding)
-    # Use the reviewed CLI's existing environment, not launchd's default PATH.
-    # Keep override variables visible so validate_binding can still reject them.
-    reviewed = parent_environment(bound)
-    for key in ('HOME', 'PATH', 'CODEX_HOME'):
-        if key in reviewed:
-            os.environ[key] = reviewed[key]
-        elif key == 'CODEX_HOME':
-            os.environ.pop(key, None)
+    binding = _local_model_binding(config)
     os.environ['KIWOOM_GLOBAL_LANE_REQUIRED'] = '1'
-    validate_binding(bound, str(bound.executable), profile=SOL_HIGH_V1)
     endpoints = json.loads(config.endpoint_rules.read())
     if set(endpoints) != LOCAL_PROVIDERS[market]:
         raise ValueError('local_schedule_original_provider_scope_required')
@@ -619,11 +647,7 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
         else '2026-11-19' if market == 'us' else '2026-11-20')
     if one_shot_tag is not None and window is None and session.isoformat() != expected_fixed:
         return dict(status='NO_RUN', reason='ONE_SHOT_SESSION_MISMATCH', normal_messages_sent=False)
-    head = subprocess.check_output(['/usr/bin/git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
-    dirty = subprocess.check_output(['/usr/bin/git', '-C', str(ROOT), 'status', '--porcelain', '--',
-        'app', 'scripts', 'docs/operations'], text=True)
-    if head != config.code_commit or dirty:
-        raise ValueError('local_schedule_clean_code_pin_required')
+    head = _verify_local_code_pin(config)
     os.umask(0o077)
     relative = Path(market+'-'+session.isoformat()) if one_shot_tag is None else Path('one-shot')/local_date/one_shot_tag
     directory = _absolute_local_path(str(Path(config.run_root)/relative))

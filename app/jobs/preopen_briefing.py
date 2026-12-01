@@ -1,21 +1,26 @@
-"""One market's local, model-free preopen run. The CLI only records NO_SEND."""
+"""Prepare one opening briefing from a verified regular result. Delivery is always NO_SEND."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import subprocess
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from os.path import abspath
 from pathlib import Path
 
-from app.jobs.unified_market_snapshot import _local_lock, read_local_configuration
+from app.jobs.unified_market_snapshot import (
+    _local_lock, _local_model_binding, _local_model_runtime, _verify_local_code_pin, read_local_configuration,
+)
 from app.services.preopen_base import read_preopen_base
-from app.services.preopen_briefing import preopen_window, render_briefing
-from app.services.preopen_delivery import deliver_preopen, existing_preopen_preview
+from app.services.preopen_briefing import effective_view, preopen_window, render_briefing
+from app.services.preopen_delivery import freeze_opening, opening_guard, reconcile_opening
+from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
 from app.services.preopen_sources import collect_preopen_sources
 from app.services.production_delivery import destination_fingerprint
+from app.services.unified_run_artifacts import SECRET_KEY
 from app.services.unified_snapshot_contract import digest
 
 
@@ -28,7 +33,7 @@ def utc_now():
 
 async def run_preopen(
     market, *, run_roots, preview_root, clock=utc_now, collect=False,
-    shared_lease_path=None, settings=None, recipient_fingerprint=LOCAL_PREVIEW_FINGERPRINT,
+    shared_lease_path=None, settings=None, recipient_fingerprint=LOCAL_PREVIEW_FINGERPRINT, configuration=None,
 ):
     window = preopen_window(market, clock())
     if window is None:
@@ -38,13 +43,88 @@ async def run_preopen(
         root=preview_root, market=market, opening_session=window.opening_session,
         recipient_fingerprint=recipient_fingerprint,
     )
-    prior = existing_preopen_preview(**delivery_scope)
-    if prior is not None:
-        return prior
+    with opening_guard(root=preview_root, market=market, opening_session=window.opening_session) as opening:
+        if opening is None:
+            return {'status': 'ALREADY_RUNNING', 'normal_messages_sent': False}
+        prior = await reconcile_opening(opening=opening, **delivery_scope)
+        if prior is not None:
+            return prior
+        return await _prepare_opening(
+            opening, market, window, run_roots, delivery_scope, clock=clock, collect=collect,
+            shared_lease_path=shared_lease_path, settings=settings, configuration=configuration,
+        )
 
+
+def _supplement_runtime(config, settings, plan, clock):
+    if not plan.contexts:
+        return None, None
+    if (plan.window.collection_end - clock()).total_seconds() < 630:
+        return None, 'INSUFFICIENT_PREPARATION_WINDOW'
+    if settings is None:
+        return None, 'MODEL_BINDING_UNAVAILABLE'
+    try:
+        binding = _local_model_binding(config)
+        secrets = tuple(v.get_secret_value() if hasattr(v, 'get_secret_value') else str(v)
+                        for k, v in settings.model_dump().items() if v and SECRET_KEY.search(k))
+        root = _local_model_runtime(plan.frozen['invocation_run_id'], reuse_invocation=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None, 'MODEL_BINDING_UNAVAILABLE'
+    return dict(binding=binding, runtime_root=root, secrets=secrets), None
+
+
+def _recovery_root(plan):
+    if plan.contexts:
+        try:
+            return _local_model_runtime(plan.frozen['invocation_run_id'], reuse_invocation=True, existing=True)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _unavailable_supplements(base, status):
+    return {ticker: {'status': status} for ticker, row in base.omitted.items()
+            if row.get('status') == 'B2_UNISSUED_TIMEOUT'}
+
+
+async def _complete_plan(plan, *, clock, runtime, unavailable):
+    try:
+        return await complete_supplement(
+            plan, clock=clock, runtime=runtime, unavailable=unavailable,
+            recovery_root=_recovery_root(plan) if runtime is None else runtime['runtime_root'],
+        )
+    except (OSError, ValueError):
+        # An intent may already exist. Freeze the regular text; never re-enter
+        # dispatch to discover whether this opening consumed its chance.
+        rows = _unavailable_supplements(plan.base, 'OUTCOME_UNKNOWN')
+        return rows, dict(worker_dispatched=None, statuses={t:r['status'] for t,r in rows.items()},
+                          unknown=len(rows), invocation_run_id=plan.frozen.get('invocation_run_id'))
+
+
+async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *, clock, collect,
+                           shared_lease_path, settings, configuration):
     base = read_preopen_base(run_roots[market], market, window.base_session)
+    roster = base.query_rows()
+    plan = None
+    supplements = {}
+    report = {}
+    supplement_status = None
+    enabled = (collect and clock is utc_now and configuration is not None and configuration.enabled
+               and configuration.preopen_b2_completion_enabled and configuration.one_shot is None
+               and configuration.market == market and Path(configuration.run_root) == run_roots[market])
+    if enabled and base.is_current and base.status == 'PARTIAL':
+        try:
+            _verify_local_code_pin(configuration)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            supplement_status = 'CODE_PIN_UNAVAILABLE'
+        else:
+            try:
+                plan = prepare_supplement(opening, market, window, base, run_roots[market])
+            except (OSError, ValueError):
+                supplement_status = 'BASE_RENDER_INPUT_UNAVAILABLE'
+        if supplement_status:
+            supplements = _unavailable_supplements(base, supplement_status)
     source_scope = dict(
-        opening_session=window.opening_session, rows=base.rows if base.is_current else (),
+        opening_session=window.opening_session, rows=roster,
         cutoff=window.collection_end, run_roots=run_roots, clock=clock,
         base_cutoff=base.cutoff if base.is_current else None, settings=settings,
     )
@@ -69,18 +149,29 @@ async def run_preopen(
                     source_status = 'TIMEOUT'
                 except (ImportError, OSError, ValueError):
                     source_status = 'UNAVAILABLE'
+                if plan is not None:
+                    runtime, unavailable = _supplement_runtime(configuration, settings, plan, clock)
+                    supplements, report = await _complete_plan(plan, clock=clock, runtime=runtime,
+                                                               unavailable=unavailable)
+                    plan = None
     elif collect:
         source_status = 'TIMEOUT'
 
+    if plan is not None:
+        supplements, report = await _complete_plan(
+            plan, clock=clock, runtime=None,
+            unavailable='INSUFFICIENT_PREPARATION_WINDOW' if source_status == 'TIMEOUT' else source_status,
+        )
     if sources is None:
         sources = await collect_preopen_sources(market, **source_scope, enable_network=False)
     if source_status:
         sources['coverage'].append({'topic': 'market', 'provider': 'preopen', 'status': source_status})
 
     generated_at = clock()
-    messages = render_briefing(market, window, base, sources, generated_at)
-    return await deliver_preopen(
-        **delivery_scope, messages=messages, dry_run=True,
+    view = effective_view(market, base, supplements)
+    messages = render_briefing(market, window, base, sources, generated_at, effective=view)
+    return await freeze_opening(
+        opening=opening, **delivery_scope, messages=messages,
         metadata=dict(
             expected_base_session=window.base_session.isoformat(),
             base_session=base.session.isoformat() if base.session else None,
@@ -97,7 +188,9 @@ async def run_preopen(
                                  for row in sources['market']],
             event_references={ticker: [{k: v for k, v in event.items() if k != 'url'} for event in events]
                               for ticker, events in sources['events'].items()},
-            model_calls=0,
+            model_calls=report.get('worker_dispatched', 0), supplement=report,
+            supplement_status=supplement_status, query_subjects=[row['ticker'] for row in roster],
+            **view.metadata,
         ),
     )
 
@@ -118,7 +211,7 @@ def main():
         parser.error('--collect requires the local regular --configuration and a current clock')
 
     run_roots = {'kr': Path(abspath(args.kr_run_root)), 'us': Path(abspath(args.us_run_root))}
-    settings = lease = None
+    settings = lease = config = None
     fingerprint = LOCAL_PREVIEW_FINGERPRINT
     clock = (lambda: args.at) if args.at else utc_now
     if args.configuration is not None and preopen_window(args.market, clock()) is not None:
@@ -138,6 +231,7 @@ def main():
     result = asyncio.run(run_preopen(
         args.market, run_roots=run_roots, preview_root=Path(abspath(args.preview_root)), clock=clock,
         collect=args.collect, shared_lease_path=lease, settings=settings, recipient_fingerprint=fingerprint,
+        configuration=config if args.collect and not args.at else None,
     ))
     print(json.dumps(result, ensure_ascii=False, default=str))
 

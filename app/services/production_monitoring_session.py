@@ -4,7 +4,11 @@ Legacy controller construction, dispatch, resume and historical-file verificatio
 are deliberately not inherited. Only named domain builder/validator methods are
 used, with this session owning their input/output filesystem and dispatch.
 """
+import asyncio
+from contextvars import ContextVar
 from copy import deepcopy
+import inspect
+from threading import get_ident
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +21,8 @@ from app.services.unified_stock_acquisition import UNIVERSE
 from app.services import canonical_monitoring_domain as domain
 from app.services import new_buyer_input_owner as b1
 from app.services import new_buyer_request_owner as b2
+
+_finalization_read = ContextVar("regular_validate_source_read", default=None)
 
 STAGE_NAMES = {"MARKET": "market", "CORE": "core", "A": "pass-a", "B": "pass-b"}
 
@@ -140,7 +146,50 @@ class ProductionMonitoringSession:
         self.stage_manifests, self.captured, self._accepted_batches = {}, {}, set()
         self._pending_output = None
 
+    def _finalization_source(self):
+        self._verify_native_source()
+        for view, key in ((self.prepared, 'prepared'), (self.fresh_stocks, 'stocks'), (self.projected, 'markets')):
+            if digest(view) != digest(self.source[key]):
+                raise ValueError('finalization_private_view_drift')
+        return (self.market, self.gen, self.source_gen, self._frozen_cohort.sha256, digest(self.source))
+
+    def _validated_local_result(self, request, operation):
+        """Run synchronous restoration and rendering under this VALIDATE request only."""
+        if (request['stage'] != 'VALIDATE' or request['run_id'] != self.gen
+                or self._frozen_cohort is None or self._active_local_read() is not None):
+            raise ValueError('invalid_local_finalization_scope')
+        entry = self._finalization_source()
+        binding = request['snapshot']['child_binding']
+        if (binding['consumed_source_sha256'] != entry[-1] or binding['cohort_sha256'] != self._frozen_cohort.sha256
+                or binding['source_generation'] != self.source_gen or binding['market'] != self.market):
+            raise ValueError('finalization_source_binding_drift')
+        owner = self._cohort_source_owner
+        seeds = (self._cohort_source_owner.finalization_limitation_seeds(self.limitation_subjects)
+                 if self.limitation_subjects else {})
+        read = SimpleNamespace(session=self, thread=get_ident(), task=asyncio.current_task(), active=True, seeds=seeds)
+        token = _finalization_read.set(read)
+        try:
+            result = operation()
+            if inspect.isawaitable(result):
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise ValueError('async_finalization_forbidden')
+        finally:
+            read.active = False
+            _finalization_read.reset(token)
+        if (self._cohort_source_owner is not owner or self._finalization_source() != entry or self.limitation_subjects
+                and self._cohort_source_owner.finalization_limitation_seeds(self.limitation_subjects) != seeds):
+            raise ValueError('finalization_source_drift')
+        return result
+
+    def _active_local_read(self):
+        read = _finalization_read.get()
+        return read if (read and read.active and read.session is self and read.thread == get_ident()
+                        and read.task is asyncio.current_task()) else None
+
     def _verify_native_source(self):
+        if self._active_local_read() is not None:
+            return
         if self._frozen_cohort is not None:
             self._frozen_cohort.verify_source_owner(self._cohort_source_owner)
             if digest(self._cohort_source_owner.source(self.market)) != digest(self.source):
@@ -267,9 +316,14 @@ class ProductionMonitoringSession:
         self._verify_native_source()
         if ticker not in self.limitation_subjects:
             raise ValueError("production_limitation_seed_outside_scope")
+        read = self._active_local_read()
+        if read is not None:
+            return deepcopy(read.seeds[ticker])
         return self._cohort_source_owner.limitation_seed(ticker)
 
     def verify_model_build(self, stage, request):
+        if self._active_local_read() is not None:
+            raise ValueError('model_dispatch_during_local_finalization')
         self._verify_native_source()
         if request not in self.captured.get(stage, ()):
             raise ValueError('production_model_build_not_captured')

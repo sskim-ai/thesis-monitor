@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import fcntl
 import re
+from contextlib import contextmanager
 from copy import copy
 from datetime import date
 from pathlib import Path
 
 from app.services.analysis_report_service import telegram_render_parts
+from app.services.research_artifact_budget import plain_path
 from app.services.production_delivery import ProductionDelivery, destination_fingerprint
 from app.services.unified_run_artifacts import durable_json, load_json, sanitized
 from app.services.unified_snapshot_contract import digest
@@ -197,3 +199,114 @@ async def deliver_preopen(
         return _delivery_status(
             path, scope, key, dry_run=dry_run, duplicate=False, failure_type=failure_type,
         )
+
+
+@contextmanager
+def opening_guard(*, root, market, opening_session):
+    """Serialize all recipients of this opening, from preflight through freeze."""
+    if market not in {"kr", "us"} or type(opening_session) is not date:
+        raise ValueError("preopen_opening_scope_invalid")
+    opening = plain_path(Path(root) / "openings" / market / opening_session.isoformat())
+    opening.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with plain_path(opening / "preparation.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            yield opening
+
+
+def _scope_mismatch():
+    return {"status": "OPENING_ALREADY_FROZEN", "reason": "DESTINATION_MISMATCH",
+            "duplicate": True, "preview_path": None, "normal_messages_sent": False}
+
+
+def _save_pointer(opening, manifest, path, root):
+    pointer = dict(scope=manifest["scope"], preview=path.relative_to(root).as_posix(),
+                   manifest_sha256=digest(manifest))
+    target = plain_path(opening / "completed.json")
+    if target.exists():
+        if load_json(target) != pointer:
+            raise ValueError("preopen_frozen_pointer_drift")
+    else:
+        durable_json(target, pointer, exclusive=True)
+
+
+async def reconcile_opening(*, opening, root, market, opening_session, recipient_fingerprint):
+    """Read or finish a prepared freeze without collecting or rebuilding a briefing."""
+    root = plain_path(root)
+    scope, key, path = _session_path(root, market, opening_session, recipient_fingerprint, True)
+    completed = plain_path(opening / "completed.json")
+    prepared = plain_path(opening / "freeze-intent.json")
+    if completed.exists():
+        pointer = load_json(completed)
+        stored = pointer["scope"]
+        old_scope, old_key, old_path = _session_path(root, market, opening_session,
+                                                    stored["destination_fingerprint"], True)
+        manifest = load_json(plain_path(old_path))
+        if (stored != old_scope or stored != manifest["scope"]
+                or pointer["preview"] != old_path.relative_to(root).as_posix()
+                or pointer["manifest_sha256"] != digest(manifest)):
+            raise ValueError("preopen_frozen_pointer_drift")
+        if stored != scope:
+            return _scope_mismatch()
+        return _delivery_status(old_path, old_scope, old_key, dry_run=True, duplicate=True)
+    if prepared.exists():
+        intent = load_json(prepared)
+        frozen = intent["manifest"]
+        stored = frozen["scope"]
+        old_scope, old_key, old_path = _session_path(root, market, opening_session,
+                                                    stored["destination_fingerprint"], True)
+        if (stored != old_scope or frozen["mode"] != "NO_SEND" or frozen["session_sha256"] != old_key
+                or intent["preview"] != old_path.relative_to(root).as_posix()
+                or intent["manifest_sha256"] != digest(frozen)
+                or frozen["messages_sha256"] != digest(frozen["messages"])
+                or render_preopen_messages(frozen["messages"]) != frozen["messages"]):
+            raise ValueError("preopen_freeze_intent_drift")
+        if stored != scope:
+            return _scope_mismatch()
+        if path.exists() and load_json(plain_path(path)) != frozen:
+            raise ValueError("preopen_frozen_manifest_conflict")
+        result = await deliver_preopen(root=root, market=market, opening_session=opening_session,
+                                       recipient_fingerprint=recipient_fingerprint, messages=frozen["messages"],
+                                       metadata=frozen["metadata"])
+        if result.get("preview_path"):
+            if load_json(plain_path(path)) != frozen:
+                raise ValueError("preopen_frozen_manifest_conflict")
+            _save_pointer(opening, frozen, path, root)
+        return result
+    # A prior-version preview predates opening pointers. Respect its recipient too.
+    prior_paths = [path] if path.exists() else (root / "no-send").glob("*/preview.json")
+    for old_path in prior_paths:
+        try:
+            prior = load_json(plain_path(old_path))
+            stored = prior["scope"]
+            if (stored["market"], stored["opening_session"]) != (market, opening_session.isoformat()):
+                if old_path == path:
+                    raise ValueError("preopen_legacy_preview_scope_mismatch")
+                continue
+        except (OSError, ValueError, TypeError, KeyError):
+            if old_path == path:
+                raise
+            continue
+        old_scope, old_key, expected = _session_path(root, market, opening_session,
+                                                    stored["destination_fingerprint"], True)
+        if old_path != expected:
+            raise ValueError("preopen_legacy_preview_path_mismatch")
+        status = _delivery_status(old_path, old_scope, old_key, dry_run=True, duplicate=True)
+        _save_pointer(opening, prior, old_path, root)
+        return status if stored == scope else _scope_mismatch()
+    return None
+
+
+async def freeze_opening(*, opening, root, market, opening_session, recipient_fingerprint, messages, metadata):
+    root = plain_path(root)
+    scope, key, path = _session_path(root, market, opening_session, recipient_fingerprint, True)
+    messages = render_preopen_messages(messages)
+    manifest = dict(scope=scope, session_sha256=key, mode="NO_SEND", metadata=sanitized(metadata),
+                    messages=messages, messages_sha256=digest(messages))
+    intent = dict(preview=path.relative_to(root).as_posix(), manifest=manifest, manifest_sha256=digest(manifest))
+    durable_json(plain_path(opening / "freeze-intent.json"), intent, exclusive=True)
+    return await reconcile_opening(opening=opening, root=root, market=market, opening_session=opening_session,
+                                   recipient_fingerprint=recipient_fingerprint)

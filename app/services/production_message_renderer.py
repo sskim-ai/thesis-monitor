@@ -1,12 +1,14 @@
 """Current-session rendering through accepted Market, business and valuation owners."""
+from dataclasses import dataclass
+
 from app.services.accepted_calibration_message_service import AcceptedMarketCalibration
 from app.services.accepted_stock_plan import stock_plan
 from app.services.cross_market_decision_engine_service import DecisionEvidencePacket
 from app.services.daily_digest_renderer import render_daily_digest
-from app.services.detailed_stock_message_service import build_detailed_plan
+from app.services.detailed_stock_message_service import DetailedStockMessagePlan, build_detailed_plan
 from app.services.detailed_stock_message_v2 import build_detailed_plan_v2, render_detailed_v2
 from app.services.kr_forward_valuation_context import calibration_context
-from app.services.kr_forward_valuation_message import build_plan as build_kr_plan
+from app.services.kr_forward_valuation_message import KrForwardMessagePlan, build_plan as build_kr_plan
 from app.services.market_display_plan import build_display_plan
 from app.services.production_b2_execution import parse_authorization
 from app.services.unavailable_price_valuation import parse_view, shadow_request_context
@@ -60,31 +62,60 @@ def market_message(session, *, sector_taxonomy_version=None, macro_display_captu
     return message
 
 
-def stock_message(session, ticker, b2_row, *, execution_profile=None, include_summary=False):
-    source = session.fresh_stocks[ticker]
-    packet = DecisionEvidencePacket.model_validate(source['evidence_packet'])
-    base = build_detailed_plan(packet=packet, accepted=stock_plan(session, ticker, packet), source_stock=source,
-        core=session.cores[ticker], pass_a=session.arows[ticker], valuation=parse_view(source['valuation_view']))
-    if session.market == 'kr':
-        forward = session.source.get('forward_views', {}).get(ticker)
-        if forward is None or calibration_context(forward) != session.valuation_context(ticker):
+@dataclass(frozen=True)
+class PreparedStockRender:
+    packet: DecisionEvidencePacket
+    base: DetailedStockMessagePlan | KrForwardMessagePlan
+    entry_context: dict
+    market_guard: dict
+
+
+def prepare_accepted_stock(*, packet, accepted, source, core, pass_a, pass_b_context,
+                           forward, valuation_context, market_context):
+    base = build_detailed_plan(packet=packet, accepted=accepted, source_stock=source,
+        core=core, pass_a=pass_a, valuation=parse_view(source['valuation_view']))
+    if packet.market == 'kr':
+        if forward is None or calibration_context(forward) != valuation_context:
             raise ValueError('production_kr_forward_render_owner_gap')
         base = build_kr_plan(packet, base, forward)
-    request = session.b2_request(ticker)
-    entry_context = shadow_request_context(session.bctx[ticker], source)
-    plan = build_detailed_plan_v2(packet=packet, base=base, b2_request=request, entry_context=entry_context,
-        b2_result=b2_row['result'], authorization=parse_authorization(b2_row['authorization'], execution_profile=execution_profile))
-    message = dict(message_id=ticker, **render_detailed_v2(packet, plan, entry_context=entry_context))
+    guard = market_context.get('korean_night_futures', {})
+    return PreparedStockRender(packet, base, shadow_request_context(pass_b_context, source),
+                               {k: guard[k] for k in ('state', 'economic_use') if k in guard})
+
+
+def prepare_stock_message(session, ticker):
+    source = session.fresh_stocks[ticker]
+    packet = DecisionEvidencePacket.model_validate(source['evidence_packet'])
+    return prepare_accepted_stock(packet=packet, accepted=stock_plan(session, ticker, packet), source=source,
+        core=session.cores[ticker], pass_a=session.arows[ticker], pass_b_context=session.bctx[ticker],
+        forward=session.source.get('forward_views', {}).get(ticker) if session.market == 'kr' else None,
+        valuation_context=session.valuation_context(ticker) if session.market == 'kr' else None,
+        market_context=getattr(session, 'projected', {}).get(session.market, {}).get('context', {}))
+
+
+def finish_stock_message(prepared, request, authorization, result, *, include_summary):
+    packet, entry_context = prepared.packet, prepared.entry_context
+    plan = build_detailed_plan_v2(packet=packet, base=prepared.base, b2_request=request,
+        entry_context=entry_context, b2_result=result, authorization=authorization)
+    message = dict(message_id=packet.ticker, **render_detailed_v2(packet, plan, entry_context=entry_context))
     if include_summary:
         from app.services.monitoring_summary import accepted_stock_summary
         message['summary_row'] = accepted_stock_summary(packet, plan, entry_context)
-    if session.market == 'us':
-        context = getattr(session, 'projected', {}).get('us', {}).get('context', {})
+    if packet.market == 'us':
+        context = {'korean_night_futures': prepared.market_guard}
         if market_owner.excluded_night_narrative_errors(message, context, fields=('text',)):
             raise ValueError('production_stock_excluded_night_narrative')
         from app.services.selected_news_rate_limit import disclose
-        message = disclose(message, [source.get('event_view', {})], expected_count=1,allow_partition=include_summary)
+        message = disclose(message, [prepared.base.source_stock.get('event_view', {})],
+                           expected_count=1, allow_partition=include_summary)
     return message
+
+
+def stock_message(session, ticker, b2_row, *, execution_profile=None, include_summary=False):
+    prepared = prepare_stock_message(session, ticker)
+    return finish_stock_message(prepared, session.b2_request(ticker),
+        parse_authorization(b2_row['authorization'], execution_profile=execution_profile),
+        b2_row['result'], include_summary=include_summary)
 
 
 def limitation_message(session, ticker, *, include_summary=False):

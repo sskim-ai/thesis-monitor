@@ -75,8 +75,15 @@ class ScopedPreparedResearchOwner(original.CanonicalPreparedSourceOwner):
         relation = self._relationship(row, market)
         return relation, {t:self._subject(row,t,relation) for t in row['subjects']}
 
-    def limitation_seed(self, ticker):
+    def finalization_limitation_seeds(self, tickers):
         row = self._record()
+        return {ticker: self._checked_seed(row, ticker) for ticker in tickers}
+
+    def limitation_seed(self, ticker):
+        return self._checked_seed(self._record(), ticker)
+
+    @staticmethod
+    def _checked_seed(row, ticker):
         seeds = row.get('limitation_seeds', {})
         source = row['source']
         if (ticker not in seeds or source['prepared'][ticker]['mode'] != 'UNKNOWN_LIMIT'

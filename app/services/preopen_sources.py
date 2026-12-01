@@ -514,8 +514,11 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                 gap = gap or clipped or lower is None or any(row['incremental'] != 'CONFIRMED' for row in events)
                 status = ('PARTIAL' if gap else 'CONFIRMED_CHANGE' if material
                           else 'HEADLINE_REVIEW' if events else 'NO_SIGNIFICANT_CHANGE')
+                prior = ((row.get('preopen') or {}).get('event_watermarks') or {}).get(provider, {}) if lower else {}
                 cover(topic, provider, status, ticker=ticker, queried_at=checked.isoformat(),
                       received_at=received.isoformat(), prior_query_at=_iso(lower),
+                      prior_source_query_cutoff=prior.get('source_query_cutoff'),
+                      prior_receipt_sha256=prior.get('source_receipt_sha256'),
                       queried_from=first.isoformat(), event_count=len(events), material_change=material)
     cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
     cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')

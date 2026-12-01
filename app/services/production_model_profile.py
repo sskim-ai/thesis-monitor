@@ -1,6 +1,12 @@
 """Opt-in model policy and finite call accounting, not source or Stage authority."""
 from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Literal
 import re
+
+from pydantic import Field, model_validator
+from app.services.unified_snapshot_contract import ContractModel, digest
 
 from app.services.vnext_execution_profile import SOL_HIGH_V1, require_profile
 
@@ -369,3 +375,68 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 result['dependency_skipped_slots'] = sorted(skipped)
                 result['remaining_planned_slots'] -= len(skipped)
         return result
+
+
+# A saved request has no active regular DAG or live Source owner. Its slot binds
+# the already verified B2 authorization and the two exact model-visible files.
+
+class SavedB2Target(ContractModel):
+    ticker: str = Field(pattern=r'^[A-Za-z0-9._-]{1,40}$')
+    security_id: str = Field(min_length=1)
+    payload_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    authorization_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    prompt_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    schema_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
+class SavedB2InvocationPlan(ContractModel):
+    contract: Literal['preopen-saved-b2-plan-v1'] = 'preopen-saved-b2-plan-v1'
+    market: Literal['kr', 'us']
+    opening_session: date
+    invocation_run_id: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
+    base_generation_id: str = Field(min_length=1)
+    source_generation_id: str = Field(min_length=1)
+    base_terminal_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    binding_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    qualification_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    executable_path_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    collection_end: datetime
+    targets: tuple[SavedB2Target, ...] = Field(min_length=1)
+
+    @model_validator(mode='after')
+    def unique_opening_slots(self):
+        if (len({x.ticker for x in self.targets}) != len(self.targets)
+                or len({x.security_id for x in self.targets}) != len(self.targets)
+                or self.collection_end.utcoffset() is None or self.invocation_run_id == self.base_generation_id):
+            raise ValueError('saved_b2_plan_scope_invalid')
+        return self
+
+    @property
+    def sha256(self):
+        return digest(self.model_dump(mode='json'))
+
+    def slot(self, ticker):
+        for target in self.targets:
+            if target.ticker == ticker:
+                return dict(stage='B2', market=self.market, subjects=[ticker],
+                    opening_session=self.opening_session.isoformat(), plan_sha256=self.sha256,
+                    **target.model_dump(mode='json'))
+        raise ValueError('saved_b2_target_unplanned')
+
+
+class SavedB2CallBudget:
+    """Opening-scoped execution mode, with no retry or inherited regular slots."""
+    plan = None
+    retry_enabled = False
+
+    def __init__(self, saved_plan, runtime_root):
+        from app.services.model_invocation_journal import SavedB2Journal
+        self.saved_plan = saved_plan
+        self.maximum = len(saved_plan.targets)
+        self.journal = SavedB2Journal(Path(runtime_root), saved_plan)
+
+    def consume(self, panel, stage, payload_sha256, *, slot_scope, attempt):
+        if (stage != 'B2' or slot_scope != self.saved_plan.slot(panel)
+                or slot_scope['payload_sha256'] != payload_sha256):
+            raise ValueError('saved_b2_request_drift')
+        return self.journal.reserve(panel, attempt)

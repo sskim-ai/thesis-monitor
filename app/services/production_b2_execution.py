@@ -129,6 +129,31 @@ class ModelTransport(Protocol):
 
 async def execute_b2(request, authorization, *, current_binding, transport: ModelTransport, directory: Path,
                      deferred_retry=False):
+    from app.services.production_model_transport import OfficialProductionModelTransport
+    saved = type(transport) is OfficialProductionModelTransport and transport.saved_plan is not None
+    if saved:
+        plan = transport.saved_plan
+        if (deferred_retry or type(authorization) is not ProductionB2ExecutionAuthorizationV2
+                or authorization.generation_id != plan.base_generation_id
+                or authorization.source_generation_id != plan.source_generation_id
+                or plan.slot(authorization.ticker)['authorization_sha256'] != digest(authorization.model_dump(mode='json'))):
+            raise ValueError('saved_b2_authorization_drift')
+    initial = transport.total if saved else None
+    try:
+        result = await _execute_b2(request, authorization, current_binding=current_binding, transport=transport,
+            directory=directory, deferred_retry=deferred_retry, bounded_saved=saved)
+    except BaseException as exc:
+        if saved and transport.total > initial:
+            unknown = isinstance(exc, (TimeoutError, asyncio.CancelledError)) or str(exc) in {
+                'RECONCILIATION_REQUIRED','WORKER_NONZERO','WORKER_FAILED'}
+            transport.call_budget.journal.finish(authorization.ticker, 'OUTCOME_UNKNOWN' if unknown else 'FAILED')
+        raise
+    if saved:
+        transport.call_budget.journal.finish(authorization.ticker, 'ACCEPTED', result_sha256=digest(result))
+    return result
+
+
+async def _execute_b2(request, authorization, *, current_binding, transport, directory, deferred_retry, bounded_saved):
     verify_authorization(request, authorization, **current_binding)
     frozen = deepcopy(request)
     payload = canonical.provider_payload(frozen, expected_request_sha256=authorization.request_sha256)
@@ -169,8 +194,14 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
                 scope['deferred_retry'] = True
             call = transport.request(deepcopy(payload), model=authorization.model,
                 effort=authorization.effort, timeout=authorization.timeout_seconds, **scope)
-            raw = await call if current_stage_timer() is not None else await asyncio.wait_for(call, authorization.timeout_seconds)
+            if bounded_saved or current_stage_timer() is not None:
+                raw = await call
+            else:
+                raw = await asyncio.wait_for(call, authorization.timeout_seconds)
         except (ModelTransportError, TimeoutError) as exc:
+            observations = getattr(transport, 'observations', {}).get(authorization.ticker)
+            if observations:
+                row['execution_observation'] = observations
             row.update(classification="TRANSPORT_FAILURE", error_type=type(exc).__name__)
             if type(authorization) is ProductionB2ExecutionAuthorizationV2:
                 attempts.append(row)
@@ -179,6 +210,9 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
                     raise ModelTransportError("RECONCILIATION_REQUIRED") from exc
                 raise
         else:
+            observations = getattr(transport, 'observations', {}).get(authorization.ticker)
+            if observations:
+                row['execution_observation'] = observations
             if not isinstance(raw, bytes):
                 raise TypeError("production_transport_raw_bytes_required")
             # Raw bytes are durable before decoding or semantic validation.
@@ -204,12 +238,70 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
         if row["classification"] == "SEMANTIC_REJECT":
             raise SemanticReject("production_b2_semantic_reject_no_retry")
         if row["classification"] == "ACCEPTED":
-            result = {"contract": "production-b2-accepted-result-v1", "generation_id": authorization.generation_id,
+            result = _accepted_b2(authorization, parsed, attempts)
+            durable_json(directory / "accepted.json", result, exclusive=True)
+            return result
+    raise ModelTransportError("production_b2_transport_form_budget_exhausted")
+
+
+
+def _accepted_b2(authorization, parsed, attempts):
+    return {"contract": "production-b2-accepted-result-v1", "generation_id": authorization.generation_id,
                 "ticker": authorization.ticker, "security_id": authorization.security_id,
                 "request_sha256": authorization.request_sha256,
                 "authorization_sha256": digest(authorization.model_dump(mode="json")),
                 "output": parsed, "output_sha256": digest(parsed), "attempts": attempts,
                 "semantic_retries": 0, "status": "PASS"}
-            durable_json(directory / "accepted.json", result, exclusive=True)
-            return result
-    raise ModelTransportError("production_b2_transport_form_budget_exhausted")
+
+
+def recover_saved_b2(request, authorization, *, current_binding, directory, runtime_root=None, invocation_run_id=None):
+    """Reconcile only a complete, request-bound wire response and accepted attempt receipt."""
+    from app.services.research_artifact_budget import plain_path
+    if type(authorization) is not ProductionB2ExecutionAuthorizationV2:
+        raise ValueError('saved_b2_recovery_profile')
+    verify_authorization(request, authorization, **current_binding)
+    directory = plain_path(Path(directory))
+    def read(name):
+        return json.loads(plain_path(directory / name).read_bytes())
+    auth = authorization.model_dump(mode='json')
+    intent = read('attempt-1/intent.json')
+    receipt_path = plain_path(directory / 'attempt-1/receipt.json')
+    raw_path = plain_path(directory / 'attempt-1/response.raw')
+    receipt = read('attempt-1/receipt.json') if receipt_path.is_file() else None
+    if receipt is None and runtime_root is not None and invocation_run_id is not None:
+        from app.services.production_model_transport import saved_b2_completed_raw
+        raw, observation = saved_b2_completed_raw(runtime_root, invocation_run_id, authorization)
+        if raw_path.exists() and raw_path.read_bytes() != raw:
+            raise ValueError('saved_b2_raw_file_drift')
+    else:
+        if receipt is None or not 0 < raw_path.stat().st_size <= 128 * 1024:
+            raise ValueError('saved_b2_incomplete_or_unbound_result')
+        raw = raw_path.read_bytes()
+    scope = dict(ordinal=1, request_sha256=authorization.request_sha256,
+        authorization_sha256=digest(auth), generation_id=authorization.generation_id)
+    if (read('authorization.json') != auth or read('request.json') != request
+            or intent != dict(scope, classification='INTENT')
+            or receipt is not None and (receipt.get('classification') != 'ACCEPTED'
+                or any(receipt.get(k) != v for k, v in scope.items())
+                or receipt.get('raw_sha256') != hashlib.sha256(raw).hexdigest())):
+        raise ValueError('saved_b2_incomplete_or_unbound_result')
+    parsed = json.loads(raw)
+    payload = canonical.provider_payload(request, expected_request_sha256=authorization.request_sha256)
+    verdict = canonical.validate_result(parsed, request, expected_request_sha256=authorization.request_sha256)
+    if (wire_contract.validate_json_schema(parsed, payload['response_schema'])
+            or verdict['status'] != 'PASS' or receipt is not None and receipt.get('semantic_verdict') != verdict):
+        raise ValueError('saved_b2_unaccepted_raw')
+    if receipt is None:
+        receipt = dict(scope, classification='ACCEPTED', raw_sha256=hashlib.sha256(raw).hexdigest(),
+            semantic_verdict=verdict, execution_observation=observation)
+        if not raw_path.exists():
+            durable_bytes(raw_path, raw, exclusive=True)
+        durable_json(receipt_path, receipt, exclusive=True)
+    result = _accepted_b2(authorization, parsed, [receipt])
+    path = directory / 'accepted.json'
+    if path.exists():
+        if read('accepted.json') != result:
+            raise ValueError('saved_b2_accepted_result_drift')
+    else:
+        durable_json(path, result, exclusive=True)
+    return result

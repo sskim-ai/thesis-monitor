@@ -357,6 +357,9 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             durable_json(path/'intent.json',state,exclusive=True)
             snapshot = bridge.snapshot()
             snapshot_pin = digest(snapshot)
+            if bridge.child_binding.get('include_summary') is True:
+                from app.services.preopen_roster import roster_projection
+                state['preopen_roster'] = roster_projection(snapshot, snapshot_pin)
             outputs = {}
             for stage in RESEARCH_STAGES:
                 with artifact_stage(stage):
@@ -461,6 +464,10 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                 state['limitation_receipts'] = receipts
             if omitted:
                 state.update(unissued=omitted, expected_message_count=len(bridge.child_binding['message_ids']))
+            b2_output = outputs['B2']['output']
+            for field in ('retained_context_index_sha256', 'retained_context_status', 'render_context_unavailable'):
+                if field in b2_output:
+                    state[field] = b2_output[field]
             state['model_acceptances'] = calls.state()
             state['storage_inventory'] = artifacts.measure()
             if include_summary:
@@ -499,4 +506,11 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     state['ledger_failure'] = UnifiedMarketRun._error(ledger_error)
             for key in ('messages', 'messages_sha256', 'limitation_receipts'):
                 state.pop(key, None)
+        if state['status'] in (PARTIAL, TERMINAL) and state.get('retained_context_index_sha256'):
+            from app.services.stock_render_context import cleanup_render_contexts
+            try:
+                cleanup_render_contexts(path/'b2', index_sha256=state['retained_context_index_sha256'])
+            except (OSError, ValueError):
+                # The already sealed terminal remains valid; keep files when safe cleanup is uncertain.
+                pass
         return state

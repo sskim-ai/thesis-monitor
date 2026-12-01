@@ -6,9 +6,11 @@ production authorization remains outside the model-visible input.
 import hashlib
 import json
 import subprocess
+import os
+import threading
 from dataclasses import asdict
 from datetime import UTC, datetime
-from time import monotonic
+from time import monotonic, perf_counter
 
 from app.services.official_codex_shadow_transport_service import (
     command_prefix, OfficialShadowError, _require,
@@ -91,10 +93,32 @@ def _run_observed_market(command, *, cwd, prompt, stdout, stderr, timeout, optio
         timeout_seconds=timeout, retries=policy.retries, prompt_bytes=len(prompt),
         dispatched_at=start.isoformat()), exclusive=True)
     process = None
+    started_at = None
     timed_out = False
+    observation_start = perf_counter()
+    observed = {'first_stdout_seconds': None, 'first_stderr_seconds': None}
+    stop = threading.Event()
+    observer = None
+    def sample():
+        for key, stream in zip(observed, (stdout, stderr)):
+            try:
+                if observed[key] is None and os.fstat(stream.fileno()).st_size:
+                    observed[key] = round(perf_counter() - observation_start, 3)
+            except (OSError, ValueError):
+                pass
+
+    def watch():
+        while not stop.wait(0.25):
+            sample()
     try:
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=stdout,
             stderr=stderr, **options)
+        started_at = datetime.now(UTC).isoformat()
+        try:
+            observer = threading.Thread(target=watch, daemon=True)
+            observer.start()
+        except RuntimeError:
+            observer = None
         with process:
             try:
                 process.communicate(prompt, timeout=timeout)
@@ -110,6 +134,10 @@ def _run_observed_market(command, *, cwd, prompt, stdout, stderr, timeout, optio
                 raise
         return process
     finally:
+        stop.set()
+        if observer is not None:
+            observer.join()
+        sample()
         # Event bodies remain private; an absent completion is not a provider error.
         first = last = None
         completion = 0
@@ -136,6 +164,7 @@ def _run_observed_market(command, *, cwd, prompt, stdout, stderr, timeout, optio
             else:
                 truncated = bool(events.read(1))
         durable_json(exit_path, dict(process_started=process is not None,
+            cli_started_at=started_at, observation_resolution_seconds=0.25, **observed,
             cli_returncode=process.returncode if process is not None else None, timed_out=timed_out,
             first_event=first, last_event=last, completed_turns=completion,
             event_scan_truncated=truncated, elapsed_seconds=round(monotonic()-tick, 3),

@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
+from datetime import datetime, timezone
+from time import monotonic
 import signal
 import sys
 import uuid
@@ -16,12 +18,13 @@ from app.services.fixture_context_authority import reject_test_only_production
 from app.services.unified_run_artifacts import durable_bytes, durable_json, sha256_bytes
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.production_model_profile import (
-    CONTRACT_V2, DEFAULT_SOL_INPUT_BYTES, SolHighWirePolicy, SolHighCallBudget, sol_high, sol_prompt_limit_bytes,
+    CONTRACT_V2, DEFAULT_SOL_INPUT_BYTES, SolHighWirePolicy, SolHighCallBudget, SavedB2CallBudget, SavedB2InvocationPlan, SavedB2Target, sol_high, sol_prompt_limit_bytes,
 )
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 
 CONTRACT = "official-codex-production-transport-v1"
 CONTRACT_V3 = 'official-codex-production-transport-v3-dynamic-sol-high'
+SAVED_B2_CONTRACT = 'official-codex-production-transport-saved-b2-v1'
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -59,9 +62,10 @@ def request_profile(request):
 
 def request_from_frame(frame):
     base = {'contract', 'directory', 'binding', 'request_id', 'prompt_sha256', 'schema_sha256'}
+    saved = frame.get('contract') == SAVED_B2_CONTRACT
     dynamic = frame.get('contract') == CONTRACT_V3
-    extras = {'execution_policy', 'authorization_sha256'} | ({'execution_plan', 'slot_scope'} if dynamic else set())
-    if frame.get('contract') in (CONTRACT_V2, CONTRACT_V3) and set(frame) == base | extras:
+    extras = {'execution_policy', 'authorization_sha256'} | ({'execution_plan', 'slot_scope'} if dynamic else {'slot_scope'} if saved else set())
+    if frame.get('contract') in (CONTRACT_V2, CONTRACT_V3, SAVED_B2_CONTRACT) and set(frame) == base | extras:
         policy = SolHighWirePolicy(**frame['execution_policy'])
         policy.validate()
         auth = Path(frame['directory']) / 'production-authorization.json'
@@ -73,6 +77,31 @@ def request_from_frame(frame):
             raise ValueError('production_worker_profile_drift')
         if (value.get('model'), value.get('effort'), value.get('timeout')) != (policy.model, policy.effort, policy.timeout_seconds):
             raise ValueError('production_worker_model_drift')
+        if saved:
+            from app.services.research_artifact_budget import plain_path
+            run_id = value.get('run_id')
+            if (not isinstance(run_id, str) or Path(run_id).name != run_id or run_id in {'.','..'}
+                    or auth.parent.name != frame['request_id'] or not frame['request_id'].startswith(run_id + '-')):
+                raise ValueError('saved_b2_worker_invocation_drift')
+            root = plain_path(auth.parent.parent / 'saved-b2-journal' / run_id)
+            plan = SavedB2InvocationPlan.model_validate_json(plain_path(root / 'plan.json').read_bytes())
+            ticker = value['panel']
+            scope = plan.slot(ticker)
+            key = digest(ticker)
+            intent = json.loads(plain_path(root / (key + '.intent.json')).read_bytes())
+            if (plan.invocation_run_id != run_id or value['market'] != plan.market
+                    or plan.binding_sha256 != digest(frame['binding'])
+                    or value['execution_plan_sha256'] != plan.sha256
+                    or frame['slot_scope'] != scope or value['slot_scope'] != scope
+                    or value['ordinal'] != 1 or value['stage'] != 'B2'
+                    or value['maximum'] != len(plan.targets)
+                    or value['payload_sha256'] != scope['payload_sha256']
+                    or any(scope[k] != frame[k] for k in ('prompt_sha256', 'schema_sha256'))
+                    or intent != dict(slot_scope=scope, attempt_id=frame['request_id'],
+                                      physical_call=value['physical_call'])
+                    or not 1 <= value['physical_call'] <= len(plan.targets)
+                    or (root / (key + '.outcome.json')).exists()):
+                raise ValueError('saved_b2_worker_plan_or_journal_drift')
         if dynamic:
             from app.services.model_execution_plan import ModelExecutionPlan, validate_slot_scope
             plan = ModelExecutionPlan.from_dict(frame['execution_plan'])
@@ -148,7 +177,7 @@ def request_from_frame(frame):
         raise ValueError('production_model_worker_contract')
     return ProductionWireRequest(binding_from_json(frame['binding']), frame['request_id'],
         frame['prompt_sha256'], frame['schema_sha256'], policy,
-        frame['slot_scope'] if dynamic else None, dynamic and ('timeout_retry_cap' in value or 'b2_retry_policy' in value))
+        frame['slot_scope'] if dynamic or saved else None, saved or dynamic and ('timeout_retry_cap' in value or 'b2_retry_policy' in value))
 
 
 def render_prompt(payload, stage):
@@ -180,11 +209,47 @@ class ModelPromptSizeExceeded(ValueError):
         super().__init__(f"sol_high_input_exceeds_{limit // 1024}KiB")
 
 
+def saved_b2_transport(*, binding, runtime_root, market, opening_session, invocation_run_id,
+                       base_terminal_sha256, candidates, collection_end, secrets=()):
+    """Freeze compatible original requests before permitting any worker invocation."""
+    from app.services.production_b2_execution import ProductionB2ExecutionAuthorizationV2, verify_authorization
+    from app.services.new_buyer_request_owner import provider_payload
+    candidates = tuple(candidates)
+    if not candidates:
+        raise ValueError('saved_b2_candidates_empty')
+    targets = []
+    first = candidates[0][1]
+    for request, auth, current in candidates:
+        if (type(auth) is not ProductionB2ExecutionAuthorizationV2
+                or auth.generation_id != first.generation_id or auth.source_generation_id != first.source_generation_id):
+            raise ValueError('saved_b2_base_generation_drift')
+        verify_authorization(request, auth, **current)
+        payload = provider_payload(request, expected_request_sha256=auth.request_sha256)
+        targets.append(SavedB2Target(ticker=auth.ticker, security_id=auth.security_id,
+            payload_sha256=digest(payload), authorization_sha256=digest(auth.model_dump(mode='json')),
+            prompt_sha256=sha256_bytes(render_prompt(payload, 'B2')),
+            schema_sha256=sha256_bytes(encoded(payload['response_schema']))))
+    plan = SavedB2InvocationPlan(market=market, opening_session=opening_session, invocation_run_id=invocation_run_id,
+        base_terminal_sha256=base_terminal_sha256, base_generation_id=first.generation_id,
+        source_generation_id=first.source_generation_id, targets=tuple(targets), collection_end=collection_end,
+        binding_sha256=digest(binding), qualification_sha256=binding['qualification_sha256'],
+        executable_path_sha256=digest(str(binding['executable'])))
+    root = Path(runtime_root).resolve()
+    if any((p / '.git').exists() for p in (root, *root.parents)):
+        raise ValueError('production_model_input_root_inside_repository')
+    validate_binding(binding_from_json(binding), str(binding['executable']), profile=SOL_HIGH_V1)
+    budget = SavedB2CallBudget(plan, root)
+    transport = OfficialProductionModelTransport(binding=binding, runtime_root=runtime_root,
+        secrets=secrets, execution_profile=SOL_HIGH_V1, call_budget=budget)
+    transport.bind_cycle(market=market, run_id=invocation_run_id)
+    return transport
+
+
 class OfficialProductionModelTransport:
     def __init__(self, *, binding, runtime_root, secrets=(), worker_factory=asyncio.create_subprocess_exec,
                  execution_profile=None, call_budget=None, cohort_source_owner=None):
         self.execution_profile = sol_high(execution_profile) if execution_profile is not None else None
-        if ((self.execution_profile is not None and type(call_budget) is not SolHighCallBudget)
+        if ((self.execution_profile is not None and type(call_budget) not in (SolHighCallBudget, SavedB2CallBudget))
                 or (self.execution_profile is None and call_budget is not None)):
             raise ValueError('sol_high_explicit_shared_budget_required')
         self.call_budget = call_budget
@@ -199,11 +264,17 @@ class OfficialProductionModelTransport:
         validate_binding(self.binding, str(self.binding.executable), profile=self.execution_profile)
         self.worker_factory = worker_factory
         self.secrets = tuple(s.encode() for s in secrets if isinstance(s, str) and len(s) >= 8)
+        self.saved_plan = call_budget.saved_plan if type(call_budget) is SavedB2CallBudget else None
+        self.observations = {}
+        self.collection_deadline = (monotonic() + (self.saved_plan.collection_end - datetime.now(timezone.utc)).total_seconds()
+            if self.saved_plan else None)
         self.cycle = None
         self.counts = {}
         self.total = 0
 
     def bind_cycle(self, *, market, run_id):
+        if self.saved_plan and (market, run_id) != (self.saved_plan.market, self.saved_plan.invocation_run_id):
+            raise ValueError('saved_b2_cycle_drift')
         if self.call_budget is not None and self.call_budget.plan is not None:
             if market not in self.call_budget.plan.cohort.market_subjects or run_id != self.call_budget.plan.cohort.run_id:
                 raise ValueError('model_plan_run_or_market_drift')
@@ -251,6 +322,7 @@ class OfficialProductionModelTransport:
             raise
 
     async def _request_once(self, payload, *, model, effort, timeout, stage, panel, slot_scope, retry=False):
+        self.observations.pop(panel, None)
         reject_test_only_production(payload)
         expected = ('gpt-5.6-sol', 'xhigh', 600) if self.execution_profile is None else (
             self.execution_profile.model, self.execution_profile.effort, self.execution_profile.timeout_seconds)
@@ -258,8 +330,13 @@ class OfficialProductionModelTransport:
             raise ValueError("production_model_contract_not_bound")
         validate_binding(self.binding, str(self.binding.executable), profile=self.execution_profile)
         dynamic = self.call_budget is not None and self.call_budget.plan is not None
-        frozen_market = self.cycle[0] if dynamic else None
+        saved = self.saved_plan is not None
+        frozen_market = self.cycle[0] if dynamic or saved else None
         payload_sha256 = digest(payload)
+        if saved:
+            if stage != 'B2' or slot_scope is not None or retry:
+                raise ValueError('saved_b2_only')
+            slot_scope = self.saved_plan.slot(panel)
         if dynamic:
             slot_scope = self.call_budget.resolve_scope(panel, stage, payload_sha256, slot_scope)
             if not isinstance(slot_scope, dict):
@@ -286,6 +363,9 @@ class OfficialProductionModelTransport:
                     market=self.cycle[0], stage=stage, slot_scope=slot_scope)
             if len(schema) > DEFAULT_SOL_INPUT_BYTES:
                 raise ValueError('sol_high_schema_exceeds_384KiB')
+        if saved and (payload_sha256 != slot_scope['payload_sha256']
+                or sha256_bytes(prompt) != slot_scope['prompt_sha256'] or sha256_bytes(schema) != slot_scope['schema_sha256']):
+            raise ValueError('saved_b2_payload_drift')
         policy = SolHighWirePolicy() if self.execution_profile else ProductionWirePolicy()
         contract = CONTRACT_V2 if self.execution_profile else CONTRACT
         path = self.runtime_root / (self.cycle[1] + "-" + uuid.uuid4().hex)
@@ -311,6 +391,14 @@ class OfficialProductionModelTransport:
             attempt = dict(attempt_id=path.name, ordinal=ordinal, prompt_sha256=sha256_bytes(prompt),
                 schema_sha256=sha256_bytes(schema)) if retry_enabled else None
             extra = dict(attempt=attempt) if attempt is not None else {}
+            if saved:
+                if timer is not None:
+                    raise ValueError('saved_b2_regular_campaign_forbidden')
+                if self.collection_deadline - monotonic() < 630:
+                    raise ValueError('INSUFFICIENT_PREPARATION_WINDOW')
+                extra = dict(attempt=path.name)
+                contract = SAVED_B2_CONTRACT
+                self.observations[panel] = dict(worker_dispatched=False, cli_started=None)
             physical_call = self.call_budget.consume(panel, stage, payload_sha256, slot_scope=slot_scope, **extra)
         else:
             timer = None
@@ -329,6 +417,8 @@ class OfficialProductionModelTransport:
             prompt_sha256=frame["prompt_sha256"], schema_sha256=frame["schema_sha256"])
         if self.execution_profile:
             authorization.update(request_id=frame['request_id'], panel=panel, execution_policy=asdict(policy))
+        if saved:
+            authorization.update(slot_scope=slot_scope, execution_plan_sha256=self.saved_plan.sha256)
         if dynamic:
             authorization.update(slot_scope=slot_scope, execution_plan_sha256=self.call_budget.plan.sha256,
                 planned_slots=len(self.call_budget.slots), remaining_invocations=self.call_budget.maximum-physical_call)
@@ -346,6 +436,8 @@ class OfficialProductionModelTransport:
         if self.execution_profile:
             frame.update(execution_policy=asdict(policy), authorization_sha256=sha256_bytes(
                 (path / 'production-authorization.json').read_bytes()))
+        if saved:
+            frame.update(slot_scope=slot_scope)
         if dynamic:
             frame.update(execution_plan=self.call_budget.plan.to_dict(), slot_scope=slot_scope)
         env = {k: os.environ[k] for k in ("PATH", "HOME", "CODEX_HOME", "TMPDIR", "LANG") if k in os.environ}
@@ -363,11 +455,30 @@ class OfficialProductionModelTransport:
             self.call_budget.run_ledger.worker_binding()
             timer.switch('worker')
             worker_timeout = timeout+timer.deadline['overhead_seconds']
-        process = await self.worker_factory(sys.executable, "-B", "-m", "app.jobs.production_model_worker",
+        parent_start = monotonic()
+        parent_at = datetime.now(timezone.utc).isoformat()
+        if saved:
+            worker_timeout = min(630, self.collection_deadline - parent_start)
+            if worker_timeout <= 0:
+                raise ValueError('INSUFFICIENT_PREPARATION_WINDOW')
+        parent_deadline = parent_start + worker_timeout
+        spawn = self.worker_factory(sys.executable, "-B", "-m", "app.jobs.production_model_worker",
             cwd=ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
+            process = await asyncio.wait_for(spawn, worker_timeout) if saved else await spawn
+        except BaseException as exc:
+            self._observe(path, panel, frame, parent_at, parent_start, worker_timeout, worker=None,
+                timeout_layer='PARENT' if isinstance(exc,TimeoutError) else None)
+            raise
+        admitted_seconds = worker_timeout
+        timeout_layer = None
+        try:
             try:
+                if saved:
+                    durable_json(path/'worker-dispatch.json', dict(request_id=path.name,
+                        worker_dispatched=True, parent_dispatched_at=parent_at), exclusive=True)
+                    worker_timeout = max(0, parent_deadline - monotonic())
                 if artifacts is None:
                     await asyncio.wait_for(process.communicate(encoded(frame)), worker_timeout)
                 else:
@@ -384,8 +495,13 @@ class OfficialProductionModelTransport:
 
                     await asyncio.wait_for(communicate_and_measure(), worker_timeout)
             except BaseException as exc:
-                if process.returncode is None:
-                    os.killpg(process.pid, signal.SIGKILL)
+                timeout_layer = 'PARENT' if isinstance(exc, TimeoutError) else None
+                if process.returncode is None or saved:
+                    # Descendants can still hold output pipes after the group leader exits.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 await process.wait()
                 try:
                     durable_json(path / "parent-exit.json", dict(status="INTERRUPTED", child_reaped=True), exclusive=True)
@@ -444,7 +560,7 @@ class OfficialProductionModelTransport:
                         or proof.get('prompt_sha256') != frame['prompt_sha256']
                         or proof.get('schema_sha256') != frame['schema_sha256']):
                     raise ValueError('sol_high_worker_receipt_drift_or_output_limit')
-                if dynamic and proof.get('model_plan_scope') != slot_scope:
+                if (dynamic or saved) and proof.get('model_plan_scope') != slot_scope:
                     raise ValueError('sol_high_worker_slot_receipt_drift')
             if artifacts is not None:
                 artifacts.check(path=path)
@@ -452,5 +568,151 @@ class OfficialProductionModelTransport:
         finally:
             from app.services.model_runtime_retention import record_invocation_cleanup
 
-            record_invocation_cleanup(path, worker_pid=process.pid,
+            cleanup = record_invocation_cleanup(path, worker_pid=process.pid,
                 worker_reaped=process.returncode is not None)
+
+            self._observe(path, panel, frame, parent_at, parent_start, admitted_seconds, worker=process,
+                timeout_layer=timeout_layer, cleanup=cleanup)
+
+    def _observe(self, path, panel, frame, parent_at, parent_start, parent_limit, *, worker, timeout_layer, cleanup=None):
+        """Only local, structured timing and status metadata leave the worker directory."""
+        if not frame.get('slot_scope'):
+            return
+        try:
+            def read(name):
+                f = path / name
+                return json.loads(f.read_bytes()) if f.is_file() and not f.is_symlink() else {}
+            end = read('market-cli-exit.json')
+            parent = read('parent-exit.json')
+            group_reaped = None
+            if worker is not None and worker.returncode is not None:
+                try:
+                    os.killpg(worker.pid, 0)
+                except ProcessLookupError:
+                    group_reaped = True
+                except OSError:
+                    pass
+                else:
+                    group_reaped = False
+            auth = read('production-authorization.json')
+            observation = dict(stage=auth['stage'], panel=panel, subjects=frame['slot_scope']['subjects'],
+                attempt=auth['ordinal'], request_sha256=auth['payload_sha256'], parent_limit_seconds=parent_limit,
+                base_generation_id=self.saved_plan.base_generation_id if self.saved_plan else auth['run_id'],
+                worker_group_reaped=group_reaped,
+                worker_dispatched=None if worker is None and timeout_layer=='PARENT' else worker is not None,
+                cli_started=end.get('process_started'),
+                invocation=frame['request_id'], prompt_sha256=frame['prompt_sha256'], schema_sha256=frame['schema_sha256'],
+                parent_dispatched_at=parent_at, elapsed_seconds=round(monotonic()-parent_start,3),
+                worker_returncode=worker.returncode if worker else None, worker_reaped=parent.get('child_reaped'),
+                cleanup_status=(cleanup or {}).get('status'), timeout_layer=timeout_layer or ('CLI' if end.get('timed_out') else None),
+                raw_bytes=parent.get('raw_bytes'), raw_sha256=parent.get('raw_sha256'),
+                remote_completion_and_billing='UNOBSERVED')
+            for k in ('cli_returncode','cli_started_at','ended_at','first_stdout_seconds','first_stderr_seconds',
+                      'observation_resolution_seconds','first_event','last_event','completed_turns'):
+                observation[k] = end.get(k)
+            if self.saved_plan:
+                observation['collection_end'] = self.saved_plan.collection_end.isoformat()
+            receipt = read('transport-receipt.json')
+            diagnosis = receipt.get('diagnosis') or {}
+            observation.update(provider_diagnosis=diagnosis.get('classification')
+                if diagnosis.get('classification') in {'MODEL_CLIENT_ACCOUNT_COMBINATION_UNSUPPORTED','AUTH_WORKSPACE_MISMATCH',
+                'AUTHENTICATION_FAILURE','QUOTA_OR_RATE_LIMIT','PROCESS_ERROR_UNCLASSIFIED'} else 'UNOBSERVED')
+            if observation['cli_started'] is None:
+                if isinstance(receipt.get('process_started'), bool):
+                    observation['cli_started'] = receipt['process_started']
+                elif observation['worker_dispatched'] is False or observation['worker_returncode'] == PREFLIGHT_REJECT_EXIT:
+                    observation['cli_started'] = False
+            self.observations[panel] = observation
+            durable_json(path / 'worker-observation.json', observation, exclusive=True)
+        except Exception:
+            # An optional timing receipt must never replace the result or its original exception.
+            pass
+
+
+def saved_b2_observation(runtime_root, invocation_run_id, ticker):
+    """Read local physical witnesses even after an interruption before opening reconciliation."""
+    import re
+    from app.services.research_artifact_budget import plain_path
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}', invocation_run_id):
+        raise ValueError('saved_b2_invocation_identity')
+    root = plain_path(Path(runtime_root))
+    journal = root / 'saved-b2-journal' / invocation_run_id
+    intent_path = plain_path(journal / (digest(ticker)+'.intent.json'))
+    if not intent_path.is_file():
+        return dict(worker_dispatched=False, cli_started=False)
+    plan = SavedB2InvocationPlan.model_validate_json(plain_path(journal / 'plan.json').read_bytes())
+    intent = json.loads(intent_path.read_bytes())
+    attempt = intent['attempt_id']
+    if (plan.invocation_run_id != invocation_run_id or plan.slot(ticker) != intent['slot_scope']
+            or not re.fullmatch(re.escape(invocation_run_id)+r'-[a-f0-9]{32}', attempt)):
+        raise ValueError('saved_b2_observation_scope_drift')
+    directory = plain_path(root / attempt)
+    observed = plain_path(directory / 'worker-observation.json')
+    if observed.is_file():
+        row = json.loads(observed.read_bytes())
+        allowed = {'worker_dispatched','cli_started','invocation','prompt_sha256','schema_sha256',
+            'subjects','attempt','request_sha256','parent_limit_seconds',
+            'parent_dispatched_at','elapsed_seconds','worker_returncode','worker_reaped','worker_group_reaped','cleanup_status',
+            'timeout_layer','raw_bytes','raw_sha256','remote_completion_and_billing','cli_returncode','cli_started_at',
+            'ended_at','first_stdout_seconds','first_stderr_seconds','observation_resolution_seconds',
+            'first_event','last_event','completed_turns','base_generation_id','collection_end','provider_diagnosis','stage','panel'}
+        if (set(row)-allowed or row['invocation']!=attempt or row['panel']!=ticker
+                or row.get('base_generation_id')!=plan.base_generation_id
+                or row.get('stage')!='B2' or row.get('subjects')!=[ticker] or row.get('attempt')!=1
+                or row.get('request_sha256')!=intent['slot_scope']['payload_sha256']
+                or row['prompt_sha256']!=intent['slot_scope']['prompt_sha256']
+                or row['schema_sha256']!=intent['slot_scope']['schema_sha256']):
+            raise ValueError('saved_b2_observation_binding')
+        return row
+    dispatched = plain_path(directory/'worker-dispatch.json')
+    cli = plain_path(directory/'market-cli-exit.json')
+    return dict(worker_dispatched=True if dispatched.is_file() else None,
+                cli_started=json.loads(cli.read_bytes())['process_started'] if cli.is_file() else None)
+
+def saved_b2_completed_raw(runtime_root, invocation_run_id, authorization):
+    """Check the original successful bounded worker receipt before recovering its exact bytes."""
+    from app.services.official_codex_shadow_transport_service import command_prefix
+    from app.services.research_artifact_budget import plain_path
+    obs = saved_b2_observation(runtime_root, invocation_run_id, authorization.ticker)
+    ledger = plain_path(Path(runtime_root) / 'saved-b2-journal' / invocation_run_id)
+    plan = SavedB2InvocationPlan.model_validate_json(plain_path(ledger / 'plan.json').read_bytes())
+    scope = plan.slot(authorization.ticker)
+    intent = json.loads(plain_path(ledger / (digest(authorization.ticker)+'.intent.json')).read_bytes())
+    path = plain_path(Path(runtime_root) / intent['attempt_id'])
+    def read(name):
+        return json.loads(plain_path(path / name).read_bytes())
+    auth, receipt = (read(n) for n in ('production-authorization.json','transport-receipt.json'))
+    parent = read('parent-exit.json') if plain_path(path/'parent-exit.json').is_file() else None
+    raw_file = plain_path(path / 'raw-output.json')
+    if not 0 < raw_file.stat().st_size <= 128*1024:
+        raise ValueError('saved_b2_raw_length')
+    raw = raw_file.read_bytes()
+    proof = receipt.get('transport', {})
+    inputs = path / 'approved-input'
+    command = proof.get('command')
+    raw_hash = sha256_bytes(raw)
+    if parent is None:
+        completed_bytes = proof.get('raw_bytes') == len(raw) and proof.get('raw_sha256') == raw_hash
+    else:
+        completed_bytes = (parent.get('child_reaped') is True and parent.get('returncode') == 0
+            and parent.get('status') == 'WORKER_EXITED' and parent.get('raw_bytes') == len(raw)
+            and parent.get('raw_sha256') == raw_hash)
+    if (not completed_bytes or authorization.generation_id != plan.base_generation_id or authorization.source_generation_id != plan.source_generation_id
+            or scope['authorization_sha256'] != digest(authorization.model_dump(mode='json'))
+            or scope['payload_sha256'] != authorization.request_sha256
+            or auth.get('request_id') != path.name or auth.get('contract') != SAVED_B2_CONTRACT
+            or auth.get('run_id') != invocation_run_id or auth.get('slot_scope') != scope
+            or auth.get('execution_plan_sha256') != plan.sha256 or receipt.get('status') != 'PASS'
+            or proof.get('request_id') != path.name or proof.get('model_plan_scope') != scope
+            or proof.get('execution_policy') != asdict(SolHighWirePolicy())
+            or proof.get('qualification_sha256') != plan.qualification_sha256
+            or not isinstance(command, list) or not command or digest(command[0]) != plan.executable_path_sha256
+            or command[1:] != [*command_prefix(SOL_HIGH_V1), '--output-schema',
+                               str(inputs/'provider-wire-schema.json'), '-o', str(raw_file), '-']
+            or proof.get('cli_returncode') != 0 or proof.get('transport_attempts') != 1
+            or proof.get('input_boundary',{}).get('state') != 'DECLARED_INPUT_WITH_DOCUMENTED_RUNTIME_LIMITS'
+            or any(proof.get(k) != scope[k] or auth.get(k)!=scope[k]
+                   or sha256_bytes(plain_path(inputs / filename).read_bytes()) != scope[k]
+                   for k,filename in (('prompt_sha256','prompt.txt'),('schema_sha256','provider-wire-schema.json')))):
+        raise ValueError('saved_b2_worker_raw_proof_drift')
+    return raw, obs

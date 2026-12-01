@@ -132,7 +132,12 @@ class ProductionRuntimeBridgeV1:
                 call = self.model.request(deepcopy(payload),
                     model=profile.model if profile else 'gpt-5.6-sol',
                     effort=profile.effort if profile else 'xhigh', timeout=600, stage=stage, **scope)
-                raw = await call if current_stage_timer() is not None else await asyncio.wait_for(call, 600)
+                try:
+                    raw = await call if current_stage_timer() is not None else await asyncio.wait_for(call, 600)
+                finally:
+                    obs = getattr(self.model, 'observations', {}).get(scope.get('panel'))
+                    if obs and obs.get('request_sha256') == receipt['request_sha256']:
+                        receipt['execution_observation'] = obs
             except (ModelTransportError, TimeoutError) as exc:
                 transport_failure = exc
                 receipt.update(classification='TRANSPORT_FAILURE', error_type=type(exc).__name__)
@@ -174,7 +179,7 @@ class ProductionRuntimeBridgeV1:
                 raise transport_failure
         raise ModelTransportError('production_transport_form_budget_exhausted')
 
-    def _session(self, request, directory):
+    def _validate_stage_source(self, request):
         child = getattr(self, 'child', None)
         if child is not None:
             from app.services.research_no_send_run import PreparedResearchEnvelope
@@ -183,13 +188,7 @@ class ProductionRuntimeBridgeV1:
             if (request['snapshot'] != expected or request['snapshot_sha256'] != digest(expected)
                     or request['run_id'] != child.plan.cohort.run_id):
                 raise ValueError('research_child_snapshot_binding_mismatch')
-            cohort = child.plan.cohort
-            session = ProductionMonitoringSession(directory/'canonical', market=child.market,
-                generation_id=cohort.run_id, source=expected['collection']['monitoring_input'],
-                source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
-                **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}))
-            self._restore_upstream(session, request)
-            return session, SimpleNamespace(production_envelope=PreparedResearchEnvelope.model_validate(
+            return SimpleNamespace(production_envelope=PreparedResearchEnvelope.model_validate(
                 expected['collection']['production_envelope']))
         collection = ProductionCollection.model_validate(request['snapshot']['collection'])
         policy = self.policies[request['run_id']]
@@ -198,6 +197,18 @@ class ProductionRuntimeBridgeV1:
         if errors or digest(request['snapshot']) != request['snapshot_sha256']:
             raise ValueError('production_source_revalidation_failed')
         self.sources.verify(collection)
+        return collection
+
+    def _new_session(self, request, directory):
+        collection = self._validate_stage_source(request)
+        child = getattr(self, 'child', None)
+        if child is not None:
+            cohort = child.plan.cohort
+            session = ProductionMonitoringSession(directory/'canonical', market=child.market,
+                generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
+                source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
+                **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}))
+            return session, collection
         source = collection.packet['monitoring_input']
         native_args = {}
         budget = getattr(self.model, 'call_budget', None)
@@ -216,6 +227,10 @@ class ProductionRuntimeBridgeV1:
         session = ProductionMonitoringSession(directory/'canonical', market=collection.market,
             generation_id=collection.production_envelope.generation_id, source=source,
             source_generation_id=source['source_generation_id'], **native_args)
+        return session, collection
+
+    def _session(self, request, directory):
+        session, collection = self._new_session(request, directory)
         self._restore_upstream(session, request)
         return session, collection
 
@@ -270,6 +285,146 @@ class ProductionRuntimeBridgeV1:
     def _render_market(self, session):
         return market_message(session)
 
+    def _final_stage_messages(self, request, session, collection, budget, tail):
+        from app.services.model_timeout_retry import verify_tail_coverage
+
+        stage = request['stage']
+        b2 = request['inputs']['B2']['output']
+        b2_rows = b2['rows']
+        subjects = collection.production_envelope.subjects
+        omitted = b2.get('unissued',{})
+        limits = session.limitation_subjects-set(omitted) if tail else session.limitation_subjects
+        decisions = {ticker:digest(session.limitation_decision(ticker)) for ticker in sorted(limits)}
+        if b2.get('limitation_decisions',{}) != decisions or (limits and stage == 'DELIVER'):
+            raise ValueError('production_limitation_no_send_decision_binding')
+        if omitted and (stage not in {'VALIDATE','RENDER'} or not getattr(budget,'retry_enabled',False)):
+            raise ValueError('production_partial_b2_no_send_required')
+        if tail:
+            verify_tail_coverage(b2,budget.plan,exhausted=budget.exhausted,bound=budget.bound,attempts=budget.attempts)
+            if {t:r for t,r in omitted.items() if r['status']!='B2_UNISSUED_TIMEOUT'}!=session.unissued:
+                raise ValueError('production_stage_tail_restored_omission_drift')
+        elif omitted:
+            from app.services.model_timeout_retry import verify_b2_coverage
+
+            verify_b2_coverage(b2, subjects=tuple(t for t in subjects if t not in limits),
+                slots=budget.slots, exhausted=budget.exhausted,
+                bound=budget.bound, attempts=budget.attempts)
+        elif set(b2_rows) != set(subjects) - limits:
+            raise ValueError('production_b2_complete_current_cohort_required')
+        if stage == 'DELIVER':
+            return None
+        scope = dict(execution_profile=self.execution_profile) if self.execution_profile else {}
+        from app.services.production_message_renderer import limitation_message
+        child_binding = getattr(self,'child_binding',{})
+        include_summary = child_binding.get('include_summary') is True
+        messages = [self._render_market(session)] + [
+            (limitation_message(session,t,include_summary=True) if include_summary else limitation_message(session,t))
+            if t in limits else stock_message(session,t,b2_rows[t],**scope,
+                **({'include_summary':True} if include_summary else {}))
+            for t in subjects if t not in omitted]
+        if include_summary:
+            from app.services.monitoring_summary import summary_message
+            completed = session.projected[session.market]['packet']['market_context']['session']['latest_completed_regular_session_date']
+            summary = summary_message(market=session.market, generation=session.gen,
+                subjects=subjects, messages=messages[1:], omitted=omitted,
+                completed=completed, cutoff=child_binding['cutoff'])
+            messages.insert(1,summary)
+            from app.services.analysis_report_service import telegram_render_parts
+            for message in messages:
+                message['telegram_parts'] = telegram_render_parts(message['text'])
+        for message in messages:
+            message['snapshot_sha256'] = request['snapshot_sha256']
+            if self.execution_profile:
+                message['NO_SEND'] = True
+        output = dict(messages=messages, generation_id=session.gen, finality_claim='NOT_CLAIMED') if stage == 'RENDER' else dict(
+            status='PASS', message_count=len(messages), content_sha256=digest(messages), generation_id=session.gen)
+        if session.limitation_subjects:
+            from app.services.model_execution_plan import verify_mixed_render
+
+            receipts = {m['message_id']: dict(plan_sha256=m['plan_sha256'], content_sha256=digest(m['text']),
+                decision_sha256=m['limitation_decision_sha256']) for m in messages if m['message_id'] in limits}
+            if {t:r['decision_sha256'] for t,r in receipts.items()} != decisions:
+                raise ValueError('production_render_limitation_decision_drift')
+            verify_mixed_render(budget.plan, messages, receipts, omitted=omitted,
+                include_summary=include_summary)
+            output['limitation_receipts'] = receipts
+        if stage == 'VALIDATE' and include_summary:
+            output['prepared_messages'] = messages
+        return output
+
+    def _bundle_binding(self, request, validate_pin):
+        binding = self.child_binding
+        omitted = request['inputs']['B2']['output'].get('unissued', {})
+        return dict(contract='prepared-final-messages-v1', run_id=request['run_id'],
+            generation_id=binding['run_id'], source_generation_id=binding['source_generation'],
+            market=binding['market'], snapshot_sha256=request['snapshot_sha256'],
+            validate_request_sha256=validate_pin, render_options=dict(include_summary=True,
+                no_send=bool(self.execution_profile), profile=self.execution_profile.contract,
+                retained_kr_ecos_sha256=digest(getattr(self, '_retained_kr_ecos_body', None))),
+            ordered_message_ids=[i for i in binding['message_ids'] if i not in omitted],
+            omissions=deepcopy(omitted), limitation_decisions=deepcopy(
+                request['inputs']['B2']['output'].get('limitation_decisions', {})))
+
+    def _regular_finalization(self, request, directory, probe, budget, tail):
+        if request['stage'] == 'VALIDATE':
+            session, collection = self._new_session(request, directory)
+
+            def prepare():
+                self._restore_upstream(session, request)
+                return self._final_stage_messages(request, session, collection, budget, tail)
+
+            validated = session._validated_local_result(request, prepare)
+            bundle = dict(**self._bundle_binding(request, probe.request_sha256),
+                messages=validated.pop('prepared_messages'), content_sha256=validated['content_sha256'],
+                limitation_receipts=deepcopy(validated.get('limitation_receipts', {})))
+            validated['prepared_bundle'] = bundle
+            # A RENDER may consume only the exact result accepted by this live run.
+            self._validated_render_sha256 = digest(validated)
+            return validated
+
+        from app.services.analysis_report_service import telegram_render_parts
+        from app.services.model_execution_plan import verify_mixed_render
+        from app.services.monitoring_summary import verify_summary_message
+
+        collection = self._validate_stage_source(request)
+        prior = request['inputs']['VALIDATE']
+        validate_request = dict(request, stage='VALIDATE', inputs={
+            k: v for k, v in request['inputs'].items() if k != 'VALIDATE'})
+        validate_pin = digest(validate_request)
+        validated = prior['output']
+        if (prior['request_sha256'] != validate_pin or prior['stage'] != 'VALIDATE'
+                or digest(validated) != getattr(self, '_validated_render_sha256', None)):
+            raise ValueError('render_prepared_validation_drift')
+        bundle = validated['prepared_bundle']
+        binding = self._bundle_binding(request, validate_pin)
+        messages = bundle['messages']
+        receipts = validated.get('limitation_receipts', {})
+        content = digest(messages)
+        if (bundle != dict(**binding, messages=messages, content_sha256=content,
+                           limitation_receipts=receipts)
+                or validated['status'] != 'PASS' or validated['generation_id'] != binding['generation_id']
+                or validated['content_sha256'] != content or validated['message_count'] != len(messages)
+                or [m['message_id'] for m in messages] != binding['ordered_message_ids']
+                or any(m.get('NO_SEND') is not True or m.get('generation_id') != binding['generation_id']
+                       or m.get('snapshot_sha256') != binding['snapshot_sha256'] or not m.get('text')
+                       or m.get('telegram_parts') != telegram_render_parts(m['text']) for m in messages)):
+            raise ValueError('render_prepared_bundle_drift')
+        subjects = collection.production_envelope.subjects
+        source = request['snapshot']['collection']['monitoring_input']
+        completed = source['markets'][binding['market']]['packet']['market_context']['session']['latest_completed_regular_session_date']
+        verify_summary_message(messages=messages, market=binding['market'], subjects=subjects,
+            omitted=binding['omissions'], expected_cutoff=self.child_binding['cutoff'],
+            expected_generation=binding['generation_id'], expected_completed=completed)
+        if tail:
+            from app.services.model_timeout_retry import verify_tail_coverage
+            verify_tail_coverage(request['inputs']['B2']['output'], budget.plan, exhausted=budget.exhausted,
+                bound=budget.bound, attempts=budget.attempts)
+        verify_mixed_render(budget.plan, messages, receipts, omitted=binding['omissions'], include_summary=True)
+        result = dict(messages=deepcopy(messages), generation_id=binding['generation_id'], finality_claim='NOT_CLAIMED')
+        if 'limitation_receipts' in validated:
+            result['limitation_receipts'] = deepcopy(receipts)
+        return result
+
     async def stage(self, request, directory):
         reject_test_only_production(request)
         if self.execution_profile is not None and request['stage'] == 'DELIVER':
@@ -281,11 +436,20 @@ class ProductionRuntimeBridgeV1:
         probe = StageResultV2(run_id=request['run_id'], generation_id=request['snapshot']['collection']['production_envelope']['generation_id'],
             snapshot_sha256=request['snapshot_sha256'], request_sha256=digest(request), stage=request['stage'], status='PASS', output={})
         validate_stage_v2(probe, request)
-        session, collection = self._session(request, directory)
         stage = request['stage']
-        from app.services.model_timeout_retry import stage_tail_retry, timeout_omissions, verify_tail_coverage
+        from app.services.model_timeout_retry import stage_tail_retry, timeout_omissions
         budget = getattr(self.model,'call_budget',None)
         tail = stage_tail_retry(getattr(budget,'b2_retry_policy',None))
+        regular_summary = getattr(self, 'child_binding', {}).get('include_summary') is True
+        if (stage == 'RENDER' and not regular_summary
+                and 'prepared_bundle' in request['inputs']['VALIDATE']['output']):
+            raise ValueError('render_prepared_options_changed')
+        if regular_summary and stage in ('VALIDATE', 'RENDER'):
+            output = self._regular_finalization(request, directory, probe, budget, tail)
+            result = probe.model_copy(update={'output': output})
+            validate_stage_v2(result, request)
+            return result
+        session, collection = self._session(request, directory)
         if stage in {'MARKET', 'CORE', 'A', 'B'}:
             from app.services.research_artifact_budget import artifact_role
             rows = []
@@ -328,7 +492,10 @@ class ProductionRuntimeBridgeV1:
                     limited and self.execution_profile is None):
                 raise ValueError('production_b2_verified_cohort_partition_required')
             decisions = {ticker:digest(session.limitation_decision(ticker)) for ticker in sorted(limited)}
-            calls = {}
+            calls, render_contexts, unavailable_contexts = {}, {}, {}
+            retain = regular_summary and tail
+            pass_b_stage_pin = digest(request['inputs']['B']) if retain else None
+
             def prepare(ticker):
                 item = session.b2_request(ticker)
                 reject_test_only_production(item)
@@ -345,6 +512,16 @@ class ProductionRuntimeBridgeV1:
                         execution_generation_id=session.gen, source_generation_id=session.source_gen,
                         payload=payload, payload_sha256=auth.request_sha256,
                         original_authorization_sha256=digest(auth.model_dump(mode='json'))))
+                if retain and b2_scope is not None:
+                    from app.services.stock_render_context import persist_render_context
+                    try:
+                        render_contexts[ticker] = persist_render_context(directory, session, ticker,
+                            request=item, authorization=auth, slot_id=b2_scope['slot_id'],
+                            snapshot_sha256=request['snapshot_sha256'], pass_b_stage_sha256=pass_b_stage_pin,
+                            cutoff=self.child_binding['cutoff'], completed=session.projected[session.market][
+                                'packet']['market_context']['session']['latest_completed_regular_session_date'])
+                    except (ValueError, KeyError, OSError, TypeError, AttributeError):
+                        unavailable_contexts[ticker] = 'BASE_RENDER_INPUT_UNAVAILABLE'
                 return item,auth,binding,b2_scope
             async def issue(ticker,retry=False):
                 if not retry:
@@ -384,71 +561,22 @@ class ProductionRuntimeBridgeV1:
                         durable_json(directory/ticker/'unissued.json',omission,exclusive=True)
                         unissued[ticker] = omission
             output = dict(rows=rows, generation_id=session.gen)
+            if retain:
+                from app.services.stock_render_context import finalize_render_index
+                if unavailable_contexts:
+                    output['render_context_unavailable'] = unavailable_contexts
+                try:
+                    output['retained_context_index_sha256'] = finalize_render_index(directory, render_contexts,
+                        unissued, snapshot_sha256=request['snapshot_sha256'], pass_b_stage_sha256=pass_b_stage_pin)
+                except (OSError, ValueError):
+                    output['retained_context_status'] = 'UNAVAILABLE'
             if session.limitation_subjects:
                 output['limitation_decisions'] = decisions
             if unissued:
                 output['unissued'] = unissued
         else:
-            b2 = request['inputs']['B2']['output']
-            b2_rows = b2['rows']
-            subjects = collection.production_envelope.subjects
-            budget = getattr(self.model,'call_budget',None)
-            omitted = b2.get('unissued',{})
-            limits = session.limitation_subjects-set(omitted) if tail else session.limitation_subjects
-            decisions = {ticker:digest(session.limitation_decision(ticker)) for ticker in sorted(limits)}
-            if b2.get('limitation_decisions',{}) != decisions or (limits and stage == 'DELIVER'):
-                raise ValueError('production_limitation_no_send_decision_binding')
-            if omitted and (stage not in {'VALIDATE','RENDER'} or not getattr(budget,'retry_enabled',False)):
-                raise ValueError('production_partial_b2_no_send_required')
-            if tail:
-                verify_tail_coverage(b2,budget.plan,exhausted=budget.exhausted,bound=budget.bound,attempts=budget.attempts)
-                if {t:r for t,r in omitted.items() if r['status']!='B2_UNISSUED_TIMEOUT'}!=session.unissued:
-                    raise ValueError('production_stage_tail_restored_omission_drift')
-            elif omitted:
-                from app.services.model_timeout_retry import verify_b2_coverage
-
-                verify_b2_coverage(b2, subjects=tuple(t for t in subjects if t not in limits),
-                    slots=budget.slots, exhausted=budget.exhausted,
-                    bound=budget.bound, attempts=budget.attempts)
-            elif set(b2_rows) != set(subjects) - limits:
-                raise ValueError('production_b2_complete_current_cohort_required')
-            if stage in {'VALIDATE', 'RENDER'}:
-                scope = dict(execution_profile=self.execution_profile) if self.execution_profile else {}
-                from app.services.production_message_renderer import limitation_message
-                child_binding = getattr(self,'child_binding',{})
-                include_summary = child_binding.get('include_summary') is True
-                messages = [self._render_market(session)] + [
-                    (limitation_message(session,t,include_summary=True) if include_summary else limitation_message(session,t))
-                    if t in limits else stock_message(session,t,b2_rows[t],**scope,
-                        **({'include_summary':True} if include_summary else {}))
-                    for t in subjects if t not in omitted]
-                if include_summary:
-                    from app.services.monitoring_summary import summary_message
-                    completed = session.projected[session.market]['packet']['market_context']['session']['latest_completed_regular_session_date']
-                    summary = summary_message(market=session.market, generation=session.gen,
-                        subjects=subjects, messages=messages[1:], omitted=omitted,
-                        completed=completed, cutoff=child_binding['cutoff'])
-                    messages.insert(1,summary)
-                    from app.services.analysis_report_service import telegram_render_parts
-                    for message in messages:
-                        message['telegram_parts'] = telegram_render_parts(message['text'])
-                for message in messages:
-                    message['snapshot_sha256'] = request['snapshot_sha256']
-                    if self.execution_profile:
-                        message['NO_SEND'] = True
-                output = dict(messages=messages, generation_id=session.gen, finality_claim='NOT_CLAIMED') if stage == 'RENDER' else dict(
-                    status='PASS', message_count=len(messages), content_sha256=digest(messages), generation_id=session.gen)
-                if session.limitation_subjects:
-                    from app.services.model_execution_plan import verify_mixed_render
-
-                    receipts = {m['message_id']: dict(plan_sha256=m['plan_sha256'], content_sha256=digest(m['text']),
-                        decision_sha256=m['limitation_decision_sha256']) for m in messages if m['message_id'] in limits}
-                    if {t:r['decision_sha256'] for t,r in receipts.items()} != decisions:
-                        raise ValueError('production_render_limitation_decision_drift')
-                    verify_mixed_render(budget.plan, messages, receipts, omitted=omitted,
-                        include_summary=include_summary)
-                    output['limitation_receipts'] = receipts
-            else:
+            output = self._final_stage_messages(request, session, collection, budget, tail)
+            if stage == 'DELIVER':
                 messages = request['inputs']['RENDER']['output']['messages']
                 if digest(messages) != request['inputs']['VALIDATE']['output']['content_sha256']:
                     raise ValueError('production_render_content_changed')
