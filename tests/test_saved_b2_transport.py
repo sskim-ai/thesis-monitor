@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,7 +84,7 @@ def test_saved_deadline_rechecked_and_no_call_without_room(installation,tmp_path
     assert model.total==0 and not list(model.call_budget.journal.root.glob('*.intent.json'))
 
 
-@pytest.mark.parametrize('failure,layer', [('parent','PARENT'),('cli','CLI'),('start',None)])
+@pytest.mark.parametrize('failure,layer', [('parent','PARENT'),('cli','CLI'),('start',None),('spawn_unknown',None)])
 def test_reaps_and_reports_only_observed_events(installation,tmp_path,monkeypatch,failure,layer):
     model,request,auth,current=setup_model(tmp_path,installation[1])
     timers=[]
@@ -103,13 +104,17 @@ def test_reaps_and_reports_only_observed_events(installation,tmp_path,monkeypatc
                 process_started=True,cli_returncode=-9))
     async def worker(*a,**kw):
         if failure=='start':
-            raise OSError('offline test worker start failed')
+            raise FileNotFoundError(errno.ENOENT, 'offline test worker missing', wire.sys.executable)
+        if failure=='spawn_unknown':
+            raise OSError('offline test spawn state unknown')
         return Failed(None,[])
     model.worker_factory=worker
     with pytest.raises((ModelTransportError,OSError)):
         asyncio.run(execute_b2(request,auth,current_binding=current,transport=model,directory=tmp_path/'opening'))
     observation=wire.saved_b2_observation(model.runtime_root,'preopen-fixture',auth.ticker)
-    assert observation['timeout_layer']==layer and observation['worker_dispatched']==(failure!='start')
+    dispatched = {'parent':True, 'cli':True, 'start':False, 'spawn_unknown':None}[failure]
+    assert observation['timeout_layer']==layer and observation['worker_dispatched'] is dispatched
+    assert observation['transport_error_code'] == {'parent':'PARENT_TIMEOUT', 'cli':'TRANSPORT_TIMEOUT'}.get(failure)
     assert observation['remote_completion_and_billing']=='UNOBSERVED'
     assert all(600<x<=630 for x in timers)
     outcome=json.loads(next(model.call_budget.journal.root.glob('*.outcome.json')).read_bytes())
@@ -255,3 +260,52 @@ def test_actual_cli_observer_is_local_bounded_and_private(tmp_path,monkeypatch,o
     assert (row['first_stdout_seconds'] is not None)==(outcome!='start_failed')
     assert (row['first_stderr_seconds'] is not None)==(outcome!='start_failed')
     assert row['completed_turns']==int(outcome=='pass') and row['timed_out']==(outcome=='timeout')
+
+
+@pytest.mark.parametrize('exit_code', [0, 1])
+def test_completed_worker_group_checked_after_success_or_nonzero(installation, tmp_path, monkeypatch, exit_code):
+    model, request, auth, current = setup_model(tmp_path, installation[1])
+    process = FixtureWorker(body(request), [])
+    process.returncode = exit_code
+    signals = []
+
+    async def worker(*args, **kwargs):
+        assert kwargs['start_new_session'] is True
+        return process
+
+    def signal_group(pgid, sig):
+        assert pgid == process.pid
+        signals.append(sig)
+        # The descendant remains visible on the first poll after SIGKILL.
+        if sig == 0 and signals.count(0) >= 2:
+            raise ProcessLookupError
+
+    model.worker_factory = worker
+    monkeypatch.setattr(wire.os, 'killpg', signal_group)
+    run = execute_b2(request, auth, current_binding=current, transport=model, directory=tmp_path/'opening')
+    if exit_code:
+        with pytest.raises(ModelTransportError, match='WORKER_NONZERO'):
+            asyncio.run(run)
+    else:
+        assert asyncio.run(run)['status'] == 'PASS'
+    actual = wire.saved_b2_observation(model.runtime_root, model.saved_plan.invocation_run_id, auth.ticker)
+    assert signals[:3] == [wire.signal.SIGKILL, 0, 0]
+    assert actual['worker_group_reaped'] is True and actual['worker_reaped'] is True
+    assert actual['worker_returncode'] == exit_code
+    assert actual['transport_error_code'] == ('WORKER_NONZERO' if exit_code else None)
+    assert datetime.fromisoformat(actual['worker_group_checked_at']).utcoffset() == timedelta(0)
+
+
+def test_cancelled_spawn_with_no_handle_leaves_dispatch_and_group_unknown(installation, tmp_path):
+    model, request, auth, current = setup_model(tmp_path, installation[1])
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    model.worker_factory = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(execute_b2(request, auth, current_binding=current, transport=model, directory=tmp_path/'opening'))
+    actual = wire.saved_b2_observation(model.runtime_root, model.saved_plan.invocation_run_id, auth.ticker)
+    assert actual['worker_dispatched'] is None and actual['worker_group_reaped'] is None
+    assert actual['worker_group_checked_at'] is None
+    assert actual['remote_completion_and_billing'] == 'UNOBSERVED'

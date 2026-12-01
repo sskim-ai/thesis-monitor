@@ -16,6 +16,7 @@ _WINDOW = "INSUFFICIENT_PREPARATION_WINDOW"
 _INCOMPATIBLE = "BASE_REQUEST_CONTRACT_INCOMPATIBLE"
 _UNAVAILABLE = "BASE_RENDER_INPUT_UNAVAILABLE"
 _COMPLETE = "RENDERED_COMPLETED"
+_GROUP_STOP = "WORKER_GROUP_CLEANUP_UNCONFIRMED"
 _COMMON = {"MODEL_ENTITLEMENT_OR_QUOTA_UNAVAILABLE", "MODEL_AUTHENTICATION_FAILED",
            "MODEL_WORKSPACE_MISMATCH", "SUBSCRIPTION_QUOTA_ENTITLEMENT"}
 _FAILURES = {"TRANSPORT_FAILURE", "TRANSPORT_TIMEOUT", "SEMANTIC_REJECT", "RENDER_REJECTED"} | _COMMON
@@ -207,6 +208,49 @@ def _resume(plan, ctx, directory, intent, clock, observation, recovery_root):
         return dict(status="OUTCOME_UNKNOWN", accepted_sha256=None, completed_at=None, observation=observation), None
 
 
+def _group_confirmed(observation):
+    return observation.get("worker_dispatched") is False or observation.get("worker_group_reaped") is True
+
+
+def _stop_dispatch(path, pending, status, observation):
+    stop = dict(pending, state=_GROUP_STOP, original_status=status,
+                worker_dispatched=observation.get("worker_dispatched"), cli_started=observation.get("cli_started"),
+                worker_group_reaped=observation.get("worker_group_reaped"),
+                worker_group_checked_at=observation.get("worker_group_checked_at"),
+                transport_error_code=observation.get("transport_error_code"))
+    durable_json(path, stop)
+    return stop
+
+
+def _prior_group_stop(path, frozen, observe):
+    if not path.exists():
+        return None
+    try:
+        guard = load_json(path)
+        ticker = guard["ticker"]
+        if (guard["plan_sha256"] != digest(frozen)
+                or ticker not in {item["ticker"] for item in frozen["candidates"]}):
+            raise ValueError("opening_worker_scope_drift")
+        if guard["state"] == _GROUP_STOP:
+            return guard
+        if guard["state"] != "IN_FLIGHT":
+            raise ValueError("opening_worker_state_drift")
+        observation = observe(ticker)
+        # A missing runtime directory or journal cannot clear an armed guard.
+        # The verified final observation carries the actual invocation identity.
+        if observation.get("invocation") and _group_confirmed(observation):
+            path.unlink()
+            return None
+        if not observation.get("invocation") and observation.get("worker_dispatched") is False:
+            observation = {}  # No journal is available to attest that a worker never started.
+        original_status = observation.get("transport_error_code")
+        if original_status not in _FAILURES:
+            original_status = "OUTCOME_UNKNOWN"
+        return _stop_dispatch(path, guard, original_status, observation)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"state": _GROUP_STOP, "original_status": "OUTCOME_UNKNOWN"}
+
+
 async def complete_supplement(plan, *, clock, runtime, unavailable=None, recovery_root=None):
     """Run admitted candidates sequentially within the caller's existing shared lease."""
     from app.services.production_model_transport import saved_b2_observation, saved_b2_transport
@@ -229,19 +273,38 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                 pass
         return {}
 
+    guard_path = plain_path(plan.opening / "supplement-worker.json")
+    opening_stop = _prior_group_stop(guard_path, frozen, local_observation)
+    if opening_stop:
+        blocked = _GROUP_STOP
+
     for identity in frozen.get("candidates", []):
         ticker = identity["ticker"]
         directory = _outcome_path(plan, ticker)
         reserved = plain_path(directory / "intent.json").exists()
         ctx = plan.contexts.get(ticker)
         if ctx is None:
-            counters["reserved"] += int(reserved)
-            counters["worker_dispatch_unobserved"] += int(reserved)
+            if reserved:
+                witness = local_observation(ticker)
+                if opening_stop and opening_stop.get("ticker") == ticker:
+                    witness = opening_stop
+                    if opening_stop.get("original_status") in _FAILURES:
+                        rows[ticker] = dict(status=opening_stop["original_status"])
+                counters["reserved"] += 1
+                counters["worker_dispatched"] += int(witness.get("worker_dispatched") is True)
+                counters["worker_dispatch_unobserved"] += int(witness.get("worker_dispatched") is None)
+                counters["cli_started_observed"] += int(witness.get("cli_started") is True)
             continue
         intent = _row_intent(plan, identity)
         message = None
         if reserved:
-            result, message = _resume(plan, ctx, directory, intent, clock, local_observation(ticker), recovery_root)
+            observation = local_observation(ticker)
+            affected = opening_stop and opening_stop.get("ticker") == ticker
+            if affected and not observation.get("invocation"):
+                observation = {k: opening_stop.get(k) for k in ("worker_dispatched", "cli_started", "worker_group_reaped")}
+            result, message = _resume(plan, ctx, directory, intent, clock, observation, recovery_root)
+            if affected and result["status"] == "OUTCOME_UNKNOWN" and opening_stop.get("original_status") in _FAILURES:
+                result["status"] = opening_stop["original_status"]
         else:
             if not blocked and transport is None:
                 try:
@@ -263,6 +326,10 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                 rows[ticker] = dict(status=_WINDOW)
                 continue
             durable_json(directory / "intent.json", intent, exclusive=True)
+            # This single opening-wide record spans spawn, cancellation and outcome writes.
+            # The opening lock serializes all candidates and all recipients.
+            pending = dict(ticker=ticker, plan_sha256=intent["plan_sha256"], state="IN_FLIGHT")
+            durable_json(guard_path, pending, exclusive=True)
             accepted = None
             try:
                 accepted = await execute_b2(ctx.request, ctx.authorization, current_binding=ctx.current_binding,
@@ -271,10 +338,17 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                 status = _error_status(exc)
             else:
                 status, message = _finish(plan, ctx, accepted)
-            observation = transport.observations.get(ticker) or local_observation(ticker)
+            # Transport initializes this slot before spawn. Absence on a returned
+            # call means execute_b2 stopped at its original input preflight.
+            observation = transport.observations.get(ticker, {"worker_dispatched": False})
+            if _group_confirmed(observation):
+                guard_path.unlink()
+            else:
+                opening_stop = _stop_dispatch(guard_path, pending, status, observation)
+                blocked = _GROUP_STOP
             result = _save_outcome(directory, intent, status, clock().isoformat(), observation, accepted, message)
         status = result["status"]
-        if status in _COMMON:
+        if status in _COMMON and not opening_stop:
             blocked = "COMMON_MODEL_FAILURE"
         row = dict(status=status, completed_at=result["completed_at"])
         if message:
@@ -299,5 +373,7 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                   deferred=sum(s != _COMPLETE and s != "OUTCOME_UNKNOWN" and s not in _FAILURES for s in statuses.values()),
                   invocation_run_id=frozen.get("invocation_run_id"),
                   plan_sha256=digest(frozen) if frozen else None)
+    if opening_stop:
+        report["dispatch_stop"] = opening_stop
     durable_json(plain_path(plan.opening / "supplement-status.json"), report)
     return rows, report

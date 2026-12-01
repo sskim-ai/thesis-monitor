@@ -1,6 +1,7 @@
 """Separate production authorization over the qualified official byte executor."""
 import asyncio
 from dataclasses import asdict, dataclass
+import errno
 import json
 import os
 from pathlib import Path
@@ -465,17 +466,26 @@ class OfficialProductionModelTransport:
         spawn = self.worker_factory(sys.executable, "-B", "-m", "app.jobs.production_model_worker",
             cwd=ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        if saved:
+            # Cancellation during spawn can leave no process handle in the caller.
+            self.observations[panel]['worker_dispatched'] = None
         try:
             process = await asyncio.wait_for(spawn, worker_timeout) if saved else await spawn
         except BaseException as exc:
+            if (saved and isinstance(exc, OSError) and exc.errno in (errno.ENOENT, errno.EACCES, errno.ENOEXEC)
+                    and exc.filename in (sys.executable, ROOT, str(ROOT))):
+                # POSIX reported a failure of the requested executable or working directory.
+                self.observations[panel]['worker_dispatched'] = False
             self._observe(path, panel, frame, parent_at, parent_start, worker_timeout, worker=None,
                 timeout_layer='PARENT' if isinstance(exc,TimeoutError) else None)
             raise
         admitted_seconds = worker_timeout
         timeout_layer = None
+        interrupted = None
         try:
             try:
                 if saved:
+                    self.observations[panel].update(worker_dispatched=True, worker_group_reaped=None)
                     durable_json(path/'worker-dispatch.json', dict(request_id=path.name,
                         worker_dispatched=True, parent_dispatched_at=parent_at), exclusive=True)
                     worker_timeout = max(0, parent_deadline - monotonic())
@@ -495,20 +505,28 @@ class OfficialProductionModelTransport:
 
                     await asyncio.wait_for(communicate_and_measure(), worker_timeout)
             except BaseException as exc:
+                interrupted = exc
                 timeout_layer = 'PARENT' if isinstance(exc, TimeoutError) else None
-                if process.returncode is None or saved:
-                    # Descendants can still hold output pipes after the group leader exits.
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                await process.wait()
-                try:
-                    durable_json(path / "parent-exit.json", dict(status="INTERRUPTED", child_reaped=True), exclusive=True)
-                except ArtifactCapacityError:
-                    if not isinstance(exc, ArtifactCapacityError):
-                        raise
+                if not saved:
+                    if process.returncode is None:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    await process.wait()
                 raise
+            finally:
+                if saved:
+                    gone = await self._reap_saved_worker_group(process, parent_deadline)
+                    self.observations[panel].update(worker_group_reaped=gone,
+                        worker_group_checked_at=datetime.now(timezone.utc).isoformat())
+                if interrupted is not None:
+                    try:
+                        durable_json(path / "parent-exit.json", dict(status="INTERRUPTED",
+                            child_reaped=not saved or process.returncode is not None), exclusive=True)
+                    except ArtifactCapacityError:
+                        if not isinstance(interrupted, ArtifactCapacityError):
+                            raise
             raw_path = path / "raw-output.json"
             raw = raw_path.read_bytes() if raw_path.is_file() and not raw_path.is_symlink() else b""
             durable_json(path / "parent-exit.json", dict(status="WORKER_EXITED", child_reaped=True,
@@ -574,6 +592,33 @@ class OfficialProductionModelTransport:
             self._observe(path, panel, frame, parent_at, parent_start, admitted_seconds, worker=process,
                 timeout_layer=timeout_layer, cleanup=cleanup)
 
+    @staticmethod
+    async def _reap_saved_worker_group(process, deadline):
+        """Signal only our new session's process group; ESRCH is the termination witness."""
+        pgid = process.pid
+        if type(pgid) is not int or pgid <= 1 or pgid == os.getpgrp():
+            return None
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return None
+
+        stop = min(deadline, monotonic() + 1.0)
+        while True:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                return None
+            remaining = stop - monotonic()
+            if remaining <= 0:
+                return False
+            # asyncio's subprocess watcher reaps the group leader independently.
+            await asyncio.sleep(min(0.025, remaining))
+
     def _observe(self, path, panel, frame, parent_at, parent_start, parent_limit, *, worker, timeout_layer, cleanup=None):
         """Only local, structured timing and status metadata leave the worker directory."""
         if not frame.get('slot_scope'):
@@ -585,7 +630,9 @@ class OfficialProductionModelTransport:
             end = read('market-cli-exit.json')
             parent = read('parent-exit.json')
             group_reaped = None
-            if worker is not None and worker.returncode is not None:
+            if self.saved_plan:
+                group_reaped = self.observations[panel].get('worker_group_reaped')
+            elif worker is not None and worker.returncode is not None:
                 try:
                     os.killpg(worker.pid, 0)
                 except ProcessLookupError:
@@ -610,9 +657,21 @@ class OfficialProductionModelTransport:
             for k in ('cli_returncode','cli_started_at','ended_at','first_stdout_seconds','first_stderr_seconds',
                       'observation_resolution_seconds','first_event','last_event','completed_turns'):
                 observation[k] = end.get(k)
-            if self.saved_plan:
-                observation['collection_end'] = self.saved_plan.collection_end.isoformat()
             receipt = read('transport-receipt.json')
+            if self.saved_plan:
+                code = receipt.get('error_code')
+                if timeout_layer == 'PARENT':
+                    code = 'PARENT_TIMEOUT'
+                elif worker is not None and worker.returncode not in (None, 0, PREFLIGHT_REJECT_EXIT):
+                    code = 'WORKER_NONZERO'
+                observation['transport_error_code'] = code if code in {
+                    'PARENT_TIMEOUT', 'WORKER_NONZERO', 'WORKER_FAILED', 'PROCESS_NONZERO', 'PROCESS_START_FAILED',
+                    'TRANSPORT_TIMEOUT', 'MODEL_ENTITLEMENT_OR_QUOTA_UNAVAILABLE', 'MODEL_AUTHENTICATION_FAILED',
+                    'MODEL_WORKSPACE_MISMATCH', 'FINAL_OUTPUT_EMPTY', 'FINAL_OUTPUT_MALFORMED',
+                } else None
+                observation['collection_end'] = self.saved_plan.collection_end.isoformat()
+                observation['worker_dispatched'] = self.observations[panel]['worker_dispatched']
+                observation['worker_group_checked_at'] = self.observations[panel].get('worker_group_checked_at')
             diagnosis = receipt.get('diagnosis') or {}
             observation.update(provider_diagnosis=diagnosis.get('classification')
                 if diagnosis.get('classification') in {'MODEL_CLIENT_ACCOUNT_COMBINATION_UNSUPPORTED','AUTH_WORKSPACE_MISMATCH',
@@ -652,10 +711,10 @@ def saved_b2_observation(runtime_root, invocation_run_id, ticker):
         row = json.loads(observed.read_bytes())
         allowed = {'worker_dispatched','cli_started','invocation','prompt_sha256','schema_sha256',
             'subjects','attempt','request_sha256','parent_limit_seconds',
-            'parent_dispatched_at','elapsed_seconds','worker_returncode','worker_reaped','worker_group_reaped','cleanup_status',
+            'parent_dispatched_at','elapsed_seconds','worker_returncode','worker_reaped','worker_group_reaped','worker_group_checked_at','cleanup_status',
             'timeout_layer','raw_bytes','raw_sha256','remote_completion_and_billing','cli_returncode','cli_started_at',
             'ended_at','first_stdout_seconds','first_stderr_seconds','observation_resolution_seconds',
-            'first_event','last_event','completed_turns','base_generation_id','collection_end','provider_diagnosis','stage','panel'}
+            'first_event','last_event','completed_turns','base_generation_id','collection_end','transport_error_code','provider_diagnosis','stage','panel'}
         if (set(row)-allowed or row['invocation']!=attempt or row['panel']!=ticker
                 or row.get('base_generation_id')!=plan.base_generation_id
                 or row.get('stage')!='B2' or row.get('subjects')!=[ticker] or row.get('attempt')!=1

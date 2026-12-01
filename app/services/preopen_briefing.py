@@ -198,6 +198,7 @@ _SUPPLEMENT_STATUS = {
     'FAILED': 'B2 처리 실패',
     'TRANSPORT_TIMEOUT': 'B2 응답 시간 초과',
     'TRANSPORT_FAILURE': 'B2 호출 실패',
+    'WORKER_GROUP_CLEANUP_UNCONFIRMED': '이전 보충 프로세스 종료 미확인으로 추가 호출 보류',
     'MODEL_BINDING_UNAVAILABLE': '모델 실행 조건 미확인',
     'CODE_PIN_UNAVAILABLE': '실행 코드와 설정 핀 일치 미확인',
     'MODEL_ENTITLEMENT_OR_QUOTA_UNAVAILABLE': '모델 이용 권한 또는 한도 미확보',

@@ -99,6 +99,7 @@ def setup(tmp_path, monkeypatch):
     now=[START]
     window = SimpleNamespace(opening_session=DAY, collection_end=START+timedelta(seconds=1400))
     behaviors={}
+    observations={}
     calls=[]
     def load(*, ticker, **kwargs):
         if ticker in behaviors and isinstance(behaviors[ticker], ValueError):
@@ -113,7 +114,7 @@ def setup(tmp_path, monkeypatch):
     async def execute(request, authorization, *, current_binding, transport, directory):
         ticker=authorization.ticker
         calls.append(ticker)
-        transport.observations[ticker]=dict(worker_dispatched=True,cli_started=True)
+        transport.observations[ticker]=dict(worker_dispatched=True,cli_started=True, **observations.get(ticker, {"worker_group_reaped": True}))
         error=behaviors.get(ticker)
         if isinstance(error, BaseException):
             raise error
@@ -139,7 +140,7 @@ def setup(tmp_path, monkeypatch):
         return asyncio.run(supplement.complete_supplement(plan, clock=lambda:now[0], runtime={"runtime_root":tmp_path/"worker"},
                                                           unavailable=unavailable))
     return SimpleNamespace(prepare=prepare,complete=complete,base=base,window=window,now=now,behavior=behaviors,
-                           calls=calls,opening=opening,tickers=tickers)
+                           calls=calls,opening=opening,tickers=tickers,observations=observations)
 
 
 @pytest.mark.parametrize("status, current", [("COMPLETE",True),("CORRUPT",False),("PARTIAL",False),("IN_PROGRESS",False)])
@@ -272,3 +273,93 @@ def test_changed_base_does_not_grant_another_attempt(setup):
     rows, report=setup.complete(setup.prepare())
     assert len(setup.calls)==4 and report["planned"]==0
     assert set(r["status"] for r in rows.values())=={"BASE_REQUEST_CONTRACT_INCOMPATIBLE"}
+
+
+@pytest.mark.parametrize("group_reaped", [False, None])
+def test_unconfirmed_worker_stops_opening_independent_of_failed_candidate_context(setup, group_reaped):
+    plan = setup.prepare()
+    first, *later = plan.contexts
+    setup.observations[first] = {"worker_group_reaped": group_reaped, "worker_reaped": True}
+    setup.behavior[first] = ModelTransportError("TRANSPORT_TIMEOUT")
+    rows, report = setup.complete(plan)
+    assert setup.calls == [first]
+    assert rows[first]["status"] == "TRANSPORT_TIMEOUT"
+    assert all(rows[t]["status"] == "WORKER_GROUP_CLEANUP_UNCONFIRMED" for t in later)
+    assert report["reserved"] == report["model_calls"] == report["failed"] == 1
+    assert report["deferred"] == len(later)
+    source = supplement._outcome_path(plan, first) / "outcome.json"
+    outcome = load_json(source)
+    assert outcome["observation"]["worker_group_reaped"] is group_reaped
+    assert outcome["observation"]["worker_reaped"] is True
+    assert report["dispatch_stop"]["original_status"] == outcome["status"]
+
+    # Prior outcome and its context can both be unavailable on a later entry.
+    source.unlink()
+    setup.behavior[first] = ValueError("BASE_RENDER_INPUT_UNAVAILABLE")
+    again, resumed = setup.complete(setup.prepare())
+    assert resumed["dispatch_stop"] == report["dispatch_stop"]
+    assert resumed["model_calls"] == 1 and setup.calls == [first]
+    assert again[first]["status"] == "TRANSPORT_TIMEOUT"
+    assert all(again[t]["status"] == "WORKER_GROUP_CLEANUP_UNCONFIRMED" for t in later)
+
+
+def test_armed_group_survives_interruption_before_outcome(setup, monkeypatch):
+    plan = setup.prepare()
+    first, *later = plan.contexts
+    setup.behavior[first] = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        setup.complete(plan)
+    monkeypatch.setattr(production_model_transport, "saved_b2_observation",
+                        lambda *args: {"worker_dispatched": False, "cli_started": False})
+    # Absence of a worker directory alone is not a positively observed final receipt.
+    rows, report = setup.complete(setup.prepare())
+    assert setup.calls == [first] and rows[first]["status"] == "OUTCOME_UNKNOWN"
+    assert all(rows[t]["status"] == "WORKER_GROUP_CLEANUP_UNCONFIRMED" for t in later)
+    assert report["dispatch_stop"]["original_status"] == "OUTCOME_UNKNOWN"
+
+
+def test_confirmed_group_during_restart_permits_saved_recovery_and_peer_dispatch(setup, monkeypatch):
+    plan = setup.prepare()
+    first = next(iter(plan.contexts))
+    real_save = supplement._save_outcome
+
+    def interrupt_after_cleanup(directory, *args, **kwargs):
+        raise InterruptedError("between observed cleanup and outcome")
+
+    monkeypatch.setattr(supplement, "_save_outcome", interrupt_after_cleanup)
+    with pytest.raises(InterruptedError):
+        setup.complete(plan)
+    assert setup.calls == [first]
+    monkeypatch.setattr(supplement, "_save_outcome", real_save)
+    rows, _ = setup.complete(setup.prepare())
+    assert setup.calls == list(plan.contexts)
+    assert all(r["status"] == "RENDERED_COMPLETED" for r in rows.values())
+
+
+def test_stopped_opening_can_reuse_accepted_without_peer_dispatch(setup):
+    plan = setup.prepare()
+    first, *later = plan.contexts
+    setup.observations[first] = {"worker_group_reaped": None}
+    initial, _ = setup.complete(plan)
+    rows, report = setup.complete(setup.prepare())
+    assert rows == initial and rows[first]["status"] == "RENDERED_COMPLETED"
+    assert all(rows[t]["status"] == "WORKER_GROUP_CLEANUP_UNCONFIRMED" for t in later)
+    assert report["rendered_completed"] == report["model_accepted"] == 1
+    assert setup.calls == [first]
+
+
+def test_restored_armed_guard_uses_bound_positive_exit_observation(setup, monkeypatch):
+    plan = setup.prepare()
+    first, *later = plan.contexts
+    setup.behavior[first] = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        setup.complete(plan)
+    def recovered(root, run_id, ticker):
+        assert ticker == first
+        return dict(invocation=run_id + "-" + "a"*32, worker_dispatched=True, worker_group_reaped=True,
+                    cli_started=True, worker_group_checked_at=START.isoformat())
+    monkeypatch.setattr(production_model_transport, "saved_b2_observation", recovered)
+    rows, report = setup.complete(setup.prepare())
+    assert setup.calls == [first, *later] and "dispatch_stop" not in report
+    assert rows[first]["status"] == "OUTCOME_UNKNOWN"
+    assert report["rendered_completed"] == len(later)
