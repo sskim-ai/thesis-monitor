@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.macro.providers.market import MARKET_SYMBOLS
 from app.services.market_numeric_claim_service import digest, number, numeric_catalog
 from app.services.macro_source_time import CONTRACT as TIME_CONTRACT
-from app.services.market_display_view import MarketUserDisplayView, verify_display_view
+from app.services.market_display_view import BREADTH_COUNTS, MarketUserDisplayView, scoped_kr_breadth, verify_display_view
 from app.services.dated_macro_display_claims import MacroCaptureSelection
 from app.services.daily_sector_observations import detailed_count, sector_observations
 from app.services.kr_close_fx import (
@@ -20,6 +20,8 @@ from app.services.unified_source_policy import UnifiedSourcePolicy
 CONTRACT = 'market-selected-display-v1'
 US_SECTORS = tuple(k for k, v in MARKET_SYMBOLS.items() if v == 'sector')
 US_MACRO = ('DGS3', 'DGS5', 'DGS10', 'DGS30', 'DFII10', 'T10YIE', 'DCOILWTICO', 'VIXCLS', 'DTWEXBGS')
+KR_RATES = {'BOK_BASE_RATE': '한국은행 기준금리', 'KR_GOVT_3Y': '한국 국고채 3년물',
+            'KR_GOVT_5Y': '한국 국고채 5년물'}
 
 
 def _night_unavailable_dates_text(ownership):
@@ -257,8 +259,12 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                 from app.macro.providers.ecos_daily_fx import DAILY_FX
                 valid = bool(valid and fields.get('fx_quote_unit') == DAILY_FX[series][2]
                     and fields.get('fx_series_basis') == 'ECOS_OFFICIAL_DAILY')
-        label = fields.get('label', series)
-        text = f"{label}: {binding.value:,.2f}{suffix} ({fact['as_of_date']} 관측)" if valid else None
+        label = KR_RATES.get(series) or ('미 달러지수(광의)' if series == 'DTWEXBGS' else fields.get('label', series))
+        precision = 3 if series in {'KR_GOVT_3Y', 'KR_GOVT_5Y'} else 2
+        period = publication.get('observation_period') if publication.get('observation_precision') in {
+            'monthly', 'quarterly', 'annual'} else None
+        text = (f"{label}: {binding.value:,.{precision}f}{suffix} "
+                f"({period or fact['as_of_date']} 관측)") if valid else None
         bindings = [binding] if valid else []
         derived = macro_claims.get(series)
         if valid and derived is not None:
@@ -316,7 +322,11 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                     change_pct=pct.value if comparable else None,
                     observation_date=fact['as_of_date'], comparison_date=prior_date if comparable else None))
                 text += ' · ECOS 일별 환율'
+        not_current = (display_view is not None and fact is not None
+                       and publication.get('freshness_state') == 'PUBLICATION_CURRENTNESS_UNPROVEN'
+                       and publication.get('observation_date') == fact['as_of_date'])
         add('fx' if is_fx else 'macro', label, [fact] if valid else [], bindings, text=text,
+            unavailable_text=label+': 최신 발표 자료 미확인' if not_current else None,
             proof={'publication_context_sha256': digest(publication), **({'display_only_derived_claim_id':derived['claim_id'],
                 'derived_registry_sha256':digest(derived['numeric_registry']), 'direction_eligible':False} if derived else {})} if valid else {})
 
@@ -337,7 +347,23 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                 text='최신 발표 거시 관측은 실제 관측일의 금융 여건을 설명하며, 완료장 시장 방향의 직접 근거와 구분합니다.',
                 proof={'display_only_refs': display_only, 'directional_authority_added': False},
                 formatter='display-only-note')
+    if market == 'kr' and display_view is not None:
+        for series in KR_RATES:
+            macro(series)
     add('judgment', '시장 판단', text='', formatter='accepted-numeric-free-narrative')
+
+    if market == 'kr' and display_view is not None:
+        for venue, fact in scoped_kr_breadth(source).items():
+            bindings = [bind(fact, key, {'count'}, observation=True) for key in BREADTH_COUNTS]
+            if all(bindings):
+                advances, declines, unchanged, observed = (b.value for b in bindings)
+                add('breadth', venue+' 등락 종목', [fact], bindings,
+                    text=(f'{venue} 관측 {observed:,.0f}종목 · 상승 {advances:,.0f} / '
+                          f'하락 {declines:,.0f} / 보합 {unchanged:,.0f} · {completed}'),
+                    proof={'scope': 'OBSERVED_UNIVERSE', 'directional_authority_added': False})
+    elif market == 'us' and display_view is not None and not any(
+            f['fact_type'] == 'market_breadth_counts' and current(f) for f in facts):
+        add('breadth', '거래소 등락 종목 집계', unavailable_text='거래소 등락 종목 집계: 이번 완료장 자료 미확보')
 
     observed, sector_audit = sector_observations(facts, registry, market=market,
         completed=completed, bad_registry=bad_sector_registry)
@@ -372,8 +398,9 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                 add('sectors',label,proof=proof,unavailable_text=label+': 관측값 미확보')
                 continue
             values = [f"{f['fields'].get('sector') or f['fields'].get('label') or code}: {b.value:+.2f}%" for code,f,b in selected]
+            note = ' (업종 ETF)' if market == 'us' and display_view is not None else ''
             add('sectors',label,[f for _,f,_ in selected],[b for _,_,b in selected],
-                text=label+(' (확보 업종 기준)' if partial else '')+' · '+' / '.join(values),proof=proof)
+                text=label+note+(' (확보 업종 기준)' if partial else '')+' · '+' / '.join(values),proof=proof)
 
     if market == 'kr':
         # Existing aggregate flow claims remain market-level observations;

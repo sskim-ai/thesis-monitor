@@ -11,6 +11,8 @@ from app.services.macro_source_time import publication_context, observed_timesta
 
 KEY_STAT_FILTERS = {
     "한국은행 기준금리": ("BOK_BASE_RATE", "rates"),
+    "국고채수익률(3년)": ("KR_GOVT_3Y", "rates"),
+    "국고채수익률(5년)": ("KR_GOVT_5Y", "rates"),
     "원/달러 환율": ("USDKRW", "fx"),
     "소비자물가지수": ("KR_CPI", "inflation"),
     "M2": ("KR_M2", "liquidity"),
@@ -18,6 +20,8 @@ KEY_STAT_FILTERS = {
 
 KEY_STAT_NAMES = {
     "BOK_BASE_RATE": {"한국은행 기준금리"},
+    "KR_GOVT_3Y": {"국고채수익률(3년)"},
+    "KR_GOVT_5Y": {"국고채수익률(5년)"},
     "USDKRW": {"원/달러 환율(종가)", "원/달러 환율"},
     "KR_CPI": {"소비자물가지수"},
     "KR_M2": {"M2", "M2(광의통화, 평잔)"},
@@ -50,13 +54,17 @@ class EcosProvider:
                 response.raise_for_status()
                 retrieved_at = self.clock()
             rows = response.json().get("KeyStatisticList", {}).get("row", [])
-            for name_fragment, (series_code, category) in KEY_STAT_FILTERS.items():
+            for series_code, category in KEY_STAT_FILTERS.values():
                 matches = [item for item in rows if item.get("KEYSTAT_NAME") in KEY_STAT_NAMES[series_code]]
                 if len(matches) != 1:
+                    if not matches and series_code in {"KR_GOVT_3Y", "KR_GOVT_5Y"}:
+                        continue
                     result.warnings.append(f"{series_code}: missing_or_ambiguous_key_statistic")
                     continue
                 row = matches[0]
                 try:
+                    if category == "rates" and row.get("UNIT_NAME") not in {"%", "percent"}:
+                        raise ValueError("unexpected_ecos_rate_unit")
                     value = float(str(row["DATA_VALUE"]).replace(",", ""))
                     if not isfinite(value):
                         raise ValueError("nonfinite_source_value")

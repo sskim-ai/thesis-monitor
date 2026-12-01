@@ -15,6 +15,48 @@ from app.services.market_numeric_claim_service import digest, number
 from app.services.numeric_semantic_registry import build_numeric_registry
 
 
+BREADTH_COUNTS = {'advance_count': 'advancers', 'decline_count': 'decliners',
+                  'unchanged_count': 'unchanged', 'eligible_count': 'eligible_count'}
+
+
+def scoped_kr_breadth(source):
+    """Join the completed venue counts to their already registered canonical facts."""
+    session = source.get('session') or {}
+    adapter = source.get('adapter_context') or {}
+    coverage = (source.get('coverage') or {}).get('breadth') or {}
+    completed = session.get('latest_completed_regular_session_date')
+    if (session.get('market') != 'kr' or not completed or adapter.get('session_date') != completed
+            or coverage.get('status') != 'available' or not coverage.get('provider')):
+        return {}
+    registered = {(r['fact_id'], r['field_path']): r for r in source.get('numeric_registry', ())
+                  if r.get('registered') is True and r.get('prose_allowed') is True
+                  and r.get('scope') in {'market', 'both'} and r.get('unit') == 'count'}
+    proven = {}
+    for venue in ('KOSPI', 'KOSDAQ'):
+        scoped = [r['breadth'] for r in adapter.get('breadth_by_scope', ()) if r.get('scope') == venue]
+        facts = [f for f in source.get('fact_catalog', ()) if f['fact_type'] == 'market_breadth_counts'
+                 and f['fields'].get('market_scope') == venue]
+        if len(scoped) != 1 or len(facts) != 1:
+            continue
+        counts, fact = scoped[0], facts[0]
+        fields = fact['fields']
+        if (counts.get('availability') != 'AVAILABLE' or not counts.get('source_refs')
+                or fact.get('source') != coverage['provider'] or fact.get('as_of_date') != completed
+                or fields.get('renderer_only') or fields.get('source_unavailable')
+                or fields.get('today_signal_eligible') is False
+                or fields.get('quality', 'fresh') not in {'fresh', 'verified'}):
+            continue
+        if not all(type(fields.get(key)) is int and fields[key] >= 0
+                   and fields[key] == counts.get(alias)
+                   and fields[key] == registered.get((fact['fact_id'], 'fields.' + key), {}).get('value')
+                   for key, alias in BREADTH_COUNTS.items()):
+            continue
+        if fields['eligible_count'] > 0 and fields['eligible_count'] == (
+                fields['advance_count'] + fields['decline_count'] + fields['unchanged_count']):
+            proven[venue] = fact
+    return proven
+
+
 class Frozen(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True)
 
@@ -323,6 +365,9 @@ def publication_analysis_context(source, display):
                      values={path.removeprefix('fields.'): dict(value=registry[(decision.fact_ref, path)]['value'],
                                                                unit=registry[(decision.fact_ref, path)]['unit'])
                              for path in decision.allowed_fields})
+        if pub.get('observation_precision') in {'monthly', 'quarterly', 'annual'}:
+            entry['observation_period'] = pub.get('observation_period')
+            entry['observation_precision'] = pub['observation_precision']
         if decision.basis == 'LATEST_PUBLISHED_WITH_COMPARISON':
             entry['previous_observation_date'] = fields['previous_observation_date']
         for key in ('fx_quote_unit', 'fx_series_basis'):

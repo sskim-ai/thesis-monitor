@@ -13,7 +13,7 @@ from scripts.r9_rev11_market_qualification import check_projection
 from tests.test_r2b_r5_market_adapter import fixture, project
 
 
-def fresh(market='us', *, missing_publications=(), missing_indices=(), comparable=False):
+def fresh(market='us', *, missing_publications=(), missing_indices=(), comparable=False, scoped_breadth=False):
     packet, seed, graph = fixture(market)
     source = graph['markets'][market]
     value = source['component']['value']
@@ -23,6 +23,8 @@ def fresh(market='us', *, missing_publications=(), missing_indices=(), comparabl
     else:
         value['indices'].append(dict(value['indices'][0], symbol='KOSDAQ', label='KOSDAQ', source_ref='source:second'))
         value['indices'] = [r for r in value['indices'] if r['symbol'] not in missing_indices]
+        if scoped_breadth:
+            value['breadth_by_scope'] = [dict(scope='KOSPI', breadth=deepcopy(value['breadth']))]
     source['component']['value_sha256'] = digest(value)
     seed['attempt_hashes'][market] = digest(source)
     now = datetime.fromisoformat(seed['started_at'])
@@ -215,3 +217,24 @@ def test_c62_macro_only_and_reference_scope():
         assert directional.validate_market(bad,ctx)['status']=='FAIL'
     ctx['macro_context'] = {}
     assert directional.validate_market(dict(row,macro_context_refs=[]),ctx)['status']=='PASS'
+
+
+def test_scoped_breadth_reuses_registry_and_cannot_extend_directional_refs():
+    from app.services.market_display_view import scoped_kr_breadth
+
+    result = fresh('kr', scoped_breadth=True)
+    source, ctx = result['packet']['market_context'], result['context']
+    observations = ctx['scoped_breadth_observations']
+    assert observations['observations'] == [dict(venue='KOSPI', as_of='2026-09-23', advance_count=6,
+        decline_count=3, unchanged_count=1, eligible_count=10)]
+    assert observations['directional_citation_eligible'] is False
+    owner_ref = scoped_kr_breadth(source)['KOSPI']['fact_id']
+    assert owner_ref not in ctx['request_eligible_refs']
+    display = build_display_plan(source, market='kr', assessment_date=result['packet']['assessment_date'],
+        eligible_refs=ctx['request_eligible_refs'], display_view=result['views']['display'])
+    breadth = next(item for item in display.items if item.block_id == 'breadth')
+    assert breadth.fact_ids == (owner_ref,) and len(breadth.bindings) == 4
+    assert breadth.text == 'KOSPI 관측 10종목 · 상승 6 / 하락 3 / 보합 1 · 2026-09-23'
+    mutated = deepcopy(source)
+    mutated['adapter_context']['breadth_by_scope'][0]['breadth']['advancers'] = 7
+    assert scoped_kr_breadth(mutated) == {}

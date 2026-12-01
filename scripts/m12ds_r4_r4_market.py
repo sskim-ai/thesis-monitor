@@ -2,6 +2,7 @@
 from app.services.market_numeric_claim_service import (
     numeric_catalog, validate_catalog, narrative_errors, NUMERIC_FREE_RULE, PROSE_FIELDS,
 )
+from app.services.market_display_view import BREADTH_COUNTS, scoped_kr_breadth
 from scripts import m12ds_r4_r1_market as previous
 from scripts.m12ds_r2_schemas import refs
 from copy import deepcopy
@@ -29,6 +30,15 @@ from flows alone, and do not force a zero sum across participants. Compare with
 index moves without asserting causation. Avoid repeating industry lists or typed
 numeric rows. Use complete concise Korean sentences well below the character cap. A single-session rotation does not prove a persistent trend.
 Do not repeat the same market risk as multiple independent signals. Keep market judgment export-only.
+Use scoped_breadth_observations, when present, to explain covered KOSPI and KOSDAQ participation
+separately from each index direction. These context observations describe only the selected source
+universe. Cite the existing eligible aggregate breadth ref if used for a regime conclusion.
+For the US, describe equal-weight and small-cap returns as price proxies and mark exchange breadth
+or actual flows unavailable when their source is absent. Explain the most relevant transmission
+channel (e.g. borrowing costs, valuation duration, export FX exposure) with its evidence limits.
+Treat a policy-rate level as a monetary-policy setting. Interpret government maturity rates and
+real/nominal yields as their own measures. Compare changes only within the same series and spread
+levels only within a common observation date. A single eligible observation supports a level.
 """
 
 
@@ -60,6 +70,11 @@ def market_context(packet):
     # Reuse only validated numeric-catalog components; the original raw reference
     # does not become a directional fact or stock-attribution source.
     if packet['market'] == 'kr':
+        breadth = scoped_kr_breadth(packet['market_context'])
+        if breadth:
+            context['scoped_breadth_observations'] = dict(observations=[
+                dict(venue=venue, as_of=fact['as_of_date'], **{key: fact['fields'][key] for key in BREADTH_COUNTS})
+                for venue, fact in breadth.items()], scope='OBSERVED_UNIVERSE', directional_citation_eligible=False)
         facts = {f['fact_id']:f for f in packet['market_context'].get('fact_catalog',())}
         flows = []
         for claim in context['numeric_catalog']['claims']:

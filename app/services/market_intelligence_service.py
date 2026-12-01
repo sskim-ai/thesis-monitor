@@ -39,6 +39,9 @@ _SERIES = {
     "DGS5": ("rates", "market_nominal_yield", "미국 5년물 금리"),
     "DGS10": ("rates", "market_nominal_yield", "미국 10년물 금리"),
     "DGS30": ("rates", "market_nominal_yield", "미국 30년물 금리"),
+    "BOK_BASE_RATE": ("rates", "market_policy_rate", "한국은행 기준금리"),
+    "KR_GOVT_3Y": ("rates", "market_nominal_yield", "국고채 3년물 수익률"),
+    "KR_GOVT_5Y": ("rates", "market_nominal_yield", "국고채 5년물 수익률"),
     "DFII10": ("rates", "market_real_yield", "미국 10년물 실질금리"),
     "T10YIE": ("rates", "market_breakeven_inflation", "미국 기대인플레이션"),
     "BAMLH0A0HYM2": ("credit", "market_credit_spread", "미국 하이일드 신용스프레드"),
@@ -233,6 +236,9 @@ def _observation_fact(
             fields["level"] = value
         if change_pct is not None:
             fields["return_pct"] = change_pct
+    elif fact_type == "market_policy_rate":
+        if value is not None:
+            fields["level_pct"] = value
     elif fact_type in {
         "market_nominal_yield",
         "market_real_yield",
@@ -370,6 +376,8 @@ def _relative_fact(
 def _coverage(
     observations: dict[str, dict[str, object]],
     market: str,
+    *,
+    domestic_kr_rates: bool = False,
 ) -> tuple[dict[str, dict[str, object]], list[str]]:
     coverage: dict[str, dict[str, object]] = {}
     unknowns = [
@@ -377,6 +385,8 @@ def _coverage(
         "시장 전체 투자주체 수급은 backend packet에 제공되지 않았습니다.",
     ]
     for category, expected in _EXPECTED_SERIES.items():
+        if category == "rates" and domestic_kr_rates:
+            expected = {"BOK_BASE_RATE", "KR_GOVT_3Y", "KR_GOVT_5Y"}
         present = {
             code
             for code in expected

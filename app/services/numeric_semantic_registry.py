@@ -746,6 +746,14 @@ NUMERIC_SEMANTICS = {
         "currency_amount",
         scope="market",
     ),
+    "policy_rate_level": _spec(
+        "policy_rate_level",
+        ("pct",),
+        ("한국은행 기준금리", "BOK policy rate"),
+        (r"(?:한국은행\s*기준금리|bok policy rate)",),
+        "percentage",
+        scope="both",
+    ),
     "nominal_yield_level": _spec(
         "nominal_yield_level",
         ("pct",),
@@ -754,9 +762,11 @@ NUMERIC_SEMANTICS = {
             "미국 5년물 금리",
             "미국 10년물 금리",
             "미국 30년물 금리",
+            "국고채 3년물 수익률",
+            "국고채 5년물 수익률",
             "US Treasury yield",
         ),
-        (r"(?:미국|us).*(?:3|5|10|30)년물.*(?:금리|yield)",),
+        (r"(?:(?:미국|us).*(?:3|5|10|30)년물.*(?:금리|yield)|국고채\s*(?:3|5)년물\s*수익률)",),
         "percentage",
         scope="both",
     ),
@@ -2085,6 +2095,7 @@ _FIELD_RULES = (
     NumericFieldRule(
         ("market_flow",), r"fields\.net_buy_amount", "market_foreign_net_buy_amount", "currency"
     ),
+    NumericFieldRule(("market_policy_rate",), r"fields\.level_pct", "policy_rate_level", "pct"),
     NumericFieldRule(
         ("market_nominal_yield",),
         r"fields\.level_pct",
@@ -2261,6 +2272,9 @@ _NIGHT_FUTURES_LABELS = {
     "KRX_KOSDAQ150_NIGHT_FUT": "KOSDAQ150 야간선물",
 }
 _MARKET_SERIES_LABELS = {
+    ("policy_rate_level", "BOK_BASE_RATE"): "한국은행 기준금리",
+    ("nominal_yield_level", "KR_GOVT_3Y"): "국고채 3년물 수익률",
+    ("nominal_yield_level", "KR_GOVT_5Y"): "국고채 5년물 수익률",
     ("nominal_yield_level", "DGS3"): "미국 3년물 금리",
     ("nominal_yield_change_bp", "DGS3"): "미국 3년물 금리 변동",
     ("nominal_yield_previous_level", "DGS3"): "미국 3년물 직전 금리",
@@ -2283,6 +2297,8 @@ _MARKET_SERIES_LABELS = {
     ("credit_spread_change_bp", "BAMLH0A0HYM2"): "하이일드 신용스프레드 변동",
     ("oil_price", "DCOILWTICO"): "WTI 유가",
     ("oil_return_pct", "DCOILWTICO"): "WTI 등락률",
+    ("dollar_index_level", "DTWEXBGS"): "미 달러지수(광의) DTWEXBGS",
+    ("dollar_index_return_pct", "DTWEXBGS"): "미 달러지수(광의) DTWEXBGS 등락률",
     ("volatility_index_level", "VIXCLS"): "VIX",
     ("volatility_return_pct", "VIXCLS"): "VIX 등락률",
     ("fx_rate", "USDKRW"): "원/달러 환율",
@@ -2539,6 +2555,7 @@ def usage_matches_semantic(semantic_type: str, usage: str) -> bool:
         if "%" in usage or change_markers.search(usage):
             return False
     if semantic_type in {
+        "policy_rate_level",
         "nominal_yield_level",
         "real_yield_level",
         "breakeven_inflation_level",

@@ -516,6 +516,11 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
                 refs[f['fact_id']]=['market_sources/aggregate_flows/value/market_flows/'+str(indices[0])]
                 if flow.get('status')=='AVAILABLE_AGGREGATE_ONLY':
                     f['fields'].update(renderer_only=True,today_signal_eligible=False)
+            elif kind in {'market_breadth_counts', 'market_breadth_returns'} and f['fields'].get('market_scope'):
+                indices = [i for i, row in enumerate(value['breadth_by_scope'])
+                           if row['scope'] == f['fields']['market_scope']]
+                require(len(indices) == 1, 'kr_scoped_breadth_occurrence_ambiguous')
+                refs[f['fact_id']] = [f'market_sources/component/value/breadth_by_scope/{indices[0]}/breadth']
             else:
                 refs[f['fact_id']]=['market_sources/component/value/breadth']
     else:
@@ -547,7 +552,8 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
                 missing_directional_series=sorted(returned-eligible),
                 reason='completed_session_return_required_by_existing_Market_consumer')
         coverage['local_market_indices'] = deepcopy(coverage['indices'])
-    publication_coverage = _coverage(published,market)[0]
+    publication_coverage = _coverage(published, market, domestic_kr_rates=(market == 'kr'
+        and packet['publication_context'].get('contract') == 'fresh-publication-replay-v1'))[0]
     for key in ('commodities','credit','fx','liquidity','rates','risk_signals'):
         coverage[key] = publication_coverage[key]
         coverage[key]['availability_basis'] = 'sealed_published_observation; per-row temporal eligibility remains separate'
