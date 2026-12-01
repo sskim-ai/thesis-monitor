@@ -14,6 +14,8 @@ _ORDER_METRICS = (("이월수주잔액", "opening_backlog"), ("당기수주금�
                   ("순증감액", "net_order_change"), ("수주잔고", "closing_backlog"))
 _SUBJECT_HEADERS = {"구분", "사업", "품목", "제품", "사업부문", "부문", "해당회사", "계열사명", "회사명", "서비스"}
 _PRODUCT = {"생산능력": "production_capacity", "생산실적": "production_output", "가동률": "utilization_rate"}
+_CONTRACT_EXCERPT_LIMIT = 350
+_CONTRACT_CONDITIONS = re.compile(r"마일스톤|로열티|조건부|달성\s*시|해지|종료|위약금|반환")
 
 
 def compact(text):
@@ -136,6 +138,8 @@ def _contracts(rows, section, scope, prior, end):
     if not title:
         return [], []
     subject = re.split(r"(?:품목|계약명)\s*[:：]", title)[-1].strip()
+    if not subject:
+        return [], []
     numeric = []
     for labels, metric in [(("총계약금액", "총계약금"), "contract_stated_total"),
                            (("지급금액",), "contract_payments_made"),
@@ -163,11 +167,31 @@ def _contracts(rows, section, scope, prior, end):
                               cell, key, subject, section, scope, [])
                 numeric.append(obj)
     texts = []
-    context = [f"{k}: {fields[k].text}" for k in ("계약상대방", "계약내용", "개발진행경과", "계약조건") if k in fields]
-    excerpt = subject + " — " + " / ".join(context)
-    if len(excerpt) <= 350:
-        texts.append((52 + len(numeric)*12 + 4*bool(re.search(r"임상\s*[1-4]상", excerpt)), ("contract_terms", subject), dict(section=section, scope=scope,
-                      line=fields["계약내용"].line, classification="CONTRACT_TERMS", excerpt=excerpt, source_text=excerpt)))
+    term_cell = fields.get("계약조건")
+    substantial_terms = bool(term_cell and _CONTRACT_CONDITIONS.search(term_cell.text))
+    labels = ("계약상대방", "계약내용", "개발진행경과", "계약조건")
+    context = {label: f"{label}: {fields[label].text}" for label in labels if label in fields}
+    excerpt = subject + " — " + " / ".join(context.values())
+    anchor = fields["계약내용"]
+    if substantial_terms:
+        anchor = term_cell
+        if len(excerpt) > _CONTRACT_EXCERPT_LIMIT:
+            # An overlong table can still supply an attributed, complete terms
+            # cell. Other labelled cells must fit intact or stay in the source.
+            excerpt = subject + " — " + context["계약상대방"] + " / " + context["계약조건"]
+            for label in ("계약내용", "개발진행경과"):
+                if label in context and len(excerpt) + 3 + len(context[label]) <= _CONTRACT_EXCERPT_LIMIT:
+                    excerpt += " / " + context[label]
+        if "회계처리방법" in fields:
+            accounting = " / 회계처리방법: " + fields["회계처리방법"].text
+            if len(excerpt) + len(accounting) <= _CONTRACT_EXCERPT_LIMIT:
+                excerpt += accounting
+    if len(excerpt) <= _CONTRACT_EXCERPT_LIMIT:
+        score = 52 + len(numeric) * 12 + 4 * bool(re.search(r"임상\s*[1-4]상", excerpt))
+        score += 12 * substantial_terms
+        texts.append((score, ("contract_terms", subject), dict(section=section, scope=scope,
+            line=anchor.line, classification="CONTRACT_TERMS", excerpt=excerpt, source_text=excerpt,
+            **({"contract_subject": subject} if substantial_terms else {}))))
     return texts, [(52 + len(numeric)*12, (r["metric"], subject, scope), r) for r in numeric]
 
 

@@ -341,6 +341,8 @@ def dart_document_observations(plan, filing, parsed, provenance):
             issuer_id=plan['issuer'], security_id=plan['security']['canonical_security_id'],
             raw_artifact_sha256=raw_sha, section=text['section'], line=text['line'],
             statement_basis=text['scope'], classification=text['classification'], excerpt=text['excerpt'])
+        if text.get('contract_subject'):
+            observation['contract_subject'] = text['contract_subject']
         result.append(dict(ref_id=digest(observation), as_of=filing['receipt_date'],
                            kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', observation=observation))
     for cell in parsed['numbers']:

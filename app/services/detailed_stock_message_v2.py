@@ -1514,6 +1514,14 @@ def _cited_filing_rows(context, output, source):
                 if record['classification'] == 'CONTRACT_TERMS':
                     # Each separately labelled contract clause comes from a distinct source cell.
                     excerpts = record['excerpt'].split(' / ')
+                    subject = record.get('contract_subject')
+                    if contract_clauses and subject:
+                        # Terms from different named contracts in the same
+                        # report must keep their own caption and source anchor.
+                        if (ordinary_filing_quote(subject, dart=True, preserve_period_labels=True)
+                                or re.fullmatch(r'[A-Z]{2,8}\d{3,8}[A-Z]?', subject)):
+                            text += ' · ' + subject
+                        text += f" · XML {record['line']}행"
             dart = kind == 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
             if causal_display:
                 period = record.get('report_end')

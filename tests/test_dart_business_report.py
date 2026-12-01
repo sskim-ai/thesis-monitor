@@ -181,6 +181,36 @@ def test_compound_contract_subtotals_cannot_be_used_as_a_whole_payment():
         "contract_stated_total": 320, "contract_payments_made": 12}
 
 
+def test_long_contract_keeps_complete_terms_and_separate_cash_and_recognition():
+    terms = ('계약금 및 허가 기준 달성 시 마일스톤의 합계: US$3,000,000 '
+             '로열티는 별도이며 허가를 얻지 못하면 계약을 종료할 수 있음')
+    content = '공급 계약의 일반적 지역과 유통 범위, 납품에 관한 부대사항을 정함. ' * 12
+    data = table([[td(k), td(v)] for k, v in [
+        ("계약상대방", "공급업체"), ("계약내용", content), ("총계약금액", "US$3,000,000, 로열티 별도"),
+        ("수취금액", "계약금 3억원 수령, 총 3억원"), ("계약조건", terms),
+        ("회계처리방법", "수행의무 충족 시에 인식"),
+    ]])
+    result = parse(report("<P>계약명: 독점 유통권</P>" + data))
+    [contract] = [row for row in result["texts"] if row["classification"] == "CONTRACT_TERMS"]
+    assert contract["contract_subject"] == "독점 유통권"
+    assert contract["excerpt"].startswith("독점 유통권 — 계약상대방: 공급업체")
+    assert f"계약조건: {terms}" in contract["excerpt"]
+    assert "회계처리방법: 수행의무 충족 시에 인식" in contract["excerpt"]
+    assert "계약내용:" not in contract["excerpt"]
+    assert [(row["metric"], row["value"]) for row in result["numbers"]] == [("contract_payments_received", 3)]
+
+
+def test_contract_does_not_shorten_unclear_or_incomplete_terms_cell():
+    terms = "로열티 조항과 실현 시점, 종료 및 위약금의 일반 조건이 포함됨. " * 12
+    data = table([[td(k), td(v)] for k, v in [
+        ("계약상대방", "구매처"), ("계약내용", "제품 공급"),
+        ("총계약금액", "320억원"), ("계약조건", terms),
+    ]])
+    result = parse(report("<P>계약명: 조립품 공급</P>" + data))
+    assert not result["texts"]
+    assert [row["metric"] for row in result["numbers"]] == ["contract_stated_total"]
+
+
 def test_immediately_preceding_business_unit_names_entity_in_order_row():
     owner = "■ 서비스부문 : ㈜가상정보통신"
     data = table([[th("품목"), th("수주잔고 금액")], [td("공급계약"), td("8")]])

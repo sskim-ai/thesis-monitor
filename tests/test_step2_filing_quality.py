@@ -182,6 +182,29 @@ def test_contract_partial_amount_range_or_mixed_unit_has_no_new_display(amount_a
         preserve_contract_clauses=True) is None
 
 
+def test_same_filing_contract_terms_remain_with_their_own_caption():
+    cases = [('AB1234', 91, 'US$2,000상업화 시 로열티 별도'),
+             ('유통권', 125, '300억원, 계약 종료 시 일부 반환')]
+    items = []
+    for subject, line, terms in cases:
+        observation = dict(classification='CONTRACT_TERMS', source_document_id='filing',
+            raw_artifact_sha256='a'*64, contract_subject=subject, line=line,
+            excerpt='계약조건: 개발 기준 달성 시 마일스톤 합계: ' + terms,
+            document='분기보고서', filing_date='2026-11-16', section='주요계약')
+        items.append(dict(kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', ref_id=digest(observation),
+                          observation=observation))
+    context = dict(economic_context={'observations': items},
+                   prompt_version=BUSINESS_METHOD_PROMPT_SUFFIX + DART_CONTRACT_CLAUSES_SUFFIX)
+    out = dict(valuation_context={'business_evidence_refs': [r['ref_id'] for r in items]})
+    source = dict(packet={'stocks': [{'reported_filing_context': items}]})
+    first, second = _cited_filing_rows(context, out, source)
+    assert 'AB1234 · XML 91행' in first.text and '로열티 별도' in first.text
+    assert '유통권 · XML 125행' in second.text and '일부 반환' in second.text
+    assert '일부 반환' not in first.text and '로열티 별도' not in second.text
+    assert first.source_fact_ids == (items[0]['ref_id'],) and second.source_fact_ids == (items[1]['ref_id'],)
+    assert not first.numeric_registry_keys and not second.numeric_registry_keys
+
+
 @pytest.mark.parametrize('verb,label', [
     (b'remain in', '회사 설명 요지 · We expect production margins to remain within the stated range'),
     (b'exceed', '표시 보류'),
