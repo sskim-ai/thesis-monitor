@@ -94,8 +94,11 @@ def test_archive_decision_is_carried_with_its_exact_candidate_and_sample(outcome
                         rows=summary['summary_binding']['rows'])
     at = datetime.fromisoformat('2026-12-01T07:40:00+09:00')
     briefing = render_briefing('kr', preopen_window('kr', at), prior, dict(market=[],events={},coverage=[]), at)
-    assert summary['text'] in briefing[1]['text'] and detail.text in briefing[2]['text']
-    assert '기술 확인 대기' in briefing[1]['text']
+    assert briefing[1]['base_content_sha256'] == digest(summary['text'])
+    assert briefing[2]['base_content_sha256'] == digest(detail.text)
+    assert summary['text'] == messages[1]['text'] and summary['text'] not in briefing[1]['text']
+    assert '오늘 확인 · 장전 실제 가격 미확보' in briefing[1]['text']
+    assert '기술 확인 대기' in summary['text'] and briefing[2]['text'].endswith(detail.text)
 
 
 def test_archive_diagnostics_distinguish_earnings_from_book_value_and_market_price():

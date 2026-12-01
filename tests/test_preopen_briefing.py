@@ -249,3 +249,54 @@ def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(si
         assert all(len(part['text'].encode('utf-16-le')) // 2 <= 4096 for part in chunks)
         assert ''.join(part['text'].split('\n', 1)[1] for part in chunks) == message['text']
     assert {r['ticker'] for r in coverage} == set(subjects)
+
+
+def test_opening_summary_indexes_critical_updates_and_stocks_without_details():
+    from app.services.preopen_delivery import render_preopen_messages
+
+    now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
+    day = date(2026, 11, 27)
+    ticker = lambda i: f'SYN{i:03}'
+    subjects = [ticker(i) for i in range(100)]
+    missing = {ticker(i) for i in range(65, 100)}
+    rows = [dict(ticker=t, status='B2_UNISSUED_TIMEOUT' if t in missing else 'COMPLETE',
+                 economic='WAIT', holder='REDUCE') for t in reversed(subjects)]
+    details = [dict(message_id=t, text=f'{t} 보존 문안 🙂') for t in reversed(subjects) if t not in missing]
+    originals = (dict(message_id='MARKET_US', text='보존 시장'),
+                 dict(message_id='SUMMARY_US', text='보존된 전체 요약'), *details)
+    base = SimpleNamespace(status='PARTIAL', is_current=True, cutoff=None, session=day,
+                           messages=originals, rows=rows)
+
+    def event(i, *, checked=False, at=now):
+        return dict(provider='sec_edgar', official=True, material=True, incremental='CONFIRMED',
+                    id=f'0001000000-26-{i:06}', filing_form='8-K', filing_items=['1.01'], title='8-K',
+                    published_date=str(now.date()), published_at=at.isoformat() if at else None,
+                    timestamp_uncertain=at is None, document_checked=checked,
+                    evidence_scope='FILING_DOCUMENT' if checked else 'FILING_METADATA')
+
+    events = {ticker(i): [event(i, checked=True)] for i in range(4)}
+    events[ticker(60)] = [event(60)]
+    events[ticker(98)] = [event(98)]
+    events[ticker(99)] = [event(99, at=None)]
+    messages = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
+        dict(market=[], events=events, coverage=[]), now)
+    market, summary, *rendered_details = messages
+    assert '장전 요약 참조' in market['text']
+    assert '그 외 중요 유형 공시 2종목' in summary['text']
+    assert '상세 참조 · 중요 유형 공시 · SYN060' in summary['text']
+    assert '상세 미발행 · 중요 유형 공시 · SYN098 (0001000000-26-000098)' in summary['text']
+    assert '상세 미발행 · 공시 본문·시각 확인 · SYN099 (0001000000-26-000099)' in summary['text']
+    assert all(t in summary['text'] for t in missing)
+    assert summary['base_content_sha256'] == digest(originals[1]['text'])
+    assert originals[1]['text'] not in summary['text']
+    assert [m['message_id'] for m in rendered_details] == [m['message_id'] for m in details]
+    for original, rendered in zip(details, rendered_details, strict=True):
+        assert rendered['base_content_sha256'] == digest(original['text'])
+        assert rendered['text'].endswith(original['text'])
+        if original['message_id'] == ticker(60):
+            assert '기존 보유 판단 · 축소 · 새 조건 적용 여부 확인' in rendered['text']
+    for item in render_preopen_messages(messages):
+        chunks = item['telegram_parts']
+        assert all(len(part['text'].encode('utf-16-le')) // 2 <= 4096 for part in chunks)
+        assert (''.join(part['text'].split('\n', 1)[1] for part in chunks) if len(chunks) > 1
+                else chunks[0]['text']) == item['text']

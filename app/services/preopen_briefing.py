@@ -282,6 +282,35 @@ def _supplement_line(info, base, zone, zone_label):
 
 
 _OPENING_UPDATE_LIMIT = 4
+_STRUCTURE_CHANGES = {'STOP_REACHED', 'TARGET_REACHED', 'STRUCTURE_REVIEW'}
+
+
+@dataclass(frozen=True)
+class _OpeningUpdate:
+    priority: int
+    ticker: str
+    category: str
+    text: str
+    has_detail: bool
+    filing_id: str | None = None
+
+
+def _overflow_update_lines(updates):
+    if not updates:
+        return []
+    counts = Counter(update.category for update in updates)
+    lines = ['그 외 ' + ' · '.join(f'{category} {count}종목' for category, count in counts.items())]
+    indices = defaultdict(list)
+    for update in updates:
+        # Omitted stocks have no separate message to find. Index material
+        # filings and action conditions even when their details were emitted.
+        if not update.has_detail:
+            reference = f' ({update.filing_id})' if update.filing_id else ''
+            indices['상세 미발행 · ' + update.category].append(update.ticker + reference)
+        elif update.priority <= 2:
+            indices['상세 참조 · ' + update.category].append(update.ticker)
+    lines.extend(f'{label} · {", ".join(tickers)}' for label, tickers in indices.items())
+    return lines
 
 
 def render_briefing(market, window, base, sources, generated_at, *, effective=None):
@@ -352,21 +381,26 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         unsupported_forms = sorted({form for record in by_ticker[ticker]
                                     for form in record.get('unsupported_filing_forms', ())})
         unsupported = ('확인 범위 밖 SEC 공시 유형 · ' + ', '.join(unsupported_forms) if unsupported_forms else '')
+        official_material = next((event for event in events if event.get('official') and event.get('material')), None)
+        actual_change = official_material and confirmed_material_event(official_material, cutoff)
+        material_filing = official_material and timely_material_filing(official_material, cutoff)
+        structure_change = result.price.status in _STRUCTURE_CHANGES
+        if base.is_current and row['status'] == 'COMPLETE' and (material_filing or structure_change):
+            if holder := {'HOLD': '유지', 'REVIEW': '재검토', 'REDUCE': '축소'}.get(row.get('holder')):
+                lines.append(f'기존 보유 판단 · {holder} · 새 조건 적용 여부 확인')
         detail_events = [_event_line(event, cutoff, zone, zone_label) for event in events[:3]]
         overlays[ticker] = '\n'.join([*lines, *detail_events, *([unsupported] if unsupported else [])])
-        actual_change = any(confirmed_material_event(event, cutoff) for event in events)
-        material_filing = any(timely_material_filing(event, cutoff) for event in events)
         has_limit = ticker in supplements or row['status'] != 'COMPLETE'
         if actual_change:
             priority, label = 0, '공식 변경'
             new_review_lines.append((priority, f'{ticker} 공식 변경 · 기존 판단 적용 재검토'))
-        elif result.review in {'CONFIRMED', 'CONFIRMED_CONDITIONAL'} or result.price.status in {
-            'STOP_REACHED', 'TARGET_REACHED', 'STRUCTURE_REVIEW',
-        }:
+        elif result.review in {'CONFIRMED', 'CONFIRMED_CONDITIONAL'} or structure_change:
             priority, label = 1, '가격·행동 조건'
         elif material_filing:
             priority, label = 2, '중요 유형 공시'
             new_review_lines.append((priority, f'{ticker} 중요 유형 공시 접수 · 본문 확인 필요'))
+        elif official_material and ticker not in originals:
+            priority, label = 2, '공시 본문·시각 확인'
         elif has_limit:
             priority, label = 3, '본 분석·보충 제한'
         elif events or unsupported:
@@ -378,12 +412,13 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         if events:
             lines.append(_event_line(events[0], cutoff, zone, zone_label, compact=True))
         elif unsupported:
-            lines.append(f'확인 범위 밖 SEC 공시 유형 {len(unsupported_forms)}개 · 상세 참조')
-        opening_updates.append((priority, ticker, label, '\n'.join(lines)))
+            lines.append(f'확인 범위 밖 SEC 공시 유형 {len(unsupported_forms)}개')
+        opening_updates.append(_OpeningUpdate(priority, ticker, label, '\n'.join(lines), ticker in originals,
+            official_material.get('id') if official_material else None))
     reviews = sorted(new_review_lines)
     market_lines.extend(line for _, line in reviews[:_OPENING_UPDATE_LIMIT])
     if len(reviews) > _OPENING_UPDATE_LIMIT:
-        market_lines.append(f'그 외 공식 변경·중요 유형 공시 {len(reviews) - _OPENING_UPDATE_LIMIT}종목 · 각 상세 참조')
+        market_lines.append(f'그 외 공식 변경·중요 유형 공시 {len(reviews) - _OPENING_UPDATE_LIMIT}종목 · 장전 요약 참조')
     if news_coverage := _news_coverage_line(coverage):
         market_lines.append(news_coverage)
     incomplete = sum(r['status'] in {'UNAVAILABLE', 'PARTIAL', 'NOT_QUERIED', 'DISABLED', 'TIMEOUT', 'LOCK_BUSY'}
@@ -402,11 +437,9 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         summary_lines.append(f'오늘 확인 · 장전 가격 비교 {checked_prices}종목 · 신규매수 검토 {immediate}종목 · 조건부 {conditional}종목')
     else:
         summary_lines.append('오늘 확인 · 장전 실제 가격 미확보 · 개장 후 가격과 기존 진입 조건 대조')
-    opening_updates.sort()
-    summary_lines.extend(message for _, _, _, message in opening_updates[:_OPENING_UPDATE_LIMIT])
-    if further := Counter(label for _, _, label, _ in opening_updates[_OPENING_UPDATE_LIMIT:]):
-        summary_lines.append('그 외 ' + ' · '.join(f'{label} {count}종목' for label, count in further.items())
-                             + ' · 상세·조회 범위 참조')
+    opening_updates.sort(key=lambda update: (update.priority, update.ticker))
+    summary_lines.extend(update.text for update in opening_updates[:_OPENING_UPDATE_LIMIT])
+    summary_lines.extend(_overflow_update_lines(opening_updates[_OPENING_UPDATE_LIMIT:]))
     if base.is_current and prior_summary:
         base_completed = sum(row['status'] == 'COMPLETE' for row in base.rows)
         base_attractive = sum(row.get('economic') == 'ATTRACTIVE' for row in base.rows)
