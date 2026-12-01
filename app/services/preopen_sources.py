@@ -40,7 +40,7 @@ US_ETFS = ('SPY', 'QQQ', 'IWM', 'RSP', 'SOXX')
 ETF_SOURCE_POLICY = UnifiedSourcePolicy(frozenset({'ohlcv_analyst', 'kiwoom', 'kiwoom_rest'}))
 US_MACRO = ('DGS3', 'DGS5', 'DGS10', 'DGS30', 'DCOILWTICO', 'VIXCLS', 'DTWEXBGS', 'BAMLH0A0HYM2')
 KR_INDICES = ('KOSPI', 'KOSDAQ')
-KR_RATES = ('BOK_BASE_RATE', 'KR_GOVT_3Y', 'KR_GOVT_5Y')
+KR_RATES = ('BOK_BASE_RATE', 'KR_GOVT_3Y', 'KR_GOVT_5Y', 'KR_CORP_3Y_AA_MINUS')
 DART_MATERIAL = {'earnings', 'capital_raise', 'convertible_bond', 'warrant', 'supply_contract',
                  'facility_investment', 'material_management_matter'}
 SEC_REPORTS = {'10-Q', '10-K', '20-F'}
@@ -286,11 +286,13 @@ def saved_market_rows(display, source):
         night = _saved_night_basis(fact)
         if level is None and pct is None and bp is None:
             continue
+        publication_sha256 = (fields.get('publication_context') or {}).get('response_sha256')
         results.append(dict(series=fields.get('series_code') or fields.get('symbol') or fields.get('sector_code'),
             provider=fields.get('provider') or '기존 시장 분석', observed_date=fact['as_of_date'],
             value=level, unit=unit, change_pct=pct, change_bp=bp,
             previous_observed_date=fields.get('previous_observation_date'),
-            source_ref=fact_id, source_url=None, **(night or {})))
+            source_ref=fact_id, source_url=None, **(night or {}),
+            **({'source_sha256': publication_sha256} if publication_sha256 else {})))
     return results
 
 
@@ -407,6 +409,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
     throttled = set()
 
     def cover(topic, provider, status, **details):
+        details.setdefault('http_capture', dict(status='NO_REQUEST', attempts=[]))
         result['coverage'].append(dict(topic=topic, provider=provider, status=status, **details))
 
     def remaining():
@@ -430,8 +433,10 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             capture.start(dict(provider=provider, topic=topic, **details))
 
         def finished(outcome):
-            refs = capture.finish(outcome) if capture else []
-            return {'http_receipts': refs} if refs else {}
+            if not capture:
+                return dict(http_capture=dict(status='NOT_CONFIGURED', attempts=[]))
+            refs, summary = capture.finish(outcome)
+            return dict(http_capture=summary, **({'http_receipts': refs} if refs else {}))
 
         try:
             async with asyncio.timeout(min(READ_SECONDS, seconds)):
@@ -439,7 +444,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             if remaining() < 0:
                 raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
-            cover(topic, provider, 'TIMEOUT', **details, **finished('TIMEOUT'))
+            cover(topic, provider, 'TIMEOUT', queried_at=checked.isoformat(), **details, **finished('TIMEOUT'))
             return None
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
@@ -452,7 +457,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         except (httpx.RequestError, ImportError, ValueError, TypeError, AttributeError, IndexError, KeyError,
                 ArithmeticError, ElementTree.ParseError):
             cover(topic, provider, 'UNAVAILABLE', reason='SOURCE_OR_PAYLOAD_UNAVAILABLE',
-                  **details, **finished('SOURCE_OR_PAYLOAD_UNAVAILABLE'))
+                  queried_at=checked.isoformat(), **details, **finished('SOURCE_OR_PAYLOAD_UNAVAILABLE'))
             return None
         return value, checked, clock(), finished('PARSED')
 

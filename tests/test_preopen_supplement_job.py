@@ -116,7 +116,8 @@ def test_optional_io_failure_preserves_base_without_reissuing(tmp_path, monkeypa
     assert len(attempts) == int(failure == 'complete')
 
 
-def test_preopen_freezes_http_receipts_without_rereading_sources(tmp_path, monkeypatch):
+@pytest.mark.parametrize('fail_source_dir', [False, True])
+def test_preopen_freezes_http_receipts_without_rereading_sources(tmp_path, monkeypatch, fail_source_dir):
     lease = tmp_path / 'shared.lock'
     lease.touch()
     calls = []
@@ -133,14 +134,27 @@ def test_preopen_freezes_http_receipts_without_rereading_sources(tmp_path, monke
     args = dict(run_roots={'kr': tmp_path / 'regular'}, preview_root=tmp_path / 'preview', collect=True,
         shared_lease_path=lease, clock=lambda: datetime.fromisoformat('2026-12-01T07:30:00+09:00'),
         settings=Settings(_env_file=None, ohlcv_base_url='https://ohlcv.test', fred_api_key=None, ecos_api_key=None))
+    opening = args['preview_root'] / 'openings/kr/2026-12-01'
+    if fail_source_dir:
+        opening.mkdir(parents=True)
+        # Block only source persistence. Opening manifest and terminal remain writable.
+        (opening / 'source').write_bytes(b'cannot create directory here')
     result = asyncio.run(job.run_preopen('kr', **args))
     manifest_path = Path(result['preview_path'])
     before = manifest_path.read_bytes()
     manifest = json.loads(before)
     assert manifest['mode'] == 'NO_SEND' and not result['normal_messages_sent']
     evidence = manifest['metadata']['source_receipts']
-    assert len(evidence) == len(calls) == 5
-    opening = args['preview_root'] / 'openings/kr/2026-12-01'
+    assert len(calls) == 5 and len(evidence) == (0 if fail_source_dir else len(calls))
+    failed_reads = [row for row in manifest['metadata']['source_coverage'] if row.get('reason') == 'HTTP_502']
+    assert len(failed_reads) == 5
+    for row in failed_reads:
+        attempt, = row['http_capture']['attempts']
+        assert row['status'] == 'UNAVAILABLE' and attempt['read_outcome'] == 'HTTP_502'
+        assert attempt['raw_sha256'] == sha256_bytes(body) and attempt['http_status'] == 502
+        if fail_source_dir:
+            assert attempt['body_status'] == 'BODY_WRITE_FAILED' and attempt['receipt_status'] == 'RECEIPT_WRITE_FAILED'
+            assert 'body_path' not in attempt and 'receipt_path' not in attempt
     for ref in evidence:
         receipt = json.loads((opening / ref['receipt_path']).read_bytes())
         assert (opening / receipt['body_path']).read_bytes() == body
