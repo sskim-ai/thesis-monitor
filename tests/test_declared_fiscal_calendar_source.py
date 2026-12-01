@@ -85,6 +85,42 @@ def test_old_duration_tolerance_is_not_introduced():
     assert annual_comparability(current, prior, proof) is None
 
 
+@pytest.mark.parametrize("declaration", [
+    "References to 2026, 2025, and 2024 relate to the 52-week fiscal years ended ",
+    "Fiscal years 2026, 2025, and 2024 were 52-week periods ended ",
+])
+@pytest.mark.parametrize("mutation", [None, "different_end", "incomplete_list", "script", "expected"])
+def test_common_week_count_references_exact_named_fiscal_years(declaration, mutation):
+    issuer = "654321"
+    raw = document(issuer, "Sunday", "June", 30, "2026-06-28", "2025-06-29")
+    raw = raw.replace(raw[raw.index(b'<p>'):raw.index(b'</p>') + 4],
+        ('<p>Our fiscal year ends on the Sunday nearest to June 30. ' + declaration +
+         'June 28, 2026, June 29, 2025, and June 30, 2024.</p>').encode())
+    # Reuse the issuer contexts with the explicit common 52-week duration.
+    raw = raw.replace(b'2025-06-23', b'2025-06-30')
+    if mutation == "different_end":
+        raw = raw.replace(b'June 28, 2026', b'June 27, 2026')
+    elif mutation == "incomplete_list":
+        raw = raw.replace(b', and June 30, 2024', b'')
+    elif mutation == "script":
+        raw = raw.replace(b'<p>', b'<script>').replace(b'</p>', b'</script>')
+    elif mutation == "expected":
+        raw = raw.replace(b'52-week', b'expected 52-week')
+    filing = dict(FILING, reportDate="2026-06-28")
+    proof = extract_policy(raw, issuer=issuer, filing=filing)
+    current, prior = pair(issuer, "2026-06-28", "2025-06-29")
+    current["period_start"] = "2025-06-30"
+    if mutation:
+        assert proof["status"] == "UNPROVEN"
+        assert annual_comparability(current, prior, proof) is None
+    else:
+        assert proof["status"] == "PROVEN"
+        assert [(row["fiscal_year"], row["weeks"]) for row in proof["years"]] == [(2025, 52), (2026, 52)]
+        compared = annual_comparability(current, prior, proof)
+        assert compared["current_weeks"] == compared["prior_weeks"] == 52
+        assert compared["value_adjustment"] is None
+
+
 @pytest.mark.parametrize("mutation", [
     "instant", "forever", "split_period", "misplaced_identifier",
     "nested_identifier", "nested_start", "nested_end",

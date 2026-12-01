@@ -213,7 +213,31 @@ class PlainText(HTMLParser):
         self.parts = []
 
     def handle_data(self, value):
-        self.parts.append(value)
+        if self.cdata_elem is None:
+            self.parts.append(value)
+
+
+def _dated_week_years(text):
+    year = r'20\d{2}'
+    end = r'[A-Za-z]+ \d{1,2}, 20\d{2}'
+    # Some reports state the common week count once for a list of named
+    # fiscal years and a corresponding list of exact end dates.
+    pattern = (rf'\b(?:References to|Fiscal years) ((?:{year},? )+(?:and )?{year}) '
+        rf'(?:relate to the|represent the|represented the|were) '
+        rf'(52|53)-week (?:fiscal years|periods) ended ((?:{end},? )+(?:and )?{end})\.')
+    declared = []
+    for match in re.finditer(pattern, text, re.I):
+        years = list(map(int, re.findall(year, match[1])))
+        dates = re.findall(end, match[3])
+        if len(years) != len(dates) or len(years) != len(set(years)):
+            return None
+        for fiscal_year, period_end in zip(years, dates, strict=True):
+            try:
+                period_end = datetime.strptime(period_end, '%B %d, %Y').date()
+            except ValueError:
+                return None
+            declared.append((fiscal_year, int(match[2]), match[0], period_end))
+    return declared
 
 
 def extract_policy(raw, *, issuer, filing):
@@ -226,6 +250,11 @@ def extract_policy(raw, *, issuer, filing):
     declared = list(re.finditer(
         r'fiscal year is the 52\s*-\s*or 53-week period ending on the '
         r'(\w+) (?:closest|nearest) to (\w+) (\d{1,2})\.', text, re.I))
+    dated_years = _dated_week_years(text)
+    if dated_years:
+        declared.extend(re.finditer(
+            r'(?:fiscal year ends on|52/53-week fiscal year basis with the year ending on) the '
+            r'(\w+) (?:closest|nearest) to (\w+) (\d{1,2})\.', text, re.I))
     policies.extend(declared)
     result = dict(contract=CONTRACT, issuer=str(issuer).zfill(10), filing=filing,
         source_payload_sha256=sha256_bytes(raw), policies=[], years=[], status='UNPROVEN')
@@ -256,10 +285,10 @@ def extract_policy(raw, *, issuer, filing):
                     continue
                 if record not in result['years']:
                     result['years'].append(record)
-    ambiguous = False
+    ambiguous = dated_years is None
     if declared:
-        bound_years = _context_bound_declared_years(raw, text, result)
-        ambiguous = bound_years is None
+        bound_years = _context_bound_declared_years(raw, text, result, dated_years or ())
+        ambiguous = ambiguous or bound_years is None
         result['years'].extend(bound_years or [])
         year_values = {}
         for row in result['years']:
@@ -271,7 +300,7 @@ def extract_policy(raw, *, issuer, filing):
     return result
 
 
-def _context_bound_declared_years(raw, text, proof):
+def _context_bound_declared_years(raw, text, proof, dated_years=()):
     """Declared FY labels need matching issuer-wide source contexts, not inferred FYs."""
     from app.services.sec_primary_inline_financial import (
         InlineDocument, INSTANCE, descendants, content,
@@ -281,12 +310,14 @@ def _context_bound_declared_years(raw, text, proof):
     if len(rules) != 1:
         return []
     declarations = {}
+    for year, weeks, evidence, stated_end in dated_years:
+        declarations.setdefault(year, []).append((weeks, evidence, stated_end))
     for match in re.finditer(
             r'Fiscal (20\d{2})(?: and (20\d{2}))? (?:each )?contained (52|53) weeks', text, re.I):
         for year in (match[1], match[2]):
             if year:
-                declarations.setdefault(int(year), []).append((int(match[3]), match[0]))
-    if any(len({weeks for weeks, _ in values}) != 1 for values in declarations.values()):
+                declarations.setdefault(int(year), []).append((int(match[3]), match[0], None))
+    if any(len({weeks for weeks, _, _ in values}) != 1 for values in declarations.values()):
         return None
     parser = InlineDocument()
     parser.feed(raw.decode('utf-8', errors='replace'))
@@ -299,12 +330,14 @@ def _context_bound_declared_years(raw, text, proof):
     weekday, month, day = next(iter(rules))
     output = []
     for year, values in sorted(declarations.items()):
-        weeks, evidence = values[0]
+        weeks, evidence, _ = values[0]
         try:
             anchor = date(year, month, day)
         except ValueError:
             return None
         end = anchor + timedelta(days=(weekday - anchor.weekday() + 3) % 7 - 3)
+        if any(stated_end not in (None, end) for _, _, stated_end in values):
+            return None
         if any(row['fiscal_year'] == year and (row['weeks'] != weeks or row['period_end'] != end.isoformat())
                for row in proof['years']):
             return None
