@@ -6,6 +6,7 @@ from app.services.kr_forward_valuation_message import build_plan, render, valuat
 from app.services.monitoring_summary import summary_message, verify_summary_message
 from app.services.preopen_base import PreopenBase
 from app.services.preopen_briefing import preopen_window, render_briefing
+from app.services.unified_snapshot_contract import digest
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 from scripts.kis_current_fy1_owner import current_fper
 from tests.test_c44_renderer_replay import synthetic_renderer_case
@@ -42,7 +43,11 @@ def test_kis_inputs_are_bound_to_detail_summary_and_next_open(monkeypatch):
     opening = datetime.fromisoformat('2026-11-24T07:45:00+09:00')
     base = PreopenBase(day,'COMPLETE',session=day,messages=messages,subjects=[ticker],rows=summary['summary_binding']['rows'])
     opened = render_briefing('kr', preopen_window('kr',opening),base,dict(market=[],events={},coverage=[]),opening)
-    assert all(line in message['text'] for message in [summary, opened[1], opened[2]])
+    assert line in summary['text'] and line in opened[2]['text']
+    assert line not in opened[1]['text'] and '오늘 확인 · 장전 실제 가격 미확보' in opened[1]['text']
+    assert opened[1]['base_content_sha256'] == digest(summary['text'])
+    assert opened[2]['base_content_sha256'] == digest(detail['text'])
+    assert opened[2]['text'].endswith(detail['text'])
 
     # A retained plan still checks and displays the historical row format.
     prepared = renderer.prepare_stock_message(session,ticker)
