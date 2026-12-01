@@ -276,7 +276,10 @@ async def _sec(client, security, *, first, today, settings):
     response = await client.get(SecEdgarProvider.endpoint_template.format(cik=cik),
         headers={'User-Agent': settings.sec_user_agent, 'Accept': 'application/json'})
     response.raise_for_status()
-    payload = response.json()
+    return _sec_filings(response.json(), cik, first=first, today=today)
+
+
+def _sec_filings(payload, cik, *, first, today):
     if str(payload.get('cik', '')).zfill(10) != cik:
         raise ValueError('sec_submission_issuer_mismatch')
     filings = payload['filings']
@@ -286,7 +289,7 @@ async def _sec(client, security, *, first, today, settings):
     if not all(isinstance(column, list) for column in columns) or len({len(c) for c in columns}) != 1:
         raise ValueError('sec_submission_parallel_arrays')
     count = len(columns[0])
-    times, items = recent.get('acceptanceDateTime', []), recent.get('items', [])
+    times, items, periods = (recent.get(key, []) for key in ('acceptanceDateTime', 'items', 'reportDate'))
     gap = any((end := _day(old.get('filingTo'))) is None or end >= first for old in filings.get('files', ()))
     candidates, unsupported = [], []
     for index, (form, receipt, document, filed) in enumerate(zip(*columns, strict=True)):
@@ -310,9 +313,11 @@ async def _sec(client, security, *, first, today, settings):
         section = {part for value in values if re.fullmatch(r'[0-9]+\.[0-9]{2}', part := value.strip())}
         material = category in SEC_REPORTS or (category == '8-K' and bool(section & SEC_MATERIAL_ITEMS))
         url = f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{receipt.replace("-", "")}/{document}'
+        period = _day(periods[index]) if isinstance(periods, list) and index < len(periods) else None
         candidates.append(_event_row('sec_edgar', receipt, str(form), url, published, at,
             official=True, material=material, revision=str(form).endswith('/A'),
             filing_metadata=dict(issuer_cik=cik, filing_form=str(form), filing_items=sorted(section),
+                filing_primary_document=document, filing_report_end=_iso(period), filing_date=_iso(_day(filed)),
                 materiality_basis=('FILING_FORM' if category in SEC_REPORTS else 'FILING_ITEM') if material else None)))
     return candidates, gap or (bool(times) and len(times) != count), unsupported
 
