@@ -181,8 +181,8 @@ def verified_statement(raw, request, receipt, *, security, filing):
 def archived_statement_rows(statement, filing, report):
     """Reuse B1's actual account and period projection when the versioned XML is available."""
     note = _dart_share_note(*report)
-    exact = {concept: metric for metric in ('basic_eps','diluted_eps','common_equity',
-             'owners_parent_equity','common_shares_outstanding') for concept in FINANCIAL_ACCOUNT_IDS[metric]}
+    exact = {concept: metric for metric in ('basic_eps','diluted_eps','owners_parent_equity')
+             for concept in FINANCIAL_ACCOUNT_IDS[metric]}
     for ordinal, raw in enumerate(statement['rows']):
         metric = ('owners_parent_equity' if _dart_sce_parent(raw)
                   else exact.get(str(raw.get('account_id','')).lower()))
@@ -255,6 +255,10 @@ def retained_split_proof(action):
         before, after = (int(row[field]) for field in ('inter_bf_face_amt','inter_af_face_amt'))
         beginning = date.fromisoformat(family['guard_envelope']['start'])
         last = date.fromisoformat(action['price_date'])
+        page_times = [[datetime.fromisoformat(page['retrieved_at']) for page in variant['pages']]
+                      for variant in variants.values()]
+        if any(not times or any(t.utcoffset() is None for t in times) for times in page_times):
+            return None
     except (KeyError,ValueError,TypeError):
         return None
     if (row['sht_cd'] != action['security_code'] or not beginning <= halt_first <= record <= halt_last < first_new <= last
@@ -267,7 +271,7 @@ def retained_split_proof(action):
                 first_new_quote_session=first_new.isoformat(), halt_start=halt_first.isoformat(),
                 halt_end=halt_last.isoformat(), face_before=before, face_after=after,
                 ratio_numerator=ratio.numerator, ratio_denominator=ratio.denominator,
-                captured_at=max(p['retrieved_at'] for p in family['pages']))
+                captured_at=max(t for times in page_times for t in times).isoformat())
 
 
 def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_frozen_at, split=None):
@@ -318,12 +322,12 @@ def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_
         inputs[role] = bars, max(captures)
     raw, raw_capture = inputs['unadjusted_weekly_valuation']
     adjusted, adj_capture = inputs['adjusted_weekly']
+    split_anchored = False
     if split:
         listing = date.fromisoformat(split['first_new_quote_session'])
         new_quotes = (d[0].isoformat() for d in sessions.values() if listing <= d[0] and d[-1] <= assessment)
-        if not cal.is_session(listing) or not any(key in series['unadjusted_weekly_valuation'][1]
-                and key in series['adjusted_weekly'][1] and raw[key][0] == adjusted[key][0] for key in new_quotes):
-            split = None
+        split_anchored = cal.is_session(listing) and any(key in series['unadjusted_weekly_valuation'][1]
+            and key in series['adjusted_weekly'][1] and raw[key][0] == adjusted[key][0] for key in new_quotes)
     prices, share_bases = [], {}
     epoch = epoch_kind = None
     for dates in sessions.values():
@@ -341,12 +345,12 @@ def retained_weekly_prices(technical, raw_pages, *, assessment_session, dataset_
             continue
         mode = None
         if label in series['adjusted_weekly'][1] and adj_bar:
-            halt_week = split and label <= split['halt_end'] and last.isoformat() >= split['halt_start']
-            old_week = split and split['window_start'] <= label and last.isoformat() < split['halt_start']
+            old_week = (split_anchored and split['window_start'] <= label
+                        and last.isoformat() < split['halt_start'])
             if old_week and all(raw_value * split['ratio_denominator'] == adjusted_value * split['ratio_numerator']
                                 for raw_value,adjusted_value in zip(raw_bar[0],adj_bar[0],strict=True)):
                 mode = 'KIS_EXACT_SPLIT_PRE_QUOTE_EPOCH'
-            elif not halt_week and not old_week and raw_bar[0] == adj_bar[0]:
+            elif (not split or label >= split['first_new_quote_session']) and raw_bar[0] == adj_bar[0]:
                 mode = 'RAW_ADJUSTED_OHLC_EQUAL'
         evidence = [raw_bar[1], series['role_receipts']['unadjusted_weekly_valuation']]
         basis_proof = split if mode == 'KIS_EXACT_SPLIT_PRE_QUOTE_EPOCH' else None
