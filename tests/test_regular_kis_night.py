@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -12,7 +13,7 @@ from app.services import prospective_class_c_owner as registration
 from app.services.canonical_source_replay import publication_inputs
 from app.services.kis_night_collection import (
     NOT_DISPATCHED_APPROVAL_DENIED, NOT_DISPATCHED_DEADLINE, NOT_DISPATCHED_PROVIDER_STOP,
-    prepare_kis_night,
+    kis_night_artifact_roots, prepare_kis_night,
 )
 from app.services.production_source_context import POLICY as SOURCE_POLICY, credential_binding
 from app.services.regular_kis_night import (
@@ -20,6 +21,7 @@ from app.services.regular_kis_night import (
     night_source_policy, regular_night_endpoints, regular_night_slots,
 )
 from app.services.selected_run_lifecycle import SelectedRunLedger
+from app.services.research_artifact_budget import ResearchArtifactBudget, artifact_scope
 from app.services.selected_source_plan import (
     KIS_NIGHT_REST, SelectedConsumerPolicy, build_stock_plan, compile_selected_plan, request_budget,
 )
@@ -139,9 +141,10 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
     monkeypatch.setattr('app.services.regular_kis_night.read_retained_krx_night_partition', fail_if_krx)
     compiled, _ = compile_regular('us', tmp_path)
     plan = compiled['plan']
-    folder = tmp_path/'source'
-    folder.mkdir()
-    ledger, owners = _ledger(tmp_path, compiled)
+    run = tmp_path/'regular-run'
+    folder = run/'source'
+    folder.mkdir(parents=True)
+    ledger, owners = _ledger(run, compiled)
     sent = []
     now = AT+timedelta(seconds=1)
     def clock():
@@ -181,8 +184,14 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
         return httpx.Response(200, json=payload)
 
     stop = AT+timedelta(minutes=5)
-    value = asyncio.run(collect_regular_night(plan=plan,settings=SETTINGS,ledger=ledger,root=folder,
-        inner=httpx.MockTransport(handler),guard=lambda:None,cutoff=stop,clock=clock))
+    cache = Path(plan.kis_night_rest['cache_directory'])
+    monkeypatch.setattr('app.services.research_artifact_budget.os.statvfs',
+                        lambda _: SimpleNamespace(f_bavail=20 * 1024**3, f_frsize=1))
+    artifacts = ResearchArtifactBudget(roots=kis_night_artifact_roots({run: 'source'}, cache))
+    with artifact_scope(artifacts):
+        value = asyncio.run(collect_regular_night(plan=plan,settings=SETTINGS,ledger=ledger,root=folder,
+            inner=httpx.MockTransport(handler),guard=lambda:None,cutoff=stop,clock=clock))
+    assert artifacts.measure()['source'] > sum(p.stat().st_size for p in cache.rglob('*') if p.is_file()) > 0
     physical = ledger.state()['runtime']
     assert physical['total']==len(sent) <= 8
     assert value['physical_http'] == len(value['attempts']) == len(sent)
@@ -229,7 +238,7 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
     durable_json(folder/'production-frozen-source-plan.json',frozen,exclusive=True)
     durable_json(folder/'acquisition-outcome.json',completed,exclusive=True)
     from scripts.regular_review_indexes import night_provenance
-    index = night_provenance(tmp_path)
+    index = night_provenance(run)
     assert index['value_sha256']==restored['value_sha256'] and len(index['sessions'])==len(value['observations'])
     assert index['physical_http'] == len(sent) and index['physical_accounting'] == value['physical_accounting']
     assert index['provider_policy'] == KIS_NIGHT_POLICY and index['period_only'] == value['period_only']

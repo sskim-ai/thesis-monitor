@@ -269,8 +269,10 @@ def _record_local_failure(directory, exc, *, config, session, generation=None, b
 
     try:
         from app.services.fresh_financial_stock_owner import BusinessMandatorySourceIncomplete
+        from app.services.kis_night_collection import KisNightCustodyError
 
         source_failure = type(exc) is BusinessMandatorySourceIncomplete
+        kis_custody = isinstance(exc, KisNightCustodyError)
         frames = []
         source_frame = False
         trace = exc.__traceback__
@@ -301,12 +303,13 @@ def _record_local_failure(directory, exc, *, config, session, generation=None, b
         path = directory/'failure-diagnostic.json'
         durable_json(path, dict(exception_class=type(exc).__name__,
             last_application_frame=frames[-1] if frames else None, application_frames=frames[-8:],
-            stable_error_code=(BusinessMandatorySourceIncomplete.code if source_failure
+            stable_error_code=(exc.receipt['code'] if kis_custody else BusinessMandatorySourceIncomplete.code if source_failure
                 else error_code if error_code in allowed_codes else None), stage=stage, NO_SEND=True,
             market=config.market, target_session=session, source_generation=generation,
             code_commit=config.code_commit, runtime_module_sha256=sha256_bytes(Path(__file__).read_bytes()),
             source_seal_file_sha256=seal_sha, recorded_before_owner_cleanup=before_owner_cleanup,
-            **(dict(source_context=exc.source_context) if source_failure else {})), exclusive=True)
+            **(dict(source_context=exc.source_context) if source_failure else {}),
+            **(dict(source_custody=exc.receipt) if kis_custody else {})), exclusive=True)
         body = path.read_bytes()
         durable_json(directory/'failure-diagnostic-sha256.json', dict(
             file=path.name, bytes=len(body), sha256=sha256_bytes(body)), exclusive=True)
@@ -350,9 +353,11 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     from app.macro.providers.market import MARKET_SYMBOLS
     from app.services import prospective_class_c_owner as registration
     from app.services.kiwoom_global_lane import configured_lane
+    from app.services.kis_night_collection import KisNightCustodyError, kis_night_artifact_roots, kis_night_cache_path
     from app.services.production_source_configuration import ProductionSourceConfiguration
     from app.services.production_source_backend import runtime_code_identity
     from app.services.production_source_context import POLICY, credential_binding, inspect_native
+    from app.services.research_artifact_budget import ResearchArtifactBudget, artifact_scope
     from app.services.selected_run_lifecycle import SelectedRunLedger
     from app.services.selected_source_context import freeze_registered_child
     from app.services.selected_source_plan import SelectedConsumerPolicy, SelectedRequestPlan, request_budget
@@ -398,20 +403,28 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         master += '-once-' + one_shot_tag
     generation, execution = master+'-source', master+'-consumer'
     runtime = _local_model_runtime(execution)
+    regular_night = one_shot_tag is None
+    settings = Settings(_env_file=config.settings_env_file, notification_dry_run=True,
+        unified_snapshot_enabled=True, unified_snapshot_adapter_version='production-v1',
+        unified_snapshot_runtime_contract='unified-query-time-snapshot-v2',
+        unified_snapshot_live_delivery_authorized=False, data_dir=str(directory/'results'),
+        us_price_structure_v3_enabled=True, kr_price_structure_v3_enabled=True)
+    cache = kis_night_cache_path({'kr': directory.parent}, settings) if regular_night else None
+    artifacts = ResearchArtifactBudget(roots=kis_night_artifact_roots(
+        {directory:'source', directory/'results':'result', runtime:'scratch'}, cache))
     durable_json(directory/'model-runtime-preflight.json', dict(
         execution=execution, runtime_root=str(runtime), uid=runtime.stat().st_uid,
         runtime_state_retention='REMOVE_AFTER_WORKER_GROUP_EXIT',
         initial_code_identity=initial_code_identity,
         mode=stat.S_IMODE(runtime.stat().st_mode), git_markers=[],
         journal_path=str(runtime/'invocation-ledger'/execution/'events.jsonl'),
-        artifact_roots={str(directory):'source', str(directory/'results'):'result', str(runtime):'scratch'},
+        artifact_roots={str(path):role for path, role in artifacts.roots.items()},
         max_models=max_models,market_timeout_retry_cap=market_retry_cap,b2_retry_policy=retry_policy,
         before_registration_and_financial_HTTP=True), exclusive=True)
     source_config = ProductionSourceConfiguration.model_validate_json(config.source_configuration.read())
     binding = _local_model_binding(config)
     os.environ['KIWOOM_GLOBAL_LANE_REQUIRED'] = '1'
     endpoints = json.loads(config.endpoint_rules.read())
-    regular_night = one_shot_tag is None
     required_providers = LOCAL_PROVIDERS[market]
     if regular_night:
         # Older US launch files still list the retired night-only KRX route.
@@ -421,11 +434,6 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         consumer_policy = SelectedConsumerPolicy(us_night=KIS_NIGHT_REST)
     if set(endpoints) != required_providers:
         raise ValueError('local_schedule_original_provider_scope_required')
-    settings = Settings(_env_file=config.settings_env_file, notification_dry_run=True,
-        unified_snapshot_enabled=True, unified_snapshot_adapter_version='production-v1',
-        unified_snapshot_runtime_contract='unified-query-time-snapshot-v2',
-        unified_snapshot_live_delivery_authorized=False, data_dir=str(directory/'results'),
-        us_price_structure_v3_enabled=True, kr_price_structure_v3_enabled=True)
     source_policy = POLICY
     if regular_night:
         from app.services.regular_kis_night import night_source_policy, regular_night_endpoints
@@ -502,6 +510,8 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary,
             **(dict(kis_night_settings=settings, kis_night_run_root=directory.parent) if regular_night else {}))
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
+        if regular_night and (plan.kis_night_rest or {}).get('cache_directory') != str(cache):
+            raise KisNightCustodyError('KIS_NIGHT_FROZEN_CACHE_PATH_DRIFT', 'CACHE_ROOT')
         if market == 'kr':
             from app.services.selected_kis_sources import validate_plan, require_persisted_plan
             if kis is None or digest(kis) != plan.kis_plan_sha256 or validate_plan(kis) != plan.subjects:
@@ -535,8 +545,6 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             frozen=frozen, compiler=compiler, kis_plan=kis, credentials=credentials, policy=source_policy,
             deadline=time.monotonic()+(1800 if market == 'us' else 600),
             execution_generation=execution, mixed_limitations=market == 'us', native_settings=settings)
-        from app.services.research_artifact_budget import ResearchArtifactBudget, artifact_scope
-        artifacts = ResearchArtifactBudget(roots={directory:'source', directory/'results':'result', runtime:'scratch'})
         model = dict(binding=binding, runtime_root=runtime,
             journal_path=runtime/'invocation-ledger'/execution/'events.jsonl', run_ledger=ledger,
             approved_max_invocations=ledger.identity['max_models'],

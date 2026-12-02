@@ -14,6 +14,7 @@ from pathlib import Path
 from app.jobs.unified_market_snapshot import (
     _local_lock, _local_model_binding, _local_model_runtime, _verify_local_code_pin, read_local_configuration,
 )
+from app.services.kis_night_collection import KisNightCustodyError, record_kis_night_custody_failure
 from app.services.preopen_base import read_preopen_base
 from app.services.preopen_briefing import effective_view, preopen_window, render_briefing
 from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
@@ -22,11 +23,13 @@ from app.services.preopen_retained_filing import RetainedSecFiling, attach_retai
 from app.services.preopen_retained_kis import RetainedKisOpening, attach_retained_kis_opening
 from app.services.preopen_sources import collect_preopen_sources
 from app.services.production_delivery import destination_fingerprint
+from app.services.research_artifact_budget import plain_path
 from app.services.unified_run_artifacts import SECRET_KEY
 from app.services.unified_snapshot_contract import digest
 
 
 LOCAL_PREVIEW_FINGERPRINT = digest({'destination': 'PREOPEN_LOCAL_NO_SEND'})
+KIS_CUSTODY_STOP = 'kis-night-custody-failure.json'
 
 
 def utc_now():
@@ -58,6 +61,9 @@ async def run_preopen(
         prior = await reconcile_opening(opening=opening, **delivery_scope)
         if prior is not None:
             return prior
+        if plain_path(opening / KIS_CUSTODY_STOP).exists():
+            return dict(status='STOPPED_NO_SEND', reason='KIS_NIGHT_LOCAL_CUSTODY_FAILURE',
+                        normal_messages_sent=False, model_calls=0)
         return await _prepare_opening(
             opening, market, window, run_roots, delivery_scope, clock=clock, collect=collect,
             shared_lease_path=shared_lease_path, settings=settings, configuration=configuration,
@@ -95,6 +101,12 @@ def _recovery_root(plan):
 def _unavailable_supplements(base, status):
     return {ticker: {'status': status} for ticker, row in base.omitted.items()
             if row.get('status') == 'B2_UNISSUED_TIMEOUT'}
+
+
+def _stop_for_kis_custody(opening, error):
+    record_kis_night_custody_failure(opening / KIS_CUSTODY_STOP, error)
+    return dict(status='STOPPED_NO_SEND', reason='KIS_NIGHT_LOCAL_CUSTODY_FAILURE',
+                custody=error.receipt, normal_messages_sent=False, model_calls=0)
 
 
 async def _complete_plan(plan, *, clock, runtime, unavailable):
@@ -159,6 +171,8 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                     prior_news = read_prior_news_coverage(**delivery_scope, before=clock())
                     sources = await collect_preopen_sources(market, **source_scope, enable_network=True,
                         capture_directory=opening / 'source', prior_news_coverage=prior_news)
+                except KisNightCustodyError as exc:
+                    return _stop_for_kis_custody(opening, exc)
                 except TimeoutError:
                     source_status = 'TIMEOUT'
                 except (ImportError, OSError, ValueError):
@@ -177,7 +191,10 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             unavailable='INSUFFICIENT_PREPARATION_WINDOW' if source_status == 'TIMEOUT' else source_status,
         )
     if sources is None:
-        sources = await collect_preopen_sources(market, **source_scope, enable_network=False)
+        try:
+            sources = await collect_preopen_sources(market, **source_scope, enable_network=False)
+        except KisNightCustodyError as exc:
+            return _stop_for_kis_custody(opening, exc)
     if source_status:
         sources['coverage'].append({'topic': 'market', 'provider': 'preopen', 'status': source_status})
 

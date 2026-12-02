@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import stat
 
 import httpx
 
@@ -16,8 +17,8 @@ from app.services.night_futures_session_mapping_service import (
     NightFuturesSessionMapping,
     map_latest_completed_kis_night_session,
 )
-from app.services.research_artifact_budget import plain_path
-from app.services.unified_run_artifacts import durable_bytes, sha256_bytes
+from app.services.research_artifact_budget import ArtifactCapacityError, active_budget, plain_path
+from app.services.unified_run_artifacts import durable_bytes, durable_json, sha256_bytes
 from app.services.unified_snapshot_contract import digest, encoded
 
 
@@ -73,6 +74,75 @@ class NightNotDispatched:
 
 class NightDispatchDenied(Exception):
     """The local transport gate refused the request before wire dispatch."""
+
+
+class KisNightCustodyError(RuntimeError):
+    """A local KIS artifact failure must stop dispatch and stay out of provider coverage."""
+
+    def __init__(self, code, role, *, classification='INTEGRITY', cause=None):
+        super().__init__(code)
+        self.receipt = dict(code=code, classification=classification, artifact_role=role)
+        if isinstance(cause, OSError) and type(cause.errno) is int:
+            self.receipt['errno'] = cause.errno
+        if isinstance(cause, ArtifactCapacityError):
+            self.receipt['capacity_code'] = cause.receipt['code']
+
+    def record_dispatches(self, attempts):
+        self.receipt.update(physical_http=len(attempts), physical_slots=[row['slot'] for row in attempts])
+
+
+def record_kis_night_custody_failure(path, error):
+    try:
+        durable_json(plain_path(path), error.receipt, exclusive=True)
+    except (OSError, ValueError):
+        pass  # The original failure remains authoritative if this volume cannot write.
+
+
+def _custody_path(path, role):
+    try:
+        return plain_path(path)
+    except (ValueError, OSError) as exc:
+        raise KisNightCustodyError('KIS_NIGHT_ARTIFACT_PATH_UNSAFE', role, cause=exc) from exc
+
+
+def _directory(path, role):
+    path = _custody_path(path, role)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return path
+    except OSError as exc:
+        raise KisNightCustodyError('KIS_NIGHT_DIRECTORY_READ_FAILED', role,
+                                   classification='STORAGE', cause=exc) from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise KisNightCustodyError('KIS_NIGHT_ARTIFACT_DIRECTORY_REQUIRED', role)
+    return path
+
+
+def kis_night_artifact_roots(roots, cache):
+    """Add only the dedicated cache. An ancestor or result/scratch area cannot become a cache."""
+    roots = {plain_path(path): role for path, role in roots.items()}
+    if cache is not None:
+        cache = _directory(cache, 'CACHE_ROOT')
+        if any(cache.is_relative_to(root) or root.is_relative_to(cache) for root in roots):
+            raise KisNightCustodyError('KIS_NIGHT_CACHE_ROOT_OVERLAP', 'CACHE_ROOT')
+        roots[cache] = 'source'
+    return roots
+
+
+def require_kis_night_cache_budget(cache):
+    budget = active_budget()
+    if budget is None or cache is None:
+        return
+    if budget.roots.get(cache) != 'source':
+        raise KisNightCustodyError('KIS_NIGHT_CACHE_ROOT_NOT_DECLARED', 'CACHE_ROOT')
+    try:
+        budget.check(path=cache, role='source')
+    except (OSError, ArtifactCapacityError) as exc:
+        raise KisNightCustodyError('KIS_NIGHT_CACHE_BUDGET_FAILED', 'CACHE_ROOT',
+                                   classification='STORAGE', cause=exc) from exc
+    except ValueError as exc:
+        raise KisNightCustodyError('KIS_NIGHT_CACHE_BUDGET_INTEGRITY', 'CACHE_ROOT', cause=exc) from exc
 
 
 class _NightDispatch:
@@ -192,13 +262,16 @@ def _credentials(settings):
 
 def kis_night_cache_path(run_roots, settings=None):
     configured = getattr(settings, 'kis_kr_night_cache_dir', None)
+    kr_root = run_roots.get('kr')
     if configured:
         directory = Path(configured)
         if not directory.is_absolute():
-            raise ValueError('KIS_NIGHT_CACHE_PATH_ABSOLUTE_REQUIRED')
-        return plain_path(directory)
-    kr_root = run_roots.get('kr')
-    return plain_path(Path(kr_root) / 'kis-night-cache') if kr_root else None
+            raise KisNightCustodyError('KIS_NIGHT_CACHE_PATH_ABSOLUTE_REQUIRED', 'CACHE_ROOT')
+        if directory == Path.home() or directory.parent == directory or (
+                kr_root is not None and Path(kr_root).absolute().is_relative_to(directory)):
+            raise KisNightCustodyError('KIS_NIGHT_CACHE_ROOT_OVERLAP', 'CACHE_ROOT')
+        return _directory(directory, 'CACHE_ROOT')
+    return _directory(Path(kr_root) / 'kis-night-cache', 'CACHE_ROOT') if kr_root else None
 
 
 def _quote_slots(*, legacy=False):
@@ -249,38 +322,51 @@ def _valid_receipt_path(value):
     ) and Path(value).as_posix() == value)
 
 
-def _original(cache_directory, relative, *, cutoff, request=None, allow_ineligible=False):
+def _original(cache_directory, relative, *, cutoff, request=None, allow_ineligible=False,
+              include_receipt_bytes=False):
     if cache_directory is None or not _valid_receipt_path(relative):
-        raise ValueError('KIS_NIGHT_ORIGINAL_PATH_INVALID')
-    path = plain_path(Path(cache_directory) / relative)
-    if not path.is_file() or path.stat().st_size > 16384:
-        raise ValueError('KIS_NIGHT_RECEIPT_UNAVAILABLE')
+        raise KisNightCustodyError('KIS_NIGHT_ORIGINAL_PATH_INVALID', 'CACHE_RECEIPT')
+    path = _custody_path(Path(cache_directory) / relative, 'CACHE_RECEIPT')
     try:
-        receipt = json.loads(path.read_bytes())
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16384:
+            raise KisNightCustodyError('KIS_NIGHT_RECEIPT_UNAVAILABLE', 'CACHE_RECEIPT')
+        receipt_bytes = path.read_bytes()
+        receipt = json.loads(receipt_bytes)
         sha = digest(receipt)
         sent, received = _clock(receipt['sent_at']), _clock(receipt['received_at'])
         expected_scope = 'master' if receipt['request']['slot'] == 'master' else 'quotes/' + digest(receipt['request'])
-        if (receipt['contract'] != RECEIPT_CONTRACT or receipt['provider'] != 'KIS'
-                or receipt['evidence'] not in EVIDENCE or not path.name.endswith(sha + '.json')
-                or not path.name.startswith('receipt-' + _receipt_stamp(received) + '-')
-                or Path(relative).parent.as_posix() != expected_scope or sent > received
-                or (not allow_ineligible and (received > cutoff or receipt['http_status'] != 200))
-                or (request is not None and receipt['request'] != request.public())):
-            raise ValueError('KIS_NIGHT_RECEIPT_BINDING_INVALID')
+        status = receipt['http_status']
+        bound = (receipt['contract'] == RECEIPT_CONTRACT and receipt['provider'] == 'KIS'
+                 and receipt['evidence'] in EVIDENCE and path.name == f'receipt-{_receipt_stamp(received)}-{sha}.json'
+                 and Path(relative).parent.as_posix() == expected_scope and sent <= received
+                 and (request is None or receipt['request'] == request.public()))
         raw_sha = receipt['raw_sha256']
         limit = _body_limit(receipt['request']['slot'])
-        if (not isinstance(raw_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', raw_sha)
-                or type(receipt['raw_bytes']) is not int or not 0 < receipt['raw_bytes'] <= limit):
-            raise ValueError('KIS_NIGHT_RECEIPT_BODY_INVALID')
-        body_path = plain_path(path.parent / ('body-' + raw_sha + '.bin'))
-        if body_path.stat().st_size != receipt['raw_bytes']:
-            raise ValueError('KIS_NIGHT_RAW_LENGTH_CHANGED')
+        size = receipt['raw_bytes']
+    except OSError as exc:
+        raise KisNightCustodyError('KIS_NIGHT_RECEIPT_READ_FAILED', 'CACHE_RECEIPT',
+                                   classification='STORAGE', cause=exc) from exc
+    except (KeyError, TypeError, AttributeError, ValueError, RecursionError) as exc:
+        raise KisNightCustodyError('KIS_NIGHT_RECEIPT_BINDING_INVALID', 'CACHE_RECEIPT') from exc
+    if not bound:
+        raise KisNightCustodyError('KIS_NIGHT_RECEIPT_BINDING_INVALID', 'CACHE_RECEIPT')
+    if not allow_ineligible and (received > cutoff or status != 200):
+        raise ValueError('KIS_NIGHT_RECEIPT_NOT_ELIGIBLE')
+    if not isinstance(raw_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', raw_sha) or type(size) is not int or not 0 < size <= limit:
+        raise KisNightCustodyError('KIS_NIGHT_RECEIPT_BODY_INVALID', 'CACHE_RECEIPT')
+    body_path = _custody_path(path.parent / ('body-' + raw_sha + '.bin'), 'CACHE_BODY')
+    try:
+        info = body_path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+            raise KisNightCustodyError('KIS_NIGHT_RAW_LENGTH_CHANGED', 'CACHE_BODY')
         raw = body_path.read_bytes()
-        if sha256_bytes(raw) != raw_sha:
-            raise ValueError('KIS_NIGHT_RAW_HASH_CHANGED')
-    except (OSError, KeyError, TypeError, AttributeError, UnicodeError, RecursionError) as exc:
-        raise ValueError('KIS_NIGHT_ORIGINAL_UNAVAILABLE') from exc
-    return receipt, raw
+    except OSError as exc:
+        raise KisNightCustodyError('KIS_NIGHT_BODY_READ_FAILED', 'CACHE_BODY',
+                                   classification='STORAGE', cause=exc) from exc
+    if sha256_bytes(raw) != raw_sha:
+        raise KisNightCustodyError('KIS_NIGHT_RAW_HASH_CHANGED', 'CACHE_BODY')
+    return (receipt, raw, receipt_bytes) if include_receipt_bytes else (receipt, raw)
 
 
 def _reference(relative, receipt):
@@ -293,9 +379,15 @@ def _reference(relative, receipt):
 def _candidate_paths(cache_directory, request):
     if cache_directory is None:
         return ()
-    directory = plain_path(Path(cache_directory) / _scope(request))
-    return sorted((p.relative_to(cache_directory).as_posix() for p in directory.glob('receipt-*.json')
-                   if RECEIPT_NAME.fullmatch(p.name)), reverse=True)
+    directory = _directory(Path(cache_directory) / _scope(request), 'CACHE_RECEIPT')
+    try:
+        return sorted((p.relative_to(cache_directory).as_posix() for p in directory.iterdir()
+                       if RECEIPT_NAME.fullmatch(p.name)), reverse=True)
+    except FileNotFoundError:
+        return ()
+    except OSError as exc:
+        raise KisNightCustodyError('KIS_NIGHT_DIRECTORY_READ_FAILED', 'CACHE_RECEIPT',
+                                   classification='STORAGE', cause=exc) from exc
 
 
 def _parse_payload(raw):
@@ -352,7 +444,7 @@ def _find(cache_directory, request, cutoff, evidence, accept):
                 selected = accept(receipt, raw, relative)
                 if selected:
                     return relative, selected
-        except (ValueError, OSError):
+        except ValueError:
             continue
     return None, None
 
@@ -447,13 +539,19 @@ def _receipt_stamp(value):
     return value.astimezone(timezone.utc).strftime('%Y%m%d%H%M%S%f')
 
 
-def _immutable(path, content):
-    path = plain_path(path)
+def _immutable(path, content, *, role):
+    path = _custody_path(path, role)
     try:
-        durable_bytes(path, content, exclusive=True)
-    except FileExistsError:
-        if path.read_bytes() != content:
-            raise ValueError('KIS_NIGHT_IMMUTABLE_ARTIFACT_CONFLICT') from None
+        try:
+            durable_bytes(path, content, exclusive=True)
+        except FileExistsError:
+            if _custody_path(path, role).read_bytes() != content:
+                raise KisNightCustodyError('KIS_NIGHT_IMMUTABLE_ARTIFACT_CONFLICT', role) from None
+    except (OSError, ArtifactCapacityError) as exc:
+        raise KisNightCustodyError('KIS_NIGHT_ARTIFACT_WRITE_FAILED', role,
+                                   classification='STORAGE', cause=exc) from exc
+    except ValueError as exc:
+        raise KisNightCustodyError('KIS_NIGHT_ARTIFACT_WRITE_INTEGRITY', role, cause=exc) from exc
 
 
 def _safe_transport_reference(value):
@@ -469,7 +567,7 @@ def _safe_transport_reference(value):
 
 def _retain(cache_directory, request, response, *, evidence, secret_values):
     if cache_directory is None:
-        raise ValueError('KIS_NIGHT_CUSTODY_NOT_CONFIGURED')
+        raise KisNightCustodyError('KIS_NIGHT_CUSTODY_NOT_CONFIGURED', 'CACHE_ROOT')
     raw = response.body
     if not isinstance(raw, bytes) or not raw or len(raw) > _body_limit(request.slot):
         raise ValueError('KIS_NIGHT_RESPONSE_BYTES_UNAVAILABLE')
@@ -486,8 +584,8 @@ def _retain(cache_directory, request, response, *, evidence, secret_values):
                    transport_receipt=_safe_transport_reference(response.source_ref))
     folder = Path(_scope(request))
     basename = 'receipt-' + _receipt_stamp(_clock(response.received_at)) + '-' + digest(receipt) + '.json'
-    _immutable(cache_directory / folder / ('body-' + sha + '.bin'), raw)
-    _immutable(cache_directory / folder / basename, encoded(receipt) + b'\n')
+    _immutable(cache_directory / folder / ('body-' + sha + '.bin'), raw, role='CACHE_BODY')
+    _immutable(cache_directory / folder / basename, encoded(receipt) + b'\n', role='CACHE_RECEIPT')
     return (folder / basename).as_posix(), receipt
 
 
@@ -507,7 +605,9 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
     cutoff = _clock(cutoff) if cutoff is not None else plan.as_of
     if cutoff < plan.as_of:
         raise ValueError('KIS_NIGHT_CUTOFF_BEFORE_PLAN')
-    cache_directory = plain_path(cache_directory) if cache_directory is not None else None
+    cache_directory = _directory(cache_directory, 'CACHE_ROOT') if cache_directory is not None else None
+    if plan.cache_keys or (plan.slots and execute is not None):
+        require_kis_night_cache_budget(cache_directory)
     result = dict(plan=plan.to_wire(), cutoff=cutoff.isoformat(), maximum_physical_http=len(plan.slots),
                   physical_accounting=DISPATCH_ACCOUNTING, physical_http=0,
                   admitted_at=None, observations={}, period_only={}, attempts=[], admissions=[], originals=[], coverage={})
@@ -534,7 +634,7 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
                 result['admissions'].append(dict(slot=slot, mode='REUSED_ORIGINAL', **entry))
                 coverage[slot] = 'REUSED_ORIGINAL'
                 return parsed
-            except (ValueError, OSError) as exc:
+            except ValueError as exc:
                 coverage[slot] = _error_code(exc, 'KIS_NIGHT_REUSE_INVALID')
                 return None
         if slot not in plan.slots or execute is None:
@@ -578,6 +678,7 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
             coverage[slot] = summary['status'] = 'KIS_NIGHT_ATTEMPT_TIME_INVALID'
             return None
         retained = None
+        response_denial = None
         if slot != 'auth' and response.body:
             try:
                 relative, receipt = _retain(cache_directory, request, response, evidence=plan.evidence,
@@ -586,8 +687,13 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
                 result['originals'].append(dict(slot=slot, **retained))
                 summary.update(retained)
                 summary['body_status'] = 'RETAINED'
-            except (OSError, ValueError):
-                summary['body_status'] = 'BODY_OR_RECEIPT_WRITE_FAILED'
+            except KisNightCustodyError as exc:
+                exc.receipt['physical_attempt'] = {key: summary[key] for key in ('slot', 'http_status', 'received_at')}
+                exc.record_dispatches(attempts)
+                raise
+            except ValueError as exc:
+                response_denial = _error_code(exc, 'KIS_NIGHT_RESPONSE_INVALID')
+                summary['body_status'] = 'PROVIDER_BODY_INELIGIBLE'
         if stopped:
             reason = f'HTTP_{response.status}_PROVIDER_STOP'
         elif _clock(response.received_at) > cutoff:
@@ -597,7 +703,7 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
         elif response.status != 200:
             reason = 'HTTP_FAILURE'
         elif slot != 'auth' and not retained:
-            reason = 'KIS_NIGHT_ORIGINAL_NOT_RETAINED'
+            reason = response_denial or 'KIS_NIGHT_RESPONSE_BYTES_UNAVAILABLE'
         else:
             try:
                 parsed = accept(receipt if retained else None, response.body, relative if retained else None)
@@ -669,23 +775,26 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
 
 def copy_kis_night_admissions(result, cache_directory, destination):
     """Copy rather than mint originals. The run admission is separate from receipt time."""
-    destination = plain_path(destination)
+    destination = _directory(destination, 'SOURCE_COPY')
     references = {row['receipt_path']: row for row in (*result['originals'], *result['admissions'])}
     for relative, row in references.items():
-        receipt, raw = _original(cache_directory, relative, cutoff=None, allow_ineligible=True)
+        receipt, raw, receipt_bytes = _original(cache_directory, relative, cutoff=None, allow_ineligible=True,
+                                                include_receipt_bytes=True)
         expected = _reference(relative, receipt)
         if any(row[key] != value for key, value in expected.items()):
-            raise ValueError('KIS_NIGHT_EXPORT_ORIGINAL_CHANGED')
-        origin, body = plain_path(Path(cache_directory) / relative), destination / expected['body_path']
-        _immutable(destination / relative, origin.read_bytes())
-        _immutable(body, raw)
+            raise KisNightCustodyError('KIS_NIGHT_EXPORT_ORIGINAL_CHANGED', 'SOURCE_COPY')
+        _immutable(destination / expected['body_path'], raw, role='SOURCE_COPY')
+        _immutable(destination / relative, receipt_bytes, role='SOURCE_COPY')
     receipt = {key: result[key] for key in (
         'plan', 'cutoff', 'admitted_at', 'admissions', 'originals', 'attempts', 'coverage', 'physical_http',
         'maximum_physical_http')}
     if 'physical_accounting' in result:
         receipt['physical_accounting'] = result['physical_accounting']
-        require_dispatch_accounting(receipt)
-    _immutable(destination / 'admission.json', encoded(receipt) + b'\n')
+        try:
+            require_dispatch_accounting(receipt)
+        except ValueError as exc:
+            raise KisNightCustodyError('KIS_NIGHT_PHYSICAL_DISPATCH_ACCOUNTING_MISMATCH', 'SOURCE_COPY') from exc
+    _immutable(destination / 'admission.json', encoded(receipt) + b'\n', role='SOURCE_COPY')
     return dict(path='admission.json', sha256=digest(receipt), original_count=len(references))
 
 

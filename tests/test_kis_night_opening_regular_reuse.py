@@ -10,23 +10,28 @@ import pytest
 
 from app.config import Settings
 from app.services import regular_kis_night as regular
-from app.services.kis_night_collection import KIS_MASTER_URL, prepare_kis_night
+from app.services.kis_night_collection import KIS_MASTER_URL, kis_night_artifact_roots, prepare_kis_night
 from app.services.preopen_sources import collect_preopen_sources
+from app.services.research_artifact_budget import ResearchArtifactBudget, artifact_scope
 from app.services.unified_snapshot_contract import digest
 from tests.test_kis_night_collection import PRODUCT_CODES, TOKEN, master, sample
 
 
-def test_opening_original_receipts_are_reused_at_regular_start(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('market', 'hour'), [('us', '08:10'), ('kr', '16:00')])
+def test_opening_original_receipts_are_reused_at_regular_start(tmp_path, monkeypatch, market, hour):
     opening_at = datetime.fromisoformat('2026-12-02T07:30:00+09:00')
-    regular_at = datetime.fromisoformat('2026-12-02T08:10:00+09:00')
+    regular_at = datetime.fromisoformat(f'2026-12-02T{hour}:00+09:00')
     as_of = opening_at
     opening_calls = []
-    settings = Settings(_env_file=None, kis_kr_night_rest_enabled=True,
+    cache = tmp_path / 'shared-kis-cache'
+    monkeypatch.setattr('app.services.research_artifact_budget.os.statvfs',
+                        lambda _: SimpleNamespace(f_bavail=20 * 1024**3, f_frsize=1))
+    settings = Settings(_env_file=None, kis_kr_night_rest_enabled=True, kis_kr_night_cache_dir=str(cache),
                         kis_app_key='synthetic-application-key',
                         kis_app_secret='synthetic-secret-binding', ohlcv_base_url='')
     kr_root = tmp_path / 'kr-regular'
     opening_source = tmp_path / 'kr-opening' / 'source'
-    regular_source = tmp_path / 'us-regular' / 'source'
+    regular_source = tmp_path / f'{market}-regular' / 'source'
 
     def opening_wire(request):
         nonlocal as_of
@@ -62,11 +67,13 @@ def test_opening_original_receipts_are_reused_at_regular_start(tmp_path, monkeyp
     monkeypatch.setattr(regular, 'prepare_kis_night', synthetic_plan)
     policy_plan = regular.make_regular_night_plan(regular_at, settings=settings, kr_run_root=kr_root)
     assert regular.regular_night_slots(policy_plan, at=regular_at) == {}
-    final = asyncio.run(regular.collect_regular_night(
-        plan=SimpleNamespace(kis_night_rest=policy_plan, frozen_at=regular_at), settings=settings, ledger=None,
-        root=regular_source, inner=httpx.MockTransport(lambda _: pytest.fail('Regular sent a network request')),
-        guard=lambda: None, cutoff=regular_at + timedelta(seconds=25), clock=lambda: regular_at,
-    ))
+    artifacts = ResearchArtifactBudget(roots=kis_night_artifact_roots({regular_source: 'source'}, cache))
+    with artifact_scope(artifacts):
+        final = asyncio.run(regular.collect_regular_night(
+            plan=SimpleNamespace(kis_night_rest=policy_plan, frozen_at=regular_at), settings=settings, ledger=None,
+            root=regular_source, inner=httpx.MockTransport(lambda _: pytest.fail('Regular sent a network request')),
+            guard=lambda: None, cutoff=regular_at + timedelta(seconds=25), clock=lambda: regular_at,
+        ))
     assert {row['product']: row['value'] for row in final['observations']} == {
         'KOSPI200': 840.05, 'KOSDAQ150': 1243.00,
     }

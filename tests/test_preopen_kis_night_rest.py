@@ -23,6 +23,12 @@ KOSDAQ = 'KRX_KOSDAQ150_NIGHT_FUT'
 PRIOR_CLOSE = {'KOSPI200': '813.90', 'KOSDAQ150': '1266.00'}
 
 
+@pytest.fixture(autouse=True)
+def test_volume(monkeypatch):
+    monkeypatch.setattr('app.services.research_artifact_budget.os.statvfs',
+                        lambda _: SimpleNamespace(f_bavail=20 * 1024**3, f_frsize=1))
+
+
 class OpeningWire:
     def __init__(self, *, at=AT, failed_slots=(), prior_close=True):
         self.at = at

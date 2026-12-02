@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
@@ -673,11 +673,12 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
 
     async def opening_night(stack, *, allow_provider_request):
         from app.services.kis_night_collection import (
-            NOT_DISPATCHED_DEADLINE, KisNightTokenStore, NightDispatchTransport, NightNotDispatched,
+            NOT_DISPATCHED_DEADLINE, KisNightCustodyError, KisNightTokenStore, NightDispatchTransport, NightNotDispatched,
             collect_kis_night, copy_kis_night_admissions,
-            execute_kis_night_request, kis_night_cache_path, prepare_kis_night,
+            execute_kis_night_request, kis_night_artifact_roots, kis_night_cache_path, prepare_kis_night,
         )
         from app.services.kis_night_rest import verified_kis_period_only
+        from app.services.research_artifact_budget import ResearchArtifactBudget, active_budget, artifact_scope
 
         token_store = KisNightTokenStore()
         network = allow_provider_request and market == 'kr' and enable_network and capture is not None
@@ -698,21 +699,27 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                                                        deadline=asyncio.timeout(min(READ_SECONDS, seconds)))
         else:
             send = None
-        observed = await collect_kis_night(plan, execute=send, cache_directory=cache, settings=settings,
-            clock=clock, cutoff=cutoff if send else started, token_store=token_store)
+        with ExitStack() as storage:
+            if capture and cache is not None and active_budget() is None:
+                roots = kis_night_artifact_roots({capture.directory: 'source'}, cache)
+                storage.enter_context(artifact_scope(ResearchArtifactBudget(roots=roots)))
+            observed = await collect_kis_night(plan, execute=send, cache_directory=cache, settings=settings,
+                clock=clock, cutoff=cutoff if send else started, token_store=token_store)
+            custody = None
+            if capture and (observed['originals'] or observed['admissions'] or plan.slots):
+                try:
+                    custody = dict(root='source/kis-night-rest',
+                        **copy_kis_night_admissions(observed, cache, capture.directory / 'kis-night-rest'))
+                except KisNightCustodyError as exc:
+                    exc.record_dispatches(observed['attempts'])
+                    raise
         proof = {key: observed[key] for key in ('plan', 'admitted_at', 'attempts', 'coverage',
             'physical_accounting', 'physical_http', 'maximum_physical_http')}
         result['night_futures'] = proof
         if observed['physical_http']:
             result['requests']['kis_night_rest'] = observed['physical_http']
-        if capture and (observed['originals'] or observed['admissions'] or plan.slots):
-            try:
-                proof['custody'] = dict(root='source/kis-night-rest',
-                    **copy_kis_night_admissions(observed, cache, capture.directory / 'kis-night-rest'))
-            except (OSError, ValueError):
-                proof['custody'] = {'status': 'OPENING_COPY_UNAVAILABLE'}
-                cover('night_futures', 'kis_night_rest', 'UNAVAILABLE', reason='OPENING_COPY_UNAVAILABLE')
-                return {}, {}
+        if custody:
+            proof['custody'] = custody
         rows = {}
         modes = {admission['slot']: admission['mode'] for admission in observed['admissions']}
         for product, item in observed['observations'].items():

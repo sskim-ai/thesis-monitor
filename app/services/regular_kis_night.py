@@ -19,7 +19,7 @@ from app.macro.providers.krx import materialize_night_probe
 from app.services.kis_night_collection import (
     KIS_AUTH_PATH, KIS_MASTER_URL, KIS_ORIGIN, KIS_QUOTE_PATH,
     NOT_DISPATCHED_APPROVAL_DENIED, NOT_DISPATCHED_DEADLINE, NOT_DISPATCHED_PROVIDER_STOP,
-    NightDispatchDenied, NightNotDispatched, NightPlan,
+    KisNightCustodyError, NightDispatchDenied, NightNotDispatched, NightPlan,
     collect_kis_night, copy_kis_night_admissions, execute_kis_night_request,
     kis_night_cache_path, prepare_kis_night, record_night_dispatch,
 )
@@ -314,7 +314,10 @@ async def collect_regular_night(*, plan, settings, ledger, root, inner, guard, c
         raise ValueError('regular_kis_night_legacy_replay_only')
     chart = NightPlan.from_wire(value['chart'])
     slots = regular_night_slots(value, at=plan.frozen_at)
-    cache = plain_path(Path(value['cache_directory']))
+    configured = getattr(settings, 'kis_kr_night_cache_dir', None)
+    cache = kis_night_cache_path({}, settings) if configured else Path(value['cache_directory'])
+    if str(cache) != value['cache_directory']:
+        raise KisNightCustodyError('KIS_NIGHT_FROZEN_CACHE_PATH_DRIFT', 'CACHE_ROOT')
     destination = plain_path(Path(root) / 'kis-night-rest')
     clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -334,7 +337,11 @@ async def collect_regular_night(*, plan, settings, ledger, root, inner, guard, c
         settings=settings, clock=clock, cutoff=cutoff)
     if regular_night_dispatched_slots(ledger, plan) != tuple(row['slot'] for row in result['attempts']):
         raise ValueError('regular_kis_night_physical_dispatch_drift')
-    admitted = copy_kis_night_admissions(result, cache, destination)
+    try:
+        admitted = copy_kis_night_admissions(result, cache, destination)
+    except KisNightCustodyError as exc:
+        exc.record_dispatches(result['attempts'])
+        raise
     return _project_kis_value(result, cutoff, admitted)
 
 

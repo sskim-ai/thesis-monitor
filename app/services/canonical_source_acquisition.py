@@ -147,6 +147,8 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
         settings=native_settings if native_settings is not None else (settings if selected and us_only and not test_scope
             and getattr(dispatcher.plan, 'routine_us_no_send_source_seconds', None) is not None else None))
     result = {}
+    from app.services.kis_night_collection import KisNightCustodyError, record_kis_night_custody_failure
+
     async def phase(name, action):
         if selected_phases is not None and name not in selected_phases:
             result[name] = {'status': 'NOT_RUN_OUTSIDE_MARKET_DELTA'}
@@ -158,6 +160,10 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
             value = await action()
             result[name] = {'status': 'CAPTURED_NOT_QUALIFIED', 'value': value}
         except (SourceSafetyStop, SystemicStop):
+            raise
+        except KisNightCustodyError as exc:
+            result[name] = {'status': 'FAILED_LOCAL_CUSTODY', 'custody': exc.receipt}
+            record_kis_night_custody_failure(root/'kis-night-custody-failure.json', exc)
             raise
         except (OSError, ArtifactCapacityError):
             # Local storage failures are not captured provider unavailability.

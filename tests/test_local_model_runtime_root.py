@@ -101,11 +101,16 @@ def test_runtime_failure_precedes_registration_native_and_configuration(tmp_path
     assert not list(tmp_path.iterdir())
 
 
-def test_actual_caller_preflight_artifact_roots_and_journal_match(tmp_path,monkeypatch):
+@pytest.mark.parametrize('market', ('kr', 'us'))
+def test_actual_caller_preflight_artifact_roots_and_journal_match(tmp_path,monkeypatch,market):
     os_home(monkeypatch,tmp_path/'os-home')
     folder=tmp_path/'source-repo';folder.mkdir();(folder/'.git').write_text('synthetic-marker\n')
+    shared_cache = tmp_path/'shared-kis-cm-cache'
+    env = tmp_path/'source.env'
+    env.write_text(f'KIS_KR_NIGHT_CACHE_DIR={shared_cache}\n')
     def after_preflight():raise RuntimeError('SYNTHETIC_STOP_BEFORE_SOURCE')
-    config=SimpleNamespace(market='kr',market_b2_timeout_retry=False,kr_market_timeout_retry=False,source_configuration=SimpleNamespace(read=after_preflight))
+    config=SimpleNamespace(market=market,market_b2_timeout_retry=False,kr_market_timeout_retry=False,
+        settings_env_file=env,source_configuration=SimpleNamespace(read=after_preflight))
     with pytest.raises(RuntimeError,match='SYNTHETIC_STOP_BEFORE_SOURCE'):
         asyncio.run(job._local_registered_cycle(config,folder,'2026-11-19'))
     receipt=json.loads((folder/'model-runtime-preflight.json').read_bytes())
@@ -115,6 +120,9 @@ def test_actual_caller_preflight_artifact_roots_and_journal_match(tmp_path,monke
     budget=ResearchArtifactBudget(roots={Path(p):role for p,role in receipt['artifact_roots'].items()})
     assert budget.category(folder)=='source' and budget.category(folder/'results')=='result'
     assert budget.category(runtime)==budget.category(journal)=='scratch'
+    assert budget.roots[shared_cache] == budget.category(shared_cache/'master') == 'source'
+    with pytest.raises(ValueError, match='research_artifact_root_not_declared'):
+        budget.category(tmp_path/'other-shared-directory')
     tree=ast.parse(inspect.getsource(job._local_registered_cycle))
     model=next(n.value for n in ast.walk(tree) if isinstance(n,ast.Assign)
         and any(isinstance(t,ast.Name) and t.id=='model' for t in n.targets))

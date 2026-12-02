@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta
+import errno
 from dataclasses import replace
 from functools import wraps
 from io import BytesIO
@@ -216,6 +217,8 @@ async def test_provider_halt_cutoff_or_auth_error_never_spends_following_slots(t
 
 @async_test
 async def test_changed_body_is_not_readmitted_or_rescheduled_after_freeze(tmp_path):
+    from app.services.kis_night_collection import KisNightCustodyError
+
     wire = MockWire()
     result = await collect(tmp_path, wire, plan_at(tmp_path))
     later = MockWire(at=PROBE_CLOCK + timedelta(minutes=20))
@@ -224,10 +227,10 @@ async def test_changed_body_is_not_readmitted_or_rescheduled_after_freeze(tmp_pa
     path = tmp_path / source['body_path']
     raw = path.read_bytes()
     path.write_bytes(raw[:-1] + (b'X' if raw[-1:] != b'X' else b'Y'))
-    replay = await collect(tmp_path, later, frozen)
+    with pytest.raises(KisNightCustodyError, match='KIS_NIGHT_RAW_HASH_CHANGED') as failure:
+        await collect(tmp_path, later, frozen)
     assert not later.calls
-    assert set(replay['observations']) == {'KOSDAQ150'}
-    assert replay['coverage']['KOSPI200:D'] == 'KIS_NIGHT_RAW_HASH_CHANGED'
+    assert failure.value.receipt['classification'] == 'INTEGRITY'
 
 
 @async_test
@@ -244,20 +247,24 @@ async def test_unknown_master_or_no_configured_cache_cannot_mint_source(tmp_path
 async def test_receipt_write_failure_does_not_admit_price_or_erase_sibling(tmp_path, monkeypatch):
     from app.services import kis_night_collection as collection
 
-    original_retain = collection._retain
+    original_write = collection.durable_bytes
 
-    def failed_write(directory, request, response, **kwargs):
-        if request.slot == 'KOSPI200:D':
-            raise OSError('synthetic no space')
-        return original_retain(directory, request, response, **kwargs)
+    def failed_write(path, content, **kwargs):
+        if path.name.startswith('receipt-') and path.parent.parent.name == 'quotes':
+            raise OSError(errno.ENOSPC, 'synthetic sensitive path')
+        return original_write(path, content, **kwargs)
 
-    monkeypatch.setattr(collection, '_retain', failed_write)
+    monkeypatch.setattr(collection, 'durable_bytes', failed_write)
     wire = MockWire()
-    result = await collect(tmp_path, wire, plan_at(tmp_path))
-    failed = next(row for row in result['attempts'] if row['slot'] == 'KOSPI200:D')
-    assert failed['body_status'] == 'BODY_OR_RECEIPT_WRITE_FAILED' and failed['http_status'] == 200
-    assert failed['status'] == 'KIS_NIGHT_ORIGINAL_NOT_RETAINED'
-    assert set(result['observations']) == {'KOSDAQ150'}
+    with pytest.raises(collection.KisNightCustodyError, match='KIS_NIGHT_ARTIFACT_WRITE_FAILED') as failure:
+        await collect(tmp_path, wire, plan_at(tmp_path))
+    assert [call['slot'] for call in wire.calls] == ['master', 'auth', 'KOSPI200:D']
+    receipt = failure.value.receipt
+    assert (receipt['classification'], receipt['artifact_role'], receipt['errno']) == ('STORAGE', 'CACHE_RECEIPT', errno.ENOSPC)
+    assert receipt['physical_attempt']['http_status'] == 200 and 'sensitive' not in str(receipt)
+    assert len(list((tmp_path/'master').glob('receipt-*'))) == 1
+    assert list((tmp_path/'quotes').glob('*/body-*')) and not list((tmp_path/'quotes').glob('*/receipt-*'))
+    assert set(plan_at(tmp_path, at=wire.clock()).cache_keys) == {'master'}
 
 
 @async_test
