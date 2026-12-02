@@ -215,7 +215,7 @@ def test_saved_budget_m_slots_terminal_outcomes_do_not_block_next(installation,t
 def test_post_admission_work_reduces_parent_deadline(installation,tmp_path,monkeypatch):
     model,request,auth,current=setup_model(tmp_path,installation[1])
     ticks=iter((200.,205.,211.,212.))
-    monkeypatch.setattr(wire,'monotonic',lambda:next(ticks))
+    monkeypatch.setattr(wire,'monotonic',lambda:next(ticks, 212.))
     model.collection_deadline=830.
     limits=[]
     wait_for=asyncio.wait_for
@@ -227,7 +227,9 @@ def test_post_admission_work_reduces_parent_deadline(installation,tmp_path,monke
         return FixtureWorker(body(request),[])
     model.worker_factory=worker
     accepted=asyncio.run(execute_b2(request,auth,current_binding=current,transport=model,directory=tmp_path/'opening'))
-    assert accepted['status']=='PASS' and limits==[625.,619.]
+    # Setup consumes the same hard deadline; one second of existing slack
+    # remains reserved for process-group observation.
+    assert accepted['status']=='PASS' and limits==[618.,617.]
 
 
 @pytest.mark.parametrize('outcome', ['pass','timeout','start_failed'])
@@ -299,10 +301,11 @@ def test_completed_worker_group_checked_after_success_or_nonzero(installation, t
         assert pgid == process.pid
         signals.append(sig)
         # The descendant remains visible on the first poll after SIGKILL.
-        if sig == 0 and signals.count(0) >= 2:
+        if sig == 0 and signals.count(0) >= 3:
             raise ProcessLookupError
 
     model.worker_factory = worker
+    monkeypatch.setattr(model, '_worker_session_matches', lambda pid: pid == process.pid)
     monkeypatch.setattr(wire.os, 'killpg', signal_group)
     run = execute_b2(request, auth, current_binding=current, transport=model, directory=tmp_path/'opening')
     if exit_code:
@@ -311,7 +314,7 @@ def test_completed_worker_group_checked_after_success_or_nonzero(installation, t
     else:
         assert asyncio.run(run)['status'] == 'PASS'
     actual = wire.saved_b2_observation(model.runtime_root, model.saved_plan.invocation_run_id, auth.ticker)
-    assert signals[:3] == [wire.signal.SIGKILL, 0, 0]
+    assert signals[:4] == [0, wire.signal.SIGKILL, 0, 0]
     assert actual['worker_group_reaped'] is True and actual['worker_reaped'] is True
     assert actual['worker_returncode'] == exit_code
     assert actual['transport_error_code'] == ('WORKER_NONZERO' if exit_code else None)

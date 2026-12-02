@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -37,7 +38,10 @@ def local_worker(mode, success_path):
     request = wire.request_from_frame(frame)
     state = directory/'runtime-state'/runtime_state_namespace_hash(directory.name)
     state.mkdir(parents=True)
-    if mode == 'accept':
+    if mode in {'accept', 'accept_with_descendant'}:
+        if mode == 'accept_with_descendant':
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+            (directory/'child.pid').write_text(str(child.pid))
         asyncio.run(FixtureWorker(Path(success_path).read_bytes(), []).communicate(raw))
         return
     cli = """
@@ -123,7 +127,7 @@ def contexts(monkeypatch):
     return result
 
 
-@pytest.mark.parametrize('mode', ['descendant_timeout', 'cleanup_denied', 'clean_timeout'])
+@pytest.mark.parametrize('mode', ['descendant_timeout', 'cleanup_denied', 'clean_timeout', 'success_cleanup_denied'])
 def test_local_saved_worker_lifetime(tmp_path, monkeypatch, installation, record_property, mode):
     from app.services import stock_render_context
 
@@ -143,7 +147,9 @@ def test_local_saved_worker_lifetime(tmp_path, monkeypatch, installation, record
     plan = supplement.prepare_supplement(opening, 'us', window, base, tmp_path)
     first, second = plan.contexts
     reply = tmp_path/'valid-fixture-response'
-    reply.write_bytes(body(saved[second].request))
+    denied = mode in {'cleanup_denied', 'success_cleanup_denied'}
+    success_with_denied_cleanup = mode == 'success_cleanup_denied'
+    reply.write_bytes(body(saved[first if success_with_denied_cleanup else second].request))
     monkeypatch.setattr(supplement, '_finish', lambda p,c,a: ('RENDERED_COMPLETED', {'message_id':c.authorization.ticker}))
     runtime = tmp_path/'runtime'
     binding = json.loads(json.dumps(asdict(installation[1]), default=str))
@@ -161,7 +167,8 @@ def test_local_saved_worker_lifetime(tmp_path, monkeypatch, installation, record
             with pytest.raises(ProcessLookupError):
                 killpg(workers[-1].pid, 0)
             observed_absent_before_next.append(clock().isoformat())
-        action = ('child' if mode != 'clean_timeout' else 'accept' if workers else 'plain')
+        action = ('accept_with_descendant' if success_with_denied_cleanup else
+                  'child' if mode != 'clean_timeout' else 'accept' if workers else 'plain')
         env = dict(kwargs.pop('env'), PYTHONPATH=os.pathsep.join(sys.path))
         dispatched.append(clock().isoformat())
         worker = await asyncio.create_subprocess_exec(sys.executable, '-B', __file__, action, str(reply),
@@ -188,7 +195,7 @@ def test_local_saved_worker_lifetime(tmp_path, monkeypatch, installation, record
                                 active_children.append(pid)
                     cleanup_signals.append(dict(at=clock().isoformat(), group=pgid,
                                                 active_descendants=active_children))
-                    if mode == 'cleanup_denied':
+                    if denied:
                         raise PermissionError('fixture refused group cleanup')
                 return killpg(pgid, sig)
             m.setattr(os, 'killpg', signal_group)
@@ -198,10 +205,18 @@ def test_local_saved_worker_lifetime(tmp_path, monkeypatch, installation, record
                 outcome = supplement._outcome_path(plan,t)/'outcome.json'
                 if outcome.exists():
                     proof[t] = load_json(outcome)['observation']
-            assert rows[first]['status'] == 'TRANSPORT_TIMEOUT'
+            assert rows[first]['status'] == ('OUTCOME_UNKNOWN' if success_with_denied_cleanup else 'TRANSPORT_TIMEOUT')
             assert proof[first]['worker_reaped'] and proof[first]['worker_returncode'] == 0
-            assert proof[first]['cli_returncode'] == -signal.SIGKILL
-            if mode == 'cleanup_denied':
+            if success_with_denied_cleanup:
+                from app.services.unified_run_artifacts import sha256_bytes
+
+                assert proof[first]['raw_sha256'] == sha256_bytes(reply.read_bytes())
+                assert not any((parent/'accepted.json').exists() for parent in opening.rglob('execution'))
+                with pytest.raises(ValueError, match='saved_b2_worker_raw_proof_drift'):
+                    wire.saved_b2_completed_raw(runtime, plan.frozen['invocation_run_id'], saved[first].authorization)
+            else:
+                assert proof[first]['cli_returncode'] == -signal.SIGKILL
+            if denied:
                 assert rows[second]['status'] == 'WORKER_GROUP_CLEANUP_UNCONFIRMED'
                 assert proof[first]['worker_group_reaped'] is not True
                 assert report['worker_dispatched'] == report['reserved'] == 1
@@ -220,7 +235,7 @@ def test_local_saved_worker_lifetime(tmp_path, monkeypatch, installation, record
             before = len(workers)
             _, again = asyncio.run(supplement.complete_supplement(plan, clock=clock, runtime=settings))
             assert len(workers) == before
-            if mode == 'cleanup_denied':
+            if denied:
                 assert again['statuses'][second] == 'WORKER_GROUP_CLEANUP_UNCONFIRMED'
             assert len(list((runtime/'saved-b2-journal').rglob('*.intent.json'))) == before
         assert len(list(runtime.glob('*/child.pid'))) == (0 if mode=='clean_timeout' else before)

@@ -193,6 +193,7 @@ def test_kr_frozen_640_boundary_before_consumption(tmp_path,monkeypatch,stage):
     transport.cycle,transport.counts,transport.total=('kr','size-probe'),{},0
     transport.runtime_root,transport.secrets,transport.cohort_source_owner=tmp_path,(),object()
     transport.observations,transport.saved_plan={},None
+    transport._worker_group_stop = False
     transport.binding=SimpleNamespace(executable=tmp_path/'never-started')
     def submit(n):
         return asyncio.run(transport.request(request_at_size(stage,n),model=SOL_HIGH_V1.model,

@@ -170,12 +170,23 @@ def test_campaign_expiry_before_worker_during_worker_and_awaited_local_releases_
                 async def local_block(*args):await asyncio.Future()
                 patch.setattr(research.PreparedResearchBridge,'stage',local_block)
             if phase=='worker':
+                from app.services import production_model_transport as wire
+
                 class HangingWorker(original_worker):
                     def __init__(self,*args):
                         super().__init__(*args);self.returncode=None
-                        patch.setattr(retry.os,'killpg',lambda pid,sig:killed.append(pid))
+                        def signal_group(pid, sig):
+                            assert pid == self.pid
+                            if sig == wire.signal.SIGKILL:
+                                killed.append(pid)
+                                self.returncode = -sig  # Simulated child watcher after the signal.
+                                reaped.append(pid)
+                            elif self.returncode is not None:
+                                raise ProcessLookupError
+                        patch.setattr(retry.os, 'killpg', signal_group)
                     async def communicate(self,raw):await asyncio.Future()
-                    async def wait(self):self.returncode=-9;reaped.append(self.pid);return self.returncode
+                patch.setattr(wire.OfficialProductionModelTransport, '_worker_session_matches',
+                              staticmethod(lambda pid: pid == HangingWorker.pid))
                 patch.setattr(old,'FixtureWorker',HangingWorker)
             f=full.scenario(tmp_path/phase,patch,{})
             assert f.result['status']=='FAILED_NO_SEND' and 'messages' not in f.result

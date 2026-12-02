@@ -88,7 +88,6 @@ def test_split_transport_cancellation_kills_and_reaps_worker(tmp_path, monkeypat
 
     killed, consumed = [], []
     monkeypatch.setattr(wire, 'validate_binding', lambda *a, **k: None)
-    monkeypatch.setattr(wire.os, 'killpg', lambda pid, sig: killed.append(pid))
 
     async def exercise():
         started = asyncio.Event()
@@ -104,13 +103,23 @@ def test_split_transport_cancellation_kills_and_reaps_worker(tmp_path, monkeypat
                 started.set()
                 await asyncio.Future()
 
-            async def wait(self):
-                self.returncode = -9
+        worker = Worker()
+
+        def signal_group(pid, sig):
+            assert pid == worker.pid
+            if sig == wire.signal.SIGKILL:
+                killed.append(pid)
+                worker.returncode = -sig
+            elif worker.returncode is not None:
+                raise ProcessLookupError
 
         async def factory(*args, **kwargs):
-            return Worker()
+            return worker
 
         model = object.__new__(OfficialProductionModelTransport)
+        model.saved_plan, model.observations, model._worker_group_stop = None, {}, False
+        monkeypatch.setattr(model, '_worker_session_matches', lambda pid: pid == worker.pid)
+        monkeypatch.setattr(wire.os, 'killpg', signal_group)
         model.execution_profile, model.worker_factory = SOL_HIGH_V1, factory
         model.call_budget = SimpleNamespace(plan=None, maximum=1,
             consume=lambda *a, **k: consumed.append(1) or 1,
@@ -140,7 +149,8 @@ def test_split_transport_cancellation_kills_and_reaps_worker(tmp_path, monkeypat
                 await task
         assert consumed == [1] and killed == [123]
         with open(path+'/parent-exit.json') as handle:
-            assert json.load(handle) == {'status':'INTERRUPTED', 'child_reaped':True}
+            parent = json.load(handle)
+        assert parent['status'] == 'INTERRUPTED' and parent['child_reaped'] and parent['worker_group_reaped']
         assert research.current_stage_timer() is None
 
     asyncio.run(exercise())

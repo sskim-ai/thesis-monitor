@@ -27,6 +27,8 @@ CONTRACT = "official-codex-production-transport-v1"
 CONTRACT_V3 = 'official-codex-production-transport-v3-dynamic-sol-high'
 SAVED_B2_CONTRACT = 'official-codex-production-transport-saved-b2-v1'
 ROOT = Path(__file__).resolve().parents[2]
+WORKER_GROUP_CLEANUP_SECONDS = 1.0
+WORKER_GROUP_UNCONFIRMED = 'WORKER_GROUP_CLEANUP_UNCONFIRMED'
 
 
 @dataclass(frozen=True)
@@ -267,6 +269,7 @@ class OfficialProductionModelTransport:
         self.secrets = tuple(s.encode() for s in secrets if isinstance(s, str) and len(s) >= 8)
         self.saved_plan = call_budget.saved_plan if type(call_budget) is SavedB2CallBudget else None
         self.observations = {}
+        self._worker_group_stop = False
         self.collection_deadline = (monotonic() + (self.saved_plan.collection_end - datetime.now(timezone.utc)).total_seconds()
             if self.saved_plan else None)
         self.cycle = None
@@ -323,6 +326,8 @@ class OfficialProductionModelTransport:
             raise
 
     async def _request_once(self, payload, *, model, effort, timeout, stage, panel, slot_scope, retry=False):
+        if self._worker_group_stop:
+            raise ModelTransportError(WORKER_GROUP_UNCONFIRMED)
         self.observations.pop(panel, None)
         reject_test_only_production(payload)
         expected = ('gpt-5.6-sol', 'xhigh', 600) if self.execution_profile is None else (
@@ -463,75 +468,77 @@ class OfficialProductionModelTransport:
             if worker_timeout <= 0:
                 raise ValueError('INSUFFICIENT_PREPARATION_WINDOW')
         parent_deadline = parent_start + worker_timeout
+        if timer is not None and (campaign_end := getattr(timer, 'campaign_end', None)) is not None:
+            parent_deadline = min(parent_deadline, campaign_end)
+        # Reserve cleanup only from the existing setup/cleanup overhead. The
+        # CLI's 600-second limit and the parent/campaign deadlines stay fixed.
+        overhead = max(0, parent_deadline - parent_start - timeout)
+        work_deadline = parent_deadline - min(WORKER_GROUP_CLEANUP_SECONDS, overhead)
+        # Worker evidence goes to bounded files. Unread stdout/stderr pipes
+        # would let a surviving descendant hide a completed leader's exit.
         spawn = self.worker_factory(sys.executable, "-B", "-m", "app.jobs.production_model_worker",
             cwd=ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        if saved:
-            # Cancellation during spawn can leave no process handle in the caller.
-            self.observations[panel]['worker_dispatched'] = None
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        # Cancellation during spawn can leave no process handle in the caller.
+        observation = self.observations.setdefault(panel, {})
+        observation['worker_dispatched'] = None
         try:
-            process = await asyncio.wait_for(spawn, worker_timeout) if saved else await spawn
+            process = await asyncio.wait_for(spawn, max(0, work_deadline - monotonic()))
         except BaseException as exc:
-            if (saved and isinstance(exc, OSError) and exc.errno in (errno.ENOENT, errno.EACCES, errno.ENOEXEC)
+            if (isinstance(exc, OSError) and exc.errno in (errno.ENOENT, errno.EACCES, errno.ENOEXEC)
                     and exc.filename in (sys.executable, ROOT, str(ROOT))):
                 # POSIX reported a failure of the requested executable or working directory.
-                self.observations[panel]['worker_dispatched'] = False
+                observation['worker_dispatched'] = False
+            else:
+                self._worker_group_stop = True
+                observation.update(execution_integrity=WORKER_GROUP_UNCONFIRMED,
+                                   worker_group_cleanup_status='SPAWN_WITHOUT_HANDLE')
             self._observe(path, panel, frame, parent_at, parent_start, worker_timeout, worker=None,
                 timeout_layer='PARENT' if isinstance(exc,TimeoutError) else None)
             raise
-        admitted_seconds = worker_timeout
+        observation['worker_dispatched'] = True
+        owned = self._worker_session_matches(process.pid)
         timeout_layer = None
         interrupted = None
+        group_reaped = None
         try:
             try:
+                if owned is False:
+                    raise ModelTransportError(WORKER_GROUP_UNCONFIRMED)
                 if saved:
-                    self.observations[panel].update(worker_dispatched=True, worker_group_reaped=None)
                     durable_json(path/'worker-dispatch.json', dict(request_id=path.name,
                         worker_dispatched=True, parent_dispatched_at=parent_at), exclusive=True)
-                    worker_timeout = max(0, parent_deadline - monotonic())
-                if artifacts is None:
-                    await asyncio.wait_for(process.communicate(encoded(frame)), worker_timeout)
-                else:
-                    async def communicate_and_measure():
-                        task = asyncio.create_task(process.communicate(encoded(frame)))
-                        try:
-                            while not (await asyncio.wait({task}, timeout=5))[0]:
-                                artifacts.check(path=path)
-                            return await task
-                        finally:
-                            if not task.done():
-                                task.cancel()
-                                await asyncio.gather(task, return_exceptions=True)
-
-                    await asyncio.wait_for(communicate_and_measure(), worker_timeout)
+                remaining = max(0, work_deadline - monotonic())
+                await asyncio.wait_for(self._communicate(process, encoded(frame), artifacts, path), remaining)
             except BaseException as exc:
                 interrupted = exc
                 timeout_layer = 'PARENT' if isinstance(exc, TimeoutError) else None
-                if not saved:
-                    if process.returncode is None:
-                        try:
-                            os.killpg(process.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    await process.wait()
-                raise
-            finally:
-                if saved:
-                    gone = await self._reap_saved_worker_group(process, parent_deadline)
-                    self.observations[panel].update(worker_group_reaped=gone,
-                        worker_group_checked_at=datetime.now(timezone.utc).isoformat())
-                if interrupted is not None:
-                    try:
-                        durable_json(path / "parent-exit.json", dict(status="INTERRUPTED",
-                            child_reaped=not saved or process.returncode is not None), exclusive=True)
-                    except ArtifactCapacityError:
-                        if not isinstance(interrupted, ArtifactCapacityError):
-                            raise
+            try:
+                group_reaped, group_status = await self._reap_worker_group(process, owned, parent_deadline)
+            except asyncio.CancelledError as exc:
+                group_status = 'CHECK_INTERRUPTED'
+                if interrupted is None:
+                    interrupted = exc
+            integrity = 'CONFIRMED' if group_reaped is True else WORKER_GROUP_UNCONFIRMED
+            self._worker_group_stop = group_reaped is not True
+            observation.update(worker_group_reaped=group_reaped, worker_group_cleanup_status=group_status,
+                execution_integrity=integrity, worker_group_checked_at=datetime.now(timezone.utc).isoformat())
             raw_path = path / "raw-output.json"
-            raw = raw_path.read_bytes() if raw_path.is_file() and not raw_path.is_symlink() else b""
-            durable_json(path / "parent-exit.json", dict(status="WORKER_EXITED", child_reaped=True,
-                returncode=process.returncode, raw_sha256=sha256_bytes(raw), raw_bytes=len(raw)), exclusive=True)
-            if timer is not None:
+            try:
+                raw = raw_path.read_bytes() if raw_path.is_file() and not raw_path.is_symlink() else b""
+                durable_json(path / 'parent-exit.json', dict(
+                    status='INTERRUPTED' if interrupted is not None else 'WORKER_EXITED',
+                    child_reaped=process.returncode is not None, returncode=process.returncode,
+                    raw_sha256=sha256_bytes(raw), raw_bytes=len(raw), worker_pid=process.pid,
+                    worker_group_reaped=group_reaped, worker_group_cleanup_status=group_status,
+                    execution_integrity=integrity, original_error=type(interrupted).__name__ if interrupted else None),
+                    exclusive=True)
+            except (ArtifactCapacityError, OSError):
+                if interrupted is None:
+                    raise
+            if interrupted is not None:
+                raise interrupted
+            if timer is not None and group_reaped is True:
                 timer.switch('local')
             if process.returncode == PREFLIGHT_REJECT_EXIT:
                 raise ValueError("production_official_transport_boundary_reject")
@@ -553,7 +560,7 @@ class OfficialProductionModelTransport:
                     error.diagnosis=receipt.get('diagnosis')
                     error.cli_returncode=receipt.get('cli_returncode')
                     error.worker_returncode=process.returncode
-                    if retry_enabled and code == 'TRANSPORT_TIMEOUT':
+                    if retry_enabled and code == 'TRANSPORT_TIMEOUT' and group_reaped is True:
                         from app.services.model_timeout_retry import confirmed_timeout
 
                         error.confirmed_timeout = confirmed_timeout(path, worker_pid=process.pid,
@@ -566,6 +573,10 @@ class OfficialProductionModelTransport:
                     raise error
                 if code not in {"FINAL_OUTPUT_EMPTY", "FINAL_OUTPUT_MALFORMED"}:
                     raise ValueError("production_official_transport_boundary_reject")
+            if group_reaped is not True:
+                # Preserve the raw file and underlying transport receipt for
+                # review. Neither canonical acceptance nor a retry is safe.
+                raise ModelTransportError('RECONCILIATION_REQUIRED')
             if self.execution_profile:
                 from app.services.official_codex_shadow_transport_service import command_prefix
                 proof = receipt.get('transport', {})
@@ -587,35 +598,68 @@ class OfficialProductionModelTransport:
             from app.services.model_runtime_retention import record_invocation_cleanup
 
             cleanup = record_invocation_cleanup(path, worker_pid=process.pid,
-                worker_reaped=process.returncode is not None)
+                worker_reaped=group_reaped is True and process.returncode is not None)
 
-            self._observe(path, panel, frame, parent_at, parent_start, admitted_seconds, worker=process,
+            self._observe(path, panel, frame, parent_at, parent_start, worker_timeout, worker=process,
                 timeout_layer=timeout_layer, cleanup=cleanup)
 
     @staticmethod
-    async def _reap_saved_worker_group(process, deadline):
-        """Signal only our new session's process group; ESRCH is the termination witness."""
-        pgid = process.pid
-        if type(pgid) is not int or pgid <= 1 or pgid == os.getpgrp():
-            return None
+    async def _communicate(process, frame, artifacts, path):
+        if artifacts is None:
+            await process.communicate(frame)
+            return
+        task = asyncio.create_task(process.communicate(frame))
         try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            return True
-        except OSError:
-            return None
+            while not (await asyncio.wait({task}, timeout=5))[0]:
+                artifacts.check(path=path)
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
-        stop = min(deadline, monotonic() + 1.0)
+    @staticmethod
+    def _worker_session_matches(pid):
+        if type(pid) is not int or pid <= 1 or pid == os.getpgrp():
+            return False
+        try:
+            return os.getpgid(pid) == pid and os.getsid(pid) == pid
+        except ProcessLookupError:
+            return None
+        except OSError:
+            return False
+
+    async def _reap_worker_group(self, process, owned, deadline):
+        """Signal only the new session observed for this launch, then prove it absent."""
+        pgid = process.pid
+        if owned is False:
+            return None, 'GROUP_IDENTITY_UNCONFIRMED'
+        stop = min(deadline, monotonic() + WORKER_GROUP_CLEANUP_SECONDS)
+        signalled = False
         while True:
             try:
                 os.killpg(pgid, 0)
             except ProcessLookupError:
-                return True
+                if process.returncode is not None:
+                    return True, 'REAPED' if signalled else 'ALREADY_ABSENT'
             except OSError:
-                return None
+                return None, 'GROUP_PROBE_UNAVAILABLE'
+            else:
+                if not signalled:
+                    if owned is not True or self._worker_session_matches(pgid) is False:
+                        return None, 'GROUP_IDENTITY_UNCONFIRMED'
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        if process.returncode is not None:
+                            return True, 'ALREADY_ABSENT'
+                    except OSError:
+                        return None, 'GROUP_SIGNAL_UNAVAILABLE'
+                    signalled = True
+                    continue  # Check once immediately even at the hard deadline.
             remaining = stop - monotonic()
             if remaining <= 0:
-                return False
+                return False, 'GROUP_OR_LEADER_STILL_PRESENT'
             # asyncio's subprocess watcher reaps the group leader independently.
             await asyncio.sleep(min(0.025, remaining))
 
@@ -629,24 +673,16 @@ class OfficialProductionModelTransport:
                 return json.loads(f.read_bytes()) if f.is_file() and not f.is_symlink() else {}
             end = read('market-cli-exit.json')
             parent = read('parent-exit.json')
-            group_reaped = None
-            if self.saved_plan:
-                group_reaped = self.observations[panel].get('worker_group_reaped')
-            elif worker is not None and worker.returncode is not None:
-                try:
-                    os.killpg(worker.pid, 0)
-                except ProcessLookupError:
-                    group_reaped = True
-                except OSError:
-                    pass
-                else:
-                    group_reaped = False
+            group = self.observations[panel]
             auth = read('production-authorization.json')
             observation = dict(stage=auth['stage'], panel=panel, subjects=frame['slot_scope']['subjects'],
                 attempt=auth['ordinal'], request_sha256=auth['payload_sha256'], parent_limit_seconds=parent_limit,
                 base_generation_id=self.saved_plan.base_generation_id if self.saved_plan else auth['run_id'],
-                worker_group_reaped=group_reaped,
-                worker_dispatched=None if worker is None and timeout_layer=='PARENT' else worker is not None,
+                worker_group_reaped=group.get('worker_group_reaped'),
+                worker_group_checked_at=group.get('worker_group_checked_at'),
+                worker_group_cleanup_status=group.get('worker_group_cleanup_status'),
+                execution_integrity=group.get('execution_integrity'),
+                worker_dispatched=group.get('worker_dispatched'),
                 cli_started=end.get('process_started'),
                 invocation=frame['request_id'], prompt_sha256=frame['prompt_sha256'], schema_sha256=frame['schema_sha256'],
                 parent_dispatched_at=parent_at, elapsed_seconds=round(monotonic()-parent_start,3),
@@ -670,8 +706,6 @@ class OfficialProductionModelTransport:
                     'MODEL_WORKSPACE_MISMATCH', 'FINAL_OUTPUT_EMPTY', 'FINAL_OUTPUT_MALFORMED',
                 } else None
                 observation['collection_end'] = self.saved_plan.collection_end.isoformat()
-                observation['worker_dispatched'] = self.observations[panel]['worker_dispatched']
-                observation['worker_group_checked_at'] = self.observations[panel].get('worker_group_checked_at')
             diagnosis = receipt.get('diagnosis') or {}
             observation.update(provider_diagnosis=diagnosis.get('classification')
                 if diagnosis.get('classification') in {'MODEL_CLIENT_ACCOUNT_COMBINATION_UNSUPPORTED','AUTH_WORKSPACE_MISMATCH',
@@ -712,6 +746,7 @@ def saved_b2_observation(runtime_root, invocation_run_id, ticker):
         allowed = {'worker_dispatched','cli_started','invocation','prompt_sha256','schema_sha256',
             'subjects','attempt','request_sha256','parent_limit_seconds',
             'parent_dispatched_at','elapsed_seconds','worker_returncode','worker_reaped','worker_group_reaped','worker_group_checked_at','cleanup_status',
+            'worker_group_cleanup_status','execution_integrity',
             'timeout_layer','raw_bytes','raw_sha256','remote_completion_and_billing','cli_returncode','cli_started_at',
             'ended_at','first_stdout_seconds','first_stderr_seconds','observation_resolution_seconds',
             'first_event','last_event','completed_turns','base_generation_id','collection_end','transport_error_code','provider_diagnosis','stage','panel'}
@@ -756,7 +791,9 @@ def saved_b2_completed_raw(runtime_root, invocation_run_id, authorization):
         completed_bytes = (parent.get('child_reaped') is True and parent.get('returncode') == 0
             and parent.get('status') == 'WORKER_EXITED' and parent.get('raw_bytes') == len(raw)
             and parent.get('raw_sha256') == raw_hash)
-    if (not completed_bytes or authorization.generation_id != plan.base_generation_id or authorization.source_generation_id != plan.source_generation_id
+    if (not completed_bytes or obs.get('worker_group_reaped') is not True
+            or (parent is not None and parent.get('execution_integrity', 'CONFIRMED') != 'CONFIRMED')
+            or authorization.generation_id != plan.base_generation_id or authorization.source_generation_id != plan.source_generation_id
             or scope['authorization_sha256'] != digest(authorization.model_dump(mode='json'))
             or scope['payload_sha256'] != authorization.request_sha256
             or auth.get('request_id') != path.name or auth.get('contract') != SAVED_B2_CONTRACT

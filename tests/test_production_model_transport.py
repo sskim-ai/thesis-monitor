@@ -119,11 +119,21 @@ def test_cancel_reaps_owned_group(invocation, tmp_path, monkeypatch):
 
     process = Waiting()
     item, calls = transport(invocation, tmp_path, process)
-    killed = []
-    monkeypatch.setattr(model.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    probes = []
+
+    def signal_group(pid, sig):
+        assert pid == process.pid
+        probes.append(sig)
+        if sig == model.signal.SIGKILL:
+            process.returncode = -sig  # Simulate the asyncio child watcher's waitpid.
+        elif process.returncode is not None:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(item, '_worker_session_matches', lambda pid: pid == process.pid)
+    monkeypatch.setattr(model.os, 'killpg', signal_group)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(item.request(payload(), model="gpt-5.6-sol", effort="xhigh", timeout=600))
-    assert killed == [(process.pid, model.signal.SIGKILL)] and process.reaped
+    assert probes == [0, model.signal.SIGKILL, 0] and process.returncode == -model.signal.SIGKILL
     assert len(calls) == 1
 
 
@@ -134,3 +144,18 @@ def test_changed_embedded_context_not_repaired(invocation, tmp_path):
     with pytest.raises(ValueError, match="context_mismatch"):
         asyncio.run(item.request(value, model="gpt-5.6-sol", effort="xhigh", timeout=600, stage="CORE"))
     assert not calls
+
+
+def test_foreign_worker_session_is_never_signalled(invocation, tmp_path, monkeypatch):
+    process = Process()
+    item, calls = transport(invocation, tmp_path, process)
+    monkeypatch.setattr(model.os, 'getpgid', lambda pid: pid + 1)
+    monkeypatch.setattr(model.os, 'killpg', lambda *args: pytest.fail('unowned group targeted'))
+
+    async def invoke():
+        for _ in range(2):
+            with pytest.raises(ModelTransportError, match=model.WORKER_GROUP_UNCONFIRMED):
+                await item.request(payload(), model='gpt-5.6-sol', effort='xhigh', timeout=600)
+
+    asyncio.run(invoke())
+    assert process.frame is None and len(calls) == 1

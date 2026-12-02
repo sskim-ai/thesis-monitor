@@ -161,13 +161,18 @@ def test_transport_midflight_scan_and_receipt_without_real_cli(tmp_path,monkeypa
             durable_json(attempt/'transport-receipt.json',dict(status='PASS',transport=proof),exclusive=True)
             self.returncode = 0
 
-        async def wait(self):
-            self.returncode = -9
-            return self.returncode
+    worker = Worker()
+
+    def signal_group(pid, sig):
+        assert pid == worker.pid
+        if sig == wire.signal.SIGKILL:
+            worker.returncode = -sig
+        elif worker.returncode is not None:
+            raise ProcessLookupError
 
     async def factory(*args,**kwargs):
         started.append(1)
-        return Worker()
+        return worker
 
     check = artifacts.check
 
@@ -181,9 +186,10 @@ def test_transport_midflight_scan_and_receipt_without_real_cli(tmp_path,monkeypa
     wait = asyncio.wait
     monkeypatch.setattr(artifacts,'check',observe)
     monkeypatch.setattr(wire.asyncio,'wait',lambda tasks,timeout:wait(tasks,timeout=0.01))
-    monkeypatch.setattr(wire.os,'killpg',lambda pid,signal:None)
+    monkeypatch.setattr(wire.os,'killpg',signal_group)
     transport = wire.OfficialProductionModelTransport(binding=json.loads(json.dumps(asdict(binding),default=str)),
         runtime_root=runtime,worker_factory=factory,execution_profile=SOL_HIGH_V1,call_budget=budget)
+    monkeypatch.setattr(transport, '_worker_session_matches', lambda pid: pid == worker.pid)
     transport.bind_cycle(market='kr',run_id='offline')
 
     async def invoke():
