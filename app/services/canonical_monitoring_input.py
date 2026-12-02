@@ -1,5 +1,6 @@
 """Canonical current-source input transformations, independent of controllers."""
 from copy import deepcopy
+from datetime import date, datetime
 from decimal import Decimal
 
 from app.services.direction_timing_ownership_service import verified_owned_packet_view
@@ -186,18 +187,68 @@ def pass_a_business_assessment(final, assessment):
 
 
 def pass_a_filing_context(view, final):
-    rows = filing_observations(view)
-    if not rows:
-        return []
     from scripts.m12cq_two_pass_contract import pass_a_leakage_scan
-    # The contextual material cannot be cited as an independent archetype or tier vote.
+
+    # A filing observation can explain the archetype without becoming a supporting claim.
     eligible = {r['ref_id'] for r in final['eligible_non_price_evidence']}
     eligible &= {r['ref_id'] for r in final['source_use_projection']['source_permissions']
                  if 'PASS_A_ARCHETYPE' in r['allowed_uses'] and 'PASS_A_ARCHETYPE' not in r.get('prohibited_uses', ())}
-    documents = {f['fields'].get('source_receipt') for f in view['packet']['stocks'][0]['fact_catalog']
-                 if f['fact_type'] == 'earnings_comparison' and 'canonical:' + f['fact_id'] in eligible}
-    return [r for r in rows if r['observation']['source_document_id'] in documents
-            and pass_a_leakage_scan([r])['status'] == 'PASS']
+    stocks = (view.get('packet') or {}).get('stocks', [])
+    if len(stocks) != 1:
+        return []
+    parents = [f['fields'] for f in stocks[0].get('fact_catalog', ())
+               if f['fact_type'] == 'earnings_comparison' and 'canonical:' + f['fact_id'] in eligible]
+    documents = {parent.get('source_receipt') for parent in parents}
+    filings = [r for r in filing_observations(view) if r['observation']['source_document_id'] in documents]
+    return [r for r in (*filings, *_pass_a_cash_flow(view, parents))
+            if pass_a_leakage_scan([r])['status'] == 'PASS']
+
+
+def _pass_a_cash_flow(view, parents):
+    selected = view.get('selected_financial_owner') or {}
+    if (not parents or selected.get('owner_type') != 'direct_opendart'
+            or selected.get('bridge_receipt')):
+        return []
+    issuer = selected['issuer_identity']
+    periods = {(parent.get('source_receipt'), role, parent.get(key))
+               for parent in parents
+               if parent.get('issuer_id') == f'DART:{issuer}' and parent.get('source_ticker') == view['ticker']
+               and parent.get('statement_basis') == 'consolidated'
+               for role, key in (('current', 'period_end'), ('prior', 'prior_period_end'))}
+    if not periods:
+        return []
+    window = view['packet'].get('source_time_domains', {}).get('business_window') or {}
+    stock = view['packet']['stocks'][0]
+    return [projected for row, projected in _verified_cash_flow(view, stock)
+            if row['provider_issuer_id'] == row['selected_filing'].get('corp_code') == issuer
+            and row['selected_filing'].get('ticker') == view['ticker']
+            and row['statement_basis'] == 'consolidated'
+            and (row['selected_filing']['receipt_no'], row['current_prior_role'], row['period_end']) in periods
+            and row['authority'].get('reported_observation') is True
+            and row['authority'].get('interpretation') == 'CONTEXT_ONLY'
+            and row['authority'].get('recurring_profit') is False
+            and _cash_flow_within_window(row, window)]
+
+
+def _cash_flow_within_window(row, window):
+    # The business availability clock can be later than the quote or query cutoff.
+    try:
+        query = datetime.fromisoformat(window['source_query_cutoff'])
+        available = datetime.fromisoformat(window['business_availability_cutoff'])
+        if query.utcoffset() is None or available.utcoffset() is None:
+            return False
+        filed = date.fromisoformat(row['selected_filing']['receipt_date'])
+        for source in (row['cfs_source'], row['xml_source']):
+            cutoff = datetime.fromisoformat(source['cutoff'])
+            source_query = datetime.fromisoformat(source['query_cutoff'])
+            finished = datetime.fromisoformat(source['finished_at'])
+            selected = datetime.fromisoformat(source['selected_at'])
+            if not (filed <= source_query.date() and source_query <= query <= available
+                    and max(finished, selected) <= cutoff <= available):
+                return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def filing_observations(view):
@@ -262,6 +313,51 @@ def filing_observations(view):
                 keys += ('dimensions',)
             keys += ('semantic','metric','value','currency','unit','period_start','period_end','statement_basis')
         result.append(dict(ref_id=ref, as_of=as_of, kind=kind, observation={k: deepcopy(source[k]) for k in keys}))
+    return result
+
+
+def _verified_cash_flow(view, stock):
+    from app.services.dart_cash_flow_reconciliation import CONTRACT, METRICS
+    from app.services.new_buyer_base_contract import number
+    from app.services.unified_snapshot_contract import digest
+
+    flow = stock.get('reported_cash_flow_context')
+    owner = view.get('selected_financial_owner') or {}
+    if (not flow or stock['ticker'] != view['ticker']
+            or owner.get('selected_projection_sha256') != digest(view.get('projection') or {})):
+        return []
+
+    bridge = owner.get('bridge_receipt')
+    link = flow.get('issuer_bridge')
+    if bridge:
+        if (not bridge.get('ISSUER_BUSINESS_EVIDENCE_ELIGIBLE')
+                or link != dict(legal_issuer_id=bridge['legal_issuer_id'],
+                                receipt_sha256=bridge['receipt_sha256'], scope='issuer_business_only')):
+            return []
+    elif link is not None or owner.get('monitored_security') != view['ticker']:
+        return []
+
+    result = []
+    security = (view.get('valuation_view') or {}).get('security_id')
+    for row in flow['observations']:
+        ref = row['observation_sha256']
+        if (row['contract'] != CONTRACT or row['metric'] not in METRICS
+                or ref != digest({k: v for k, v in row.items() if k != 'observation_sha256'})
+                or row.get('authority', {}).get('valuation_denominator') is not False
+                or row.get('authority', {}).get('independent_direction') is not False
+                or number(row.get('value')) is None or (not bridge and row['canonical_security_id'] != security)):
+            continue
+        values = {key: row[key] for key in (
+            'metric', 'value', 'period_start', 'period_end', 'period_role', 'current_prior_role',
+            'currency', 'unit', 'statement_basis', 'semantic', 'provider_issuer_id')}
+        values.update(source_document_id=row['selected_filing']['receipt_no'],
+            source_provider='opendart', filed_date=row['selected_filing']['receipt_date'],
+            reported_value_basis='DOCUMENT_XML_CFS_RECONCILED',
+            valuation_or_recurring_profit_eligible=False)
+        if bridge:
+            values.update(issuer_scope='issuer_business_only', legal_issuer_id=link['legal_issuer_id'])
+        result.append((row, dict(ref_id=ref, as_of=row['period_end'],
+                                 kind='REPORTED_ABSOLUTE_CONTEXT_ONLY', observation=values)))
     return result
 
 
@@ -337,49 +433,16 @@ def economic_context(view, context, classification, *, original_rows=None):
     # resurrected through a second source-field projection.
     owner = view.get('selected_financial_owner') or {}
     projection = view.get('projection') or {}
-    cash_flow = rows[0].get('reported_cash_flow_context') or {}
-    verified_cash_flow_refs = set()
+    verified = _verified_cash_flow(view, rows[0])
+    observed.extend(model_row for _, model_row in verified)
+    verified_cash_flow_refs = {model_row['ref_id'] for _, model_row in verified}
     cash_flow_relations = []
-    if cash_flow and owner.get('selected_projection_sha256') == digest(projection):
-        from app.services.dart_cash_flow_reconciliation import CONTRACT, METRICS
-
-        bridge = owner.get('bridge_receipt')
-        link = cash_flow.get('issuer_bridge')
-        if bridge:
-            trusted_scope = bool(bridge.get('ISSUER_BUSINESS_EVIDENCE_ELIGIBLE')
-                and link == dict(legal_issuer_id=bridge['legal_issuer_id'],
-                    receipt_sha256=bridge['receipt_sha256'], scope='issuer_business_only'))
-        else:
-            trusted_scope = link is None and owner.get('monitored_security') == view['ticker']
-        if trusted_scope:
-            for row in cash_flow['observations']:
-                ref = row['observation_sha256']
-                if (row['contract'] != CONTRACT or row['metric'] not in METRICS
-                        or ref != digest({k: v for k, v in row.items() if k != 'observation_sha256'})
-                        or row.get('authority', {}).get('valuation_denominator') is not False
-                        or row.get('authority', {}).get('independent_direction') is not False
-                        or number(row.get('value')) is None
-                        or (not bridge and row['canonical_security_id']
-                            != (view.get('valuation_view') or {}).get('security_id'))):
-                    continue
-                values = {key: row[key] for key in (
-                    'metric', 'value', 'period_start', 'period_end', 'period_role', 'current_prior_role',
-                    'currency', 'unit', 'statement_basis', 'semantic', 'provider_issuer_id')}
-                values.update(source_document_id=row['selected_filing']['receipt_no'],
-                    source_provider='opendart', filed_date=row['selected_filing']['receipt_date'],
-                    reported_value_basis='DOCUMENT_XML_CFS_RECONCILED',
-                    valuation_or_recurring_profit_eligible=False)
-                if bridge:
-                    values['issuer_scope'] = 'issuer_business_only'
-                    values['legal_issuer_id'] = link['legal_issuer_id']
-                observed.append(dict(ref_id=ref, as_of=row['period_end'],
-                    kind='REPORTED_ABSOLUTE_CONTEXT_ONLY', observation=values))
-                verified_cash_flow_refs.add(ref)
-            for relation in cash_flow['relationships']:
-                refs = relation['observation_shas']
-                if len(set(refs)) == 2 and set(refs) <= verified_cash_flow_refs:
-                    cash_flow_relations.append({k: v for k, v in relation.items() if k != 'observation_shas'}
-                                               | dict(source_refs=list(refs)))
+    if verified_cash_flow_refs:
+        for relation in rows[0]['reported_cash_flow_context']['relationships']:
+            refs = relation['observation_shas']
+            if len(set(refs)) == 2 and set(refs) <= verified_cash_flow_refs:
+                cash_flow_relations.append({k: v for k, v in relation.items() if k != 'observation_shas'}
+                                           | dict(source_refs=list(refs)))
     if (not owner.get('bridge_receipt') and projection
             and owner.get('selected_projection_sha256') == digest(projection)
             and owner.get('monitored_security') == view['ticker']):
