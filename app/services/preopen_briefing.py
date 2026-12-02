@@ -144,10 +144,55 @@ _MARKET_LABELS = {
     'BOK_BASE_RATE': '한국은행 기준금리', 'KR_GOVT_3Y': '국고채 3년', 'KR_GOVT_5Y': '국고채 5년',
     'KR_CORP_3Y_AA_MINUS': '회사채 3년물 AA- 수익률',
     'DTWEXBGS': '미국 광역 달러지수', 'KRX_KOSPI200_NIGHT_FUT': '코스피200 야간선물',
+    'KRX_KOSDAQ150_NIGHT_FUT': '코스닥150 야간선물',
+}
+_COMPLETED_NIGHT_SCOPES = {'COMPLETED_KR_NIGHT', 'COMPLETED_KRX_NIGHT'}
+_NIGHT_PERIOD_LABELS = {
+    'COMPLETE': '완료', 'FINAL': '완료', 'IN_PROGRESS': '진행 중',
+    'PARTIAL_PERIOD': '부분 기간', 'SAME_CONTRACT_PARTIAL_PERIOD': '부분 기간',
+    'UNVERIFIED': '기간 미확인',
 }
 
 
+def _completed_night_market_line(obs, *, compact=False):
+    label = _MARKET_LABELS.get(obs['series'], obs['series'])
+    if obs.get('evidence_class') in {SYNTHETIC, 'SYNTHETIC'}:
+        label = '합성 · ' + label
+    elif obs.get('evidence_class') == 'RETAINED_EXCERPT':
+        label = '보존 표본 · ' + label
+    if obs.get('value') is not None:
+        label += f" 종가 {obs['value']:,.2f}pt"
+    provider = {'kis': '한투', 'kis_night_rest': '한투', 'krx_night_futures': 'KRX', 'krx': 'KRX'}.get(
+        obs['provider'], obs['provider'])
+    if compact:
+        return f"{label} ({obs['night_end_date']} 완료)"
+    start = obs.get('session_start_at')
+    end = obs.get('session_end_at')
+    if start and end:
+        start, end = (datetime.fromisoformat(value).astimezone(SEOUL) for value in (start, end))
+        session = f'{start:%m/%d %H:%M}~{end:%m/%d %H:%M} KST'
+    else:
+        session = f"{obs['night_end_date']} KST"
+    label += f" ({session} 완료 · {obs['contract_code']} · {provider})"
+    if raw_day := obs.get('provider_raw_bas_dd'):
+        label += f' · 공급자 표기일 {raw_day}'
+    if obs.get('change_pct') is not None:
+        baseline = obs.get('comparison_reference_price')
+        reference = f' {baseline:,.2f}pt' if baseline is not None else ''
+        label += (f" · {obs['regular_reference_date']} 같은 계약 주간 종가{reference} 대비 "
+                  f"{obs['change_pct']:+.2f}%")
+    else:
+        label += ' · 같은 계약 주간 종가 미확인으로 대비 미산출'
+    if periods := obs.get('period_statuses'):
+        statuses = [f'{name} {_NIGHT_PERIOD_LABELS.get(periods.get(period), "미확인")}'
+                    for period, name in (('W', '주봉'), ('M', '월봉'))]
+        label += ' · ' + ' / '.join(statuses) + ' 참고'
+    return label
+
+
 def _market_line(obs):
+    if obs.get('observation_scope') in _COMPLETED_NIGHT_SCOPES:
+        return _completed_night_market_line(obs)
     label = _MARKET_LABELS.get(obs['series'], obs['series'])
     if obs['value'] is not None:
         unit = {'percent': '%', 'pct': '%', 'index': 'pt', 'usd_per_barrel': 'USD/배럴'}.get(obs['unit'], obs['unit'])
@@ -158,10 +203,7 @@ def _market_line(obs):
             label = '합성 · ' + label
         return (label + f" ({at:%H:%M:%S} ET · {obs['exchange']} · {obs['provider']}"
                 f" · 지연 {obs['latency_seconds']:g}초) · 동일계약 비교 미확보")
-    if obs.get('observation_scope') == 'COMPLETED_KRX_NIGHT':
-        label += f" (야간 종료 {obs['night_end_date']} KST · {obs['contract_code']})"
-    else:
-        label += f" ({obs['observed_date']} · {obs['provider']})"
+    label += f" ({obs['observed_date']} · {obs['provider']})"
     if obs.get('change_pct') is not None:
         label += f" · {obs['change_pct']:+.2f}%"
     if obs.get('change_bp') is not None:
@@ -170,9 +212,7 @@ def _market_line(obs):
         obs.get('change_pct') is not None or obs.get('change_bp') is not None
     ):
         label += f" (비교일 {obs['previous_observed_date']})"
-    if obs.get('observation_scope') == 'COMPLETED_KRX_NIGHT':
-        label += f" · {obs['regular_reference_date']} 주간 종가 대비"
-    elif obs.get('observation_origin') == 'SAVED_REGULAR':
+    if obs.get('observation_origin') == 'SAVED_REGULAR':
         label += ' · 저장된 관측'
     return label
 
@@ -377,6 +417,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         market_lines.append(f'아래 본 분석은 {base.session} 기준 이전 참고 자료입니다.')
     if base.cutoff is not None:
         market_lines.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {zone_label}')
+    completed_night = [obs for obs in sources['market']
+                        if obs.get('observation_scope') in _COMPLETED_NIGHT_SCOPES]
     market_lines.extend(_market_line(obs) for obs in sources['market'])
     if any(obs.get('observation_origin') == 'OPENING_HTTP' for obs in sources['market']):
         market_lines.append(f'장전 조회 종료 {min(generated_at, window.collection_end).astimezone(zone):%H:%M} {zone_label}')
@@ -469,7 +511,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     if incomplete:
         market_lines.append(f'일부 추가 자료 미확인 ({incomplete}개 조회 범위)')
     actual_prices = observed_prices - synthetic_prices
-    market_lines.append(f'장전 실제 가격 확인 {actual_prices}종목' if actual_prices else '장전 실제 가격 미확보')
+    market_lines.append(f'장전 실제 가격 확인 {actual_prices}종목' if actual_prices else
+                        '장전 주식 현재가 미확보' if completed_night else '장전 실제 가격 미확보')
     if synthetic_prices:
         market_lines.append(f'장전 합성 시세 재생 {synthetic_prices}종목')
     if any(row['provider'] == 'futures' and row['status'] == 'UNAVAILABLE' for row in coverage):
@@ -487,7 +530,11 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
             count = f'장전 가격 관측 {observed_prices}종목 · 종가 비교 {compared_prices}종목'
         summary_lines.append(f'오늘 확인 · {count} · 신규매수 검토 {immediate}종목 · 조건부 {conditional}종목')
     else:
-        summary_lines.append('오늘 확인 · 장전 실제 가격 미확보 · 개장 후 가격과 기존 진입 조건 대조')
+        missing_price = '장전 주식 현재가 미확보' if completed_night else '장전 실제 가격 미확보'
+        summary_lines.append(f'오늘 확인 · {missing_price} · 개장 후 가격과 기존 진입 조건 대조')
+    if completed_night:
+        summary_lines.append('한국 완료 야간선물 · ' + ' / '.join(
+            _completed_night_market_line(obs, compact=True) for obs in completed_night))
     opening_updates.sort(key=lambda update: (update.priority, update.ticker))
     summary_lines.extend(update.text for update in opening_updates[:_OPENING_UPDATE_LIMIT])
     summary_lines.extend(_overflow_update_lines(opening_updates[_OPENING_UPDATE_LIMIT:]))

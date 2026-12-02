@@ -674,7 +674,8 @@ def publication_inputs(root, frozen, outcome, policy):
     providers = ('ecos',) if frozen.get('scope') == 'KR8_ONLY' or kr else ('fred', 'eia', 'ecos')
     for provider in providers:
         captured_phase_value(root, frozen, outcome, provider)
-    night_value = (None if excluded or kr and not frozen['candidate']['night_query_dates']
+    regular_night = frozen['plan'].get('kis_night_rest') if selected else None
+    night_value = (None if regular_night is not None or excluded or kr and not frozen['candidate']['night_query_dates']
                    else captured_phase_value(root, frozen, outcome, 'night'))
     def captured(path, provider, acquisition=None):
         rows = [read(p) for p in sorted(path.glob('receipt-*.json'))]
@@ -704,6 +705,12 @@ def publication_inputs(root, frozen, outcome, policy):
         retained = read_retained_usd_close(root, frozen)
         if retained:
             publications['retained_usd_close'] = retained
+    if regular_night is not None:
+        value = captured_phase_value(root, frozen, outcome, 'kis-night-rest')
+        return dict(publications=publications, night=dict(receipts=[], bodies={}, body_hashes={},
+            observed_at=start, run_id=frozen['generation_id'], acquisition_id=frozen['generation_id']+':night',
+            expected_value_sha256=digest(value), policy=policy, run_started_at=start, acquisition_cutoff=cutoff,
+            regular_kis_night=dict(root=root, plan_value=regular_night, value=value)))
     if night_value is None:
         return dict(publications=publications,night=None)
     if night_value.get('optional_night_failure'):

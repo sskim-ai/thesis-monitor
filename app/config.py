@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     kis_app_key: SecretStr | None = None
     kis_app_secret: SecretStr | None = None
     kis_secret_app_key: SecretStr | None = None
+    kis_kr_night_rest_enabled: bool = False
+    kis_kr_night_cache_dir: str | None = None
     onboarding_reconciler_enabled: bool = True
     onboarding_retry_base_minutes: int = 30
     onboarding_retry_max_minutes: int = 720

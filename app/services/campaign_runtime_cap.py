@@ -100,6 +100,24 @@ def optional_dart_result(attempt, identity):
             and attempt.get('error_type') in {'TimeoutError', 'TimeoutException', 'ReadTimeout'}))
 
 
+def optional_regular_night_result(attempt, identity):
+    slot = attempt.get('optional_regular_kis_night', '')
+    market = attempt.get('market')
+    child = identity.get('children', {}).get(market, {})
+    return (identity.get('runtime_cap', {}).get('optional_regular_kis_night') is True
+        and identity.get('plan_http_market') == market and market in {'us', 'kr'}
+        and attempt.get('generation') == child.get('generation') and attempt.get('subject') == '*'
+        and attempt.get('phase') == 'SOURCE' and attempt.get('owner') == 'RegularKisNightSource'
+        and (attempt.get('provider') == 'kis_night_rest' and slot.startswith('kis-night:')
+             or attempt.get('provider') == 'krx_night_futures' and slot.startswith('kis-night-krx:'))
+        and (attempt.get('outcome') == 'HTTP_RESPONSE' and type(attempt.get('status')) is int
+             and 300 <= attempt['status'] <= 599
+             or attempt.get('outcome') == 'TRANSPORT_UNKNOWN' and attempt.get('error_type') in {
+                 'TimeoutError', 'TimeoutException', 'ConnectTimeout', 'ReadTimeout', 'WriteTimeout',
+                 'PoolTimeout', 'TransportError', 'NetworkError', 'ConnectError', 'ReadError',
+                 'WriteError', 'RemoteProtocolError', 'ProxyError', 'CloseError'}))
+
+
 def apply_plan_http_event(state, event, value, identity):
     """Replay the same frozen budget and pending Source slot in parent and worker."""
     market = identity['plan_http_market']
@@ -149,6 +167,8 @@ def apply_runtime_event(state,event,value,identity):
                 raise ValueError('PHYSICAL_PENDING_PLAN_SLOT_REQUIRED')
             if value.get('optional_dart') and value['optional_dart'] != state.get('logical_slot'):
                 raise ValueError('PHYSICAL_OPTIONAL_DART_SLOT_MISMATCH')
+            if value.get('optional_regular_kis_night') and value['optional_regular_kis_night'] != state.get('logical_slot'):
+                raise ValueError('PHYSICAL_OPTIONAL_REGULAR_NIGHT_SLOT_MISMATCH')
             max_http, provider_caps = state['http_budget']['total'], state['http_budget']['providers']
             state['logical_provider'] = None
         else:
@@ -179,11 +199,14 @@ def apply_runtime_event(state,event,value,identity):
         state['attempts'][key]={**state['attempts'][key],**value}
         night_unavailable = optional_night_result(state['attempts'][key], identity)
         dart_unavailable = optional_dart_result(state['attempts'][key], identity)
-        if (not optional_news_result(state['attempts'][key], identity) and not (night_unavailable or dart_unavailable)
+        regular_night_unavailable = optional_regular_night_result(state['attempts'][key], identity)
+        if (not optional_news_result(state['attempts'][key], identity)
+                and not (night_unavailable or dart_unavailable or regular_night_unavailable)
                 and identity['runtime_cap'].get('stop_on_first_external_failure') and
                 (value['outcome']=='TRANSPORT_UNKNOWN' or (value.get('status') or 0)>=400)):
             state['first_external_failure']=key
-        if night_unavailable or value.get('status') in (401,403,429) or (value['outcome']=='TRANSPORT_UNKNOWN' and not dart_unavailable):
+        if (night_unavailable or value.get('status') in (401,403,429)
+                or (value['outcome']=='TRANSPORT_UNKNOWN' and not (dart_unavailable or regular_night_unavailable))):
             if provider not in state['stopped_providers']:
                 state['stopped_providers'].append(provider)
     else:
@@ -289,7 +312,7 @@ class RuntimeCap:
         return identity
 
     def reserve(self,*,provider,method,host,path,market,subject,phase,owner,
-                request_sha256,attempt_id=None,optional_news=None,optional_night=None):
+                request_sha256,attempt_id=None,optional_news=None,optional_night=None,optional_regular_kis_night=None):
         identity,state=self._locked()
         child=identity['children'].get(market,{})
         market_subjects = identity['runtime_cap'].get('market_subjects',{}).get(market,()) if phase=='SOURCE' else ()
@@ -311,6 +334,8 @@ class RuntimeCap:
             value['optional_news'] = deepcopy(optional_news)
         if optional_night is not None:
             value['optional_night'] = deepcopy(optional_night)
+        if optional_regular_kis_night is not None:
+            value['optional_regular_kis_night'] = optional_regular_kis_night
         if identity.get('plan_http_market') and provider == 'opendart':
             slot = state.get('logical_slot') or ''
             document_slot = slot == f'financial:{subject}:filing1:report'
@@ -345,7 +370,8 @@ def public_fingerprint(*,method,endpoint,query=(),body=None,api_id=None):
         query=sorted((k,v) for k,v in query if not _SECRET.search(k)),body=clean(body),api_id=api_id))
 
 
-def reserve_request(cap,request,*,provider,market,subject,phase,owner,optional_news=None,optional_night=None):
+def reserve_request(cap,request,*,provider,market,subject,phase,owner,optional_news=None,optional_night=None,
+                    optional_regular_kis_night=None):
     try:body=json.loads(request.content) if request.content else None
     except (ValueError,RuntimeError):body=None
     # ECOS credentials can be in the path; record only the approved endpoint label.
@@ -382,7 +408,8 @@ def reserve_request(cap,request,*,provider,market,subject,phase,owner,optional_n
         body=body,api_id=[request.headers.get('api-id') or request.headers.get('tr_id'),cursor])
     return cap.reserve(provider=provider,method=request.method,host=request.url.host,path=request.url.path,
         market=market,subject=subject,phase=phase,owner=owner,request_sha256=fingerprint,
-        optional_news=optional_news,optional_night=optional_night)
+        optional_news=optional_news,optional_night=optional_night,
+        optional_regular_kis_night=optional_regular_kis_night)
 
 
 def provider_for_request(cap,request):

@@ -37,16 +37,16 @@ class NightFuturesItem:
     contract_code: str
     exchange: str
     session_type: str
-    reference_session: str
-    reference_date: date
-    reference_price: float
+    reference_session: str | None
+    reference_date: date | None
+    reference_price: float | None
     comparison_semantic: str
     as_of: str
     source: str
     night_source_record_id: str
-    reference_source_record_id: str
-    night_source_payload_sha256: str
-    reference_source_payload_sha256: str
+    reference_source_record_id: str | None
+    night_source_payload_sha256: str | None
+    reference_source_payload_sha256: str | None
     reference_date_contract: str
     expected_reference_date: date
     provider_raw_bas_dd: date
@@ -58,6 +58,15 @@ class NightFuturesItem:
     contract_maturity: str | None = None
     timeframes: KrxNightTimeframes | None = None
     night_price_basis: str | None = None
+    kis_observation: dict[str, object] | None = None
+
+    @property
+    def comparison_reason(self) -> object:
+        return self.kis_observation.get("comparison_reason") if self.kis_observation else None
+
+    @property
+    def provider(self) -> str:
+        return str(self.kis_observation.get("provider")) if self.kis_observation else "krx_night_futures"
 
 
 @dataclass(frozen=True)
@@ -72,7 +81,7 @@ class NightFuturesSummary:
 
     @property
     def reference_date(self) -> date | None:
-        dates = {item.reference_date for item in self.items}
+        dates = {item.reference_date for item in self.items if item.reference_date is not None}
         return next(iter(dates)) if len(dates) == 1 else None
 
 
@@ -274,6 +283,12 @@ def summarize_night_futures(
     *,
     enforce_gate: bool = True,
 ) -> NightFuturesSummary:
+    from app.services.kis_night_rest import (
+        KIS_NIGHT_PROVIDER,
+        verified_kis_day_comparison,
+        verified_kis_observation,
+    )
+
     observations = market.get("observations", []) if isinstance(market, dict) else []
     rows = {
         str(item["series_code"]): item
@@ -313,15 +328,24 @@ def summarize_night_futures(
             ):
                 excluded.append(series_code)
                 continue
-        verified, reference_date, reference_price = _verified_session_basis(
-            row,
-            session_date=session_date,
-        )
-        if not verified or reference_date is None or reference_price is None:
-            excluded.append(series_code)
-            continue
+        kis = str(row.get("provider") or "").lower() == KIS_NIGHT_PROVIDER
+        if kis:
+            if not verified_kis_observation(row):
+                excluded.append(series_code)
+                continue
+            verified = verified_kis_day_comparison(row)
+            reference_date = _date_value(row.get("reference_date")) if verified else None
+            reference_price = _number(row.get("reference_price")) if verified else None
+        else:
+            verified, reference_date, reference_price = _verified_session_basis(
+                row,
+                session_date=session_date,
+            )
+            if not verified or reference_date is None or reference_price is None:
+                excluded.append(series_code)
+                continue
         contract_code = str(row.get("contract_code"))
-        timeframes = _validated_timeframes(
+        timeframes = None if kis else _validated_timeframes(
             row.get("night_timeframes"),
             series_code=series_code,
             contract_code=contract_code,
@@ -333,22 +357,22 @@ def summarize_night_futures(
                 series_code=series_code,
                 label=NIGHT_FUTURES_LABELS[series_code],
                 value=value,
-                change_value=_number(row.get("change_value")),
-                change_pct=_number(row.get("change_pct")),
+                change_value=_number(row.get("change_value")) if verified else None,
+                change_pct=_number(row.get("change_pct")) if verified else None,
                 session_date=session_date,
                 contract_code=contract_code,
                 exchange=str(row.get("exchange")),
                 session_type="NIGHT",
-                reference_session="DAY",
+                reference_session="DAY" if verified else None,
                 reference_date=reference_date,
                 reference_price=reference_price,
-                comparison_semantic=str(row.get("comparison_semantic")),
+                comparison_semantic=str(row.get("comparison_semantic") or "") if verified else "",
                 as_of=str(row.get("retrieved_at") or row.get("session_close") or ""),
                 source=str(row.get("source_url") or row.get("provider") or ""),
                 night_source_record_id=str(row.get("night_source_record_id")),
-                reference_source_record_id=str(row.get("reference_source_record_id")),
-                night_source_payload_sha256=str(row.get("night_source_payload_sha256")),
-                reference_source_payload_sha256=str(row.get("reference_source_payload_sha256")),
+                reference_source_record_id=str(row.get("reference_source_record_id")) if verified else None,
+                night_source_payload_sha256=(str(row["night_source_payload_sha256"]) if row.get("night_source_payload_sha256") else None),
+                reference_source_payload_sha256=str(row.get("reference_source_payload_sha256")) if verified else None,
                 reference_date_contract=str(
                     row.get("reference_date_contract") or "legacy-night-reference-date-contract"
                 ),
@@ -388,6 +412,7 @@ def summarize_night_futures(
                     and row.get("night_price_basis") == KRX_NIGHT_CLOSE_PAIR_ONLY
                     else None
                 ),
+                kis_observation=_compact_kis_observation(row, comparison_verified=verified) if kis else None,
             )
         )
 
@@ -405,8 +430,18 @@ def summarize_night_futures(
 
 
 def night_futures_context_row(item: NightFuturesItem) -> dict[str, object]:
+    if item.kis_observation is not None:
+        return {
+            **item.kis_observation,
+            "label": item.label,
+            "as_of": item.as_of,
+            "source": item.source,
+            "fact_id": NIGHT_FUTURES_FACT_IDS[item.series_code],
+            "field_path": "fields.change_pct" if item.change_pct is not None else "fields.value",
+            "state": "CURRENT_DIRECTIONAL" if item.change_pct is not None else "CURRENT_OBSERVATION",
+        }
     return {
-        **{key: value for key, value in item.__dict__.items() if key != "timeframes"
+        **{key: value for key, value in item.__dict__.items() if key not in {"timeframes", "kis_observation"}
            and not (key in {'night_trade_date','regular_reference_date','observation_time_kst','night_price_basis'} and value is None)},
         "night_timeframes": (
             item.timeframes.model_dump(mode="json") if item.timeframes is not None else None
@@ -417,9 +452,32 @@ def night_futures_context_row(item: NightFuturesItem) -> dict[str, object]:
     }
 
 
+def _compact_kis_observation(row: dict, *, comparison_verified: bool) -> dict:
+    from app.services.kis_night_rest import verified_kis_period
+
+    value = dict(row)
+    value["night_periods"] = {
+        key: {**period, "rows": period["rows"][:1]}
+        for key, period in row["night_periods"].items()
+        if key == "D" or verified_kis_period(row, key)
+    }
+    if not comparison_verified:
+        if any(row.get(field) is not None for field in ("change_pct", "change_value", "reference_price")):
+            value["comparison_reason"] = "DAY_CLOSE_SEMANTIC_OR_IDENTITY_UNVERIFIED"
+        for field in (
+            "change_value", "change_pct", "reference_session", "reference_date", "reference_price",
+            "reference_source_record_id", "reference_source_payload_sha256", "comparison_semantic",
+            "session_basis_contract", "reference_day_proof",
+        ):
+            value[field] = None
+    return value
+
+
 def night_futures_timeframe_facts(
     item: NightFuturesItem,
 ) -> list[dict[str, object]]:
+    if item.kis_observation is not None:
+        return _kis_timeframe_facts(item)
     if item.timeframes is None:
         return []
     result: list[dict[str, object]] = []
@@ -449,6 +507,43 @@ def night_futures_timeframe_facts(
     return result
 
 
+def _kis_timeframe_facts(item: NightFuturesItem) -> list[dict[str, object]]:
+    observation = item.kis_observation or {}
+    frames = observation.get("night_periods") or {}
+    result = []
+    for period, timeframe in (("D", "DAILY"), ("W", "WEEKLY"), ("M", "MONTHLY")):
+        frame = frames.get(period)
+        if not frame or not frame.get("rows"):
+            continue
+        newest = frame["rows"][0]
+        result.append({
+            "fact_id": f"{NIGHT_FUTURES_FACT_IDS[item.series_code]}:{period.lower()}",
+            "fact_type": "night_futures_timeframe",
+            "as_of_date": item.session_date.isoformat(),
+            "source": item.source,
+            "fields": {
+                **{key: newest[key] for key in ("open", "high", "low", "close", "volume", "provider_raw_date", "period_start", "period_end")},
+                "timeframe": timeframe,
+                "status": frame["status"],
+                "state": "PERIOD_REFERENCE" if period != "D" else "CURRENT_OBSERVATION",
+                "label": item.label,
+                "series_code": item.series_code,
+                "unit": observation["unit"],
+                "contract_code": item.contract_code,
+                "contract_isin": observation["contract_isin"],
+                "contract_maturity": item.contract_maturity,
+                "provider": item.provider,
+                "source_record_id": frame["source_ref"],
+                "source_sha256": frame["raw_payload_sha256"],
+                "evidence_class": frame["evidence_class"],
+                "provider_date_convention": observation["provider_date_convention"] if period == "D" else "provider_period_label",
+                "received_at": frame["received_at"],
+                "covered_last_session_end_at": frame["covered_last_session_end_at"],
+            },
+        })
+    return result
+
+
 def _is_night_futures_summary_item(value: object) -> bool:
     if isinstance(value, str):
         return "야간선물" in value or any(
@@ -473,20 +568,23 @@ def canonicalize_night_futures_market_summary(
     retained = [item for item in items if not _is_night_futures_summary_item(item)]
     summary = summarize_night_futures(result)
     for item in summary.items:
+        has_comparison = item.change_pct is not None
         retained.append(
             {
                 "contract": NIGHT_FUTURES_SUMMARY_PROJECTION_CONTRACT,
                 "fact_id": NIGHT_FUTURES_FACT_IDS[item.series_code],
-                "field_path": "fields.change_pct",
+                "field_path": "fields.change_pct" if has_comparison else "fields.value",
                 "series_code": item.series_code,
                 "label": f"{NIGHT_FUTURES_LABELS[item.series_code]} 야간선물",
-                "value": item.change_pct,
+                "value": item.change_pct if has_comparison else item.value,
                 "session": item.session_date.isoformat(),
                 "expected_reference_date": item.expected_reference_date.isoformat(),
                 "provider_raw_bas_dd": item.provider_raw_bas_dd.isoformat(),
                 "reference_date_match": item.reference_date_match,
                 "finality_valid": item.finality_valid,
-                "state": "CURRENT_DIRECTIONAL",
+                "state": "CURRENT_DIRECTIONAL" if has_comparison else "CURRENT_OBSERVATION",
+                **({"provider": item.provider, "unit": "INDEX_POINTS", "comparison_reason": item.comparison_reason}
+                   if item.kis_observation is not None else {}),
             }
         )
     result["items"] = retained
@@ -501,7 +599,9 @@ def render_night_futures(summary: NightFuturesSummary) -> str:
     source_date = summary.source_date
     reference_date = summary.reference_date
     detailed = bool(summary.items) and all(item.timeframes for item in summary.items)
-    if detailed:
+    if any(item.kis_observation is not None for item in summary.items):
+        date_label = " · 완료 세션"
+    elif detailed:
         date_label = f" · 기준 {source_date:%m/%d}" if source_date is not None else ""
     else:
         date_label = (
@@ -511,6 +611,9 @@ def render_night_futures(summary: NightFuturesSummary) -> str:
         )
     lines: list[str] = []
     for item in summary.items:
+        if item.kis_observation is not None:
+            lines.extend(_render_kis_item(item))
+            continue
         if item.timeframes is not None:
             maturity = item.timeframes.contract_maturity.replace("-", "")
             lines.append(f"• {item.label} ({maturity})")
@@ -540,6 +643,31 @@ def render_night_futures(summary: NightFuturesSummary) -> str:
             line += f" ({item.change_pct:+.2f}%)"
         lines.append(line)
     return f"🌙 한국 야간선물{date_label}\n" + "\n".join(lines)
+
+
+def _render_kis_item(item: NightFuturesItem) -> list[str]:
+    from app.services.night_futures_product_scope import PRODUCT_METADATA
+
+    row = item.kis_observation or {}
+    start = datetime.fromisoformat(str(row["session_start_at"]))
+    end = datetime.fromisoformat(str(row["session_end_at"]))
+    name = PRODUCT_METADATA[row["product"]].name
+    delivery = f"{int(str(item.contract_maturity)[-2:])}월물"
+    line = (f"• {name} {delivery} {item.value:,.2f}pt · {start:%m/%d %H:%M}~{end:%m/%d %H:%M}"
+            f" · 한투 표기 {item.provider_raw_bas_dd:%m/%d}")
+    if item.change_pct is not None:
+        comparison = (f"{item.reference_date:%m/%d} 동일 계약 주간 종가 {item.reference_price:,.2f}pt 대비 "
+                      f"{item.change_pct:+.2f}%")
+    else:
+        comparison = "주간장 대비 미산출 (동일 계약 주간 종가 미확인)"
+    states = {"IN_PROGRESS": "진행 중", "PARTIAL_PERIOD": "일부 기간"}
+    periods = row["night_periods"]
+    frames = " · ".join(
+        f"{name} {states.get(periods[key]['status'], '참고')}"
+        if key in periods else f"{name} 미확보"
+        for key, name in (("W", "주봉"), ("M", "월봉"))
+    )
+    return [line, f"  {comparison} · {frames}"]
 
 
 def _timeframe_return_text(frame: KrxNightAggregateBar) -> str:

@@ -418,6 +418,12 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         unified_snapshot_runtime_contract='unified-query-time-snapshot-v2',
         unified_snapshot_live_delivery_authorized=False, data_dir=str(directory/'results'),
         us_price_structure_v3_enabled=True, kr_price_structure_v3_enabled=True)
+    kis_night_enabled = one_shot_tag is None and settings.kis_kr_night_rest_enabled
+    source_policy = POLICY
+    if kis_night_enabled:
+        from app.services.regular_kis_night import night_source_policy, regular_night_endpoints
+        endpoints.update(regular_night_endpoints(krx_available=bool(settings.krx_open_api_key)))
+        source_policy = night_source_policy(POLICY)
     runtime_db_root = Path(config.settings_env_file).parent
     target, device, inode = database_target(settings, runtime_directory=runtime_db_root)
     if str(target) != source_config.database_path:
@@ -457,10 +463,11 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             runtime_cap=dict(endpoints=endpoints, market_subjects={'us':[*MARKET_SYMBOLS,*(('000660',) if not diagnostic or 'SKHY' in subjects else ())], 'kr':[]},
                 stop_on_first_external_failure=True,
                 **(dict(optional_night='SELECTED_US_OPTIONAL_NIGHT_V1')
-                   if market == 'us' and consumer_policy.us_night == US_NIGHT_OPTIONAL else {}),
+                   if market == 'us' and consumer_policy.us_night == US_NIGHT_OPTIONAL and not kis_night_enabled else {}),
+                **(dict(optional_regular_kis_night=True) if kis_night_enabled else {}),
                 **(dict(optional_news_429='SELECTED_US_OPTIONAL_NEWS_429_V1') if market == 'us' else {})))
         _, owners, _ = capture_approved_markets(settings=settings, runtime_directory=runtime_db_root,
-            approval=approval, generations={market:generation}, policy=POLICY, ledger=ledger,
+            approval=approval, generations={market:generation}, policy=source_policy, ledger=ledger,
             enabled=True, monitoring_only=True, subject_limits={market:len(subjects)},
             priority_subjects={market:subjects}, **(dict(source_subjects={market:subjects}) if diagnostic else {}),
             **(dict(audit_path=directory/'registration-eligibility.json') if all_stage_retry else {}))
@@ -476,7 +483,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         auxiliary = (dict(security=json.loads(config.auxiliary_issuer.read()), official_identity_sha256=digest(official))
             if market == 'us' and 'SKHY' in subjects and config.auxiliary_issuer else None)
         frozen, compiler, kis, private_seed = freeze_registered_child(registration_owner=owners[market],
-            policy=POLICY, code_sha=config.code_commit, native=native, native_owner_root=source_config.native_owner_root,
+            policy=source_policy, code_sha=config.code_commit, native=native, native_owner_root=source_config.native_owner_root,
             config_identities={p:digest(v) for p,v in credentials.items()},
             configured_kr_pages=settings.kiwoom_rest_max_pages, listing_rows=listing,
             kis_static_hashes={n:p.sha256 for n,p in source_config.kis_protocols.items()},
@@ -485,7 +492,8 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             consumer_policy=consumer_policy, master_id=master,
             ohlcv_source_url=settings.ohlcv_base_url.rstrip('/')+'/ohlcv', run_ledger=ledger, enabled=True,
             include_kr_stock_flow=market == 'kr', kr_stock_chart_v3=market == 'kr',
-            us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary)
+            us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary,
+            **(dict(kis_night_settings=settings, kis_night_run_root=directory.parent) if kis_night_enabled else {}))
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
         if market == 'kr':
             from app.services.selected_kis_sources import validate_plan, require_persisted_plan
@@ -517,7 +525,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
                 expected_B2_subjects=[t for t in subjects if not sr5 or t!='SKHY'],max_models=max_models,
                 financial_HTTP_before_this_receipt=0),exclusive=True)
         source = dict(registration_owner=owners[market], run_ledger=ledger, root=source_root,
-            frozen=frozen, compiler=compiler, kis_plan=kis, credentials=credentials, policy=POLICY,
+            frozen=frozen, compiler=compiler, kis_plan=kis, credentials=credentials, policy=source_policy,
             deadline=time.monotonic()+(1800 if market == 'us' else 600),
             execution_generation=execution, mixed_limitations=market == 'us', native_settings=settings)
         from app.services.research_artifact_budget import ResearchArtifactBudget, artifact_scope

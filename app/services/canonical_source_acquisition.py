@@ -60,19 +60,20 @@ class PublicationCapture(httpx.AsyncBaseTransport):
 
 
 async def acquire_all(*, root, frozen, settings, dispatcher, inner, policy, guard, test_worker=None, retained_sec=None,
-                      native_settings=None):
+                      native_settings=None, regular_night_cutoff=None, regular_night_worker_reserve=0):
     from app.services.test_only_native_runtime import NativeWorkerTestCapability
     try:
         return await _acquire_all(root=root, frozen=frozen, settings=settings, dispatcher=dispatcher,
             inner=inner, policy=policy, guard=guard, test_worker=test_worker, retained_sec=retained_sec,
-            native_settings=native_settings)
+            native_settings=native_settings, regular_night_cutoff=regular_night_cutoff,
+            regular_night_worker_reserve=regular_night_worker_reserve)
     finally:
         if type(test_worker) is NativeWorkerTestCapability:
             test_worker.revoke()
 
 
 async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, guard, test_worker=None, retained_sec=None,
-                       native_settings=None):
+                       native_settings=None, regular_night_cutoff=None, regular_night_worker_reserve=0):
     """Freeze, then enter once; every HTTP attempt belongs to the one dispatcher."""
     guard()
     from app.services.test_only_native_runtime import is_test_scope, native_test_input
@@ -96,6 +97,9 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
                 or dispatcher.plan.market != frozen.get('selected_market')
                 or decode_stock_plan(frozen).planning_only):
             raise SourceSafetyStop('selected_current_dispatch_plan_required')
+    regular_night = selected and dispatcher.plan.kis_night_rest is not None
+    if regular_night != (regular_night_cutoff is not None):
+        raise SourceSafetyStop('selected_regular_night_deadline_required')
     skipped_news = {}
     if us_only and selected:
         from app.services.selected_news_rate_limit import skipped_slots
@@ -356,13 +360,23 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
             await phase('financial-'+ticker, lambda t=ticker, p=plan: financial(t, p))
         for name in (('ecos',) if kr_only else PROVIDERS):
             await phase(name, lambda n=name: publication(n))
-        if not selected or frozen['candidate']['night_query_dates']:
+        if not regular_night and (not selected or frozen['candidate']['night_query_dates']):
             await phase('night', night)
         for read in frozen['news_reads']:
             await phase('event-'+read['subject'], lambda r=read: news(r))
         if frozen.get('valuation_slots'):
             from app.services.provider_native_valuation_acquisition import collect_native
             await phase('valuation', lambda: collect_native(frozen=frozen, settings=settings, sealed=sealed))
+        if regular_night:
+            from app.services.regular_kis_night import collect_regular_night, night_budget
+            begin = now()
+            optional_cutoff, state = night_budget(dispatcher.plan.frozen_at, begin, regular_night_cutoff,
+                                                  regular_night_worker_reserve)
+            durable_json(root/'kis-night-time-budget.json', dict(status=state, observed_at=begin.isoformat(),
+                cutoff=optional_cutoff.isoformat(), mandatory_worker_reserve_seconds=regular_night_worker_reserve,
+                source_deadline=regular_night_cutoff.isoformat()), exclusive=True)
+            await phase('kis-night-rest', lambda: collect_regular_night(plan=dispatcher.plan, settings=settings,
+                ledger=dispatcher.run_ledger, root=root, inner=inner, guard=guard, cutoff=optional_cutoff))
         for key, final in dispatcher.results.items():
             if final['status'] == 'PASS':
                 consume_bound_result(root=dispatcher.root, plan=dispatcher.plan, logical_id=key, receipt_sha256=final['receipt_sha256'])
@@ -382,7 +396,8 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
                     protocol_cleanup=bridge.cleanup_failure, status='CLEANUP_NOT_PROVEN')
             durable_json(root/'native-exit.json', exit_receipt, exclusive=True)
             durable_json(root/'acquisition-outcome.json', dict(completed_at=now().isoformat(), phases=result,
-                logical_results=dispatcher.results, provider_attempts=sum(len(r['attempts']) for r in dispatcher.results.values()),
+                logical_results=dispatcher.results, provider_attempts=sum(len(r['attempts']) for r in dispatcher.results.values())
+                    + sum(len(result.get('kis-night-rest', {}).get('value', {}).get(key, ())) for key in ('attempts', 'krx_attempts')),
                 model_calls=0, production_side_effects=0), exclusive=True)
         finally:
             if test_worker is not None:

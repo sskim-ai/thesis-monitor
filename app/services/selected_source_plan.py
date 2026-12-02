@@ -26,7 +26,9 @@ WIRE_CONTRACT = 'selected-original-source-request-plan-v1'
 COUNTS = dict(adjusted_daily=1000,adjusted_weekly=700,adjusted_monthly=300,unadjusted_weekly_valuation=700)
 US_NIGHT_EXCLUDED = 'EXCLUDED_BEFORE_COLLECTION'
 US_NIGHT_OPTIONAL = 'OPTIONAL_CURRENT_PROBE'
-UsNightPolicy = Literal['ORIGINAL_CURRENT_PROBE_ONLY', 'EXCLUDED_BEFORE_COLLECTION', 'OPTIONAL_CURRENT_PROBE']
+KIS_NIGHT_REST = 'KIS_KR_NIGHT_REST_V1'
+UsNightPolicy = Literal['ORIGINAL_CURRENT_PROBE_ONLY', 'EXCLUDED_BEFORE_COLLECTION', 'OPTIONAL_CURRENT_PROBE',
+                        'KIS_KR_NIGHT_REST_V1']
 
 
 class SelectedConsumerPolicy(ContractModel):
@@ -176,11 +178,12 @@ def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False
     days=[(begin+timedelta(days=i)).isoformat() for i in range((day-begin).days+1)]
     if consumer_policy is not None:
         consumer_policy=SelectedConsumerPolicy.model_validate(consumer_policy)
-        if stock.market != 'us' and consumer_policy.us_night != 'ORIGINAL_CURRENT_PROBE_ONLY':
+        if (stock.market != 'us' and consumer_policy.us_night not in
+                ('ORIGINAL_CURRENT_PROBE_ONLY', KIS_NIGHT_REST)):
             raise ValueError('selected_us_night_exclusion_us_only')
         kr=tuple(r for r in kr if r.api_id!='ka10066')
         days=([(day-timedelta(days=i)).isoformat() for i in range(7)]
-              if stock.market=='us' and consumer_policy.us_night != US_NIGHT_EXCLUDED else [])
+              if stock.market=='us' and consumer_policy.us_night not in (US_NIGHT_EXCLUDED, KIS_NIGHT_REST) else [])
     macro={'ecos':{'route':'KeyStatisticList','start':1,'end':100,'period_field':'CYCLE'}}
     if stock.market == 'kr':
         from app.macro.providers.ecos_daily_fx import DAILY_FX
@@ -211,6 +214,7 @@ class SelectedRequestPlan(RequestPlan):
     compiler_input_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     compiler_output_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     kis_plan_sha256: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
+    kis_night_rest: dict | None = None
     routine_us_no_send_source_seconds: int | None = Field(default=None, strict=True, ge=600, le=1800)
 
     @model_serializer(mode='wrap')
@@ -218,6 +222,8 @@ class SelectedRequestPlan(RequestPlan):
         value = handler(self)
         if self.routine_us_no_send_source_seconds is None:
             value.pop('routine_us_no_send_source_seconds', None)
+        if self.kis_night_rest is None:
+            value.pop('kis_night_rest', None)
         return value
 
     @model_validator(mode='after')
@@ -239,6 +245,11 @@ class SelectedRequestPlan(RequestPlan):
             raise ValueError('selected_original_us_completed_close_required')
         if (self.market=='kr')!=(self.kis_plan_sha256 is not None):
             raise ValueError('selected_kis_market_binding')
+        if self.kis_night_rest is not None:
+            from app.services.regular_kis_night import regular_night_slots
+            slots = regular_night_slots(self.kis_night_rest, at=self.frozen_at)
+            if set(slots) & {d.logical_request_id for d in self.descriptors}:
+                raise ValueError('selected_night_rest_slot_overlap')
         return self
 
 
@@ -255,7 +266,17 @@ def compile_selected_plan(*,compiler_args,kis_plan=None):
             raise ValueError('selected_kis_same_generation_required')
     elif kis_plan is not None:
         raise ValueError('selected_us_kis_scope_denied')
-    result=compile_slots(**compiler_args,selected_research_v1=True)
+    settings = compiler_args.get('selected_consumer_policy')
+    policy = SelectedConsumerPolicy.model_validate(settings) if settings is not None else None
+    night_rest = compiler_args.get('kis_night_rest')
+    if (night_rest is not None) != (policy is not None and policy.us_night == KIS_NIGHT_REST):
+        raise ValueError('selected_night_rest_plan_policy_mismatch')
+    result=compile_slots(**{k:v for k,v in compiler_args.items() if k != 'kis_night_rest'},selected_research_v1=True)
+    if night_rest is not None:
+        from app.services.regular_kis_night import regular_night_slots
+        for slot, provider in regular_night_slots(night_rest, at=stock.frozen_at).items():
+            result['role_coverage'][slot] = dict(mandatory=False, descriptor_ids=[],
+                physical_slot=slot, provider=provider, classification='OPTIONAL_EXACT_KR_NIGHT_REST')
     raw=result['plan'].model_dump()
     result['plan']=SelectedRequestPlan(**raw,market=stock.market,subjects=stock.subjects,
         purpose='ROUTINE_US_NO_SEND_SOURCE' if stock.routine_us_no_send_source_seconds is not None else SCOPE,
@@ -263,7 +284,7 @@ def compile_selected_plan(*,compiler_args,kis_plan=None):
         stock_plan_sha256=digest(stock.model_dump(mode='json')),
         compiler_input_sha256=_compiler_identity(compiler_args),
         compiler_output_sha256=digest({k:v for k,v in result.items() if k!='plan'}),
-        kis_plan_sha256=digest(kis_plan) if kis_plan is not None else None)
+        kis_plan_sha256=digest(kis_plan) if kis_plan is not None else None, kis_night_rest=night_rest)
     aux=result['candidate'].get('auxiliary_issuer_dependencies',{})
     if aux:
         require_issuer_descriptors(result['plan'],result['candidate'])
@@ -303,5 +324,15 @@ def request_budget(compiled, kis_plan=None):
         from app.services.selected_kis_sources import validate_plan
         validate_plan(kis_plan)
         budget['kis'] = kis_plan['maximum_physical_HTTP']
+    for provider in request_http_slots(compiled['plan'], supplemental_only=True).values():
+        budget[provider] = budget.get(provider, 0) + 1
     return dict(providers=budget,total=sum(budget.values()),retries=0,
         interpretation='UPPER_BOUND_NOT_MINIMUM_OR_ACTUAL_COUNT')
+
+
+def request_http_slots(plan, *, supplemental_only=False):
+    slots = {} if supplemental_only else {d.logical_request_id: d.provider for d in plan.descriptors}
+    if plan.kis_night_rest is not None:
+        from app.services.regular_kis_night import regular_night_slots
+        slots.update(regular_night_slots(plan.kis_night_rest, at=plan.frozen_at))
+    return slots

@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.macro.providers.market import MARKET_SYMBOLS
-from app.services.market_numeric_claim_service import digest, number, numeric_catalog
+from app.services.market_numeric_claim_service import COMPLETED_NIGHT_MARKET_CONTRACT, digest, number, numeric_catalog
 from app.services.macro_source_time import CONTRACT as TIME_CONTRACT
 from app.services.market_display_view import BREADTH_COUNTS, MarketUserDisplayView, scoped_kr_breadth, verify_display_view
 from app.services.dated_macro_display_claims import MacroCaptureSelection
@@ -406,10 +406,28 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
             add('sectors',label,[f for _,f,_ in selected],[b for _,_,b in selected],
                 text=label+note+(' (확보 업종 기준)' if partial else '')+' · '+' / '.join(values),proof=proof)
 
+    night_ownership = source.get('night_futures_ownership') or {}
+    completed_night = night_ownership.get('contract') == COMPLETED_NIGHT_MARKET_CONTRACT
+    catalog = numeric_catalog(source, market=market, assessment_date=assessment_date, eligible_refs=eligible_refs)
+    if completed_night:
+        for item in catalog['claims']:
+            if item['claim_type'] != 'COMPLETED_KR_NIGHT':
+                continue
+            parts = [part for part in item['components'] if part['field_path'].startswith('fields.')]
+            bindings = [bind(by_id[p['source_fact_ref']], p['field_path'].removeprefix('fields.'),
+                {p['display_unit']}, observation=True) for p in parts]
+            if not all(bindings):
+                raise ValueError('completed_night_display_binding_mismatch')
+            refs = dict.fromkeys(part['source_fact_ref'] for part in parts)
+            add('night', item['metadata']['compact_label'], [by_id[ref] for ref in refs], bindings,
+                text=item['rendered_text'], proof={'typed_numeric_claim_id':item['claim_id']},
+                formatter='completed-kr-night-observation')
+        for caution in source.get('night_futures_cautions') or ():
+            add('night', '한국 완료 야간선물', unavailable_text=caution,
+                proof={'night_ownership': night_ownership['state']}, formatter='completed-kr-night-availability')
     if market == 'kr':
         # Existing aggregate flow claims remain market-level observations;
         # their display does not grant stock attribution or directional rights.
-        catalog = numeric_catalog(source, market=market, assessment_date=assessment_date, eligible_refs=eligible_refs)
         grouped_flows = {}
         for claim in catalog['claims']:
             if claim['claim_type'] != 'DATED_AGGREGATE_FLOW':
@@ -444,10 +462,8 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
                 macro('USDKRW')
             else:
                 add('fx',label,unavailable_text=label+': 관측값 미확보')
-    else:
-        catalog = numeric_catalog(source, market=market, assessment_date=assessment_date, eligible_refs=eligible_refs)
+    elif not completed_night:
         night = [c for c in catalog['claims'] if c['claim_type'] == 'OFFICIAL_NIGHT']
-        night_ownership = source.get('night_futures_ownership') or {}
         from app.services.optional_night_source import FAILURE_NOTICES
         if night_ownership.get('state') == 'EXCLUDED_BEFORE_COLLECTION':
             from scripts.m12ds_r4_r4_market import NIGHT_EXCLUSION_NOTICE
@@ -470,11 +486,10 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
             add('night', '한국 야간선물', unavailable_text=date_notice,
                 proof={'night_ownership': night_ownership}, formatter='optional-night-date-availability-note')
         else:
-            if len(night) > 1:
-                raise ValueError('configured_night_display_ambiguous')
             refs = {part['source_fact_ref'] for claim in night for part in claim['components']}
-            add('night', '한국 야간선물 · KOSPI200', [by_id[ref] for ref in sorted(refs) if ref in by_id],
-                text=('한국 야간선물 · KOSPI200\n' + night[0]['rendered_text']) if night else None,
+            label = '한국 야간선물 · KOSPI200' if len(night) <= 1 else '한국 야간선물'
+            add('night', label, [by_id[ref] for ref in sorted(refs) if ref in by_id],
+                text=(label + '\n' + '\n'.join(item['rendered_text'] for item in night)) if night else None,
                 proof={'typed_numeric_claims': night}, formatter='official-night-dwm',
                 unavailable_text='한국 야간선물 · KOSPI200\n일: 자료 부족\n주: 자료 부족\n월: 자료 부족')
     return MarketDisplayPlan(market=market, assessment_date=assessment_date, completed_session=completed,

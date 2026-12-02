@@ -84,7 +84,7 @@ def test_excluded_source_reaches_model_and_actual_market_renderer_without_night_
     assert message['text'].count(consumer.NIGHT_EXCLUSION_NOTICE) == 1
     assert '한국 야간선물 · KOSPI200' not in message['text']
     assert '일: 자료 부족\n주: 자료 부족\n월: 자료 부족' not in message['text']
-    assert 'SPY' in message['text'] and '시장 판단:' in message['text']
+    assert 'SPY' in message['text'] and '시장 환경 종합 판단 · 방향 혼재' in message['text']
     assert data == before
 
 

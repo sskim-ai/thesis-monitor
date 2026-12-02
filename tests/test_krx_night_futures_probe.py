@@ -112,7 +112,9 @@ def test_holiday_aware_pair_uses_preceding_eligible_day_for_both_products() -> N
     assert result.source_date == date(2026, 8, 18)
     by_product = {item.product: item for item in result.observations}
     kospi = by_product["KOSPI200"]
-    assert set(by_product) == {"KOSPI200"}
+    assert set(by_product) == {"KOSPI200", "KOSDAQ150"}
+    assert by_product["KOSDAQ150"].reference_date == date(2026, 8, 14)
+    assert by_product["KOSDAQ150"].point_change == -10.20
     assert kospi.reference_date == date(2026, 8, 14)
     assert kospi.contract_code == "A0169000"
     assert kospi.point_change == -3.95
@@ -175,7 +177,9 @@ def test_regular_preceding_session_control_uses_august_13_for_august_14() -> Non
     by_product = {item.product: item for item in result.observations}
     assert by_product["KOSPI200"].reference_date == date(2026, 8, 13)
     assert by_product["KOSPI200"].point_change == 21.70
-    assert set(by_product) == {"KOSPI200"}
+    assert set(by_product) == {"KOSPI200", "KOSDAQ150"}
+    assert by_product["KOSDAQ150"].reference_date == date(2026, 8, 13)
+    assert by_product["KOSDAQ150"].point_change == 12.30
 
 
 def test_provider_change_conflict_is_fail_closed() -> None:
@@ -363,7 +367,9 @@ def test_preceding_day_same_contract_rows_produce_verified_changes() -> None:
     assert by_product["KOSPI200"].contract_code == "KR4101V60003"
     assert by_product["KOSPI200"].point_change == 2.85
     assert by_product["KOSPI200"].change_pct == pytest.approx(0.66534376)
-    assert set(by_product) == {"KOSPI200"}
+    assert set(by_product) == {"KOSPI200", "KOSDAQ150"}
+    assert by_product["KOSDAQ150"].contract_code == "KR4201V60001"
+    assert by_product["KOSDAQ150"].point_change == -4.20
 
 
 def test_zero_reference_price_is_not_promoted() -> None:

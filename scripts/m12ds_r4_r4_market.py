@@ -1,6 +1,6 @@
 """Market narrative and final fact rendering share the typed numeric boundary."""
 from app.services.market_numeric_claim_service import (
-    numeric_catalog, validate_catalog, narrative_errors, NUMERIC_FREE_RULE, PROSE_FIELDS,
+    COMPLETED_NIGHT_MARKET_CONTRACT, numeric_catalog, validate_catalog, narrative_errors, NUMERIC_FREE_RULE, PROSE_FIELDS,
 )
 from app.services.market_display_view import BREADTH_COUNTS, scoped_kr_breadth
 from scripts import m12ds_r4_r1_market as previous
@@ -40,6 +40,21 @@ Treat a policy-rate level as a monetary-policy setting. Interpret government mat
 real/nominal yields as their own measures. Compare changes only within the same series and spread
 levels only within a common observation date. A single eligible observation supports a level.
 """
+
+COMPLETED_NIGHT_PROMPT = """
+completed_kr_night_context contains dated, completed Korean overnight fixed-contract facts.
+An eligible overnight close can be described as context. Interpret a change against the day
+session only when comparison_verified is true and use the supplied comparison; an absent
+comparison is unknown. Dated levels are not a current US futures quote. Weekly and monthly
+observations marked in progress or partial cannot establish a completed trend. Do not infer
+index breadth, a market regime or individual-stock decisions from these observations.
+If you use an observation in rates_or_macro_context, list its fact_ref in night_context_refs.
+Keep supporting_refs and contradicting_refs within the existing directional facts.
+"""
+
+
+def prompt_for(context):
+    return PROMPT + COMPLETED_NIGHT_PROMPT if context.get('completed_kr_night_context') else PROMPT
 
 
 def excluded_night_narrative_errors(row, context, *, fields=PROSE_FIELDS):
@@ -89,7 +104,25 @@ def market_context(packet):
             context['aggregate_flow_context'] = dict(observations=flows,
                 narrative_use=True,directional_citation_eligible=False,stock_attribution=False)
     night = packet['market_context'].get('night_futures_ownership') or {}
-    if night.get('state') == 'EXCLUDED_BEFORE_COLLECTION' or str(night.get('state', '')).startswith('UNAVAILABLE_'):
+    if night.get('contract') == COMPLETED_NIGHT_MARKET_CONTRACT:
+        by_fact = {row['fact_id']: row for row in packet['market_context'].get('night_futures') or []}
+        observations = []
+        for claim in context['numeric_catalog']['claims']:
+            if claim['claim_type'] != 'COMPLETED_KR_NIGHT':
+                continue
+            metadata = claim['metadata']
+            row = by_fact[metadata['fact_ref']]
+            observations.append(dict(fact_ref=metadata['fact_ref'],
+                series_code=row['series_code'], contract_code=row['contract_code'],
+                received_at=row['received_at'], provider_date=row['provider_raw_bas_dd'],
+                session_start_at=metadata['session_start_at'], session_end_at=metadata['session_end_at'],
+                provider=metadata['provider'], unit='points', comparison_verified=metadata['comparison_verified'],
+                comparison_reason=metadata['comparison_reason'], exact_fields=claim['components'],
+                period_references={period:frame['status'] for period,frame in (row.get('night_periods') or {}).items()}))
+        if observations:
+            context['completed_kr_night_context'] = dict(observations=observations,
+                directional_citation_eligible=False, stock_attribution=False)
+    elif night.get('state') == 'EXCLUDED_BEFORE_COLLECTION' or str(night.get('state', '')).startswith('UNAVAILABLE_'):
         context['korean_night_futures'] = dict(state=night['state'],
             collected=night.get('collected', night['state'] != 'EXCLUDED_BEFORE_COLLECTION'),
             economic_use=False, directional_citation_eligible=False)
@@ -102,6 +135,10 @@ def market_schema(context):
         known = list(context['macro_context'])
         schema['properties']['macro_context_refs'] = refs(known, 1 if known else 0, 12)
         schema['required'].append('macro_context_refs')
+    if observed := context.get('completed_kr_night_context'):
+        known = [row['fact_ref'] for row in observed['observations']]
+        schema['properties']['night_context_refs'] = refs(known, 0, len(known))
+        schema['required'].append('night_context_refs')
     for key in PROSE_FIELDS:
         schema['properties'][key]['maxLength'] = 500
         schema['properties'][key]['pattern'] = r'^[^0-9]*$'
@@ -119,6 +156,11 @@ def validate_market(row,context):
         if (not isinstance(selected, list) or len(selected) != len(set(selected))
                 or not set(selected) <= known or (known and not selected)):
             receipt['errors'].append('macro_context_ref_mismatch')
+    if observed := context.get('completed_kr_night_context'):
+        known = {item['fact_ref'] for item in observed['observations']}
+        selected = row.get('night_context_refs')
+        if not isinstance(selected, list) or len(selected) != len(set(selected)) or not set(selected) <= known:
+            receipt['errors'].append('completed_kr_night_context_ref_mismatch')
     receipt['status'] = 'FAIL' if receipt['errors'] else 'PASS'
     return receipt
 

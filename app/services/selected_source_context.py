@@ -20,7 +20,8 @@ def freeze_registered_child(*, registration_owner, policy, code_sha, native, nat
                             completed_close_documentation=None, official_identities=None,
                             consumer_policy=None, master_id=None, ohlcv_source_url=None, enabled=False, run_ledger=None,
                             include_kr_stock_flow=False, kr_stock_chart_v3=False,
-                            us_runtime_settings=None, issuer_auxiliary=None):
+                            us_runtime_settings=None, issuer_auxiliary=None, kis_night_settings=None,
+                            kis_night_run_root=None):
     if enabled is not True:
         raise ValueError('selected_source_context_default_off')
     if run_ledger is None:
@@ -52,6 +53,14 @@ def freeze_registered_child(*, registration_owner, policy, code_sha, native, nat
         compiler['dart_business_report'] = True
     if include_kr_stock_flow is not False:
         compiler['include_kr_stock_flow'] = include_kr_stock_flow
+    if kis_night_settings is not None:
+        from app.services.regular_kis_night import make_regular_night_plan
+        from app.services.selected_source_plan import KIS_NIGHT_REST, SelectedConsumerPolicy
+        if run_ledger.identity.get('plan_http_market') != market:
+            raise ValueError('regular_kis_night_plan_derived_scope_required')
+        compiler['kis_night_rest'] = make_regular_night_plan(
+            at, settings=kis_night_settings, kr_run_root=kis_night_run_root)
+        consumer_policy = SelectedConsumerPolicy(us_night=KIS_NIGHT_REST)
     if consumer_policy is not None:
         compiler['selected_consumer_policy']=consumer_policy
     if market=='us' and 'SKHY' in identities:

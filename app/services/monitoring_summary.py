@@ -250,7 +250,7 @@ def _concise_stock_lines(row):
     return lines
 
 
-def _render(market, completed, cutoff, rows):
+def _render(market, completed, cutoff, rows, completed_night=()):
     stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
     done = [r for r in rows if r['status']=='COMPLETE']
     counts = {k:sum(r['economic']==k for r in done) for k in ('ATTRACTIVE','WAIT','AVOID')}
@@ -261,6 +261,10 @@ def _render(market, completed, cutoff, rows):
         f'분석 완료 {len(done)}/{len(rows)} · 신규매수 검토 가능 {immediate+conditional} (일반 {immediate}, 조건부 {conditional})',
         f"기업·가격 매력 {counts['ATTRACTIVE']} · 대기 {counts['WAIT']} · 회피 {counts['AVOID']} · 미완료/제한 {len(rows)-len(done)}",
         '가격은 기준 종가·관찰 구간이며 매수 주문가가 아님. RR2는 기존 구조 유지 전제.']
+    for night in completed_night:
+        change = night['day_change_pct']
+        comparison = f"주간장 대비 {change:+.2f}%" if change is not None else "주간장 대비 미산출"
+        lines.append(f"한국 완료 야간 · {night['label']} {night['close']:,.2f} ({night['date']}) · {comparison}")
     reviews = [row['price_review'] for row in done if 'price_review' in row]
     if reviews:
         adopted = sum(review['candidate'] is not None for review in reviews)
@@ -310,7 +314,7 @@ def _render(market, completed, cutoff, rows):
     return '\n'.join(lines)
 
 
-def summary_message(*, market,generation,subjects,messages,omitted,completed,cutoff):
+def summary_message(*, market,generation,subjects,messages,omitted,completed,cutoff,market_message=None):
     expected = set(subjects)
     if len(expected)!=len(subjects) or set(omitted)-expected:
         raise ValueError('summary_subject_scope')
@@ -331,7 +335,15 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
                 raise ValueError('summary_detail_plan_drift')
             rows.append(row)
     binding=dict(market=market,generation=generation,subjects=list(subjects),completed=completed,cutoff=cutoff,rows=rows)
-    text=_render(market,completed,cutoff,rows)
+    night = (market_message or {}).get('completed_kr_night_summary') or []
+    if night:
+        if (market_message['message_id'] != 'MARKET_' + market.upper()
+                or market_message['generation_id'] != generation
+                or len({row['fact_ref'] for row in night}) != len(night)):
+            raise ValueError('summary_night_market_binding_drift')
+        binding['completed_kr_night_parent'] = dict(
+            plan_sha256=market_message['plan_sha256'], observations=night)
+    text=_render(market,completed,cutoff,rows,night)
     return dict(message_id='SUMMARY_'+market.upper(),generation_id=generation,text=text,
         plan_sha256=digest(binding),content_sha256=digest(text),summary_binding=binding)
 
@@ -351,6 +363,6 @@ def verify_summary_message(*, messages,market,subjects,omitted,expected_cutoff=N
         raise ValueError('summary_frozen_cohort_binding_drift')
     expected=summary_message(market=market,generation=actual['generation_id'],subjects=subjects,
         messages=[m for m in messages if m['message_id'] in subjects],omitted=omitted,
-        completed=binding['completed'],cutoff=binding['cutoff'])
+        completed=binding['completed'],cutoff=binding['cutoff'],market_message=messages[0])
     if any(actual.get(k)!=v for k,v in expected.items()):
         raise ValueError('summary_message_content_drift')

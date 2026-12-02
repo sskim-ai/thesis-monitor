@@ -403,7 +403,7 @@ class ProductionMonitoringSession:
         if stage == "MARKET":
             ctx = self.projected[self.market]["context"]
             rows = [self.capture("market", dict(market=self.market, batch=1, subjects=[]), ctx,
-                domain.market_owner.market_schema(ctx), domain.market_owner.PROMPT)]
+                domain.market_owner.market_schema(ctx), domain.market_owner.prompt_for(ctx))]
         elif stage == "CORE":
             rows = []
             for spec in self.batch_topology():

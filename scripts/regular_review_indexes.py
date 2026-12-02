@@ -1,5 +1,6 @@
 """Index valuation and DART origins and confirmed timeouts in an offline review package."""
 import argparse
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -42,6 +43,36 @@ def valuation_provenance(root):
             if entry:
                 archives.append(entry)
     return dict(retained_annual=annuals, archive=archives)
+
+
+def night_provenance(root):
+    """Index the already copied and replayable normal night source corpus."""
+    from app.services.production_source_context import POLICY
+    from app.services.regular_kis_night import night_source_policy, replay_regular_night
+    from app.services.unified_snapshot_contract import digest
+
+    source = root / 'source'
+    admission = source / 'kis-night-rest/admission.json'
+    if not admission.is_file():
+        return None
+    frozen = _read(source / 'production-frozen-source-plan.json')
+    outcome = _read(source / 'acquisition-outcome.json')
+    stage = outcome['phases']['kis-night-rest']
+    if stage['status'] != 'CAPTURED_NOT_QUALIFIED' or stage != _read(source/'phase-kis-night-rest.json'):
+        raise ValueError('Regular Korean night phase differs from the sealed outcome')
+    start = datetime.fromisoformat(frozen['frozen_at'])
+    run = frozen['generation_id']
+    result = replay_regular_night(root=source, plan_value=frozen['plan']['kis_night_rest'],
+        value=stage['value'], observed_at=start, run_id=run, acquisition_id=run+':night',
+        expected_value_sha256=digest(stage['value']), policy=night_source_policy(POLICY), run_started_at=start,
+        acquisition_cutoff=datetime.fromisoformat(outcome['completed_at']))
+    value = result['value']
+    return dict(source_kind='EXACT_REGULAR_KR_NIGHT_REST', run_id=result['original_run_id'],
+        value_sha256=result['value_sha256'], observed_at=result['observed_at'], cutoff=value['cutoff'],
+        admission=admission.relative_to(root).as_posix(), receipts=result['original_receipts'],
+        coverage=value['coverage'], conflicts=value['conflicts'],
+        sessions=[{key:row.get(key) for key in ('product','provider','session_date','provider_raw_bas_dd',
+            'contract_code','contract_isin','comparison_reason','retrieved_at')} for row in value['observations']])
 
 
 def _annual_provenance(root, ticker, acquisition, annual):
@@ -167,6 +198,9 @@ def export_indexes(root, output, verification=None):
     provenance = valuation_provenance(root)
     if any(provenance.values()):
         files['review/VALUATION_PROVENANCE_INDEX.json'] = provenance
+    night = night_provenance(root)
+    if night is not None:
+        files['review/KR_NIGHT_PROVENANCE_INDEX.json'] = night
     if verification is not None:
         if verification.resolve() == output / 'VERIFICATION.json':
             raise ValueError('Use a separate result metadata output')

@@ -327,7 +327,7 @@ class ProductionRuntimeBridgeV1:
             completed = session.projected[session.market]['packet']['market_context']['session']['latest_completed_regular_session_date']
             summary = summary_message(market=session.market, generation=session.gen,
                 subjects=subjects, messages=messages[1:], omitted=omitted,
-                completed=completed, cutoff=child_binding['cutoff'])
+                completed=completed, cutoff=child_binding['cutoff'], market_message=messages[0])
             messages.insert(1,summary)
             from app.services.analysis_report_service import telegram_render_parts
             for message in messages:

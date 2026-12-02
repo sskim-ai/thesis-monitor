@@ -206,6 +206,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             delivery_end=window.delivery_end.isoformat(), within_delivery_window=generated_at < window.delivery_end,
             source_coverage=sources['coverage'], source_requests=sources.get('requests', {}),
             source_receipts=sources.get('source_receipts', []),
+            **({'night_futures': sources['night_futures']} if 'night_futures' in sources else {}),
             market_observations=[{k: v for k, v in row.items() if k != 'source_url'}
                                  for row in sources['market']],
             event_references={ticker: [{k: v for k, v in event.items() if k != 'url' or event.get('official')}

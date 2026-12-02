@@ -1,5 +1,6 @@
 """Native acquisition transports with bounded child ownership and raw receipts."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -122,6 +123,8 @@ class NativeProductionSourceTransport:
             from app.services.selected_source_dispatch import SelectedSourceDispatcher
             from app.services.selected_source_plan import request_budget,compile_selected_plan
             rebuilt=compile_selected_plan(compiler_args=compiler,kis_plan=kis_plan)
+            if rebuilt['plan'].kis_night_rest is not None and self.settings.kis_kr_night_rest_enabled is not True:
+                raise ValueError('regular_kis_night_settings_not_enabled')
             if frozen.get('selected_market') == 'kr':
                 from app.services.selected_kis_sources import require_persisted_plan
                 require_persisted_plan(root, kis_plan, rebuilt['plan'])
@@ -143,8 +146,12 @@ class NativeProductionSourceTransport:
             dispatcher=ProductionSourceDispatcher(**options)
 
         await acquire_all(root=root, frozen=frozen, settings=self.settings, dispatcher=dispatcher,
-            inner=self.http_transport_factory(), policy=POLICY, guard=guard, native_settings=self.native_settings, **(
-                dict(retained_sec=retained_sec) if retained_pins else {}))
+            inner=self.http_transport_factory(), policy=self.source_policy or POLICY, guard=guard, native_settings=self.native_settings, **(
+                dict(retained_sec=retained_sec) if retained_pins else {}), **(
+                dict(regular_night_cutoff=datetime.now(timezone.utc) + timedelta(seconds=max(0, deadline-time.monotonic())),
+                     regular_night_worker_reserve=(kis_plan['data_max'] * kis_plan['minimum_spacing_seconds']
+                         + kis_plan['timeout_seconds'] + 10) if kis_plan is not None else 0)
+                if selected and dispatcher.plan.kis_night_rest is not None else {}))
         outcome = read(root / "acquisition-outcome.json")
         if "systemic_stop" in outcome["phases"]:
             raise ValueError("production_source_systemic_stop")

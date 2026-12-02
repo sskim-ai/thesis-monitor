@@ -301,7 +301,7 @@ def compose_source_owners(*, seed: SourceRunBinding, market_inputs, stock_inputs
             optional_denials=optional_denials,
             authority_subset={t: authorities[t] for t in universe[market]},
             persisted_business_events={t: persisted_events[t] for t in universe[market] if t in persisted_events})
-        if market == "us":
+        if market == "us" or selected and night is not None:
             packet["night_and_publication_context"] = night
     combined = {**seed.cohort_metadata, "seed": seed.model_dump(mode="json"),
                 "packets": output, "authority_graph": graph}

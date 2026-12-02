@@ -1890,6 +1890,12 @@ _FIELD_RULES = (
     NumericFieldRule(("night_futures",), r"fields\.value", "futures_close", "points"),
     NumericFieldRule(
         ("night_futures",),
+        r"fields\.reference_price",
+        "futures_close",
+        "points",
+    ),
+    NumericFieldRule(
+        ("night_futures",),
         r"fields\.change_value",
         "futures_point_change",
         "points",
@@ -1923,6 +1929,12 @@ _FIELD_RULES = (
         r"fields\.close",
         "futures_close",
         "points",
+    ),
+    NumericFieldRule(
+        ("night_futures_timeframe",),
+        r"fields\.volume",
+        "futures_volume",
+        "count",
     ),
     NumericFieldRule(
         ("night_futures_timeframe",),

@@ -13,11 +13,11 @@ _PUBLIC_PARAMS = {
     'symbol', 'count', 'market', 'periods', 'include_indicators', 'indicator_limit', 'adjusted',
     'query', 'q', 'display', 'sort', 'start',
     'series_id', 'file_type', 'sort_order', 'limit', 'observation_end', 'corp_code', 'bgn_de', 'end_de',
-    'page_no', 'page_count', 'last_reprt_at', 'pblntf_ty', 'hl', 'gl', 'ceid',
+    'page_no', 'page_count', 'last_reprt_at', 'pblntf_ty', 'hl', 'gl', 'ceid', 'basDd',
 }
 _SETTING_SECRETS = (
     'ecos_api_key', 'fred_api_key', 'opendart_api_key', 'naver_client_id', 'naver_client_secret',
-    'ohlcv_api_key', 'action_api_key', 'sec_user_agent',
+    'ohlcv_api_key', 'action_api_key', 'sec_user_agent', 'krx_open_api_key',
 )
 _PUBLIC_RESPONSE_HEADERS = ('content-type', 'date', 'retry-after')
 

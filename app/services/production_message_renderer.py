@@ -48,6 +48,17 @@ def market_message(session, *, sector_taxonomy_version=None, macro_display_captu
         numeric_catalog=context['numeric_catalog'], display_plan=display)
     message = dict(message_id='MARKET_'+session.market.upper(), generation_id=session.gen,
         text=render_daily_digest(None, accepted_market=plan), plan_sha256=digest(plan.model_dump(mode='json')))
+    completed_night = []
+    for claim in context['numeric_catalog']['claims']:
+        if claim['claim_type'] != 'COMPLETED_KR_NIGHT':
+            continue
+        details = claim['metadata']
+        close = claim['components'][0]['exact_value']
+        pct = next((part['exact_value'] for part in claim['components'] if part['value_role'] == 'RETURN'), None)
+        completed_night.append(dict(fact_ref=details['fact_ref'], claim_id=claim['claim_id'],
+            date=details['sourced_observation'], label=details['compact_label'], close=close, day_change_pct=pct))
+    if completed_night:
+        message['completed_kr_night_summary'] = completed_night
     if include_preopen:
         from app.services.preopen_sources import saved_market_rows
 

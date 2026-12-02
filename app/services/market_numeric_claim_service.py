@@ -1,14 +1,17 @@
 """Typed deterministic market numbers, separate from numeric-free model prose."""
-from datetime import date
+from datetime import date, datetime
 from hashlib import sha256
 import json
 from math import isclose, isfinite
 
 from app.services.official_night_market_eligibility_service import night_market_eligibility, night_catalog_matches
+from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
+from app.services.night_futures_product_scope import PRODUCT_METADATA, SERIES_CODES
 from app.services.us_full_message_service import _night_timeframe_block
 
 CONTRACT = "market-numeric-claim-v1"
 FORMATTER = "market-numeric-formatter-v1"
+COMPLETED_NIGHT_MARKET_CONTRACT = "completed-kr-night-market-v1"
 PROSE_FIELDS = ("breadth_state", "leadership", "flows_or_participation", "rates_or_macro_context")
 NUMERIC_FREE_RULE = """Market narrative must be qualitative Korean with no numeric literals, dates,
 tenors, maturity codes or instrument names containing digits. Do not spell quantities out
@@ -59,6 +62,78 @@ def _eligible(fact, completed, assessed):
     if fact.get("fact_type") in {"market_index","market_sector","market_style","market_relative_return"}:
         return fact["as_of_date"] == completed and fields.get("quality") in {"fresh","verified"}
     return fields.get("today_signal_eligible") is True and fields.get("temporal_role") == "CURRENT_OBSERVATION"
+
+
+def completed_night_claim(row, fact, registry, timeframes):
+    """Render registered, sealed observations independently of directional facts."""
+    ref = row['fact_id']
+    day = row['session_date']
+    source, reference = row['session_start_at'], row['session_end_at']
+    start, end = datetime.fromisoformat(source), datetime.fromisoformat(reference)
+    if (not fact or fact['as_of_date'] != day or not night_catalog_matches(fact, row)
+            or start.utcoffset() is None or end.utcoffset() is None or start >= end):
+        raise ValueError('completed_night_catalog_binding_mismatch')
+
+    def registered(owner, field, role, units):
+        entry = registry.get((owner['fact_id'], 'fields.' + field), {})
+        value = owner['fields'].get(field)
+        if (entry.get('registered') is not True or entry.get('value') != value
+                or entry.get('unit') not in units or not number(value)):
+            raise ValueError('completed_night_numeric_unregistered:' + field)
+        return component(owner['fact_id'], 'fields.' + field, value, role, entry['unit'], day,
+                         scope='NIGHT_FUTURES_MODULE')
+
+    parts = [registered(fact, 'value', 'LEVEL', {'points'})]
+    parents = [row['night_source_record_id']]
+    comparison = row.get('change_pct') is not None
+    if comparison:
+        price, baseline, delta, pct = (row[key] for key in ('value', 'reference_price', 'change_value', 'change_pct'))
+        if (row.get('comparison_semantic') != NIGHT_COMPARISON_SEMANTIC
+                or row.get('reference_session') != 'DAY'
+                or row.get('reference_date') != row.get('regular_reference_date')
+                or not all(number(value) for value in (price, baseline, delta, pct))
+                or baseline <= 0 or not isclose(price - baseline, delta, abs_tol=1e-8)
+                or not isclose(delta / baseline * 100, pct, abs_tol=1e-6)
+                or not row.get('reference_source_record_id')):
+            raise ValueError('completed_night_reference_mismatch')
+        parts += [registered(fact, key, role, units) for key, role, units in (
+            ('reference_price', 'BASELINE', {'points'}), ('change_value', 'DELTA', {'points'}),
+            ('change_pct', 'RETURN', {'pct'}))]
+        parents.append(row['reference_source_record_id'])
+        compare_text = f"주간장 대비 {pct:+.2f}% (동일 계약 {row['reference_date']} 종가 {baseline:,.2f})"
+    else:
+        compare_text = '동일 계약 주간 종가 미확인 · 주간장 대비 미산출'
+
+    period_reference = []
+    for frame in timeframes:
+        fields = frame['fields']
+        period = fields.get('period') or fields.get('timeframe')
+        if period in {'W', 'M', 'WEEKLY', 'MONTHLY'}:
+            keys = (('W', 'WEEKLY'), ('M', 'MONTHLY'))
+            index = next(i for i, names in enumerate(keys) if period in names)
+            status = fields['status']
+            label = ('주봉', '월봉')[index]
+            status_text = {
+                'IN_PROGRESS': '진행 중', 'PARTIAL_PERIOD': '일부 기간',
+                'COMPLETE': '완료 기간', 'FINAL': '완료 기간',
+            }.get(status, '기간 상태 미확인')
+            parts.append(registered(frame, 'close', 'PERIOD_REFERENCE', {'points'}))
+            period_reference.append(f"{label} {fields['close']:,.2f} ({status_text} 참고)")
+    provider_label = '한투' if row['provider'] == 'kis' else row['source_label']
+    product, = [name for name, series in SERIES_CODES.items() if series == row['series_code']]
+    label = PRODUCT_METADATA[product].name
+    maturity = str(row.get('contract_maturity') or '').replace('-', '')
+    title = f"{label} {maturity[:4]}년 {int(maturity[4:])}월물" if len(maturity) == 6 and maturity.isdecimal() else f"{label} {row['contract_code']}"
+    clock = start.strftime('%m/%d %H:%M') + '–' + end.strftime('%m/%d %H:%M')
+    text = f"{title} · 완료 야간 종가 {row['value']:,.2f} ({clock}, {provider_label} 표기일 {row['provider_raw_bas_dd']})\n{compare_text}"
+    if period_reference:
+        text += '\n' + ' · '.join(period_reference)
+    return claim('COMPLETED_KR_NIGHT', parts, text, parents=parents,
+        formula='(night_close / same_contract_day_close - 1) * 100' if comparison else None,
+        metadata=dict(fact_ref=ref, fact_sha256=digest(fact), sourced_observation=day,
+            compact_label=title, session_start_at=source, session_end_at=reference,
+            provider=row['provider'], comparison_reason=row.get('comparison_reason'),
+            comparison_verified=comparison, raw_sha256=row['night_source_payload_sha256']))
 
 
 def numeric_catalog(source, *, market, assessment_date, eligible_refs):
@@ -165,7 +240,17 @@ def numeric_catalog(source, *, market, assessment_date, eligible_refs):
             f"• {fields['market_scope']} {labels[fields['actor']]} 순매수: {amount:+,.0f} KRW ({completed} 관측, KRX·NXT 통합)",
             metadata=dict(fact_sha256=digest(fact),registry_row_sha256=digest(row),
                 scope='AGGREGATE_ONLY_NOT_STOCK_ATTRIBUTION',source_ref=alias)))
+    registry = {(item['fact_id'], item['field_path']): item for item in source.get('numeric_registry') or []}
     for row in source.get("night_futures") or []:
+        if row.get('observation_contract') == COMPLETED_NIGHT_MARKET_CONTRACT:
+            ref = row['fact_id']
+            owner = source.get('night_futures_ownership') or {}
+            if (owner.get('contract') != COMPLETED_NIGHT_MARKET_CONTRACT
+                    or (owner.get('projected_row_hashes') or {}).get(ref) != digest(row)):
+                raise ValueError('completed_night_ownership_mismatch')
+            frames = [by_id[frame_ref] for frame_ref in owner['timeframe_refs'][ref]]
+            claims.append(completed_night_claim(row, by_id.get(ref), registry, frames))
+            continue
         receipt = night_market_eligibility(row,market=market,assessment_date=assessment_date,completed_session_date=completed)
         if not receipt["eligible"]:
             suppressed.append(dict(ref=row.get("fact_id"),reason="night_scope_or_session_denied",receipt=receipt))

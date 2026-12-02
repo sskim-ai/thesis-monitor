@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -25,7 +25,7 @@ from app.services.night_futures_session_mapping_service import (
         (datetime(2026, 9, 8, 8, 0, tzinfo=KST), date(2026, 9, 7)),
     ),
 )
-def test_us_morning_reference_uses_previous_valid_xkrx_business_date(
+def test_us_morning_reference_keeps_completed_end_and_preceding_day_separate(
     observed_at: datetime,
     expected: date,
 ) -> None:
@@ -33,8 +33,9 @@ def test_us_morning_reference_uses_previous_valid_xkrx_business_date(
 
     assert mapping is not None
     assert mapping.contract == US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT
-    assert mapping.expected_reference_date == expected
-    assert mapping.expected_reference_date < observed_at.date()
+    assert mapping.regular_reference_date == expected
+    assert mapping.expected_reference_date == expected + timedelta(days=1)
+    assert mapping.expected_reference_date <= observed_at.date()
     assert mapping.exchange_calendar == "XKRX"
     assert mapping.session_clock_finality == "FINAL_BY_06_00_KST"
 
@@ -48,9 +49,8 @@ def test_finality_is_independent_from_us_morning_reference_date() -> None:
     )
 
     assert before is not None and after is not None
-    assert before.expected_reference_date == after.expected_reference_date == date(
-        2026, 9, 1
-    )
+    assert before.expected_reference_date == date(2026, 9, 1)
+    assert after.expected_reference_date == date(2026, 9, 2)
     assert before.session_clock_finality == "BEFORE_06_00_KST"
     assert after.session_clock_finality == "FINAL_BY_06_00_KST"
 

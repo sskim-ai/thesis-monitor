@@ -13,7 +13,7 @@ from app.services.canonical_source_composition import SourceRunBinding
 from app.services.market_session import korea_market_session, us_market_session
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import digest,encoded
-from app.services.selected_source_plan import UsNightPolicy, US_NIGHT_EXCLUDED, US_NIGHT_OPTIONAL, excluded_night_receipt, us_night_excluded, us_night_optional
+from app.services.selected_source_plan import KIS_NIGHT_REST, UsNightPolicy, US_NIGHT_EXCLUDED, US_NIGHT_OPTIONAL, excluded_night_receipt, us_night_excluded, us_night_optional
 
 CONTRACT='selected-original-source-run-binding-v1'
 GRAPH='selected-original-source-authority-graph-v1'
@@ -27,7 +27,8 @@ CODE=('app/services/selected_source_composition.py','app/services/selected_sourc
     'app/services/minimal_class_c_export.py','app/services/unified_persisted_projection.py',
     'app/services/prospective_class_c_owner.py','app/services/production_source_transport.py',
     'app/jobs/production_kis_worker.py','scripts/kr8_kis_integration.py',
-    'app/services/canonical_source_replay.py')
+    'app/services/canonical_source_replay.py', 'app/services/regular_kis_night.py',
+    'app/services/kis_night_collection.py', 'app/services/kis_night_rest.py')
 
 
 def code_fingerprints():
@@ -145,7 +146,8 @@ def validate_composition(seed,*,stock_inputs,market_inputs,composition_metadata,
             or composition_metadata.get('selected_request_plan_sha256')!=seed.request_plan_sha256
             or composition_metadata.get('selected_registration_receipt_sha256')!=seed.registration_receipt_sha256
             or fresh_context_inputs['publications'].get('market_scope')!='SELECTED_'+seed.market.upper()
-            or (fresh_context_inputs['night'] is None)!=(seed.market=='kr' or seed.us_night_policy==US_NIGHT_EXCLUDED)
+            or (fresh_context_inputs['night'] is None)!=(seed.us_night_policy!=KIS_NIGHT_REST
+                and (seed.market=='kr' or seed.us_night_policy==US_NIGHT_EXCLUDED))
             or set(stock_inputs)!=set(seed.subjects) or set(market_inputs)!={seed.market}):
         raise ValueError('selected_source_context_or_code_scope')
     for ticker,value in stock_inputs.items():
@@ -195,6 +197,7 @@ def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id,filin
     context=publication_inputs(root,frozen,outcome,policy)
     excluded=us_night_excluded(frozen)
     optional=us_night_optional(frozen)
+    normal_night=frozen['plan'].get('kis_night_rest') is not None
     pub=replay_fresh_publications(**context['publications'])
     night=None if context['night'] is None else replay_night(**context['night'])
     for ticker, close in (filing_closes or {}).items():
@@ -218,7 +221,7 @@ def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id,filin
             concentration='UNAVAILABLE',stock_contribution='UNAVAILABLE')
     seed=SelectedSourceRunBinding(parent_run_id=plan.run_id,child_id=plan.run_id,master_id=master_id,
         execution_purpose=frozen.get('execution_purpose','MANUAL_SHADOW_UNSENT'),
-        us_night_policy=US_NIGHT_EXCLUDED if excluded else US_NIGHT_OPTIONAL if optional else 'ORIGINAL_CURRENT_PROBE_ONLY',
+        us_night_policy=KIS_NIGHT_REST if normal_night else US_NIGHT_EXCLUDED if excluded else US_NIGHT_OPTIONAL if optional else 'ORIGINAL_CURRENT_PROBE_ONLY',
         market=plan.market,subjects=plan.subjects,target_session=frozen['sessions'][plan.market],started_at=plan.frozen_at,
         source_policy_sha256=digest(sorted(policy.allowed_providers)),inventory_sha256=digest(inventory),
         **registry.seed_bindings,universe_sha256=digest(plan.universe),

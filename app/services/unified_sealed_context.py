@@ -62,7 +62,14 @@ def replay_publications(*, documents, hashes, cutoff, policy):
 
 def replay_night(*, receipts, bodies, body_hashes, observed_at, run_id, acquisition_id,
                  expected_value_sha256, policy, run_started_at, acquisition_cutoff,
-                 history_receipts=None, night_end_dates=False, optional_failure=None):
+                 history_receipts=None, night_end_dates=False, optional_failure=None, regular_kis_night=None):
+    if regular_kis_night is not None:
+        from app.services.regular_kis_night import replay_regular_night
+        if receipts or bodies or body_hashes or history_receipts or optional_failure:
+            raise ValueError('regular_kis_night_mixed_source_envelope')
+        return replay_regular_night(**regular_kis_night, observed_at=observed_at, run_id=run_id,
+            acquisition_id=acquisition_id, expected_value_sha256=expected_value_sha256, policy=policy,
+            run_started_at=run_started_at, acquisition_cutoff=acquisition_cutoff)
     policy.require("krx_night_futures")
     if optional_failure is not None:
         from app.services.optional_night_source import replay_failure

@@ -524,14 +524,18 @@ class SelectedRunLedger:
             if s['pending'] != v['key']: raise ValueError('selected_result_without_intent')
             optional = v.get('optional_unavailable')
             if optional is not None:
-                from app.services.campaign_runtime_cap import optional_dart_result, optional_news_result, optional_night_result
+                from app.services.campaign_runtime_cap import (optional_dart_result, optional_news_result,
+                    optional_night_result, optional_regular_night_result)
                 attempt = (s.get('runtime') or {}).get('attempts', {}).get(optional, {})
                 news = optional_news_result(attempt, self.identity)
                 night = optional_night_result(attempt, self.identity)
                 dart = optional_dart_result(attempt, self.identity)
+                regular_night = optional_regular_night_result(attempt, self.identity)
                 scope = attempt.get('optional_news' if news else 'optional_night', {})
                 expected = 'HTTP:kr:' + attempt['optional_dart'] if dart else 'HTTP:us:' + scope.get('logical_id', '')
-                if v['ok'] is not False or not (news or night or dart) or v['key'] != expected:
+                if regular_night:
+                    expected = 'HTTP:' + attempt['market'] + ':' + attempt['optional_regular_kis_night']
+                if v['ok'] is not False or not (news or night or dart or regular_night) or v['key'] != expected:
                     if attempt.get('optional_dart'):
                         raise ValueError('selected_optional_dart_result_not_original_failure')
                     raise ValueError('selected_optional_night_result_not_original_failure'
@@ -680,12 +684,11 @@ class SelectedRunLedger:
             raise ValueError('selected_routine_source_plan_approval_mismatch')
         bound = {}
         if self.identity.get('plan_http_market'):
-            from app.services.selected_source_plan import SelectedRequestPlan, request_budget
+            from app.services.selected_source_plan import SelectedRequestPlan, request_budget, request_http_slots
             if (self.approval is None or type(plan) is not SelectedRequestPlan or self.identity['plan_http_market'] != market
                     or (digest(kis_plan) if kis_plan is not None else None) != plan.kis_plan_sha256):
                 raise ValueError('selected_regular_frozen_source_and_kis_required')
-            bound = dict(http_budget=request_budget({'plan': plan}, kis_plan),
-                         http_slots={d.logical_request_id: d.provider for d in plan.descriptors})
+            bound = dict(http_budget=request_budget({'plan': plan}, kis_plan), http_slots=request_http_slots(plan))
         self._event('PLAN', market=market, sha256=plan.plan_sha256, **bound)
 
     def source_captured(self, market):

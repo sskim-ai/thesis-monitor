@@ -4,7 +4,7 @@ This kernel neither acquires sources nor authorizes dispatch. Historical proof
 and current production callers bind different versioned envelopes.
 """
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, time
 from math import isclose, isfinite
 import json
 from zoneinfo import ZoneInfo
@@ -17,9 +17,12 @@ from app.services.fact_consumer_scope_service import (
 from app.services.market_context_adapter_service import market_context_adapter, NormalizedMarketContext
 from app.services.market_cross_section_service import MarketCrossSection
 from app.services.market_intelligence_service import _SERIES, _observation_fact, _coverage, build_market_intelligence
+from app.services.market_numeric_claim_service import COMPLETED_NIGHT_MARKET_CONTRACT
 from app.services.night_futures import night_futures_context_row, night_futures_timeframe_facts, summarize_night_futures
-from app.services.night_futures_product_scope import SERIES as NIGHT_SERIES
-from app.services.night_futures_session_mapping_service import resolve_us_morning_night_reference_date
+from app.services.night_futures_product_scope import PRODUCT_METADATA, SERIES as NIGHT_SERIES, SERIES_CODES
+from app.services.night_futures_session_mapping_service import (
+    KST, map_latest_completed_krx_night_session, resolve_us_morning_night_reference_date,
+)
 from app.services.numeric_semantic_registry import build_numeric_registry
 from app.services.unified_snapshot_contract import digest
 from app.services.market_display_view import display_origin, build_display_view, publication_analysis_context, market_views
@@ -131,7 +134,8 @@ def project_optional_night(night, *, seed, cutoff):
             eligible.extend((index, item) for item in summary.items)
         row_audit.append(dict(index=index, source_sha256=digest(row),
             current_consumer_eligible=bool(current and summary.items)))
-    require(len(eligible) <= 1, 'INVALID_CONTRADICTORY_OWNERSHIP:night_current_owners')
+    require(len({item.series_code for _, item in eligible}) == len(eligible),
+        'INVALID_CONTRADICTORY_OWNERSHIP:night_current_owners')
     state = ('AVAILABLE_FINAL' if eligible else 'UNAVAILABLE_NO_CURRENT_FINAL_ROW' if final
              else 'UNAVAILABLE_BEFORE_FINALITY')
     receipt = dict(state=state, optional=True, coverage_resolved=True,
@@ -146,6 +150,99 @@ def project_optional_night(night, *, seed, cutoff):
     return eligible, receipt
 
 
+def project_completed_kr_night(night, *, seed, cutoff):
+    """Consume the regular collector's receipt-bound native observations."""
+    value = night['value']
+    require(night.get('original_run_id') == seed['parent_run_id']
+        and night.get('original_acquisition_id')
+        and digest(value) == night['value_sha256'] == seed['run_acquisitions']['night'],
+        'completed_night_authority_mismatch')
+    observed = datetime.fromisoformat(night['observed_at'])
+    started = datetime.fromisoformat(seed['started_at'])
+    require(observed.utcoffset() is not None and started <= observed <= cutoff,
+        'completed_night_source_clock_mismatch')
+    session = map_latest_completed_krx_night_session(observed)
+    start = datetime.combine(session.krx_regular_business_date, time(18), KST) if session else None
+    end = datetime.combine(session.provider_night_bas_dd, time(6), KST) if session else None
+    candidates = {}
+    for index, source in enumerate(value['observations']):
+        if source.get('series_code') in NIGHT_SERIES:
+            candidates.setdefault(source['series_code'], []).append((index, source))
+
+    rows, ownership = [], dict(contract=COMPLETED_NIGHT_MARKET_CONTRACT, optional=True,
+        coverage_resolved=True, producer_observation_count=len(value['observations']),
+        product_coverage=deepcopy(value.get('coverage') or {}),
+        source_value_sha256=night['value_sha256'], projected_row_hashes={}, timeframe_refs={})
+    for series in NIGHT_SERIES:
+        if len(candidates.get(series, [])) != 1 or end is None:
+            continue
+        index, source = candidates[series][0]
+        source = _bound_completed_night_row(source, value, night['source_hashes'], cutoff=cutoff)
+        if source is None:
+            continue
+        items = summarize_night_futures({'observations': [source]}, enforce_gate=False).items
+        if len(items) != 1:
+            continue
+        item = items[0]
+        try:
+            received = datetime.fromisoformat(item.as_of or item.observation_time_kst)
+        except (TypeError, ValueError):
+            continue
+        if (received.utcoffset() is None or not end <= received <= cutoff
+                or item.session_date != end.date()
+                or item.regular_reference_date != start.date()):
+            continue
+        row = json.loads(json.dumps(night_futures_context_row(item), default=str))
+        if row.get('provider') != 'kis':
+            row.update(provider='krx_night_futures', source_label='KRX')
+        row.update(observation_contract=COMPLETED_NIGHT_MARKET_CONTRACT,
+            received_at=received.isoformat(),
+            session_start_at=start.isoformat(), session_end_at=end.isoformat())
+        frames = night_futures_timeframe_facts(item)
+        rows.append((index, row, frames))
+        ownership['projected_row_hashes'][row['fact_id']] = digest(row)
+        ownership['timeframe_refs'][row['fact_id']] = [frame['fact_id'] for frame in frames]
+    ownership['state'] = ('AVAILABLE_FINAL' if len(rows) == len(NIGHT_SERIES)
+        else 'PARTIAL_FINAL' if rows else 'UNAVAILABLE_NO_CURRENT_FINAL_ROW')
+    ownership['current_consumer_eligible_count'] = len(rows)
+    return rows, ownership
+
+
+def _bound_completed_night_row(source, value, hashes, *, cutoff):
+    def krx_receipt(ref, sha):
+        return bool(ref and sha and hashes.get(ref) == sha and any(
+            receipt.get('ref') == ref and receipt.get('artifact_sha256') == sha
+            for receipt in value.get('original_krx_receipts', ())))
+
+    if source.get('provider') != 'kis':
+        expected = (source.get('original_night_receipt'), source.get('night_source_payload_sha256'))
+        day = (source.get('original_day_receipt'), source.get('reference_source_payload_sha256'))
+        return source if krx_receipt(*expected) and krx_receipt(*day) else None
+    if source.get('evidence_class') not in {'PROVIDER_RETAINED', 'SYNTHETIC'}:
+        return None
+    known = {item['receipt_path']: item for item in value.get('admissions', ())}
+    periods = {}
+    for key, period in (source.get('night_periods') or {}).items():
+        receipt = known.get(period.get('source_ref'), {})
+        try:
+            received = datetime.fromisoformat(receipt['received_at'])
+            period_received = datetime.fromisoformat(period['received_at'])
+            payload_hash = receipt['raw_sha256']
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (received.utcoffset() is not None and received <= cutoff
+                and received == period_received and payload_hash
+                and payload_hash == period.get('source_sha256') == hashes.get(receipt.get('body_path'))
+                and receipt.get('slot') == f"{source['product']}:{key}"):
+            periods[key] = period
+    if 'D' not in periods:
+        return None
+    result = dict(source, night_periods=periods)
+    if not krx_receipt(source.get('reference_source_record_id'), source.get('reference_source_payload_sha256')):
+        result['reference_day_proof'] = None
+    return result
+
+
 def contract_inventory():
     """Recovered from R4/R3/R2 consumers, native adapter, registry and renderer."""
     specs = [
@@ -157,7 +254,7 @@ def contract_inventory():
         ('market_context.fact_catalog', 'list[Fact]', True, 'market_intelligence_service/night_futures', 'typed facts; empty eligibility allowed, absent owners not allowed', 'R2/R3/typed numeric'),
         ('market_context.numeric_registry', 'list[NumericField]', True, 'build_numeric_registry', 'exact fact ID, field path, value, unit, semantic', 'numeric catalog/render'),
         ('market_context.coverage', 'object', True, '_coverage/cross-section owner', 'row eligibility plus explicit block availability', 'R3'),
-        ('market_context.night_futures', 'list[NightFuturesItem]', False, 'summarize_night_futures', 'official KRX normalized same-contract D/W/M', 'R4/R1/numeric render'),
+        ('market_context.night_futures', 'list[NightFuturesItem]', False, 'summarize_night_futures', 'completed fixed-contract KIS or KRX observation', 'R4/R1/numeric render'),
         ('market_context.optional_denials', 'object', False, 'sealed optional_denials', 'unavailable is not zero', 'audit/adapter data_gaps'),
         ('market_context.publication_denials', 'list', False, 'sealed class-C owner', 'unmapped/denied publication occurrences, not current substitutes', 'audit'),
     ]
@@ -210,6 +307,14 @@ def _authority(packet, seed, graph, expected):
     require(start.utcoffset() is not None and cutoff.utcoffset() is not None and start <= cutoff,
             'market_cutoff_invalid')
     require(start <= datetime.fromisoformat(component['original_source_time']) <= cutoff, 'market_query_time_invalid')
+    night = packet.get('night_and_publication_context')
+    graph_night = graph.get('night')
+    new_night = any(((candidate or {}).get('value') or {}).get('kis_night_rest') is True
+        for candidate in (night, graph_night))
+    if market == 'kr' and new_night:
+        require(isinstance(night, dict) and night == graph['night'] and night['value'].get('kis_night_rest') is True
+            and night['value_sha256'] == digest(night['value']) == seed['run_acquisitions']['night'],
+            'completed_night_authority_mismatch')
     if market == 'us':
         night = packet['night_and_publication_context']
         from app.services.selected_source_plan import US_NIGHT_EXCLUDED, excluded_night_receipt
@@ -576,7 +681,23 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
     require(len({f['fact_id'] for f in facts}) == len(facts), 'duplicate_source_market_fact')
     night_rows, night_cautions = [], []
     night_ownership = None
-    if market == 'us':
+    night = packet.get('night_and_publication_context')
+    if night and night['value'].get('kis_night_rest') is True:
+        completed_night, night_ownership = project_completed_kr_night(night, seed=seed, cutoff=cutoff)
+        coverage['night_futures'] = dict(status='available' if night_ownership['state'] == 'AVAILABLE_FINAL'
+            else 'partial' if completed_night else 'unavailable',
+            state=night_ownership['state'], optional=True, coverage_resolved=True)
+        for index, row, frames in completed_night:
+            night_rows.append(row)
+            facts.append(dict(fact_id=row['fact_id'], fact_type='night_futures', as_of_date=row['session_date'],
+                fields=row, source=row['provider']))
+            facts.extend(frames)
+            for ref in [row['fact_id'], *[frame['fact_id'] for frame in frames]]:
+                refs[ref] = [f'night_and_publication_context/value/observations/{index}']
+        present = {row['series_code'] for row in night_rows}
+        night_cautions = [f"{meta.name} 최신 완료 야간선물 미확보"
+            for product, meta in PRODUCT_METADATA.items() if SERIES_CODES[product] not in present]
+    elif market == 'us':
         from app.services.selected_source_plan import US_NIGHT_EXCLUDED
         if seed.get('us_night_policy') == US_NIGHT_EXCLUDED:
             eligible = []
