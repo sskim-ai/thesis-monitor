@@ -53,6 +53,7 @@ SEC_REVIEW_FORMS = SEC_REPORTS | {'8-K', '6-K', 'F-1', 'S-1'}
 OBSERVATION_LEVELS = ('close', 'value', 'level', 'level_pct', 'price_usd_per_barrel')
 COMPLETED_NIGHT_SCOPES = {'COMPLETED_KR_NIGHT', 'COMPLETED_KRX_NIGHT'}
 READ_SECONDS = 8.0
+ETF_READ_SECONDS = 45.0
 _NO_NEWS_HISTORY = datetime.min.replace(tzinfo=timezone.utc)
 
 
@@ -507,10 +508,11 @@ def _market_row(observation, provider, *, source_ref, prior=None, source_url=Non
         source_url=source_url, source_ref=source_ref)
 
 
-async def _etf(client, series, expected, settings):
+async def _etf(client, series, expected, settings, *, timeout):
     headers = {'X-API-Key': settings.ohlcv_api_key or settings.action_api_key}
     response = await client.get(f'{settings.ohlcv_base_url.rstrip("/")}/ohlcv',
-        params=completed_market_read_params(series), headers={k: v for k,v in headers.items() if v})
+        params=completed_market_read_params(series), headers={k: v for k,v in headers.items() if v},
+        timeout=timeout)
     response.raise_for_status()
     payload = response.json()
     if (payload.get('resolved_symbol', {}).get('code') != series
@@ -587,7 +589,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
     def remaining():
         return min(end - loop.time(), (cutoff - clock()).total_seconds())
 
-    async def read(provider, topic, collect, *, success_outcome='PARSED', **details):
+    async def read(provider, topic, collect, *, success_outcome='PARSED', request_timeout=None, **details):
         if provider in throttled:
             cover(topic, provider, 'NOT_QUERIED', reason='RATE_LIMITED', **details)
             return None
@@ -610,9 +612,11 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             refs, summary = capture.finish(outcome)
             return dict(http_capture=summary, **({'http_receipts': refs} if refs else {}))
 
+        timeout = min(READ_SECONDS if request_timeout is None else request_timeout, seconds)
         try:
-            async with asyncio.timeout(min(READ_SECONDS, seconds)):
-                value = await collect()
+            async with asyncio.timeout(timeout):
+                pending = collect() if request_timeout is None else collect(timeout=timeout)
+                value = await pending
             if remaining() < 0:
                 raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
@@ -815,7 +819,8 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                     adapter = EcosProvider(transport=transport, clock=clock, settings=settings, event_hooks=hooks)
                     collect = partial(_macro, adapter, series, SEOUL, clock)
             if collect:
-                observed = await read(provider, 'market', collect, series=series)
+                observed = await read(provider, 'market', collect, series=series,
+                    request_timeout=ETF_READ_SECONDS if provider == 'ohlcv_analyst' else None)
                 if observed:
                     value, checked, received, receipts = observed
                     result['market'].append(dict(value, recorded_at=received.isoformat(),

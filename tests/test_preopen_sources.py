@@ -560,6 +560,102 @@ def test_kr_excludes_unfinished_etf_prices_and_disallowed_lineage():
                       'RSP': 'UNAVAILABLE', 'SOXX': 'UNAVAILABLE'}
 
 
+def _completed_etf_response(series):
+    return httpx.Response(200, json=dict(resolved_symbol={'code': series},
+        meta={'provider': 'ohlcv_analyst', 'adjusted': True}, periods={'daily': [
+            dict(date='2026-11-25', close=100.0), dict(date='2026-11-27', close=101.0)]}))
+
+
+def test_completed_etfs_get_longer_request_and_collection_timeout(tmp_path, monkeypatch):
+    # Scale only the real asyncio timeout, preserving production limits and cancellation order.
+    timeout = asyncio.timeout
+    limits = []
+    calls = []
+
+    def scaled_timeout(seconds):
+        limits.append(seconds)
+        return timeout(seconds / 100)
+
+    monkeypatch.setattr(asyncio, 'timeout', scaled_timeout)
+
+    async def send(request):
+        phases = request.extensions['timeout']
+        if request.url.host == 'ohlcv.test':
+            series = request.url.params['symbol']
+            calls.append(series)
+            assert dict(request.url.params) == dict(symbol=series, market='US', periods='daily', count='2',
+                include_indicators='false', indicator_limit='0', adjusted='true')
+            assert phases == {phase: 45 for phase in ('connect', 'read', 'write', 'pool')}
+            if series == 'SPY':
+                await asyncio.sleep(12 / 100)
+            elif series == 'QQQ':
+                await asyncio.sleep(46 / 100)
+            return _completed_etf_response(series)
+        calls.append('DART')
+        assert phases == {phase: 8 for phase in ('connect', 'read', 'write', 'pool')}
+        await asyncio.sleep(12 / 100)
+        return httpx.Response(200, json={'status': '013', 'list': []})
+
+    row = owned('005001', provider='opendart', at=KR_AT - timedelta(days=3), corp_code='00005001')
+    result = execute('kr', at=KR_AT, rows=[row], handler=send, ohlcv_base_url='https://ohlcv.test',
+                     opendart_api_key='fixture-key', capture_directory=tmp_path / 'source')
+    assert calls == [*sources.US_ETFS, 'DART']
+    assert limits == [45] * 5 + [8]
+    assert result['requests'] == {'ohlcv_analyst': 5, 'opendart': 1}
+    market = {row['series']: row for row in result['coverage'] if row['provider'] == 'ohlcv_analyst'}
+    assert [r['series'] for r in result['market']] == ['SPY', 'IWM', 'RSP', 'SOXX']
+    assert market['SPY']['status'] == 'OBSERVED' and market['QQQ']['status'] == 'TIMEOUT'
+    assert coverage(result, ticker='005001', provider='opendart')['status'] == 'TIMEOUT'
+    success, = market['SPY']['http_capture']['attempts']
+    elapsed, = market['QQQ']['http_capture']['attempts']
+    assert success['requested_at'] == success['received_at'] == KR_AT.isoformat()
+    assert success['body_status'] == 'RETAINED' and success['read_outcome'] == 'PARSED'
+    assert elapsed['requested_at'] == KR_AT.isoformat() and 'received_at' not in elapsed
+    assert elapsed['body_status'] == 'NOT_RECEIVED' and elapsed['read_outcome'] == 'TIMEOUT'
+    receipt = json.loads((tmp_path / elapsed['receipt_path']).read_bytes())
+    assert digest(receipt) == elapsed['receipt_sha256'] and receipt['read_outcome'] == 'TIMEOUT'
+
+
+def test_completed_etf_timeouts_use_remaining_collection_window(tmp_path):
+    seen = []
+
+    async def send(request):
+        seen.append(request.url.params['symbol'])
+        phases = request.extensions['timeout']
+        assert set(phases) == {'connect', 'read', 'write', 'pool'}
+        assert len(set(phases.values())) == 1 and 0 < phases['read'] <= 0.17
+        await asyncio.sleep(1)
+        return _completed_etf_response(seen[-1])
+
+    result = execute('kr', at=KR_AT, handler=send, window=timedelta(seconds=0.17),
+                     capture_directory=tmp_path / 'source', ohlcv_base_url='https://ohlcv.test')
+    etfs = [row for row in result['coverage'] if row['provider'] == 'ohlcv_analyst']
+    assert seen == ['SPY'] and result['requests'] == {'ohlcv_analyst': 1}
+    assert [row['status'] for row in etfs] == ['TIMEOUT'] * 5
+    assert len(etfs[0]['http_receipts']) == 1
+    assert all(row['http_capture']['status'] == 'NO_REQUEST' for row in etfs[1:])
+
+
+def test_completed_etfs_stop_after_provider_429_without_retry(tmp_path):
+    seen = []
+
+    def send(request):
+        series = request.url.params['symbol']
+        seen.append(series)
+        return _completed_etf_response(series) if series == 'SPY' else httpx.Response(429)
+
+    result = execute('kr', at=KR_AT, handler=send, capture_directory=tmp_path / 'source',
+                     ohlcv_base_url='https://ohlcv.test')
+    etfs = [row for row in result['coverage'] if row['provider'] == 'ohlcv_analyst']
+    assert seen == ['SPY', 'QQQ'] and result['requests'] == {'ohlcv_analyst': 2}
+    assert [row['status'] for row in etfs] == ['OBSERVED', 'UNAVAILABLE', *(['NOT_QUERIED'] * 3)]
+    assert etfs[1]['reason'] == 'HTTP_429'
+    attempt, = etfs[1]['http_capture']['attempts']
+    assert attempt['http_status'] == 429 and attempt['read_outcome'] == 'HTTP_429'
+    assert all(row['reason'] == 'RATE_LIMITED' and row['http_capture']['status'] == 'NO_REQUEST'
+               for row in etfs[2:])
+
+
 def test_market_producer_keeps_only_registry_bound_values():
     from app.services.market_display_plan import DisplayBinding, DisplayItem
 

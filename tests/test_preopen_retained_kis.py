@@ -77,7 +77,8 @@ def attach(directory, output, *pins, cutoff=AT):
 def base_fixture():
     return SimpleNamespace(status='COMPLETE', session=date(2026, 11, 30), cutoff=None, is_current=True,
         rows=(STOCK,), messages=(dict(message_id='MARKET_US', text='기존 시장'),
-            dict(message_id='SUMMARY_US', text='기존 요약'), dict(message_id='EXAMPLE', text='보존된 상세')))
+            dict(message_id='SUMMARY_US', text='기존 요약', summary_binding=dict(rows=[STOCK])),
+            dict(message_id='EXAMPLE', text='보존된 상세')))
 
 
 def test_raw_stock_and_fixed_contract_frame_render_levels_only(tmp_path):

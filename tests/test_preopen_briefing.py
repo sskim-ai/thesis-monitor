@@ -1,5 +1,6 @@
 import asyncio
 import json
+from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,24 @@ from app.services.monitoring_summary import summary_message
 from app.services.research_no_send_run import PARTIAL, TERMINAL
 from app.services.unified_run_artifacts import durable_json
 from app.services.unified_snapshot_contract import digest
+
+
+SUMMARY_SECTIONS = (
+    '시장 환경', '신규 투자자 관찰', '매수 대기·회피와 보유 위험', '중요 신규 변경', '오늘 할 일',
+)
+
+
+def _summary_sections(text):
+    sections = {}
+    for line in text.splitlines():
+        if line.startswith('[') and line.endswith(']') and line[1:-1] in SUMMARY_SECTIONS:
+            key = line[1:-1]
+            assert key not in sections
+            sections[key] = []
+        elif sections:
+            sections[next(reversed(sections))].append(line)
+    assert tuple(sections) == SUMMARY_SECTIONS
+    return {key: '\n'.join(lines) for key, lines in sections.items()}
 
 
 def _captured_quote(ticker, at):
@@ -159,13 +178,17 @@ def test_scheduled_run_keeps_actual_producer_originals_and_source_failure_fallba
         assert message['base_content_sha256'] == digest(original['text'])
     market, summary, detail = preview['messages']
     assert market['text'].endswith(originals[0]['text'])
-    assert summary['text'].splitlines()[1].startswith('오늘 확인 · ')
+    sections = _summary_sections(summary['text'])
+    assert '2026-11-24' in summary['text'].splitlines()[0]
+    assert '2026-11-23' in summary['text'].split('[시장 환경]', 1)[0]
     assert originals[1]['text'] not in summary['text']
-    assert detail['message_id'] + ' · ' not in summary['text']
+    assert detail['message_id'] in (
+        sections['신규 투자자 관찰'] + sections['매수 대기·회피와 보유 위험'])
     assert preview['messages'][2]['text'].startswith('[장전 확인]\n')
     assert preview['messages'][2]['text'].endswith(originals[2]['text'])
     if partial:
-        assert 'ZZZ · 본 분석 시간 초과 · 상세 미완료' in summary['text']
+        assert 'ZZZ' in sections['매수 대기·회피와 보유 위험']
+        assert '본 분석 시간 초과 · 상세 미완료' in summary['text']
         assert preview['metadata']['source_coverage'][-1]['status'] == (
             'LOCK_BUSY' if mode == 'busy' else 'TIMEOUT')
     assert calls == ([True, False] if mode == 'timeout' else [False])
@@ -231,13 +254,42 @@ def test_opening_does_not_treat_sec_metadata_as_document_findings():
     market, summary = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
         dict(market=[], events={'AAA': [filing]}, coverage=[]), now)
     assert 'AAA 중요 유형 공시 접수 · 본문 확인 필요' in market['text'] and '공식 변경' not in market['text']
-    assert '공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가' in summary['text']
-    assert '본문 확인 필요 · 8-K (SEC · 2026-11-30 08:01:00 ET · 0000123456-26-000001 · Item 2.02)' in summary['text']
-    assert filing['url'] in summary['text']
+    changes = _summary_sections(summary['text'])['중요 신규 변경']
+    assert '공식 변경 확인' not in changes
+    assert '중요 유형 공시 접수' in changes and '본문 확인' in changes
+    assert '0000123456-26-000001' in changes and filing['url'] in changes
 
 
-@pytest.mark.parametrize('size', [30, 60, 100])
-def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(size, monkeypatch):
+def test_opening_summary_keeps_richer_duplicate_and_filing_beyond_detail_limit():
+    now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
+    window = briefing.preopen_window('us', now)
+    base = SimpleNamespace(status='COMPLETE', is_current=True, cutoff=None, session=window.base_session,
+        messages=(dict(message_id='AAA', text='보존 상세'),),
+        rows=[dict(ticker='AAA', status='COMPLETE', economic='WAIT')])
+
+    def filing(number):
+        accession = f'0000123456-26-{number:06}'
+        return dict(id=accession, title=f'공시 {number}', official=True, material=True,
+            provider='sec_edgar', incremental='CONFIRMED', published_at=now.isoformat(),
+            document_checked=True, evidence_scope='FILING_DOCUMENT',
+            url=f'https://www.sec.gov/Archives/edgar/data/123456/{accession}/8k.htm')
+
+    first, second, third, fourth = [filing(i) for i in range(1, 5)]
+    receipt = dict(first, document_checked=False, evidence_scope='FILING_METADATA')
+    sources = dict(market=[], events={'AAA': [receipt, first, second, third, fourth]}, coverage=[])
+    _, summary, detail = briefing.render_briefing('us', window, base, sources, now)
+    changes = _summary_sections(summary['text'])['중요 신규 변경']
+    assert changes.count(first['id']) == 1
+    assert any(first['id'] in line and '중요 공식 변경 확인' in line for line in changes.splitlines())
+    assert all(row['id'] in changes for row in (second, third, fourth))
+    fourth_line, = [line for line in changes.splitlines() if fourth['id'] in line
+                    and '중요 공식 변경 확인' in line]
+    assert '상세 참조' not in fourth_line
+    assert fourth['url'] in changes and fourth['id'] not in detail['text']
+
+
+@pytest.mark.parametrize('size', [8, 14, 100])
+def test_opening_summary_keeps_all_subjects_and_utf16_parts(size, monkeypatch):
     from app.services.preopen_delivery import render_preopen_messages
 
     now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
@@ -275,15 +327,20 @@ def test_opening_summary_bounds_updates_and_keeps_all_details_and_utf16_parts(si
              source_receipts=[receipt]), now,
         effective=effective)
     summary = messages[1]
-    assert summary['text'].index(official_subject) < summary['text'].index(quote_subject)
-    assert '기존 무효화선 이하' in summary['text'] and '공식 근거' in summary['text']
-    assert f'추가 자료 확인 {size - 4}종목' in summary['text']
+    sections = _summary_sections(summary['text'])
+    assert '중요 공식 변경' in sections['중요 신규 변경']
+    assert official_subject in sections['중요 신규 변경']
+    assert quote_subject in summary['text'] and '무효화선' in summary['text']
+    assert '기존 판단 적용 재검토' in sections['중요 신규 변경']
+    assert all(ticker in summary['text'] for ticker in subjects)
     assert '장전 보충 · B2 시간 초과' in summary['text']
-    assert len(summary['text'].encode('utf-16-le')) // 2 < 1500
     assert summary['base_content_sha256'] == digest('기존 요약')
     assert messages[0]['base_content_sha256'] == digest('기존 시장')
     assert [message['message_id'] for message in messages[2:]] == [m['message_id'] for m in original]
     parts = render_preopen_messages(messages)
+    if size <= 14:
+        assert len(parts[1]['telegram_parts']) == 1
+        assert len(summary['text'].encode('utf-16-le')) // 2 <= 3600
     for message in parts[2:]:
         ticker = message['message_id']
         assert message['base_content_sha256'] == digest(original_text)
@@ -303,8 +360,8 @@ def test_opening_summary_indexes_critical_updates_and_stocks_without_details():
     now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
     day = date(2026, 11, 27)
     ticker = lambda i: f'SYN{i:03}'
-    subjects = [ticker(i) for i in range(100)]
-    missing = {ticker(i) for i in range(65, 100)}
+    subjects = [ticker(i) for i in range(210)]
+    missing = {ticker(i) for i in range(65, 210)}
     rows = [dict(ticker=t, status='B2_UNISSUED_TIMEOUT' if t in missing else 'COMPLETE',
                  economic='WAIT', holder='REDUCE') for t in reversed(subjects)]
     details = [dict(message_id=t, text=f'{t} 보존 문안 🙂') for t in reversed(subjects) if t not in missing]
@@ -320,19 +377,23 @@ def test_opening_summary_indexes_critical_updates_and_stocks_without_details():
                     timestamp_uncertain=at is None, document_checked=checked,
                     evidence_scope='FILING_DOCUMENT' if checked else 'FILING_METADATA')
 
-    events = {ticker(i): [event(i, checked=True)] for i in range(4)}
+    events = {ticker(i): [event(i, checked=True)] for i in range(6)}
+    # A duplicate acquisition of the same filing is still one change.
+    events[ticker(5)].append(event(5, checked=True))
     events[ticker(60)] = [event(60)]
-    events[ticker(98)] = [event(98)]
+    events.update({ticker(i): [event(i)] for i in range(65, 210)})
     events[ticker(99)] = [event(99, at=None)]
     messages = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
         dict(market=[], events=events, coverage=[]), now)
     market, summary, *rendered_details = messages
     assert '장전 요약 참조' in market['text']
-    assert '그 외 중요 유형 공시 2종목' in summary['text']
-    assert '상세 참조 · 중요 유형 공시 · SYN060' in summary['text']
-    assert '상세 미발행 · 중요 유형 공시 · SYN098 (0001000000-26-000098)' in summary['text']
-    assert '상세 미발행 · 공시 본문·시각 확인 · SYN099 (0001000000-26-000099)' in summary['text']
-    assert all(t in summary['text'] for t in missing)
+    sections = _summary_sections(summary['text'])
+    changes = sections['중요 신규 변경']
+    assert all(ticker(i) in changes for i in (*range(6), 60, 98, 99))
+    assert changes.count('0001000000-26-000005') <= 1
+    assert '0001000000-26-000098' in changes and '0001000000-26-000099' in changes
+    assert '상세 미발행' in changes and '본문 확인' in changes
+    assert all(t in changes for t in missing)
     assert summary['base_content_sha256'] == digest(originals[1]['text'])
     assert originals[1]['text'] not in summary['text']
     assert [m['message_id'] for m in rendered_details] == [m['message_id'] for m in details]
@@ -341,8 +402,87 @@ def test_opening_summary_indexes_critical_updates_and_stocks_without_details():
         assert rendered['text'].endswith(original['text'])
         if original['message_id'] == ticker(60):
             assert '기존 보유 판단 · 축소 · 새 조건 적용 여부 확인' in rendered['text']
-    for item in render_preopen_messages(messages):
+    rendered = render_preopen_messages(messages)
+    assert len(rendered[1]['telegram_parts']) > 1
+    for item in rendered:
         chunks = item['telegram_parts']
         assert all(len(part['text'].encode('utf-16-le')) // 2 <= 4096 for part in chunks)
         assert (''.join(part['text'].split('\n', 1)[1] for part in chunks) if len(chunks) > 1
                 else chunks[0]['text']) == item['text']
+
+
+def test_opening_summary_keeps_close_actions_and_actual_review_separate(monkeypatch):
+    from decimal import Decimal
+
+    from app.services.preopen_applicability import Applicability, PriceComparison
+    from app.services.preopen_base import PreopenBase
+
+    now = datetime.fromisoformat('2026-11-30T08:35:00-05:00')
+    window = briefing.preopen_window('us', now)
+    rows = (
+        dict(ticker='WATCH', status='COMPLETE', economic='ATTRACTIVE', holder='HOLD',
+             action_class='REVIEW_NOW', rr='3.12배', support='95–98 USD', rr2='95–97 USD'),
+        dict(ticker='CHECK', status='COMPLETE', economic='ATTRACTIVE', holder='HOLD',
+             action_class='CONDITIONAL', rr='2.15배'),
+        dict(ticker='BLOCKED', status='COMPLETE', economic='ATTRACTIVE', holder='HOLD',
+             action_class='WAIT', entry_quality='BLOCKED', preopen=dict(
+                 currency='USD', support=dict(candidate_id='stored', low=90, high=98),
+                 support_scenario=dict(intersection='DISPLAYABLE', rr2_low=91, rr2_high=95))),
+        dict(ticker='WAIT', status='COMPLETE', economic='WAIT', holder='REVIEW', action_class='WAIT'),
+        dict(ticker='RISK', status='COMPLETE', economic='AVOID', holder='REDUCE', action_class='AVOID'),
+        dict(ticker='LEGACY', status='LEGACY'),
+    )
+    before = deepcopy(rows)
+    price = PriceComparison('RR_AVAILABLE', value=Decimal('99'), currency='USD', observed_at=now,
+        source='fixture', latency_seconds=Decimal('1'), close_change_pct=Decimal('0'),
+        reference_rr=Decimal('2.12'), scenario='SUPPORT', rr_at_least_two=True)
+    assess = briefing.assess_stock
+
+    def assessed(row, **kwargs):
+        if row['ticker'] == 'CHECK':
+            return Applicability('기존 조건 확인', '조건부 검토', price, 'CONFIRMED_CONDITIONAL')
+        return assess(row, **kwargs)
+
+    monkeypatch.setattr(briefing, 'assess_stock', assessed)
+    base = PreopenBase(window.base_session, 'COMPLETE', session=window.base_session, rows=rows)
+    summary = briefing.render_briefing('us', window, base, dict(market=[], events={}, coverage=[]), now)[1]
+    sections = _summary_sections(summary['text'])
+    observation = sections['신규 투자자 관찰']
+    assert 'WATCH' in observation and '종가 기준 검토 가능' in observation
+    assert 'CHECK' in observation and '종가 기준 조건부 검토' in observation
+    assert '3.12배' not in observation
+    assert '2.12배' in observation
+    assert 'BLOCKED · 경제적 매력 · 진입 조건 확인 대기 · 지지 구조 재검토' in observation
+    assert '$91.00' not in observation
+    waiting = sections['매수 대기·회피와 보유 위험']
+    assert all(label in waiting for label in ('매수 대기', '신규 회피', '보유 유지', '보유 재검토', '보유 축소'))
+    assert all(ticker in waiting for ticker in ('WAIT', 'RISK', 'LEGACY'))
+    assert '장전 신규 검토 0종목 · 조건부 1종목' in sections['오늘 할 일']
+    assert rows == before
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_failed_expected_session_remains_visible_with_reference_only(tmp_path, monkeypatch, legacy):
+    from app.services.preopen_base import read_preopen_base
+    from tests.test_preopen_base import _terminal as retained_terminal
+
+    now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
+    window = briefing.preopen_window('us', now)
+    older = '2026-11-25'
+    stock = dict(message_id='AAA', text='이전 상세 원문', plan_sha256='legacy')
+    if legacy:
+        retained_terminal(tmp_path, market='us', session=older, details=[stock], include_summary=False)
+    else:
+        _terminal(tmp_path, monkeypatch, completed=older, partial=False)
+    retained_terminal(tmp_path, market='us', session=str(window.base_session), status='FAILED_NO_SEND')
+    base = read_preopen_base(tmp_path, 'us', window.base_session)
+    messages = briefing.render_briefing('us', window, base, dict(market=[], events={}, coverage=[]), now)
+    summary = messages[1]['text']
+    header = summary.split('[시장 환경]', 1)[0]
+    assert str(window.base_session) in header and '실패' in header
+    assert older in header and '참고' in header
+    assert '종가 기준 검토 가능' not in summary
+    assert messages[-1]['text'].endswith(base.messages[-1]['text'])
+    if legacy:
+        sections = _summary_sections(summary)
+        assert 'AAA' in sections['매수 대기·회피와 보유 위험']
