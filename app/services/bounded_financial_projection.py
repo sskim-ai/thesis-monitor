@@ -194,6 +194,79 @@ def _dart_cfs_document(plan, filing, acquisition, directory, receipts, *, option
     return raw, rows
 
 
+def dart_cash_flow_context(plan, acquisition, directory, receipts, *, availability_cutoff):
+    """Replay the original DART discovery and response bindings before reconciliation."""
+    from pathlib import Path
+    from app.services.research_artifact_budget import plain_path
+
+    directory = plain_path(Path(directory))
+    for receipt in receipts:
+        paths = [receipt['logical_id'].split(':')[-1] + '.plan.json']
+        if receipt.get('artifact'):
+            paths.append(receipt['artifact'])
+        for name in paths:
+            if Path(name).name != name or plain_path(directory / name).stat().st_nlink != 1:
+                raise ValueError('DART_CF_UNBOUND_ARTIFACT_PATH')
+    verify_capture(plan, acquisition, directory, receipts)
+    return _dart_cash_flow_context(plan, acquisition, directory, receipts, availability_cutoff=availability_cutoff)
+
+
+def _dart_cash_flow_context(plan, acquisition, directory, receipts, *, availability_cutoff):
+    from app.services.dart_cash_flow_reconciliation import METRICS, reconcile
+    from app.services.dart_report_artifact import verified_dart_report
+    from app.services.opendart_financial_recovery_service import STATEMENT_ENDPOINT
+
+    def unavailable(reason):
+        return dict(observations=[], denied=[dict(metric=metric, reason=reason) for metric in METRICS],
+                    relationships=[])
+
+    candidates = [f for f in acquisition['selected_filings'] if f.get('role') == 'current']
+    if len(candidates) != 1:
+        return unavailable('DART_CF_UNIQUE_CURRENT_FILING_REQUIRED')
+    filing = candidates[0]
+    if (plan['provider'] != 'opendart' or plan['market'] != 'kr'
+            or filing['corp_code'] != plan['issuer'] or filing['ticker'] != plan['ticker']
+            or not filing['receipt_date'] <= plan['cutoff'][:10]):
+        return unavailable('DART_CF_FILING_SCOPE_UNVERIFIED')
+    if isinstance(availability_cutoff, str):
+        availability_cutoff = datetime.fromisoformat(availability_cutoff)
+    if availability_cutoff.utcoffset() is None:
+        return unavailable('DART_CF_AVAILABILITY_CLOCK_UNVERIFIED')
+    document = _dart_cfs_document(plan, filing, acquisition, directory, receipts, optional=True)
+    if document is None:
+        return unavailable('DART_CF_EXACT_CONSOLIDATED_JSON_REQUIRED')
+    report = verified_dart_report(plan, acquisition, directory, receipts)
+    if report is None:
+        return unavailable('DART_CF_SELECTED_REPORT_XML_REQUIRED')
+    raw, rows = document
+    xml, provenance = report
+    matches = [r for r in receipts if not r.get('failure_class') and r['stage'] == 'statement'
+               and r.get('filing') == dict(basis='CFS', receipt_no=filing['receipt_no'], role='current')]
+    report_receipt = next(r for r in receipts if r.get('artifact') == provenance['artifact'])
+    if len(matches) != 1 or matches[0]['raw_sha256'] != sha256_bytes(raw):
+        return unavailable('DART_CF_CFS_RECEIPT_UNVERIFIED')
+    cfs_receipt = matches[0]
+    cfs_plan = json.loads((directory / (cfs_receipt['logical_id'].split(':')[-1] + '.plan.json')).read_bytes())
+    if (cfs_plan.get('url') != STATEMENT_ENDPOINT or cfs_plan.get('method') != 'GET'
+            or cfs_plan.get('params', {}).get('fs_div') != 'CFS'
+            or cfs_plan.get('params', {}).get('corp_code') != plan['issuer']
+            or cfs_plan.get('params', {}).get('reprt_code') != filing['report_code']
+            or str(cfs_plan.get('params', {}).get('bsns_year')) != str(filing['business_year'])):
+        return unavailable('DART_CF_FROZEN_STATEMENT_SELECTION_MISMATCH')
+    cfs_source, xml_source = ({k: receipt[k] for k in ('artifact', 'raw_sha256', 'finished_at', 'request_sha256')}
+                              | dict(receipt_sha256=digest(receipt), cutoff=availability_cutoff.isoformat(),
+                                     query_cutoff=plan['cutoff'],
+                                     receipt_artifact=receipt['artifact'].removesuffix('.body') + '.receipt.json',
+                                     selected_at=receipt.get('selected_at', receipt['finished_at']))
+                              for receipt in (cfs_receipt, report_receipt))
+    times = [datetime.fromisoformat(source[key]) for source in (cfs_source, xml_source)
+             for key in ('finished_at', 'selected_at')]
+    if any(at.utcoffset() is None or at > availability_cutoff for at in times):
+        return unavailable('DART_CF_AFTER_AVAILABILITY_CUTOFF')
+    xml_source.update(xml_sha256=provenance['xml_sha256'], xml_name=provenance['xml_name'])
+    return reconcile(xml, rows, filing=filing, plan=plan, cfs_source=cfs_source, xml_source=xml_source)
+
+
 def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_analysis_fields=False):
     fields, denied = [], []
     payload = json.loads(raw)
@@ -271,7 +344,7 @@ def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_anal
 
 def reported_context_fields(plan, acquisition, directory, receipts, *, expected_projection,
                             project_options=None, documentary_input=None, extended_sec_fields=False,
-                            business_analysis_fields=False):
+                            business_analysis_fields=False, availability_cutoff=None):
     """Opt-in absolute CF/BS occurrences through the original capture boundary.
 
     This does not add metrics to the comparative/Native owner. In particular,
@@ -357,12 +430,15 @@ def reported_context_fields(plan, acquisition, directory, receipts, *, expected_
         denied.append(dict(metric='all', reason='UNSUPPORTED_ORIGINAL_PROVIDER'))
     result = dict(fields=fields, denied=denied, original_projection_sha256=digest(actual),
                   security=deepcopy(plan['security']), source_generation=plan['run_id'], source_cutoff=plan['cutoff'])
+    if business_analysis_fields and plan['provider'] == 'opendart' and availability_cutoff is not None:
+        result['documentary_cash_flow'] = _dart_cash_flow_context(
+            plan, acquisition, directory, receipts, availability_cutoff=availability_cutoff)
     frozen = deepcopy((plan, acquisition, receipts, expected_projection, project_options))
     def replay_context():
         p, a, r, expected, options = deepcopy(frozen)
         return reported_context_fields(p, a, directory, r, expected_projection=expected, project_options=options,
             documentary_input=documentary_input, extended_sec_fields=extended_sec_fields,
-            business_analysis_fields=business_analysis_fields)
+            business_analysis_fields=business_analysis_fields, availability_cutoff=availability_cutoff)
     _ORIGINAL_PROJECT_REPLAYS[('reported-context', digest(result))] = replay_context
     return result
 

@@ -316,6 +316,7 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
             from app.services.bounded_financial_projection import reported_context_fields
             supplemental = reported_context_fields(fp, fin['acquisition'], fin['directory'], fin['receipts'],
                 expected_projection=projection, extended_sec_fields=True, business_analysis_fields=True,
+                availability_cutoff=window.business_availability_cutoff,
                 project_options={k:fin[k]
                     for k in ('field_semantics','statement_basis_policy','basis_execution_generation',
                               'current_purpose_intake') if k in fin})
@@ -323,6 +324,17 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
             if fields:
                 # Included in the existing stock binding, outside directional facts and valuation.
                 stock['reported_absolute_context_fields'] = fields
+            if supplemental.get('documentary_cash_flow', {}).get('observations'):
+                stock['reported_cash_flow_context'] = supplemental['documentary_cash_flow']
+        if bridge and source_inputs['plan']['provider'] == 'opendart' and source_inputs['acquisition'].get('dart_report'):
+            from app.services.bounded_financial_projection import dart_cash_flow_context
+            cash_flow = dart_cash_flow_context(source_inputs['plan'], source_inputs['acquisition'],
+                source_inputs['directory'], source_inputs['receipts'],
+                availability_cutoff=window.business_availability_cutoff)
+            if cash_flow['observations']:
+                stock['reported_cash_flow_context'] = dict(cash_flow, issuer_bridge=dict(
+                    legal_issuer_id=bridge['legal_issuer_id'], receipt_sha256=bridge['receipt_sha256'],
+                    scope='issuer_business_only'))
         if not bridge and fp['provider'] in ('sec_edgar', 'opendart'):
             from app.services.bounded_financial_projection import reported_filing_context
             diagnostic = {}

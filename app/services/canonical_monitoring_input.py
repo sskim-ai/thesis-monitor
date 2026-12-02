@@ -337,6 +337,49 @@ def economic_context(view, context, classification, *, original_rows=None):
     # resurrected through a second source-field projection.
     owner = view.get('selected_financial_owner') or {}
     projection = view.get('projection') or {}
+    cash_flow = rows[0].get('reported_cash_flow_context') or {}
+    verified_cash_flow_refs = set()
+    cash_flow_relations = []
+    if cash_flow and owner.get('selected_projection_sha256') == digest(projection):
+        from app.services.dart_cash_flow_reconciliation import CONTRACT, METRICS
+
+        bridge = owner.get('bridge_receipt')
+        link = cash_flow.get('issuer_bridge')
+        if bridge:
+            trusted_scope = bool(bridge.get('ISSUER_BUSINESS_EVIDENCE_ELIGIBLE')
+                and link == dict(legal_issuer_id=bridge['legal_issuer_id'],
+                    receipt_sha256=bridge['receipt_sha256'], scope='issuer_business_only'))
+        else:
+            trusted_scope = link is None and owner.get('monitored_security') == view['ticker']
+        if trusted_scope:
+            for row in cash_flow['observations']:
+                ref = row['observation_sha256']
+                if (row['contract'] != CONTRACT or row['metric'] not in METRICS
+                        or ref != digest({k: v for k, v in row.items() if k != 'observation_sha256'})
+                        or row.get('authority', {}).get('valuation_denominator') is not False
+                        or row.get('authority', {}).get('independent_direction') is not False
+                        or number(row.get('value')) is None
+                        or (not bridge and row['canonical_security_id']
+                            != (view.get('valuation_view') or {}).get('security_id'))):
+                    continue
+                values = {key: row[key] for key in (
+                    'metric', 'value', 'period_start', 'period_end', 'period_role', 'current_prior_role',
+                    'currency', 'unit', 'statement_basis', 'semantic', 'provider_issuer_id')}
+                values.update(source_document_id=row['selected_filing']['receipt_no'],
+                    source_provider='opendart', filed_date=row['selected_filing']['receipt_date'],
+                    reported_value_basis='DOCUMENT_XML_CFS_RECONCILED',
+                    valuation_or_recurring_profit_eligible=False)
+                if bridge:
+                    values['issuer_scope'] = 'issuer_business_only'
+                    values['legal_issuer_id'] = link['legal_issuer_id']
+                observed.append(dict(ref_id=ref, as_of=row['period_end'],
+                    kind='REPORTED_ABSOLUTE_CONTEXT_ONLY', observation=values))
+                verified_cash_flow_refs.add(ref)
+            for relation in cash_flow['relationships']:
+                refs = relation['observation_shas']
+                if len(set(refs)) == 2 and set(refs) <= verified_cash_flow_refs:
+                    cash_flow_relations.append({k: v for k, v in relation.items() if k != 'observation_shas'}
+                                               | dict(source_refs=list(refs)))
     if (not owner.get('bridge_receipt') and projection
             and owner.get('selected_projection_sha256') == digest(projection)
             and owner.get('monitored_security') == view['ticker']):
@@ -348,12 +391,13 @@ def economic_context(view, context, classification, *, original_rows=None):
             'debt_including_current','interest_bearing_debt_total','inventory',
             'ppe_capex_cash_outflow','ocf_less_ppe_capex','diluted_eps','diluted_shares',
             'weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
+        reconciled_metrics = {r['observation']['metric'] for r in observed if r['ref_id'] in verified_cash_flow_refs}
         fields = [row for row in (*projection.get('fields', ()), *rows[0].get('reported_absolute_context_fields', ()))
                   if row.get('ticker') == view['ticker']
                   and row.get('canonical_security_id') == (view.get('valuation_view') or {}).get('security_id')
                   and row.get('context_eligible') is True and not row.get('quality_errors')
                   and row.get('source_use') == 'ABSOLUTE_CONTEXT_ELIGIBLE'
-                  and row.get('metric') in context_metrics - compared_metrics
+                  and row.get('metric') in context_metrics - compared_metrics - reconciled_metrics
                   and number(row.get('value')) is not None and row.get('normalized_hash')]
         by_ref = {row['normalized_hash']: row for row in fields}
         # Preserve original current/prior pairing where supplied. A prior
@@ -387,7 +431,7 @@ def economic_context(view, context, classification, *, original_rows=None):
                 observation={k:deepcopy(row[k]) for k in keys if k in row}))
     # A margin relationship uses two matched original periods, not a new
     # independent bullish/bearish vote. No denominator or period substitution.
-    relations = []
+    relations = cash_flow_relations
     comparisons = [r for r in observed if r['kind'] == 'REPORTED_COMPARISON']
     revenue = [r for r in comparisons if r['observation']['metric'] == 'revenue']
     operating = [r for r in comparisons if r['observation']['metric'] == 'operating_income']
@@ -428,6 +472,11 @@ def economic_context(view, context, classification, *, original_rows=None):
                 'Service groups can differ from accounting segments. Never sum overlapping scopes. '
                 'Undisclosed or pending figures remain unresolved. Excerpts and notes confer no independent numeric authority.')
         scope['filing_scope'] = ' '.join(guidance)
+    if verified_cash_flow_refs:
+        scope['filing_scope'] = (scope.get('filing_scope', '') + ' Reconciled cash-flow observations cover the '
+            'reported consolidated period. Compare only the linked fiscal periods. Cash paid for PPE is a '
+            'payment magnitude. Operating cash flow minus PPE cash acquisition excludes other investments '
+            'and financing. Its sign does not establish recurring earnings, valuation, or action.').strip()
     frozen_classification = {k: deepcopy(classification[k]) for k in ('archetype', 'valuation_regime_tier')
                              if k in classification}
     refs = classification.get('archetype_context_refs') or []
