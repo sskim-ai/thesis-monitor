@@ -10,6 +10,163 @@ def _read(path):
     return json.loads(path.read_bytes())
 
 
+def _quality_file(root, name):
+    from app.services.research_artifact_budget import plain_path
+
+    relative = Path(name)
+    if relative.is_absolute() or '..' in relative.parts:
+        raise ValueError('Quality evidence must point inside the packaged tree')
+    return plain_path(root / relative)
+
+
+def _quality_ref(root, path, raw=None):
+    path = _quality_file(root, path.relative_to(root))
+    return dict(path=path.relative_to(root).as_posix(),
+                sha256=hashlib.sha256(path.read_bytes() if raw is None else raw).hexdigest())
+
+
+def _quality_projection(root, request_path, request):
+    from app.services.model_input_projection import projection_receipt
+    from app.services.unified_snapshot_contract import digest
+
+    if 'wire_projection_sha256' not in request:
+        return None
+    directory = request_path.parent
+    projection = _quality_file(root, (directory / 'wire-projection.json').relative_to(root))
+    ctx = _quality_file(root, (directory / 'subject-context.json').relative_to(root))
+    wire = _quality_file(root, (directory / 'wire-context.json').relative_to(root))
+    schema = _quality_file(root, (directory / 'internal-semantic-schema.json').relative_to(root))
+    receipt = _read(projection)
+    expected = projection_receipt(request['stage'], request['subjects'], _read(ctx), request['payload'],
+                                  validation_schema=_read(schema))
+    if (digest(receipt) != request['wire_projection_sha256']
+            or receipt != expected or request['payload_sha256'] != expected['payload_sha256']
+            or _read(wire) != request['payload']['input']):
+        raise ValueError('Packaged model projection differs from the frozen request')
+    return dict(request=_quality_ref(root, request_path), projection=_quality_ref(root, projection),
+                full_context=_quality_ref(root, ctx), wire_context=_quality_ref(root, wire),
+                prompt_sha256=expected['prompt_sha256'], wire_schema_sha256=expected['wire_schema_sha256'])
+
+
+def _quality_b2(root, path, request, rows):
+    from app.services.new_buyer_request_owner import is_compact, provider_payload
+    from app.services.production_b2_execution import verify_accepted_artifact
+
+    if not is_compact(request):
+        return None
+    provider_payload(request, expected_request_sha256=request['request_sha256'])
+    result = dict(request=_quality_ref(root, path), input_projection='/input_projection',
+                  full_input='/semantic_input', request_sha256=request['request_sha256'],
+                  semantic_input_sha256=request['semantic_input_sha256'],
+                  prompt_sha256=request['input_projection']['prompt_sha256'],
+                  wire_schema_sha256=request['input_projection']['wire_schema_sha256'])
+    accepted_path = _quality_file(root, path.with_name('accepted.json').relative_to(root))
+    if not accepted_path.exists():
+        if any(row.get('outcome', row.get('classification')) == 'ACCEPTED' for row in rows):
+            raise ValueError('Accepted compact B2 artifact missing from package')
+        return result
+    accepted = _read(accepted_path)
+    authorization = _quality_file(root, path.with_name('authorization.json').relative_to(root))
+    verify_accepted_artifact(path.parent, accepted, _read(authorization))
+    attempt = accepted['attempts'][-1]
+    raw_path = _quality_file(root, (path.parent / f"attempt-{attempt['ordinal']}" / 'response.raw').relative_to(root))
+    result.update(authorization=_quality_ref(root, authorization), accepted=_quality_ref(root, accepted_path),
+                  raw=_quality_ref(root, raw_path),
+                  wire_output='/wire_output', wire_output_sha256=accepted['wire_output_sha256'],
+                  expanded_output='/output', expanded_output_sha256=accepted['output_sha256'],
+                  expansion_receipt='/expansion_receipt')
+    return result
+
+
+def _quality_summary(root):
+    from app.services.monitoring_summary import COMPACT_SUMMARY
+    from app.services.unified_snapshot_contract import digest
+
+    path = _quality_file(root, 'terminal.json')
+    if not path.exists():
+        return None
+    terminal = _read(path)
+    child = terminal.get('child_binding') or {}
+    version = child.get('summary_presentation_version')
+    if version is None or not terminal.get('messages'):
+        return None
+    if version != COMPACT_SUMMARY:
+        raise ValueError('Packaged Summary presentation version is unsupported')
+    messages = terminal['messages']
+    matches = [i for i, row in enumerate(messages) if row['message_id'] == 'SUMMARY_' + child['market'].upper()]
+    if len(matches) != 1 or digest(messages) != terminal.get('messages_sha256'):
+        raise ValueError('Packaged Summary lacks verified message coverage')
+    index, = matches
+    message = messages[index]
+    binding = message['summary_binding']
+    if (binding.get('presentation_version') != version or digest(binding) != message['plan_sha256']
+            or digest(message['text']) != message['content_sha256']):
+        raise ValueError('Packaged Summary differs from the frozen presentation binding')
+    return dict(terminal=_quality_ref(root, path), pointer=f'/messages/{index}', version=version,
+                binding_sha256=message['plan_sha256'], content_sha256=message['content_sha256'])
+
+
+def _quality_cash_flow(root):
+    from app.services.bounded_financial_projection import dart_cash_flow_context
+
+    plan_path = _quality_file(root, 'source/production-frozen-source-plan.json')
+    if not plan_path.is_file():
+        return None
+    plans = _read(plan_path).get('candidate', {}).get('financial_plans', {})
+    kr_plans = {ticker: plan for ticker, plan in plans.items()
+                if plan.get('market') == 'kr' and plan.get('provider') == 'opendart'}
+    if not kr_plans:
+        return None
+    outcome = _quality_file(root, 'source/acquisition-outcome.json')
+    cutoff = _read(outcome)['completed_at']
+    reconciliations = []
+    for ticker, plan in sorted(kr_plans.items()):
+        acquisition = _quality_file(root, f'source/financial/{ticker}/owner-acquisition.json')
+        receipts = _quality_file(root, f'source/financial/{ticker}/owner-receipts.json')
+        context = dart_cash_flow_context(plan, _read(acquisition), acquisition.parent, _read(receipts),
+                                         availability_cutoff=cutoff)
+        reconciliations.append(dict(ticker=ticker, acquisition=_quality_ref(root, acquisition),
+                                    receipts=_quality_ref(root, receipts), **context))
+    return dict(frozen_plan=_quality_ref(root, plan_path), outcome=_quality_ref(root, outcome),
+                cutoff=cutoff, reconciliations=reconciliations)
+
+
+def quality_provenance(root, models):
+    """Index new evidence using already packaged records and their existing bindings."""
+    indexed = {}
+    grouped = {}
+    for stage, rows in models.items():
+        for row in rows:
+            request_name = 'full_provider_request' if stage == 'B2' else 'request-receipt.json'
+            name = row.get('request_or_build_receipt') or row.get('request', {}).get(request_name)
+            if name:
+                grouped.setdefault((stage, name), []).append(row)
+    for (stage, name), rows in grouped.items():
+        path = _quality_file(root, name)
+        request = _read(path)
+        evidence = _quality_b2(root, path, request, rows) if stage == 'B2' else _quality_projection(root, path, request)
+        if evidence is not None:
+            attempts = []
+            for row in rows:
+                if 'prompt' in row and 'wire_schema' in row:
+                    sent = {key: _quality_ref(root, _quality_file(root, row[key])) for key in ('prompt', 'wire_schema')}
+                    if any(value['sha256'] != evidence[key + '_sha256'] for key, value in sent.items()):
+                        raise ValueError('Packaged model wire bytes differ from the projection')
+                    attempts.append(dict(invocation=row['invocation'], **sent))
+            if attempts:
+                evidence['sent_attempts'] = attempts
+            indexed.setdefault('model_projections', []).append(dict(stage=stage, **evidence))
+    summary = _quality_summary(root)
+    if summary is not None:
+        indexed['summary'] = summary
+    if indexed:
+        cash_flow = _quality_cash_flow(root)
+        if cash_flow is not None:
+            indexed['dart_cash_flow'] = cash_flow
+        return dict(contract='integrated-quality-provenance-v1', **indexed)
+    return None
+
+
 def dart_origins(root, rows):
     for row in rows:
         if row['status'] != 'RETAINED':
@@ -145,6 +302,11 @@ def _attempt_subjects(root, rows, intent, b2_slots):
     for row in rows:
         if row['ordinal'] != attempt['ordinal']:
             continue
+        if 'request_or_build_receipt' in row:
+            if row.get('invocation') == attempt['attempt_id']:
+                subjects, pointer = _packaged_attempt(root, row, intent, b2_slots)
+                matches.append((row, subjects, pointer))
+            continue
         files = row['request']
         if stage == 'B2':
             if row['slot'] != b2_slots[intent['slot']]:
@@ -179,6 +341,34 @@ def _attempt_subjects(root, rows, intent, b2_slots):
     return matches[0]
 
 
+def _packaged_attempt(root, row, intent, b2_slots):
+    attempt = intent['attempt']
+    stage = intent['stage']
+    name = row['request_or_build_receipt']
+    request = _read(_quality_file(root, name))
+    authorization = _read(_quality_file(root, row['slot_authorization']))
+    observation = _read(_quality_file(root, row['worker_observation']))
+    if stage == 'B2':
+        subjects = [request['provider_request']['input']['ticker']]
+        request_hash = request['request_sha256']
+        pointer = name + '#/provider_request/input/ticker'
+        if subjects != [b2_slots[intent['slot']]]:
+            raise ValueError('Packaged B2 subject differs from its frozen slot')
+    else:
+        subjects = request['subjects']
+        request_hash = request['payload_sha256']
+        pointer = name + '#/subjects'
+    if (row['slot_id'] != intent['slot'] or row['subjects'] != subjects
+            or authorization['attempt'] != attempt or authorization['payload_sha256'] != request_hash
+            or authorization['slot_scope']['slot_id'] != intent['slot']
+            or observation['invocation'] != attempt['attempt_id'] or observation['subjects'] != subjects
+            or observation['request_sha256'] != request_hash or observation['attempt'] != attempt['ordinal']
+            or any(_quality_ref(root, _quality_file(root, row[key]))['sha256'] != attempt[stamp]
+                   for key, stamp in (('prompt', 'prompt_sha256'), ('wire_schema', 'schema_sha256')))):
+        raise ValueError('Packaged attempt differs from its frozen physical intent')
+    return subjects, pointer
+
+
 def timeout_subjects(root, index, ledger):
     model = [r for r in ledger if r['event'] == 'INTENT' and r['value']['kind'] == 'MODEL']
     confirmed = {r['value']['key'] for r in ledger if r['event'] == 'MODEL_CONFIRMED_TIMEOUT'}
@@ -195,7 +385,7 @@ def timeout_subjects(root, index, ledger):
         fields = dict(slot_id=intent['slot'], subjects=subjects, subjects_source=pointer)
         row.update(fields)
         result[stage, ordinal, record['recorded_at']] = dict(
-            **fields, outcome='CONFIRMED_TIMEOUT' if intent['key'] in confirmed else row['classification'])
+            **fields, outcome='CONFIRMED_TIMEOUT' if intent['key'] in confirmed else row.get('classification', row.get('outcome')))
     return result
 
 
@@ -216,6 +406,9 @@ def export_indexes(root, output, verification=None):
     night = night_provenance(root)
     if night is not None:
         files['review/KR_NIGHT_PROVENANCE_INDEX.json'] = night
+    quality = quality_provenance(root, models)
+    if quality is not None:
+        files['review/INTEGRATED_QUALITY_PROVENANCE_INDEX.json'] = quality
     if verification is not None:
         if verification.resolve() == output / 'VERIFICATION.json':
             raise ValueError('Use a separate result metadata output')

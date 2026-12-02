@@ -286,8 +286,7 @@ def validate_supplement_detail(market, base, ticker, detail):
 
 
 def effective_view(market, base, supplements):
-    from app.services.analysis_report_service import telegram_render_parts
-    from app.services.monitoring_summary import summary_message, verify_summary_message
+    from app.services.monitoring_summary import summary_message, summary_presentation, telegram_message_parts, verify_summary_message
     from app.services.preopen_base import _eligible_projection
 
     messages, rows = base.messages, base.rows
@@ -319,14 +318,14 @@ def effective_view(market, base, supplements):
         market_message = originals['MARKET_' + market.upper()]
         summary = summary_message(market=market, generation=base.generation_id, subjects=base.subjects,
             messages=details, omitted=omitted, completed=base.session.isoformat(), cutoff=cutoff,
-            market_message=market_message)
-        summary.update(NO_SEND=True, telegram_parts=telegram_render_parts(summary['text']))
+            market_message=market_message, presentation_version=summary_presentation(prior))
+        summary.update(NO_SEND=True, telegram_parts=telegram_message_parts(summary))
         if 'snapshot_sha256' in prior:
             summary['snapshot_sha256'] = prior['snapshot_sha256']
         messages = (market_message, summary, *details)
         verify_summary_message(messages=messages, market=market, subjects=base.subjects, omitted=omitted,
             expected_cutoff=cutoff, expected_generation=base.generation_id,
-            expected_completed=base.session.isoformat())
+            expected_completed=base.session.isoformat(), expected_presentation=summary_presentation(prior))
         rows = tuple(_eligible_projection(r, market, base.session) for r in summary['summary_binding']['rows'])
     current_summary = next((m for m in messages if m['message_id'] == summary_id), {})
     metadata = dict(base_completed=sum(r['status']=='COMPLETE' for r in base.rows),
@@ -336,6 +335,9 @@ def effective_view(market, base, supplements):
         effective_unissued=sorted(omitted), base_summary_sha256=prior.get('content_sha256') if prior else None,
         effective_summary_sha256=current_summary.get('content_sha256'), effective_messages_sha256=digest(messages),
         rendered_completed=len(accepted))
+    if prior and (version := summary_presentation(prior)) is not None:
+        metadata.update(base_summary_presentation_version=version,
+                        effective_summary_presentation_version=summary_presentation(current_summary))
     return EffectiveView(messages, rows, statuses, metadata)
 
 

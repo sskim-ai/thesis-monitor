@@ -347,15 +347,15 @@ class ProductionRuntimeBridgeV1:
                 **({'include_summary':True} if include_summary else {}))
             for t in subjects if t not in omitted]
         if include_summary:
-            from app.services.monitoring_summary import summary_message
+            from app.services.monitoring_summary import summary_message, telegram_message_parts
             completed = session.projected[session.market]['packet']['market_context']['session']['latest_completed_regular_session_date']
             summary = summary_message(market=session.market, generation=session.gen,
                 subjects=subjects, messages=messages[1:], omitted=omitted,
-                completed=completed, cutoff=child_binding['cutoff'], market_message=messages[0])
+                completed=completed, cutoff=child_binding['cutoff'], market_message=messages[0],
+                presentation_version=child_binding.get('summary_presentation_version'))
             messages.insert(1,summary)
-            from app.services.analysis_report_service import telegram_render_parts
             for message in messages:
-                message['telegram_parts'] = telegram_render_parts(message['text'])
+                message['telegram_parts'] = telegram_message_parts(message)
         for message in messages:
             message['snapshot_sha256'] = request['snapshot_sha256']
             if self.execution_profile:
@@ -384,7 +384,9 @@ class ProductionRuntimeBridgeV1:
             market=binding['market'], snapshot_sha256=request['snapshot_sha256'],
             validate_request_sha256=validate_pin, render_options=dict(include_summary=True,
                 no_send=bool(self.execution_profile), profile=self.execution_profile.contract,
-                retained_kr_ecos_sha256=digest(getattr(self, '_retained_kr_ecos_body', None))),
+                retained_kr_ecos_sha256=digest(getattr(self, '_retained_kr_ecos_body', None)),
+                **({'summary_presentation_version': binding['summary_presentation_version']}
+                   if 'summary_presentation_version' in binding else {})),
             ordered_message_ids=[i for i in binding['message_ids'] if i not in omitted],
             omissions=deepcopy(omitted), limitation_decisions=deepcopy(
                 request['inputs']['B2']['output'].get('limitation_decisions', {})))
@@ -406,9 +408,8 @@ class ProductionRuntimeBridgeV1:
             self._validated_render_sha256 = digest(validated)
             return validated
 
-        from app.services.analysis_report_service import telegram_render_parts
         from app.services.model_execution_plan import verify_mixed_render
-        from app.services.monitoring_summary import verify_summary_message
+        from app.services.monitoring_summary import telegram_message_parts, verify_summary_message
 
         collection = self._validate_stage_source(request)
         prior = request['inputs']['VALIDATE']
@@ -431,14 +432,15 @@ class ProductionRuntimeBridgeV1:
                 or [m['message_id'] for m in messages] != binding['ordered_message_ids']
                 or any(m.get('NO_SEND') is not True or m.get('generation_id') != binding['generation_id']
                        or m.get('snapshot_sha256') != binding['snapshot_sha256'] or not m.get('text')
-                       or m.get('telegram_parts') != telegram_render_parts(m['text']) for m in messages)):
+                       or m.get('telegram_parts') != telegram_message_parts(m) for m in messages)):
             raise ValueError('render_prepared_bundle_drift')
         subjects = collection.production_envelope.subjects
         source = request['snapshot']['collection']['monitoring_input']
         completed = source['markets'][binding['market']]['packet']['market_context']['session']['latest_completed_regular_session_date']
         verify_summary_message(messages=messages, market=binding['market'], subjects=subjects,
             omitted=binding['omissions'], expected_cutoff=self.child_binding['cutoff'],
-            expected_generation=binding['generation_id'], expected_completed=completed)
+            expected_generation=binding['generation_id'], expected_completed=completed,
+            expected_presentation=self.child_binding.get('summary_presentation_version'))
         if tail:
             from app.services.model_timeout_retry import verify_tail_coverage
             verify_tail_coverage(request['inputs']['B2']['output'], budget.plan, exhausted=budget.exhausted,

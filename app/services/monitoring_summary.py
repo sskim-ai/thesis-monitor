@@ -23,6 +23,44 @@ B2_OUTPUT_OMISSION_LABELS = {
     B2_SEMANTIC_REJECTED: 'B2 응답 의미 검증 거절',
 }
 OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | B2_OUTPUT_OMISSION_STATUSES
+COMPACT_SUMMARY = 'compact-summary-v2'
+_UNSPECIFIED = object()
+
+
+def summary_presentation(message):
+    binding = message['summary_binding']
+    if 'presentation_version' not in binding:
+        return None
+    version = binding['presentation_version']
+    if version != COMPACT_SUMMARY:
+        raise ValueError('unknown_summary_presentation_version')
+    return version
+
+
+def telegram_message_parts(message):
+    from app.services.analysis_report_service import telegram_render_parts
+
+    text = message['text']
+    if 'summary_binding' not in message or summary_presentation(message) is None:
+        return telegram_render_parts(text)
+    if len(text.encode('utf-16-le')) // 2 <= 4096:
+        return [text]
+    # Leave room for transport numbering and preserve whole accepted text lines.
+    chunks, current, width = [], [], 0
+    for line in text.splitlines(keepends=True):
+        size = len(line.encode('utf-16-le')) // 2
+        if size > 4000:
+            raise ValueError('summary_semantic_line_exceeds_telegram_limit')
+        if width + size > 4000:
+            chunks.append(''.join(current))
+            current, width = [], 0
+        current.append(line)
+        width += size
+    chunks.append(''.join(current))
+    parts = [f'[{i}/{len(chunks)}]\n{chunk}' for i, chunk in enumerate(chunks, 1)]
+    if any(len(part.encode('utf-16-le')) // 2 > 4096 for part in parts):
+        raise ValueError('summary_telegram_part_exceeds_utf16_limit')
+    return parts
 
 
 def preopen_source_context(source):
@@ -162,7 +200,9 @@ def accepted_stock_summary(packet, plan, entry_context):
     from app.services.price_structure_v3_renderer_service import _price_display
 
     base = plan.base.base if isinstance(plan.base, KrForwardMessagePlan) else plan.base
-    context = plan.b2_request['provider_request']['input']
+    from app.services.new_buyer_request_owner import semantic_input
+
+    context = semantic_input(plan.b2_request)
     output = plan.b2_result['output']['new_buyer_shadow']
     decision = base.accepted_calibration.decision
     session = _completed_price_session(packet,base,plan.authorization.security_id)
@@ -340,7 +380,143 @@ def _render(market, completed, cutoff, rows, completed_night=(), night_missing=(
     return '\n'.join(lines)
 
 
-def summary_message(*, market,generation,subjects,messages,omitted,completed,cutoff,market_message=None):
+def _compact_conditions(row, review):
+    observed = row.get('preopen') or {}
+    fields = [f"현재 RR {row['rr']}"]
+    if row.get('rr_basis'):
+        fields[-1] += f" ({row['rr_basis'].removeprefix('ENTRY ')})"
+    if row['support'] != '미산출':
+        fields.append(f"지지 {row['support']}")
+    fields.append(f"지지 진입 가정 RR2 {row['rr2']}")
+    if row.get('invalidation'):
+        stop = (observed.get('current_scenario') or {}).get('stop')
+        if stop is not None and observed.get('currency'):
+            from app.services.price_structure_v3_renderer_service import _price_display
+            frame = (observed.get('current_scenario') or {}).get('stop_timeframe')
+            labels = {'D': '일봉', 'W': '주봉', 'M': '월봉', 'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}
+            label = labels.get(frame, frame)
+            qualified = f' ({label} 완료봉)' if label else ' (완료봉)'
+            fields.append(f"무효화 {_price_display(stop, observed['currency'])}{qualified}")
+        else:
+            fields.append(row['invalidation'])
+    candidate = (review or {}).get('candidate')
+    if candidate:
+        from app.services.price_structure_v3_renderer_service import _price_display
+        from app.services.new_buyer_v2_contract import price_method
+        currency = candidate['currency']
+        low, high = (_price_display(candidate[key], currency) for key in ('low', 'high'))
+        value = f"경제 조건 {price_method(candidate)} {low}–{high}"
+        if candidate.get('quote_basis_comparable') is not True:
+            value += ' (현재가 비교 기준 미확정)'
+        fields.append(value)
+    if row['economic_preferred'] not in {'미산출', '선택 제한', '시나리오 미확정', '선호가 미선택'}:
+        fields.append('경제 ' + row['economic_preferred'])
+    return fields
+
+
+def _compact_review(row, review, history_gaps):
+    if not review:
+        return []
+    flags = {'ACTIVE_RISK': '현재 중대 위험', 'BUSINESS_GATE': '기업 근거 미충족',
+             'CONFIDENCE_VETO': '확신 제한', 'VALUATION_UNRESOLVED': '가치평가 미확정'}
+    reasons = []
+    thesis = review.get('business') or {}
+    if (not review['arithmetic_count'] or not review['selectable_count']) and review.get('selection_limits'):
+        reasons.extend(flags[key] for key in review['selection_limits'] if key in flags
+                       and not (key == 'ACTIVE_RISK' and thesis.get('assessment') == 'CURRENT_MATERIAL'
+                                and thesis.get('reason')))
+    if review['arithmetic_count'] and review['selectable_count'] and not review.get('candidate'):
+        reasons.append('가치 시나리오 미선택')
+    denominator_labels = {'NONPOSITIVE': '0 이하', 'BASIS_UNRESOLVED': '기준 미확정', 'MISSING': '미확보'}
+    metrics = {'PER': 'EPS', 'PBR': 'BPS'}
+    gaps = {}
+    for scope, label in (('official', '공시'), ('provider', '공급자')):
+        for metric, values in sorted(review.get('inputs', {}).get(scope, {}).items()):
+            if gap := denominator_labels.get(values['denominator_status']):
+                gaps.setdefault((label, gap), []).append(metrics.get(metric, metric))
+            history = values['history_status']
+            if history in {'MISSING', 'INSUFFICIENT'}:
+                history_gaps.setdefault((label, history), {}).setdefault(row['ticker'], []).append(metric)
+    reasons.extend(f"{scope} {'·'.join(fields)} {gap}" for (scope, gap), fields in gaps.items())
+    methods = review.get('methods', {})
+    labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법', 'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
+    method_reasons = {}
+    for method, decision in sorted(methods.items()):
+        method_reasons.setdefault(decision['reason'], []).append(f"{method} {labels[decision['suitability']]}")
+    reasons.extend(f"{'·'.join(labels)} · {reason}" for reason, labels in method_reasons.items())
+    assessment = thesis.get('assessment')
+    if thesis.get('reason') and (assessment in {'CURRENT_MATERIAL', 'UNRESOLVED'} or row['economic'] == 'AVOID'):
+        label = flags['ACTIVE_RISK'] if assessment == 'CURRENT_MATERIAL' else (
+            '위험 중요도 미확정' if assessment == 'UNRESOLVED' else '사업 판단')
+        if thesis['reason'] not in method_reasons:
+            reasons.append(f"{label} · {thesis['reason']}")
+    return list(dict.fromkeys(reasons))
+
+
+def _render_compact(market, completed, cutoff, rows, completed_night=(), night_missing=()):
+    stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
+    done = [row for row in rows if row['status'] == 'COMPLETE']
+    immediate = sum(row['action_class'] == 'REVIEW_NOW' for row in done)
+    conditional = sum(row['action_class'] == 'CONDITIONAL' for row in done)
+    lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
+        f'기준 완료장 {completed} · 분석 기준일 {stamp} KST',
+        f'분석 완료 {len(done)}/{len(rows)} · 신규매수 검토 {immediate} · 조건부 {conditional}']
+    for night in completed_night:
+        change = night['change_pct'] if 'reference_session' in night else night['day_change_pct']
+        reference = night_comparison_label(night['reference_session']) if 'reference_session' in night else '주간장 대비'
+        value = f" {change:+.2f}%" if change is not None else ' 미산출' if 'reference_session' not in night else ''
+        unit = 'pt' if 'reference_session' in night else ''
+        lines.append(f"한국 완료 야간 · {night['label']} {night['close']:,.2f}{unit} ({night['date']}) · {reference}{value}")
+    lines.extend(night_missing)
+    def shared_line(label, tokens):
+        first, pending = len(lines), []
+        for token in tokens:
+            if pending and len((', '.join((*pending, token))).encode('utf-16-le')) // 2 > 900:
+                lines.append(', '.join(pending))
+                pending = []
+            pending.append(token)
+        if pending:
+            lines.append(', '.join(pending))
+        if first < len(lines):
+            lines[first] = f'{label} · {lines[first]}'
+
+    no_candidate = [row['ticker'] for row in done if row.get('price_review') is not None
+                    and not row['price_review']['arithmetic_count']]
+    if no_candidate:
+        shared_line('경제 가격 후보 미생성', no_candidate)
+    history_gaps = {}
+    for group, title in (('ATTRACTIVE', '기업·가격 매력 있음'), ('WAIT', '경제적 조건 대기'),
+                         ('AVOID', '신규매수 회피'), ('LIMIT', '분석 미완료·제한')):
+        selected = [row for row in rows if (row.get('economic') == group if group != 'LIMIT'
+                    else row['status'] != 'COMPLETE')]
+        if not selected:
+            continue
+        lines.extend(('', title))
+        for row in selected:
+            status = row['status']
+            if status != 'COMPLETE':
+                if status in TIMEOUT_OMISSION_STATUSES:
+                    label = status.split('_', 1)[0] + ' 타임아웃·분석 미완료'
+                else:
+                    label = B2_OUTPUT_OMISSION_LABELS.get(status) or (
+                        '판단 자료 부족(OBSERVE) · 보유 미확인 · ' + row.get('price', '가격 미확보'))
+                lines.append(f"{row['ticker']} — {label}")
+                continue
+            review = row.get('price_review')
+            lines.append(f"{row['ticker']} {row['price']} | 신규 · {row['action']} "
+                         f"| 종합 {row['overall']} · 보유 {row['holder']}")
+            lines.append(' · '.join(_compact_conditions(row, review)))
+            lines.extend(_compact_review(row, review, history_gaps))
+    if history_gaps:
+        lines.extend(('', '가치평가 이력 공통'))
+        for (scope, gap), subjects in history_gaps.items():
+            label = '적격 역사분포 부족' if gap == 'INSUFFICIENT' else '역사배수 미확보'
+            shared_line(f"{scope} {label}", (f"{t}({'·'.join(m)})" for t, m in subjects.items()))
+    return '\n'.join(lines)
+
+
+def summary_message(*, market,generation,subjects,messages,omitted,completed,cutoff,market_message=None,
+                    presentation_version=None):
     expected = set(subjects)
     if len(expected)!=len(subjects) or set(omitted)-expected:
         raise ValueError('summary_subject_scope')
@@ -372,26 +548,35 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             plan_sha256=market_message['plan_sha256'], observations=night)
         if night_missing:
             binding['completed_kr_night_parent']['missing'] = night_missing
-    text=_render(market,completed,cutoff,rows,night,night_missing)
+    if presentation_version == COMPACT_SUMMARY:
+        binding['presentation_version'] = presentation_version
+        text = _render_compact(market, completed, cutoff, rows, night, night_missing)
+    elif presentation_version is None:
+        text = _render(market, completed, cutoff, rows, night, night_missing)
+    else:
+        raise ValueError('unknown_summary_presentation_version')
     return dict(message_id='SUMMARY_'+market.upper(),generation_id=generation,text=text,
         plan_sha256=digest(binding),content_sha256=digest(text),summary_binding=binding)
 
 
 def verify_summary_message(*, messages,market,subjects,omitted,expected_cutoff=None,
-                           expected_generation=None,expected_completed=None):
+                           expected_generation=None,expected_completed=None,expected_presentation=_UNSPECIFIED):
     matches=[m for m in messages if m['message_id']=='SUMMARY_'+market.upper()]
     if len(matches)!=1:
         raise ValueError('summary_message_missing_or_duplicate')
     actual=matches[0]
     binding=actual['summary_binding']
+    version = summary_presentation(actual)
     ids=['MARKET_'+market.upper(),'SUMMARY_'+market.upper(),*[t for t in subjects if t not in omitted]]
     if ([m['message_id'] for m in messages] != ids
             or (expected_cutoff is not None and binding['cutoff'] != expected_cutoff)
             or (expected_generation is not None and actual['generation_id'] != expected_generation)
-            or (expected_completed is not None and binding['completed'] != expected_completed)):
+            or (expected_completed is not None and binding['completed'] != expected_completed)
+            or (expected_presentation is not _UNSPECIFIED and version != expected_presentation)):
         raise ValueError('summary_frozen_cohort_binding_drift')
     expected=summary_message(market=market,generation=actual['generation_id'],subjects=subjects,
         messages=[m for m in messages if m['message_id'] in subjects],omitted=omitted,
-        completed=binding['completed'],cutoff=binding['cutoff'],market_message=messages[0])
+        completed=binding['completed'],cutoff=binding['cutoff'],market_message=messages[0],
+        presentation_version=version)
     if any(actual.get(k)!=v for k,v in expected.items()):
         raise ValueError('summary_message_content_drift')

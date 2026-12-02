@@ -44,9 +44,14 @@ class MarketResearchChild:
     plan: ModelExecutionPlan
     owner: object
     include_summary: bool = False
+    summary_presentation_version: str | None = None
 
     def verify(self):
         self.plan.validate()
+        if self.summary_presentation_version is not None:
+            from app.services.monitoring_summary import COMPACT_SUMMARY
+            if not self.include_summary or self.summary_presentation_version != COMPACT_SUMMARY:
+                raise ValueError('unknown_summary_presentation_version')
         if self.plan.topology != 'CANONICAL_PRODUCTION' or len(self.plan.cohort.market_subjects) != 1:
             raise ValueError('research_single_market_canonical_child_required')
         if (not re.fullmatch(r'[A-Za-z0-9_.:-]+',self.plan.cohort.run_id)
@@ -71,6 +76,8 @@ class MarketResearchChild:
                          *c.market_subjects[self.market]])
         if self.include_summary:
             binding['include_summary'] = True
+            if self.summary_presentation_version is not None:
+                binding['summary_presentation_version'] = self.summary_presentation_version
         if c.limitation_subjects:
             binding['limitation_subjects'] = list(c.limitation_subjects)
         return binding
@@ -447,13 +454,13 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                 raise ValueError('research_render_coverage_or_content_drift')
             include_summary = bridge.child_binding.get('include_summary') is True
             if include_summary:
-                from app.services.monitoring_summary import verify_summary_message
-                from app.services.analysis_report_service import telegram_render_parts
+                from app.services.monitoring_summary import telegram_message_parts, verify_summary_message
                 verify_summary_message(messages=messages,market=bridge.child.market,
                     subjects=bridge.child.plan.cohort.market_subjects[bridge.child.market],omitted=omitted,
-                    expected_cutoff=bridge.child_binding['cutoff'],expected_generation=bridge.child_binding['run_id'])
+                    expected_cutoff=bridge.child_binding['cutoff'],expected_generation=bridge.child_binding['run_id'],
+                    expected_presentation=bridge.child_binding.get('summary_presentation_version'))
                 for message in messages:
-                    if message.get('telegram_parts') != telegram_render_parts(message['text']):
+                    if message.get('telegram_parts') != telegram_message_parts(message):
                         raise ValueError('research_telegram_partition_drift')
             if tail or (getattr(calls,'retry_enabled',False) and getattr(calls,'retry_market','us')!='kr'):
                 from app.services.model_invocation_journal import read_invocation_journal
@@ -463,7 +470,8 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     slots=bridge.child.plan.slots, b2=outputs['B2']['output'],
                     journal=read_invocation_journal(calls.journal.path.read_bytes(), calls.journal.identity),
                     accepted_content_sha256=outputs['VALIDATE']['output']['content_sha256'],plan=bridge.child.plan,
-                    include_summary=include_summary)
+                    include_summary=include_summary,
+                    summary_presentation_version=bridge.child_binding.get('summary_presentation_version'))
             state.update(status=PARTIAL if omitted else TERMINAL,messages=messages,messages_sha256=digest(messages))
             if bridge.child.plan.cohort.limitation_subjects:
                 from app.services.model_execution_plan import verify_mixed_render

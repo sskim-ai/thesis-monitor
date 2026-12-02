@@ -345,7 +345,7 @@ def verify_b2_coverage(output, *, subjects, slots, exhausted, bound, attempts):
 
 
 def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_content_sha256, plan=None,
-                            include_summary=False):
+                            include_summary=False, summary_presentation_version=None):
     from app.services.unified_snapshot_contract import digest
 
     omitted = b2.get('unissued',{})
@@ -377,12 +377,12 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
     expected_ids = {'MARKET_'+market.upper(),*subjects}
     if include_summary:
         expected_ids.add('SUMMARY_'+market.upper())
-        from app.services.monitoring_summary import verify_summary_message
+        from app.services.monitoring_summary import telegram_message_parts, verify_summary_message
         verify_summary_message(messages=messages,market=market,subjects=subjects,omitted=omitted,
             expected_cutoff=plan.cohort.cutoff if plan is not None else None,
-            expected_generation=plan.cohort.run_id if plan is not None else None)
-        from app.services.analysis_report_service import telegram_render_parts
-        if any(m.get('telegram_parts') != telegram_render_parts(m['text']) for m in messages):
+            expected_generation=plan.cohort.run_id if plan is not None else None,
+            expected_presentation=summary_presentation_version)
+        if any(m.get('telegram_parts') != telegram_message_parts(m) for m in messages):
             raise ValueError('research_telegram_partition_drift')
     unavailable = journal['exhausted'] | semantic_rejected.keys() | format_rejected.keys()
     if (journal['stopped'] or journal['inherited']
@@ -469,7 +469,8 @@ def read_no_send_partition(cycle, *, plan, invocation_journal):
     journal = read_invocation_journal(raw, expected)
     verify_render_partition(messages=messages,subjects=plan.cohort.market_subjects[market],slots=plan.slots,b2=b2,
         journal=journal,accepted_content_sha256=outputs['VALIDATE']['output']['content_sha256'],plan=plan,
-        include_summary=binding.get('include_summary') is True)
+        include_summary=binding.get('include_summary') is True,
+        summary_presentation_version=binding.get('summary_presentation_version'))
     for ticker, row in b2['rows'].items():
         folder = plain_path(cycle/'b2'/ticker)
         result = row['result']

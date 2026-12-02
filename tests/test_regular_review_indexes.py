@@ -7,12 +7,66 @@ import pytest
 
 from app.services.retained_dart_reports import document_proof
 from app.services.unified_snapshot_contract import digest, pointer
-from scripts.regular_review_indexes import dart_origins, export_indexes, timeout_subjects, valuation_provenance
+from scripts.regular_review_indexes import dart_origins, export_indexes, quality_provenance, timeout_subjects, valuation_provenance
 
 
 def dump(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value))
+
+
+def test_quality_index_binds_projection_and_summary_without_refreshing_legacy(tmp_path):
+    from app.services.model_input_projection import project_context, projection_receipt
+
+    stage = tmp_path / 'core'
+    request = stage / 'request-receipt.json'
+    full = {'source_sha256': '0' * 64, 'fact': 'price'}
+    wire, _ = project_context('MARKET', full)
+    payload = dict(input=wire, prompt='prompt\nFROZEN_CONTEXT:\n' + json.dumps(wire), response_schema={})
+    projection = projection_receipt('MARKET', [], full, payload, validation_schema={})
+    dump(stage / 'subject-context.json', full)
+    dump(stage / 'internal-semantic-schema.json', {})
+    dump(stage / 'wire-context.json', wire)
+    dump(stage / 'wire-projection.json', projection)
+    dump(request, dict(stage='MARKET', subjects=[], payload=payload, payload_sha256=digest(payload),
+                       wire_projection_sha256=digest(projection)))
+    model = {'MARKET': [{'request_or_build_receipt': 'core/request-receipt.json'}]}
+    legacy = dict(message_id='SUMMARY_KR', text='보존 원문')
+    dump(tmp_path / 'terminal.json', dict(child_binding={'market': 'kr'}, messages=[legacy]))
+    assert 'summary' not in quality_provenance(tmp_path, model)
+
+    binding = {'presentation_version': 'compact-summary-v2'}
+    message = dict(legacy, summary_binding=binding, plan_sha256=digest(binding), content_sha256=digest(legacy['text']))
+    dump(tmp_path / 'terminal.json', dict(child_binding={'market': 'kr', 'summary_presentation_version': 'compact-summary-v2'},
+                                         messages=[message], messages_sha256=digest([message])))
+    index = quality_provenance(tmp_path, model)
+    assert index['summary']['pointer'] == '/messages/0'
+    assert index['model_projections'][0]['full_context']['path'] == 'core/subject-context.json'
+    dump(stage / 'wire-context.json', {'fact': 'changed'})
+    with pytest.raises(ValueError, match='projection differs'):
+        quality_provenance(tmp_path, model)
+
+
+def test_quality_index_replays_original_wire_and_expanded_artifacts(tmp_path):
+    import asyncio
+
+    from app.services.production_b2_execution import execute_b2
+    from tests.test_b2_compact_output import _wire, request_and_auth
+    from tests.test_production_b2_execution import Transport
+
+    root = tmp_path / 'slot'
+    request, auth, binding = request_and_auth()
+    raw = json.dumps(_wire(request['output_schema']['anyOf'][0])).encode()
+    accepted = asyncio.run(execute_b2(request, auth, current_binding=binding,
+                                       transport=Transport([raw]), directory=root))
+    model = {'B2': [{'request_or_build_receipt': 'slot/request.json', 'outcome': 'ACCEPTED'}]}
+    [row] = quality_provenance(tmp_path, model)['model_projections']
+    assert row['wire_output_sha256'] == accepted['wire_output_sha256']
+    assert row['expanded_output_sha256'] == accepted['output_sha256']
+    assert row['raw']['sha256'] == hashlib.sha256(raw).hexdigest()
+    (root / 'attempt-1/response.raw').write_bytes(raw + b' ')
+    with pytest.raises(ValueError, match='artifact_drift'):
+        quality_provenance(tmp_path, model)
 
 
 def test_retained_dart_points_at_the_origin_of_that_filing_and_preserves_new_download(tmp_path):

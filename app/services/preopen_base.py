@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from app.services.market_session import is_exchange_session_date
-from app.services.monitoring_summary import OMISSION_STATUSES, verify_summary_message
+from app.services.monitoring_summary import COMPACT_SUMMARY, OMISSION_STATUSES, telegram_message_parts, verify_summary_message
 from app.services.research_artifact_budget import plain_path
 from app.services.research_no_send_run import PARTIAL, TERMINAL
 from app.services.unified_run_artifacts import load_json
@@ -119,6 +119,9 @@ def _verified(result, intent, market, session):
     omitted = result.get('unissued', {})
     market_id, summary_id = f'MARKET_{market.upper()}', f'SUMMARY_{market.upper()}'
     has_summary = binding.get('include_summary') is True
+    if ('summary_presentation_version' in binding
+            and (not has_summary or binding['summary_presentation_version'] != COMPACT_SUMMARY)):
+        raise ValueError('preopen_summary_presentation_binding_drift')
     headers = [market_id, summary_id] if has_summary else [market_id]
     subjects = tuple(expected[len(headers):])
     if (binding['market'] != market or generation != run + '-consumer' or source_gen != run + '-source'
@@ -138,7 +141,10 @@ def _verified(result, intent, market, session):
     if has_summary:
         verify_summary_message(messages=messages, market=market, subjects=subjects, omitted=omitted,
             expected_cutoff=binding['cutoff'], expected_generation=generation,
-            expected_completed=session.isoformat())
+            expected_completed=session.isoformat(), expected_presentation=binding.get('summary_presentation_version'))
+        if ('summary_presentation_version' in binding
+                and messages[1].get('telegram_parts') != telegram_message_parts(messages[1])):
+            raise ValueError('preopen_summary_partition_drift')
         rows = tuple(_eligible_projection(row, market, session) for row in messages[1]['summary_binding']['rows'])
     else:
         # Only structured identities and dispositions survive in pre-Summary terminals.
