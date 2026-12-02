@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from app.services.market_session import is_exchange_session_date
-from app.services.monitoring_summary import verify_summary_message
+from app.services.monitoring_summary import OMISSION_STATUSES, verify_summary_message
 from app.services.research_artifact_budget import plain_path
 from app.services.research_no_send_run import PARTIAL, TERMINAL
 from app.services.unified_run_artifacts import load_json
@@ -14,8 +14,6 @@ from app.services.unified_snapshot_contract import digest
 
 EXCHANGES = {'kr': 'XKRX', 'us': 'XNYS'}
 ACCEPTED = {TERMINAL: 'COMPLETE', PARTIAL: 'PARTIAL'}
-OMISSIONS = {'CORE_UNISSUED_TIMEOUT', 'A_UNISSUED_TIMEOUT',
-             'B_UNISSUED_TIMEOUT', 'B2_UNISSUED_TIMEOUT'}
 
 
 @dataclass(frozen=True)
@@ -130,7 +128,7 @@ def _verified(result, intent, market, session):
             or expected[:len(headers)] != headers or set(headers) & set(subjects)
             or len(set(subjects)) != len(subjects) or not subjects
             or bool(omitted) != (result['status'] == PARTIAL) or set(omitted) - set(subjects)
-            or any(r['status'] not in OMISSIONS for r in omitted.values())
+            or any(r['status'] not in OMISSION_STATUSES for r in omitted.values())
             or [m['message_id'] for m in messages] != [m for m in expected if m not in omitted]
             or digest(messages) != result['messages_sha256']
             or any(m['NO_SEND'] is not True or m['generation_id'] != generation

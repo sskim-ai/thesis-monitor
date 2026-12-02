@@ -25,10 +25,11 @@ POLICY = retry.ALL_MODEL_STAGE_ONE_RETRY_V1
 STAGES = ('MARKET','CORE','A','B','B2')
 
 
-def admitted(folder, market, subjects, *, limited=False, batch_local=False):
+def admitted(folder, market, subjects, *, limited=False, batch_local=False, plan=None):
     from dataclasses import replace
     from app.services.model_execution_plan import compile_model_plan
-    plan = old.listed_plan(subjects) if market=='us' else fixture.plan_for('kr',subjects)
+    if plan is None:
+        plan = old.listed_plan(subjects) if market=='us' else fixture.plan_for('kr',subjects)
     if limited:
         plan = compile_model_plan(replace(plan.cohort,limitation_subjects=(subjects[-1],)),
             topology='CANONICAL_PRODUCTION')

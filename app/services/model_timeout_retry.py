@@ -9,6 +9,7 @@ ALL_MODEL_STAGE_ONE_RETRY_V1 = 'ALL_MODEL_STAGE_ONE_RETRY_V1'
 FULL_RETRY_POLICIES = (B2_PER_TICKER_ONE_RETRY_V1, ALL_MODEL_STAGE_ONE_RETRY_V1)
 B2_US2_DIAGNOSTIC_V1 = 'B2_US2_DIAGNOSTIC_V1'
 B2_SR5_DIAGNOSTIC_V1 = 'B2_SR5_DIAGNOSTIC_V1'
+B2_SEMANTIC_REJECTED = 'B2_SEMANTIC_REJECTED'
 
 
 def all_stage_retry(binding):
@@ -66,8 +67,38 @@ def timeout_omissions(plan, exhausted, bound, attempts):
     return result
 
 
-def verify_tail_coverage(b2, plan, *, exhausted, bound, attempts):
+def semantic_omissions(plan, semantic_rejected, bound, attempts):
+    """Translate only journaled single-subject B2 rejections into output omissions."""
+    if not semantic_rejected:
+        return {}
+    from app.services.model_invocation_journal import validate_semantic_rejection
+
+    planned = {slot.slot_id: slot for slot in plan.slots}
+    if not set(semantic_rejected) <= set(planned):
+        raise ValueError('semantic_reject_slot_outside_plan')
+    result = {}
+    for slot_id, proof in semantic_rejected.items():
+        slot = planned[slot_id]
+        scope = bound.get(slot_id, {})
+        active = attempts.get(slot_id, ())
+        if (slot.stage != 'B2' or len(slot.subjects) != 1
+                or scope.get('slot_id') != slot.slot_id or scope.get('stage') != slot.stage
+                or tuple(scope.get('subjects', ())) != slot.subjects or not 1 <= len(active) <= 2):
+            raise ValueError('b2_semantic_omission_scope_drift')
+        ticker = slot.subjects[0]
+        if ticker in result or active[-1].get('ordinal') != len(active):
+            raise ValueError('b2_semantic_omission_binding_drift')
+        validate_semantic_rejection(proof, active[-1], payload_sha256=scope['payload_sha256'])
+        result[ticker] = dict(status=B2_SEMANTIC_REJECTED, slot_id=slot_id, **proof)
+    return result
+
+
+def verify_tail_coverage(b2, plan, *, exhausted, bound, attempts, semantic_rejected=None):
     expected = timeout_omissions(plan,exhausted,bound,attempts)
+    rejected = semantic_omissions(plan, semantic_rejected or {}, bound, attempts)
+    if set(expected) & set(rejected):
+        raise ValueError('stage_tail_conflicting_omission_causes')
+    expected.update(rejected)
     ordinary = {s.subjects[0] for s in plan.slots if s.stage=='B2'}
     if b2.get('unissued',{})!=expected or set(b2['rows'])!=ordinary-set(expected):
         raise ValueError('stage_tail_final_coverage_drift')
@@ -306,10 +337,14 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
         limits = set(plan.cohort.limitation_subjects)
         ordinary = tuple(t for t in subjects if t not in limits)
     skipped = set()
+    semantic_rejected = journal.get('semantic_rejected', {})
     if plan is not None and plan.batch_local_dependencies:
-        verify_tail_coverage(b2,plan,exhausted=journal['exhausted'],bound=journal['bound'],attempts=journal['attempts'])
+        verify_tail_coverage(b2,plan,exhausted=journal['exhausted'],bound=journal['bound'],attempts=journal['attempts'],
+            semantic_rejected=semantic_rejected)
         skipped = dependency_skips(b2_retry_binding(plan,ALL_MODEL_STAGE_ONE_RETRY_V1),journal['exhausted'])
     else:
+        if semantic_rejected:
+            raise ValueError('b2_semantic_omissions_require_stage_tail_plan')
         verify_b2_coverage(b2, subjects=ordinary, slots=slots, exhausted=journal['exhausted'],
             bound=journal['bound'], attempts=journal['attempts'])
     market=next(iter(plan.cohort.market_subjects)) if plan is not None else 'us'
@@ -323,10 +358,11 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
         from app.services.analysis_report_service import telegram_render_parts
         if any(m.get('telegram_parts') != telegram_render_parts(m['text']) for m in messages):
             raise ValueError('research_telegram_partition_drift')
+    unavailable = journal['exhausted'] | set(semantic_rejected)
     if (journal['stopped'] or journal['inherited']
-            or set(journal['accepted']) != {s.slot_id for s in slots}-journal['exhausted']-skipped
+            or set(journal['accepted']) != {s.slot_id for s in slots}-unavailable-skipped
             or set(journal['used'])&skipped
-            or journal['used'] != set(journal['accepted']) | journal['exhausted']
+            or journal['used'] != set(journal['accepted']) | unavailable
             or sorted(m['message_id'] for m in messages) != sorted(expected_ids-set(omitted))
             or digest(messages) != accepted_content_sha256
             or any(m.get('NO_SEND') is not True or not m.get('text') for m in messages)):
@@ -425,12 +461,20 @@ def read_no_send_partition(cycle, *, plan, invocation_journal):
             if outputs[stage]['output'].get('unissued',{})!=expected_omissions:
                 raise ValueError('research_timeout_cold_upstream_omission_drift')
     for ticker, omission in omitted.items():
-        if plan.batch_local_dependencies and omission['status']!='B2_UNISSUED_TIMEOUT':
+        if plan.batch_local_dependencies and omission['status'] not in ('B2_UNISSUED_TIMEOUT', B2_SEMANTIC_REJECTED):
             continue
         folder = plain_path(cycle/'b2'/ticker)
         if ((folder/'accepted.json').exists() or (folder/'accepted.json').is_symlink()
                 or json.loads(plain_path(folder/'unissued.json').read_bytes()) != omission):
             raise ValueError('research_timeout_cold_unissued_artifact_drift')
-    return dict(status=terminal['status'], count=len(messages), expected=len(binding['message_ids']),
+        if omission['status'] == B2_SEMANTIC_REJECTED:
+            from app.services.production_b2_execution import verify_b2_semantic_rejection
+            evidence = verify_b2_semantic_rejection(folder, ordinal=omission['attempts'], expected_ticker=ticker)
+            if evidence != journal['semantic_rejected'][omission['slot_id']]:
+                raise ValueError('research_cold_b2_semantic_reject_artifact_drift')
+    result = dict(status=terminal['status'], count=len(messages), expected=len(binding['message_ids']),
         unissued=sorted(omitted), message_sha256={m['message_id']:digest(m) for m in messages},
         physical_attempts=journal['physical_calls'], timeout_retries=journal['retry_used'])
+    if journal.get('semantic_rejected'):
+        result['semantic_rejected'] = {t: r for t, r in omitted.items() if r['status'] == B2_SEMANTIC_REJECTED}
+    return result

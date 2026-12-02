@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.model_timeout_retry import (
@@ -13,14 +14,29 @@ from app.services.model_timeout_retry import (
 
 def _empty():
     return dict(bound={}, used=set(), accepted={}, inherited={}, stopped=False,
-                attempts={}, timeouts={}, exhausted=set(), retry_used=0, physical_calls=0)
+                attempts={}, timeouts={}, exhausted=set(), semantic_rejected={}, retry_used=0, physical_calls=0)
 
 
 def running_slots(state, policy):
-    unresolved = state['used']-state['accepted'].keys()-state['exhausted']
+    unresolved = state['used']-state['accepted'].keys()-state['exhausted']-state['semantic_rejected'].keys()
     if not stage_tail_retry(policy):
         return unresolved
     return {s for s in unresolved if len(state['attempts'].get(s,()))!=len(state['timeouts'].get(s,()))}
+
+
+def validate_semantic_rejection(evidence, attempt, *, payload_sha256=None):
+    hashes = ('request_sha256', 'authorization_sha256', 'response_sha256', 'failure_receipt_sha256',
+              'prompt_sha256', 'schema_sha256')
+    errors = evidence.get('semantic_errors') if isinstance(evidence, dict) else None
+    if (not isinstance(evidence, dict) or set(evidence) != {*hashes, 'semantic_errors', 'attempt_id', 'attempts'}
+            or not attempt or type(evidence['attempts']) is not int or evidence['attempts'] not in (1, 2)
+            or evidence['attempts'] != attempt['ordinal']
+            or any(evidence[k] != attempt[k] for k in ('attempt_id', 'prompt_sha256', 'schema_sha256'))
+            or any(not isinstance(evidence[k], str) or not re.fullmatch('[a-f0-9]{64}', evidence[k]) for k in hashes)
+            or (payload_sha256 is not None and evidence['request_sha256'] != payload_sha256)
+            or not isinstance(errors, list) or not errors
+            or any(not isinstance(error, str) or not error for error in errors)):
+        raise ValueError('model_journal_semantic_rejection_proof')
 
 
 def read_invocation_journal(raw, identity=None):
@@ -120,7 +136,7 @@ def _apply(state, event, value, identity):
         slot = value['slot_id']
         cap = identity.get('timeout_retry_cap', 0)
         retry_enabled = bool(cap or policy)
-        unresolved = state['used'] - state['accepted'].keys() - state['exhausted']
+        unresolved = state['used'] - state['accepted'].keys() - state['exhausted'] - state['semantic_rejected'].keys()
         tail = stage_tail_retry(policy)
         running = running_slots(state,policy)
         parked = unresolved-running
@@ -196,6 +212,16 @@ def _apply(state, event, value, identity):
                     or (len(attempts) != 2 if policy else len(attempts) == 1 and state['retry_used'] < cap)):
                 raise ValueError('model_journal_b2_exhaustion_unproven')
             state['exhausted'].add(slot)
+        elif event == 'B2_SEMANTIC_REJECTED':
+            scope = state['bound'].get(slot, {})
+            attempts = state['attempts'].get(slot, ())
+            evidence = value['evidence']
+            if (not tail or running != {slot} or scope.get('stage') != 'B2'
+                    or len(scope.get('subjects', ())) != 1 or not attempts
+                    or len(state['timeouts'].get(slot, ())) != len(attempts) - 1):
+                raise ValueError('model_journal_semantic_rejection_scope')
+            validate_semantic_rejection(evidence, attempts[-1], payload_sha256=scope['payload_sha256'])
+            state['semantic_rejected'][slot] = evidence
         elif event == 'ACCEPT':
             if (slot not in running or retry_enabled and (
                     len(state['timeouts'].get(slot, ())) == len(state['attempts'][slot])
@@ -207,8 +233,6 @@ def _apply(state, event, value, identity):
 
 
 def _model_attempt(state, slot, value, *, expected):
-    import re
-
     attempt = value['attempt']
     previous = state['attempts'].get(slot, [])
     pins = ('prompt_sha256','schema_sha256')

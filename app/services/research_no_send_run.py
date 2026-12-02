@@ -421,16 +421,22 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             accepted = set(calls.accepted)
             omitted = outputs['B2']['output'].get('unissued',{})
             exhausted = getattr(calls,'exhausted',set())
-            from app.services.model_timeout_retry import stage_tail_retry, dependency_skips
+            semantic_rejected = set(getattr(calls, 'semantic_rejected', {}))
+            failed = exhausted | semantic_rejected
+            from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED, stage_tail_retry, dependency_skips
+            from app.services.monitoring_summary import TIMEOUT_OMISSION_STATUSES
             tail = stage_tail_retry(getattr(calls,'b2_retry_policy',None))
             skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted)
+            timeout_slots = {row['slot_id'] for row in omitted.values() if row['status'] in TIMEOUT_OMISSION_STATUSES}
+            semantic_slots = {row['slot_id'] for row in omitted.values() if row['status'] == B2_SEMANTIC_REJECTED}
             if (omitted and not getattr(calls,'retry_enabled',False)
+                    or (semantic_rejected and not tail) or exhausted & semantic_rejected
                     or sorted(m['message_id'] for m in messages) != sorted(set(bridge.child_binding['message_ids'])-set(omitted))
                     or digest(messages) != outputs['VALIDATE']['output']['content_sha256']
-                    or exhausted != {v['slot_id'] for v in omitted.values()}
-                    or accepted != {s.slot_id for s in bridge.child.plan.slots}-exhausted-skipped
+                    or exhausted != timeout_slots or semantic_rejected != semantic_slots
+                    or accepted != {s.slot_id for s in bridge.child.plan.slots}-failed-skipped
                     or set(calls.used)&skipped
-                    or calls.used & inherited or accepted != (calls.used-exhausted) | inherited
+                    or calls.used & inherited or accepted != (calls.used-failed) | inherited
                     or any(m.get('NO_SEND') is not True or not m.get('text') for m in messages)):
                 raise ValueError('research_render_coverage_or_content_drift')
             include_summary = bridge.child_binding.get('include_summary') is True

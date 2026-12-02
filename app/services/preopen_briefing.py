@@ -304,12 +304,14 @@ def effective_view(market, base, supplements):
     if accepted:
         details = [accepted[t] if t in accepted else originals[t] for t in base.subjects if t not in omitted]
         cutoff = base.terminal['child_binding']['cutoff']
+        market_message = originals['MARKET_' + market.upper()]
         summary = summary_message(market=market, generation=base.generation_id, subjects=base.subjects,
-            messages=details, omitted=omitted, completed=base.session.isoformat(), cutoff=cutoff)
+            messages=details, omitted=omitted, completed=base.session.isoformat(), cutoff=cutoff,
+            market_message=market_message)
         summary.update(NO_SEND=True, telegram_parts=telegram_render_parts(summary['text']))
         if 'snapshot_sha256' in prior:
             summary['snapshot_sha256'] = prior['snapshot_sha256']
-        messages = (originals['MARKET_' + market.upper()], summary, *details)
+        messages = (market_message, summary, *details)
         verify_summary_message(messages=messages, market=market, subjects=base.subjects, omitted=omitted,
             expected_cutoff=cutoff, expected_generation=base.generation_id,
             expected_completed=base.session.isoformat())
@@ -456,6 +458,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         state = result.state
         if row['status'].endswith('_UNISSUED_TIMEOUT'):
             state = '본 분석 시간 초과 · 상세 미완료'
+        elif row['status'] == 'B2_SEMANTIC_REJECTED':
+            state = '본 분석 B2 응답 의미 검증 거절 · 상세 미완료'
         lines = [f'{ticker} · {state}']
         if ticker in supplements:
             lines.append(_supplement_line(supplements[ticker], base, zone, zone_label))

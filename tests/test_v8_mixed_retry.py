@@ -41,7 +41,8 @@ def deny_live(monkeypatch):
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', denied)
 
 
-def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subjects=None, market='us'):
+def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subjects=None, market='us',
+                tail_outcomes=None):
     from app.services import production_message_renderer as render, model_timeout_retry as timeout
     from app.services import research_artifact_budget as artifacts
     from app.services.accepted_calibration_message_service import AcceptedDetailedCalibrationPlan, AcceptedMarketCalibration
@@ -76,7 +77,7 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
     else:
         base = old.listed_plan(subjects, run='SYNTHETIC_V8_US', source='source-one')
     plan = compile_model_plan(replace(base.cohort, limitation_subjects=('SKHY',) if limited else ()),
-                              topology='CANONICAL_PRODUCTION')
+                              topology='CANONICAL_PRODUCTION', batch_local_dependencies=tail_outcomes is not None)
     batches=(len(subjects)+2)//3
     b_batches=sum(bool(set(subjects[i:i+3])-set(plan.cohort.limitation_subjects)) for i in range(0,len(subjects),3))
     assert len(plan.slots) == 1+2*batches+b_batches+len(subjects)-len(plan.cohort.limitation_subjects)
@@ -85,7 +86,11 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
         kwargs.update(provider_caps={'kiwoom':1}, max_http=1)
         return original(**kwargs)
     monkeypatch.setattr(old, 'SelectedRunLedger', fresh_ledger)
-    budget, runtime = old.admitted_budget(tmp_path, plan, cap)
+    if tail_outcomes is not None:
+        from tests.test_c59_all_stage_retry import admitted
+        plan, budget, runtime = admitted(tmp_path, market, subjects, plan=plan)
+    else:
+        budget, runtime = old.admitted_budget(tmp_path, plan, cap)
     packets, stocks, cores, pa, pb, requests, accepted = {}, {}, {}, {}, {}, {}, {}
     entry_contexts = {}
     ordinary = tuple(t for t in subjects if t not in plan.cohort.limitation_subjects)
@@ -155,12 +160,29 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
     monkeypatch.setattr(render,'stock_plan',lambda session,ticker,packet:accepted[ticker])
     monkeypatch.setattr(timeout.os,'killpg',lambda *args:(_ for _ in ()).throw(ProcessLookupError()))
     sequence = [b'{}']*sum(s.stage!='B2' for s in plan.slots)
-    for ticker in ordinary:
-        if ticker == 'TSM':
-            sequence.extend(outcomes)
-            if outcomes == ['timeout','timeout']:
-                continue
-        sequence.append(body(requests[ticker]))
+    if tail_outcomes is not None:
+        def respond(ticker, outcome):
+            if outcome in ('timeout', 'auth'):
+                return outcome
+            raw = body(requests[ticker])
+            if outcome == 'reject':
+                output = json.loads(raw)
+                timing = output['new_buyer_shadow']['timing_context']
+                refs = timing['evidence_refs']
+                assert len(set(refs)) > 1
+                timing['evidence_refs'] = [refs[0]] * len(refs)
+                return json.dumps(output).encode()
+            return raw
+        scheduled = [s.subjects[0] for s in plan.slots if s.stage == 'B2']
+        sequence.extend(respond(t, tail_outcomes.get(t, ('pass',))[0]) for t in scheduled)
+        sequence.extend(respond(t, tail_outcomes[t][1]) for t in scheduled if len(tail_outcomes.get(t, ())) == 2)
+    else:
+        for ticker in ordinary:
+            if ticker == 'TSM':
+                sequence.extend(outcomes)
+                if outcomes == ['timeout','timeout']:
+                    continue
+            sequence.append(body(requests[ticker]))
     calls = []
     if not cap:
         class CapZeroWorker(old.FixtureWorker):
@@ -243,6 +265,7 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
             valuation_context=lambda ticker:calibration_context(source['forward_views'][ticker]),
             fresh_stocks=stocks,cores=cores,arows=pa,brows=pb,bctx=entry_contexts,b2_request=lambda t:requests[t],
             verify_model_build=lambda *args:None,accept=lambda *args:None,build=build,
+            unissued={},
             limitation_subjects=frozenset(plan.cohort.limitation_subjects),ordinary_subjects=lambda:ordinary,
             limitation_decision=lambda ticker:decision)
         return values,SimpleNamespace(production_envelope=envelope)
@@ -345,6 +368,94 @@ def test_mixed_retry_exhaustion_preserves_verified_partial_messages(tmp_path,mon
             verify_render_partition(**changed)
     with pytest.raises(ValueError,match='model_render_mixed_census'):
         verify_mixed_render(fixture.plan,result['messages'],result['limitation_receipts'],omitted={'TSM','SKHY'})
+
+
+@pytest.mark.parametrize("reject_index", (0, 2, 4), ids=("first", "middle", "last"))
+@pytest.mark.parametrize("after_timeout", (False, True), ids=("first-attempt", "timeout-retry"))
+def test_b2_stage_isolates_only_the_bound_semantic_rejection(tmp_path, monkeypatch, reject_index, after_timeout):
+    from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED, read_no_send_partition
+
+    subjects = ("AAA", "BBB", "CCC", "DDD", "EEE")
+    rejected = subjects[reject_index]
+    recovered, exhausted, *_ = [t for t in subjects if t != rejected]
+    outcomes = {rejected: ("timeout", "reject") if after_timeout else ("reject",),
+                recovered: ("timeout", "pass"), exhausted: ("timeout", "timeout")}
+    fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=subjects, tail_outcomes=outcomes)
+    result = fixture.result
+    assert result["status"] == PARTIAL, result.get("error_chain")
+    assert [m["message_id"] for m in result["messages"]] == ["MARKET_US", *[t for t in subjects if t not in {rejected, exhausted}]]
+    assert all(m["NO_SEND"] for m in result["messages"])
+    reject = result["unissued"][rejected]
+    assert reject["status"] == B2_SEMANTIC_REJECTED and reject["attempts"] == 1 + after_timeout
+    assert result["unissued"][exhausted]["status"] == "B2_UNISSUED_TIMEOUT"
+    raw_folder = fixture.cycle / "b2" / rejected
+    assert not (raw_folder / "accepted.json").exists()
+    assert (raw_folder / f"attempt-{1 + after_timeout}" / "response.raw").is_file()
+    assert not (raw_folder / f"attempt-{2 + after_timeout}").exists()
+    calls = [call for call in fixture.calls if call["stage"] == "B2"]
+    expected_retry_order = [t for t in subjects if len(outcomes.get(t, ())) == 2]
+    assert [call["panel"] for call in calls] == [*subjects, *expected_retry_order]
+    assert len(fixture.budget.semantic_rejected) == 1 and len(fixture.budget.exhausted) == 1
+    assert fixture.budget.retry_used == 2 + after_timeout
+    cold = read_no_send_partition(fixture.cycle, plan=fixture.plan, invocation_journal=fixture.budget.journal.path)
+    assert cold["count"] == len(result["messages"])
+    assert cold["unissued"] == sorted((rejected, exhausted))
+    path = raw_folder / f"attempt-{1 + after_timeout}" / "response.raw"
+    path.write_bytes(path.read_bytes()+b" ")
+    with pytest.raises(ValueError, match="semantic"):
+        read_no_send_partition(fixture.cycle, plan=fixture.plan, invocation_journal=fixture.budget.journal.path)
+
+
+def test_b2_auth_error_still_aborts_after_one_proved_semantic_rejection(tmp_path, monkeypatch):
+    fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=("AAA", "BBB", "CCC"),
+        tail_outcomes={"AAA": ("reject",), "BBB": ("auth",)})
+    assert fixture.result["status"] == "FAILED_NO_SEND"
+    assert not fixture.result.get("messages")
+    assert [call["panel"] for call in fixture.calls if call["stage"] == "B2"] == ["AAA", "BBB"]
+    assert len(fixture.budget.semantic_rejected) == 1 and fixture.budget.stopped
+
+
+def test_b2_worker_group_uncertainty_still_aborts_the_run(tmp_path, monkeypatch):
+    from app.services.production_model_transport import OfficialProductionModelTransport
+
+    observe = OfficialProductionModelTransport._observe
+
+    def unproved_group(transport, path, panel, *args, **kwargs):
+        observe(transport, path, panel, *args, **kwargs)
+        if panel == "AAA":
+            transport.observations[panel]["worker_group_reaped"] = None
+
+    monkeypatch.setattr(OfficialProductionModelTransport, "_observe", unproved_group)
+    fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=("AAA", "BBB"),
+        tail_outcomes={"AAA": ("reject",)})
+    assert fixture.result["status"] == "FAILED_NO_SEND"
+    from app.services.production_b2_execution import verify_b2_semantic_rejection
+
+    with pytest.raises(ValueError, match="production_b2_semantic_worker_response_binding"):
+        verify_b2_semantic_rejection(fixture.cycle / "b2" / "AAA", ordinal=1)
+    assert not fixture.budget.semantic_rejected and fixture.budget.stopped
+    assert [call["panel"] for call in fixture.calls if call["stage"] == "B2"] == ["AAA"]
+
+
+def test_b2_failure_receipt_storage_error_still_aborts_the_run(tmp_path, monkeypatch):
+    from app.services import production_b2_execution as b2
+
+    write = b2.durable_json
+
+    def refuse_receipt(path, value, **kwargs):
+        if path.name == "receipt.json" and value.get("classification") == "SEMANTIC_REJECT":
+            raise OSError("synthetic write failure")
+        return write(path, value, **kwargs)
+
+    monkeypatch.setattr(b2, "durable_json", refuse_receipt)
+    fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=("AAA", "BBB"),
+        tail_outcomes={"AAA": ("reject",)})
+    assert fixture.result["status"] == "FAILED_NO_SEND"
+    assert fixture.result["first_failure"]["type"] == "OSError"
+    assert not fixture.budget.semantic_rejected and fixture.budget.stopped
+    assert [call["panel"] for call in fixture.calls if call["stage"] == "B2"] == ["AAA"]
+    attempt = fixture.cycle / "b2" / "AAA" / "attempt-1"
+    assert (attempt / "response.raw").is_file() and not (attempt / "receipt.json").exists()
 
 
 def test_current_caller_shared_retry_wiring_is_default_off():

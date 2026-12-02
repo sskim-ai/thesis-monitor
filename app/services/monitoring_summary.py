@@ -7,7 +7,14 @@ from datetime import datetime
 from decimal import ROUND_FLOOR
 from zoneinfo import ZoneInfo
 
+from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED
 from app.services.unified_snapshot_contract import digest
+
+
+TIMEOUT_OMISSION_STATUSES = frozenset({
+    'CORE_UNISSUED_TIMEOUT', 'A_UNISSUED_TIMEOUT', 'B_UNISSUED_TIMEOUT', 'B2_UNISSUED_TIMEOUT',
+})
+OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | {B2_SEMANTIC_REJECTED}
 
 
 def preopen_source_context(source):
@@ -279,8 +286,10 @@ def _render(market, completed, cutoff, rows, completed_night=()):
         for row in selected:
             if row['status']!='COMPLETE':
                 status = row['status']
-                if status in {'CORE_UNISSUED_TIMEOUT','A_UNISSUED_TIMEOUT','B_UNISSUED_TIMEOUT','B2_UNISSUED_TIMEOUT'}:
+                if status in TIMEOUT_OMISSION_STATUSES:
                     label = status.split('_',1)[0]+' 타임아웃·분석 미완료'
+                elif status == B2_SEMANTIC_REJECTED:
+                    label = 'B2 응답 의미 검증 거절·분석 미완료'
                 else:
                     label = '판단 자료 부족(OBSERVE) · '+row.get('price','미확보')
                 lines.append(row['ticker']+' — '+label)
@@ -325,7 +334,7 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
     for ticker in subjects:
         if ticker in omitted:
             status = omitted[ticker]['status']
-            if status not in {'CORE_UNISSUED_TIMEOUT','A_UNISSUED_TIMEOUT','B_UNISSUED_TIMEOUT','B2_UNISSUED_TIMEOUT'}:
+            if status not in OMISSION_STATUSES:
                 raise ValueError('summary_unknown_omission')
             rows.append(dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker])))
         else:
