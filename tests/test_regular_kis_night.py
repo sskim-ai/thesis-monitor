@@ -10,6 +10,10 @@ from pydantic import SecretStr
 
 from app.services import prospective_class_c_owner as registration
 from app.services.canonical_source_replay import publication_inputs
+from app.services.kis_night_collection import (
+    NOT_DISPATCHED_APPROVAL_DENIED, NOT_DISPATCHED_DEADLINE, NOT_DISPATCHED_PROVIDER_STOP,
+    prepare_kis_night,
+)
 from app.services.production_source_context import POLICY as SOURCE_POLICY, credential_binding
 from app.services.regular_kis_night import (
     KIS_NIGHT_POLICY, KIS_PROVIDER, KRX_PROVIDER, collect_regular_night, make_regular_night_plan, night_budget,
@@ -26,7 +30,7 @@ from app.services.unified_snapshot_contract import digest
 from app.services.unified_stock_acquisition import UNIVERSE
 from app.services.unified_stock_event_input import make_read
 from tests.test_c22ab_selected_source import compile_market
-from tests.test_kis_night_collection import PRODUCT_CODES, TOKEN, master, sample
+from tests.test_kis_night_collection import FULL_SLOTS, PRODUCT_CODES, TOKEN, MockWire, collect, master, plan_at, sample
 from tests.test_minimal_class_c_export import POLICY, database
 
 AT = datetime.fromisoformat('2026-12-02T07:30:00+09:00')
@@ -128,7 +132,7 @@ def _ledger(tmp_path, compiled):
     return ledger, owners
 
 
-@pytest.mark.parametrize('failure', [None, '429', 'provider200', 'timeout', 'weekly'])
+@pytest.mark.parametrize('failure', [None, '429', 'provider200', 'timeout', 'body_timeout', 'weekly'])
 def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypatch, failure):
     def fail_if_krx(*args, **kwargs):
         pytest.fail('Normal KIS night reached KRX inputs')
@@ -142,6 +146,11 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
     now = AT+timedelta(seconds=1)
     def clock():
         return now
+
+    class InterruptedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{'
+            raise httpx.ReadTimeout('TEST')
 
     def handler(request):
         nonlocal now
@@ -162,6 +171,8 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
                 return httpx.Response(200, json={'rt_cd':'1'})
             if failure=='timeout':
                 raise httpx.ReadTimeout('TEST')
+            if failure == 'body_timeout':
+                return httpx.Response(200, stream=InterruptedBody())
         product = next(k for k,v in PRODUCT_CODES.items() if v==code)
         payload = json.loads(sample(product))
         if request.url.params['FID_PERIOD_DIV_CODE'] == 'D':
@@ -174,6 +185,7 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
         inner=httpx.MockTransport(handler),guard=lambda:None,cutoff=stop,clock=clock))
     physical = ledger.state()['runtime']
     assert physical['total']==len(sent) <= 8
+    assert value['physical_http'] == len(value['attempts']) == len(sent)
     assert not physical['pending'] and physical['first_external_failure'] is None
     assert ledger.state()['model_total'] == 0
     assert value['kis_night_policy'] == KIS_NIGHT_POLICY
@@ -196,6 +208,11 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
         assert physical['providers'][KIS_PROVIDER]==4 and KIS_PROVIDER in physical['stopped_providers']
     if failure=='timeout':
         assert any(r['outcome']=='TRANSPORT_UNKNOWN' for r in physical['attempts'].values())
+    if failure in {'timeout', 'body_timeout'}:
+        timed_out, = [r for r in value['attempts'] if r.get('transport_error') == 'TIMEOUT']
+        assert timed_out['slot'] == 'KOSDAQ150:D' and timed_out['status'] == 'TIMEOUT'
+        assert timed_out['http_status'] == (200 if failure == 'body_timeout' else None)
+        assert not any(r['slot'] == timed_out['slot'] for r in value['admissions'])
     stage = dict(status='CAPTURED_NOT_QUALIFIED',value=value)
     durable_json(folder/'phase-kis-night-rest.json',stage,exclusive=True)
     frozen = dict(scope='SELECTED_ORIGINAL_RESEARCH_V1',selected_market='us',generation_id=plan.generation_id,
@@ -205,7 +222,7 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
         phase = dict(status='CAPTURED_NOT_QUALIFIED',value={})
         durable_json(folder/f'phase-{provider}.json',phase,exclusive=True)
         phases[provider] = phase
-    completed = dict(completed_at=now.isoformat(),phases=phases,logical_results={})
+    completed = dict(completed_at=now.isoformat(),phases=phases,logical_results={},provider_attempts=len(sent))
     source = publication_inputs(folder,frozen,completed,night_source_policy(SOURCE_POLICY))
     restored = replay_night(**source['night'])
     assert restored['value']==value and restored['network_calls']==0
@@ -214,6 +231,7 @@ def test_regular_source_physical_calls_and_replay_without_krx(tmp_path, monkeypa
     from scripts.regular_review_indexes import night_provenance
     index = night_provenance(tmp_path)
     assert index['value_sha256']==restored['value_sha256'] and len(index['sessions'])==len(value['observations'])
+    assert index['physical_http'] == len(sent) and index['physical_accounting'] == value['physical_accounting']
     assert index['provider_policy'] == KIS_NIGHT_POLICY and index['period_only'] == value['period_only']
     first = next(row for row in index['sessions'] if row['product']=='KOSPI200')
     assert first['reference_session'] == 'NIGHT' and first['reference_price'] == kospi['reference_price']
@@ -231,6 +249,79 @@ def test_optional_slice_keeps_existing_worker_reserve_and_skips_all_egress(tmp_p
         inner=httpx.MockTransport(lambda _: pytest.fail('optional clock permits no dispatch')),
         guard=lambda:None,cutoff=cutoff,clock=lambda:current))
     assert result['observations']==[] and result['attempts']==[] and result['krx_attempts']==[]
+    assert result['physical_http'] == 0
+    assert all(result['coverage'][slot] == NOT_DISPATCHED_DEADLINE for slot in FULL_SLOTS)
+
+
+@pytest.mark.parametrize('status', [401, 403, 429])
+@pytest.mark.parametrize('cached', [False, True])
+def test_regular_provider_stop_counts_only_actual_wire_and_keeps_frozen_cache(tmp_path, monkeypatch, status, cached):
+    original = None
+    if cached:
+        cache = tmp_path / 'kis-night-cache'
+        before = AT - timedelta(minutes=5)
+        seed = MockWire(at=before, responses={'KOSPI200:D': (200, b'{"rt_cd":"1"}', 0)})
+        saved = asyncio.run(collect(cache, seed, plan_at(cache, at=before)))
+        original = next(row for row in saved['admissions'] if row['slot'] == 'KOSDAQ150:D')
+        monkeypatch.setattr('app.services.regular_kis_night.prepare_kis_night',
+                            lambda **options: prepare_kis_night(**options, evidence='SYNTHETIC'))
+    compiled, _ = compile_regular('us', tmp_path)
+    ledger, owners = _ledger(tmp_path, compiled)
+    now = AT
+    sent = []
+
+    def transport(request):
+        nonlocal now
+        now += timedelta(seconds=2)
+        if request.method == 'POST':
+            sent.append('auth')
+            return httpx.Response(200, content=TOKEN)
+        if 'master' in request.url.path:
+            sent.append('master')
+            return httpx.Response(200, content=master())
+        assert request.url.params['FID_COND_MRKT_DIV_CODE'] == 'CM'
+        assert request.url.params['FID_INPUT_ISCD'] == PRODUCT_CODES['KOSPI200']
+        assert request.url.params['FID_PERIOD_DIV_CODE'] == 'D'
+        sent.append('KOSPI200:D')
+        return httpx.Response(status, json={'rt_cd': '1'})
+
+    source = tmp_path / 'source'
+    try:
+        value = asyncio.run(collect_regular_night(plan=compiled['plan'], settings=SETTINGS, ledger=ledger, root=source,
+            inner=httpx.MockTransport(transport), guard=lambda: None, cutoff=AT+timedelta(minutes=5), clock=lambda: now))
+        admission = json.loads((source / 'kis-night-rest' / 'admission.json').read_bytes())
+        physical = ledger.state()['runtime']
+        assert physical['total'] == sum(bool(row['transport_entered']) for row in physical['attempts'].values())
+        assert value['physical_http'] == admission['physical_http'] == physical['total'] == (2 if cached else 3)
+        assert [row['slot'] for row in admission['attempts']] == sent == (
+            ['auth', 'KOSPI200:D'] if cached else ['master', 'auth', 'KOSPI200:D'])
+        assert admission['attempts'][-1]['status'] == f'HTTP_{status}_PROVIDER_STOP'
+        assert physical['first_external_failure'] is None and KIS_PROVIDER in physical['stopped_providers']
+        if cached:
+            reused = next(row for row in value['admissions'] if row['slot'] == 'KOSDAQ150:D')
+            assert reused == dict(original, mode='REUSED_ORIGINAL')
+            assert [(item['product'], item['value']) for item in value['observations']] == [('KOSDAQ150', 1243.0)]
+            assert set(value['period_only']['KOSPI200']) == {'W', 'M'}
+        else:
+            assert value['observations'] == []
+            assert all(value['coverage'][slot] == NOT_DISPATCHED_PROVIDER_STOP for slot in FULL_SLOTS[3:])
+    finally:
+        registration.revoke_prospective_owner(owners['us'])
+
+
+def test_regular_pre_dispatch_approval_refusal_has_no_physical_receipt(tmp_path):
+    compiled, _ = compile_regular('us', tmp_path)
+    ledger, owners = _ledger(tmp_path, compiled)
+    ledger.stop('SYNTHETIC_APPROVAL_STOP')
+    try:
+        value = asyncio.run(collect_regular_night(plan=compiled['plan'], settings=SETTINGS, ledger=ledger,
+            root=tmp_path/'source', inner=httpx.MockTransport(lambda _: pytest.fail('stopped approval reached wire')),
+            guard=lambda: None, cutoff=AT+timedelta(minutes=5), clock=lambda: AT))
+        assert value['physical_http'] == ledger.state()['runtime']['total'] == 0
+        assert value['attempts'] == []
+        assert all(value['coverage'][slot] == NOT_DISPATCHED_APPROVAL_DENIED for slot in FULL_SLOTS)
+    finally:
+        registration.revoke_prospective_owner(owners['us'])
 
 
 def test_disabled_live_flag_keeps_normal_policy_and_zero_provider_budget(tmp_path):

@@ -9,12 +9,12 @@ import httpx
 import pytest
 
 from app.config import Settings
-from app.services.kis_night_collection import KIS_MASTER_URL, replay_kis_night_admissions
+from app.services.kis_night_collection import KIS_MASTER_URL, NOT_DISPATCHED_PROVIDER_STOP, replay_kis_night_admissions
 from app.services.preopen_briefing import _completed_night_market_line, preopen_window, render_briefing
 from app.services.preopen_delivery import render_preopen_messages
 from app.services.preopen_sources import collect_preopen_sources
 from app.services.unified_snapshot_contract import digest
-from tests.test_kis_night_collection import PRODUCT_CODES, TOKEN, master, sample
+from tests.test_kis_night_collection import FULL_SLOTS, PRODUCT_CODES, TOKEN, master, sample
 
 
 AT = datetime.fromisoformat('2026-12-02T07:30:00+09:00')
@@ -131,6 +131,41 @@ def test_kr_opening_rest_wire_flows_to_message_with_custody_and_later_read_only_
     assert cached['requests'] == {} and disabled.calls == []
     assert cached['night_futures']['maximum_physical_http'] == 0
     assert [row['observation_origin'] for row in cached['market']] == ['REUSED_ORIGINAL', 'REUSED_ORIGINAL']
+
+
+@pytest.mark.parametrize('status', [401, 403, 429])
+@pytest.mark.parametrize('cached', [False, True])
+def test_opening_provider_stop_counts_only_wire_calls_and_preserves_cache(tmp_path, status, cached):
+    class ProviderStopWire(OpeningWire):
+        def respond(self, request):
+            response = super().respond(request)
+            if self.calls[-1] == 'KOSPI200:D':
+                return httpx.Response(status, json={'rt_cd': '1'})
+            return response
+
+    original = None
+    if cached:
+        seed = run(tmp_path, OpeningWire(at=AT-timedelta(minutes=5), failed_slots={'KOSPI200:D'}))
+        base = tmp_path / '0725' / seed['night_futures']['custody']['root']
+        original = next(row for row in json.loads((base / 'admission.json').read_bytes())['admissions']
+                        if row['slot'] == 'KOSDAQ150:D')
+    wire = ProviderStopWire()
+    output = run(tmp_path, wire)
+    proof = output['night_futures']
+    destination = tmp_path / '0730' / proof['custody']['root']
+    admission = json.loads((destination / 'admission.json').read_bytes())
+    assert wire.calls == (['auth', 'KOSPI200:D'] if cached else ['master', 'auth', 'KOSPI200:D'])
+    assert output['requests']['kis_night_rest'] == proof['physical_http'] == admission['physical_http'] == len(wire.calls)
+    assert [row['slot'] for row in admission['attempts']] == wire.calls
+    assert admission['attempts'][-1]['status'] == f'HTTP_{status}_PROVIDER_STOP'
+    if cached:
+        reused = next(row for row in admission['admissions'] if row['slot'] == 'KOSDAQ150:D')
+        assert reused == dict(original, mode='REUSED_ORIGINAL')
+        assert [(row['series'], row['value'], row['observation_origin']) for row in output['market']] == [
+            (KOSDAQ, 1243.0, 'REUSED_ORIGINAL')]
+    else:
+        assert not output['market']
+        assert all(proof['coverage'][slot] == NOT_DISPATCHED_PROVIDER_STOP for slot in FULL_SLOTS[3:])
 
 
 @pytest.mark.parametrize(('failed_slot', 'markets', 'periods'), [

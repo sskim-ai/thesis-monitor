@@ -673,7 +673,8 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
 
     async def opening_night(stack, *, allow_provider_request):
         from app.services.kis_night_collection import (
-            KisNightTokenStore, collect_kis_night, copy_kis_night_admissions,
+            NOT_DISPATCHED_DEADLINE, KisNightTokenStore, NightDispatchTransport, NightNotDispatched,
+            collect_kis_night, copy_kis_night_admissions,
             execute_kis_night_request, kis_night_cache_path, prepare_kis_night,
         )
         from app.services.kis_night_rest import verified_kis_period_only
@@ -688,23 +689,23 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             # Authentication bypasses general HTTP capture. This collector retains
             # its original quote bodies and emits the physical attempt ledger.
             kis_client = await stack.enter_async_context(httpx.AsyncClient(
-                timeout=READ_SECONDS, follow_redirects=False, transport=transport))
+                timeout=READ_SECONDS, follow_redirects=False, transport=NightDispatchTransport(transport)))
 
             async def send(request):
                 if (seconds := remaining()) <= 0:
-                    return None
-                async with asyncio.timeout(min(READ_SECONDS, seconds)):
-                    return await execute_kis_night_request(kis_client, request, clock)
+                    return NightNotDispatched(NOT_DISPATCHED_DEADLINE)
+                return await execute_kis_night_request(kis_client, request, clock,
+                                                       deadline=asyncio.timeout(min(READ_SECONDS, seconds)))
         else:
             send = None
         observed = await collect_kis_night(plan, execute=send, cache_directory=cache, settings=settings,
             clock=clock, cutoff=cutoff if send else started, token_store=token_store)
-        proof = {key: observed[key] for key in (
-            'plan', 'admitted_at', 'attempts', 'coverage', 'physical_http', 'maximum_physical_http')}
+        proof = {key: observed[key] for key in ('plan', 'admitted_at', 'attempts', 'coverage',
+            'physical_accounting', 'physical_http', 'maximum_physical_http')}
         result['night_futures'] = proof
         if observed['physical_http']:
             result['requests']['kis_night_rest'] = observed['physical_http']
-        if capture and (observed['originals'] or observed['admissions'] or observed['attempts']):
+        if capture and (observed['originals'] or observed['admissions'] or plan.slots):
             try:
                 proof['custody'] = dict(root='source/kis-night-rest',
                     **copy_kis_night_admissions(observed, cache, capture.directory / 'kis-night-rest'))

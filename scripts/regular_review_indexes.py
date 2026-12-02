@@ -76,6 +76,12 @@ def night_provenance(root):
     if value.get('kis_night_policy') == 'KIS_CM_ONLY':
         index['provider_policy'] = value['kis_night_policy']
         index['period_only'] = value.get('period_only', {})
+        if 'physical_accounting' in value:
+            expected = sum(len(row['attempts']) for row in outcome['logical_results'].values()) + value['physical_http']
+            if outcome['provider_attempts'] != expected:
+                raise ValueError('Regular Korean night dispatch count differs from Source')
+            index.update(physical_accounting=value['physical_accounting'], physical_http=value['physical_http'],
+                         maximum_physical_http=len(frozen['plan']['kis_night_rest']['chart']['slots']))
         for row, observation in zip(index['sessions'], value['observations'], strict=True):
             row.update({key: observation.get(key) for key in (
                 'session_start_at', 'session_end_at', 'value', 'change_pct', 'comparison_semantic',

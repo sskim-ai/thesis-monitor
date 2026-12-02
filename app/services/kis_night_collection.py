@@ -30,6 +30,11 @@ KIS_MIN_SPACING_SECONDS = 1.101
 PLAN_CONTRACT = 'kis-kr-night-rest-plan-v2'
 LEGACY_PLAN_CONTRACT = 'kis-kr-night-rest-plan-v1'
 RECEIPT_CONTRACT = 'kis-kr-night-rest-original-v1'
+DISPATCH_ACCOUNTING = 'KIS_NIGHT_PHYSICAL_DISPATCH_V1'
+PROVIDER_STOP_STATUSES = frozenset({401, 403, 429})
+NOT_DISPATCHED_PROVIDER_STOP = 'NOT_DISPATCHED_PROVIDER_STOP'
+NOT_DISPATCHED_DEADLINE = 'NOT_DISPATCHED_DEADLINE'
+NOT_DISPATCHED_APPROVAL_DENIED = 'NOT_DISPATCHED_APPROVAL_DENIED'
 RECEIPT_NAME = re.compile(r'receipt-[0-9]{20}-[a-f0-9]{64}\.json')
 PERIOD_LOOKBACK = {'D': 21, 'W': 100, 'M': 460}
 LEGACY_PERIOD_ORDER = ('D', 'DAY', 'W', 'M')
@@ -59,6 +64,50 @@ class NightResponse:
     received_at: datetime
     source_ref: dict | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class NightNotDispatched:
+    reason: str
+
+
+class NightDispatchDenied(Exception):
+    """The local transport gate refused the request before wire dispatch."""
+
+
+class _NightDispatch:
+    def __init__(self, clock):
+        self.clock = clock
+        self.sent_at = None
+
+
+_DISPATCH_EXTENSION = 'kis_night_physical_dispatch'
+
+
+def record_night_dispatch(request, *, before_send=None):
+    dispatch = request.extensions.pop(_DISPATCH_EXTENSION, None)
+    if not isinstance(dispatch, _NightDispatch) or dispatch.sent_at is not None:
+        raise ValueError('KIS_NIGHT_INVALID_DISPATCH_BOUNDARY')
+    sent = _clock(dispatch.clock())
+    if before_send is not None:
+        before_send()
+    dispatch.sent_at = sent
+
+
+class NightDispatchTransport(httpx.AsyncBaseTransport):
+    """Mark the opening request at the same transport boundary as regular Source."""
+
+    def __init__(self, inner=None):
+        self.inner = inner if inner is not None else httpx.AsyncHTTPTransport(retries=0)
+        self.owns_inner = inner is None
+
+    async def handle_async_request(self, request):
+        record_night_dispatch(request)
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self):
+        if self.owns_inner:
+            await self.inner.aclose()
 
 
 @dataclass(frozen=True)
@@ -358,26 +407,40 @@ def _body_limit(slot):
     return 2 * 1024 * 1024 if slot == 'master' else 65536 if slot == 'auth' else 512 * 1024
 
 
-async def execute_kis_night_request(client, request, clock):
+async def execute_kis_night_request(client, request, clock, *, deadline=None) -> NightResponse | NightNotDispatched:
     """Single bounded TLS request. Callers supply the existing deadline and owner."""
-    sent = _clock(clock())
+    dispatch = _NightDispatch(clock)
     status = None
     try:
-        async with client.stream(request.method, request.url, params=request.params, headers=request.headers,
-                                 json=request.json_body, timeout=8.0, follow_redirects=False) as response:
-            status = response.status_code
-            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
-                return NightResponse(status, None, sent, _clock(clock()), error='BODY_ENCODING_UNSUPPORTED')
-            body = bytearray()
-            async for chunk in response.aiter_bytes(chunk_size=65536):
-                if len(body) + len(chunk) > _body_limit(request.slot):
-                    return NightResponse(status, None, sent, _clock(clock()), error='BODY_SIZE_LIMIT_EXCEEDED')
-                body.extend(chunk)
-            return NightResponse(status, bytes(body), sent, _clock(clock()))
-    except httpx.TimeoutException:
-        return NightResponse(status, None, sent, _clock(clock()), error='TIMEOUT')
+        async with deadline or asyncio.timeout(8.0):
+            async with client.stream(request.method, request.url, params=request.params, headers=request.headers,
+                                     json=request.json_body, timeout=8.0, follow_redirects=False,
+                                     extensions={_DISPATCH_EXTENSION: dispatch}) as response:
+                if dispatch.sent_at is None:
+                    raise ValueError('KIS_NIGHT_HTTP_RESPONSE_WITHOUT_DISPATCH')
+                status = response.status_code
+                if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                    return NightResponse(status, None, dispatch.sent_at, _clock(clock()),
+                                         error='BODY_ENCODING_UNSUPPORTED')
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    if len(body) + len(chunk) > _body_limit(request.slot):
+                        return NightResponse(status, None, dispatch.sent_at, _clock(clock()),
+                                             error='BODY_SIZE_LIMIT_EXCEEDED')
+                    body.extend(chunk)
+                return NightResponse(status, bytes(body), dispatch.sent_at, _clock(clock()))
+    except NightDispatchDenied as exc:
+        if dispatch.sent_at is not None:
+            raise ValueError('KIS_NIGHT_DENIAL_AFTER_DISPATCH') from exc
+        return NightNotDispatched(str(exc))
+    except (TimeoutError, httpx.TimeoutException):
+        if dispatch.sent_at is None:
+            return NightNotDispatched(NOT_DISPATCHED_DEADLINE)
+        return NightResponse(status, None, dispatch.sent_at, _clock(clock()), error='TIMEOUT')
     except httpx.HTTPError:
-        return NightResponse(status, None, sent, _clock(clock()), error='TRANSPORT_FAILURE')
+        if dispatch.sent_at is None:
+            raise
+        return NightResponse(status, None, dispatch.sent_at, _clock(clock()), error='TRANSPORT_FAILURE')
 
 
 def _receipt_stamp(value):
@@ -445,14 +508,15 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
     if cutoff < plan.as_of:
         raise ValueError('KIS_NIGHT_CUTOFF_BEFORE_PLAN')
     cache_directory = plain_path(cache_directory) if cache_directory is not None else None
-    result = dict(plan=plan.to_wire(), cutoff=cutoff.isoformat(), maximum_physical_http=len(plan.slots), physical_http=0,
+    result = dict(plan=plan.to_wire(), cutoff=cutoff.isoformat(), maximum_physical_http=len(plan.slots),
+                  physical_accounting=DISPATCH_ACCOUNTING, physical_http=0,
                   admitted_at=None, observations={}, period_only={}, attempts=[], admissions=[], originals=[], coverage={})
     if plan.session is None:
         result['coverage']['session'] = 'KIS_NIGHT_SESSION_UNRESOLVED'
         return result
     credentials = _credentials(settings)
     token = token_store.valid(credentials, clock()) if token_store is not None else None
-    stopped = False
+    stopped = None
     last_sent_at = None
     coverage, attempts = result['coverage'], result['attempts']
 
@@ -473,36 +537,42 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
             except (ValueError, OSError) as exc:
                 coverage[slot] = _error_code(exc, 'KIS_NIGHT_REUSE_INVALID')
                 return None
-        if slot not in plan.slots or execute is None or stopped or _clock(clock()) > cutoff:
-            coverage[slot] = ('PROVIDER_429_STOP' if stopped else 'NO_FROZEN_REQUEST_OR_DEADLINE')
+        if slot not in plan.slots or execute is None:
+            coverage[slot] = 'NO_FROZEN_REQUEST'
+            return None
+        if stopped or _clock(clock()) >= cutoff:
+            coverage[slot] = stopped = stopped or NOT_DISPATCHED_DEADLINE
             return None
         started = _clock(clock())
         if last_sent_at is not None:
             earliest = last_sent_at + timedelta(seconds=KIS_MIN_SPACING_SECONDS)
-            if earliest > cutoff:
-                coverage[slot] = 'NO_FROZEN_REQUEST_OR_DEADLINE'
+            if earliest >= cutoff:
+                coverage[slot] = stopped = NOT_DISPATCHED_DEADLINE
                 return None
             if earliest > started and plan.evidence == 'PROVIDER_RETAINED':
                 await sleep((earliest - started).total_seconds())
                 started = _clock(clock())
-                if started > cutoff or started < earliest:
-                    coverage[slot] = 'NO_FROZEN_REQUEST_OR_DEADLINE'
+                if started >= cutoff or started < earliest:
+                    coverage[slot] = stopped = NOT_DISPATCHED_DEADLINE
                     return None
-        try:
-            response = await execute(request)
-        except (TimeoutError, httpx.TimeoutException):
-            response = NightResponse(None, None, started, _clock(clock()), error='TIMEOUT')
-        except httpx.HTTPError:
-            response = NightResponse(None, None, started, _clock(clock()), error='TRANSPORT_FAILURE')
-        if response is None:
-            coverage[slot] = 'NO_PHYSICAL_REQUEST'
+        response = await execute(request)
+        if isinstance(response, NightNotDispatched):
+            if response.reason not in {NOT_DISPATCHED_DEADLINE, NOT_DISPATCHED_PROVIDER_STOP,
+                                       NOT_DISPATCHED_APPROVAL_DENIED}:
+                raise ValueError('KIS_NIGHT_UNRECOGNIZED_DISPATCH_DENIAL')
+            coverage[slot] = stopped = response.reason
             return None
+        if not isinstance(response, NightResponse):
+            raise ValueError('KIS_NIGHT_TYPED_TRANSPORT_RESULT_REQUIRED')
         summary = dict(slot=slot, sent_at=_clock(response.sent_at).isoformat(),
                        received_at=_clock(response.received_at).isoformat(), http_status=response.status,
                        body_status='AUTH_BODY_NOT_RETAINED' if slot == 'auth' else 'BODY_NOT_RECEIVED')
+        if response.error:
+            summary['transport_error'] = _error_code(response.error, 'TRANSPORT_FAILURE')
         attempts.append(summary)
         result['physical_http'] += 1
-        stopped = response.status == 429
+        if response.status in PROVIDER_STOP_STATUSES:
+            stopped = NOT_DISPATCHED_PROVIDER_STOP
         last_sent_at = _clock(response.sent_at)
         if not plan.as_of <= started <= _clock(response.sent_at) <= _clock(response.received_at):
             coverage[slot] = summary['status'] = 'KIS_NIGHT_ATTEMPT_TIME_INVALID'
@@ -519,7 +589,7 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
             except (OSError, ValueError):
                 summary['body_status'] = 'BODY_OR_RECEIPT_WRITE_FAILED'
         if stopped:
-            reason = 'HTTP_429_PROVIDER_STOP'
+            reason = f'HTTP_{response.status}_PROVIDER_STOP'
         elif _clock(response.received_at) > cutoff:
             reason = 'KIS_NIGHT_RECEIVED_AFTER_CUTOFF'
         elif response.error:
@@ -561,19 +631,19 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
 
         token = await obtain(_auth_request(credentials), accept_auth)
     elif 'auth' in plan.slots:
-        coverage['auth'] = 'KIS_NIGHT_CREDENTIALS_OR_CONTRACTS_UNAVAILABLE'
+        coverage['auth'] = stopped or 'KIS_NIGHT_CREDENTIALS_OR_CONTRACTS_UNAVAILABLE'
 
     periods = {product: {} for product in contracts}
     for slot in _quote_slots():
         product, _, kind = slot.partition(':')
+        if stopped and slot in plan.slots:
+            coverage[slot] = stopped
+            continue
         contract = contracts.get(product)
         if not contract:
             coverage.setdefault(slot, 'KIS_NIGHT_CONTRACT_UNAVAILABLE')
             continue
         if slot not in available:
-            continue
-        if stopped and slot not in plan.cache_keys:
-            coverage[slot] = 'PROVIDER_429_STOP'
             continue
         if slot not in plan.cache_keys and not token:
             coverage[slot] = 'KIS_NIGHT_AUTH_UNAVAILABLE'
@@ -612,6 +682,9 @@ def copy_kis_night_admissions(result, cache_directory, destination):
     receipt = {key: result[key] for key in (
         'plan', 'cutoff', 'admitted_at', 'admissions', 'originals', 'attempts', 'coverage', 'physical_http',
         'maximum_physical_http')}
+    if 'physical_accounting' in result:
+        receipt['physical_accounting'] = result['physical_accounting']
+        require_dispatch_accounting(receipt)
     _immutable(destination / 'admission.json', encoded(receipt) + b'\n')
     return dict(path='admission.json', sha256=digest(receipt), original_count=len(references))
 
@@ -627,6 +700,20 @@ def original_contracts_for_admission(result, originals, *, session, cutoff):
     return _contracts(access, raw, session, cutoff)
 
 
+def require_dispatch_accounting(receipt):
+    total = receipt['physical_http']
+    attempts = receipt['attempts']
+    slots = [row['slot'] for row in attempts]
+    frozen = receipt['plan']['slots']
+    if (receipt['physical_accounting'] != DISPATCH_ACCOUNTING or type(total) is not int
+            or total != len(set(slots)) or total != len(attempts)
+            or receipt['maximum_physical_http'] != len(frozen)
+            or slots != [slot for slot in frozen if slot in slots]
+            or any(row['status'].startswith('NOT_DISPATCHED_') for row in attempts)):
+        raise ValueError('KIS_NIGHT_PHYSICAL_DISPATCH_ACCOUNTING_MISMATCH')
+    return total
+
+
 def replay_kis_night_admissions(directory, chart=None, *, cutoff=None, admission_sha256=None, day_references=None):
     """Replay the original pinned choices in a generation, with no shared-cache scan."""
     from app.services.kis_night_rest import build_kis_observation, build_kis_period_only
@@ -640,6 +727,8 @@ def replay_kis_night_admissions(directory, chart=None, *, cutoff=None, admission
     if admission_sha256 is not None and receipt_sha != admission_sha256:
         raise ValueError('KIS_NIGHT_RUN_ADMISSION_HASH_MISMATCH')
     plan = NightPlan.from_wire(receipt['plan'])
+    if 'physical_accounting' in receipt:
+        require_dispatch_accounting(receipt)
     original_cutoff = _clock(receipt['cutoff'])
     if ((chart is not None and chart.to_wire() != receipt['plan'])
             or (cutoff is not None and cutoff != original_cutoff) or original_cutoff < plan.as_of):

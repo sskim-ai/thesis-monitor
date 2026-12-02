@@ -17,9 +17,11 @@ from app.jobs.probe_krx_night_futures import (
 from app.macro.providers.base import MacroProviderResult
 from app.macro.providers.krx import materialize_night_probe
 from app.services.kis_night_collection import (
-    KIS_AUTH_PATH, KIS_MASTER_URL, KIS_ORIGIN, KIS_QUOTE_PATH, NightPlan,
+    KIS_AUTH_PATH, KIS_MASTER_URL, KIS_ORIGIN, KIS_QUOTE_PATH,
+    NOT_DISPATCHED_APPROVAL_DENIED, NOT_DISPATCHED_DEADLINE, NOT_DISPATCHED_PROVIDER_STOP,
+    NightDispatchDenied, NightNotDispatched, NightPlan,
     collect_kis_night, copy_kis_night_admissions, execute_kis_night_request,
-    kis_night_cache_path, prepare_kis_night,
+    kis_night_cache_path, prepare_kis_night, record_night_dispatch,
 )
 from app.services.kis_night_rest import KIS_NIGHT_POLICY
 from app.services.night_futures_product_scope import PRODUCT_METADATA
@@ -242,6 +244,25 @@ def krx_same_contract_day_references(captures, session, contract_rows, evidence,
     return references
 
 
+_PRE_DISPATCH_APPROVAL_FAILURES = frozenset({
+    'CAMPAIGN_EXPIRED_OR_STOPPED', 'CAMPAIGN_ORIGINAL_CAPTURE_WINDOW_EXPIRED',
+    'CAMPAIGN_WALLCLOCK_EXHAUSTED', 'prospective_approval_expired',
+    'selected_campaign_wallclock_exhausted', 'selected_original_registration_http_window_expired',
+    'selected_run_stopped', 'selected_worker_frozen_approval_expired',
+})
+
+
+def regular_night_dispatched_slots(ledger, plan):
+    """Read only actual KIS transport entries from the shared physical journal."""
+    if ledger is None:
+        return ()
+    attempts = ledger.state()['runtime']['attempts'].values()
+    return tuple(row['optional_regular_kis_night'].removeprefix('kis-night:') for row in attempts
+                 if row.get('transport_entered') is True and row['provider'] == KIS_PROVIDER
+                 and row['owner'] == 'RegularKisNightSource' and row['market'] == plan.market
+                 and row['generation'] == plan.generation_id)
+
+
 class _CountedNightRequest(httpx.AsyncBaseTransport):
     def __init__(self, inner, ledger, plan, logical, guard, deadline):
         self.inner, self.ledger, self.plan, self.logical, self.guard = inner, ledger, plan, logical, guard
@@ -249,22 +270,28 @@ class _CountedNightRequest(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request):
         from app.services.campaign_runtime_cap import RuntimeCap, optional_regular_night_result, reserve_request
-        self.guard()
         ledger, plan = self.ledger, self.plan
-        runtime = RuntimeCap(ledger.worker_binding())
-        state = runtime.state()
-        if KIS_PROVIDER in state['stopped_providers']:
-            raise httpx.TransportError('optional_night_provider_stopped')
-        key = ledger.before_http(market=plan.market, provider=KIS_PROVIDER, logical_id=self.logical,
-                                 plan_sha256=plan.plan_sha256)
+        key = None
         try:
+            self.guard()
+            runtime = RuntimeCap(ledger.worker_binding())
+            state = runtime.state()
+            if KIS_PROVIDER in state['stopped_providers']:
+                raise NightDispatchDenied(NOT_DISPATCHED_PROVIDER_STOP)
+            if state['first_external_failure'] is not None:
+                raise NightDispatchDenied(NOT_DISPATCHED_APPROVAL_DENIED)
+            key = ledger.before_http(market=plan.market, provider=KIS_PROVIDER, logical_id=self.logical,
+                                     plan_sha256=plan.plan_sha256)
             physical = reserve_request(runtime, request, provider=KIS_PROVIDER, market=plan.market, subject='*',
                 phase='SOURCE', owner='RegularKisNightSource', optional_regular_kis_night=self.logical)
-        except BaseException:
-            ledger.result(key, ok=False)
+        except BaseException as exc:
+            if key is not None:
+                ledger.result(key, ok=False)
+            if isinstance(exc, ValueError) and str(exc) in _PRE_DISPATCH_APPROVAL_FAILURES:
+                raise NightDispatchDenied(NOT_DISPATCHED_APPROVAL_DENIED) from exc
             raise
+        record_night_dispatch(request, before_send=lambda: runtime.dispatched(physical))
         try:
-            runtime.dispatched(physical)
             response = await self.inner.handle_async_request(request)
         except BaseException as exc:
             timed_out = isinstance(exc, asyncio.CancelledError) and self.deadline.expired()
@@ -297,15 +324,16 @@ async def collect_regular_night(*, plan, settings, ledger, root, inner, guard, c
             raise ValueError('regular_kis_night_unplanned_request')
         remaining = (cutoff - clock()).total_seconds() - 2
         if remaining <= 0:
-            return None
+            return NightNotDispatched(NOT_DISPATCHED_DEADLINE)
         deadline = asyncio.timeout(min(8, remaining))
         counted = _CountedNightRequest(inner, ledger, plan, logical, guard, deadline)
-        async with deadline:
-            async with httpx.AsyncClient(transport=counted, follow_redirects=False) as client:
-                return await execute_kis_night_request(client, request, clock)
+        async with httpx.AsyncClient(transport=counted, follow_redirects=False) as client:
+            return await execute_kis_night_request(client, request, clock, deadline=deadline)
 
     result = await collect_kis_night(chart, execute=kis_execute, cache_directory=cache,
         settings=settings, clock=clock, cutoff=cutoff)
+    if regular_night_dispatched_slots(ledger, plan) != tuple(row['slot'] for row in result['attempts']):
+        raise ValueError('regular_kis_night_physical_dispatch_drift')
     admitted = copy_kis_night_admissions(result, cache, destination)
     return _project_kis_value(result, cutoff, admitted)
 
@@ -315,7 +343,8 @@ def _project_kis_value(result, cutoff, admitted):
     return dict(kis_night_rest=True, kis_night_policy=KIS_NIGHT_POLICY, provider=KIS_PROVIDER,
         cutoff=cutoff.isoformat(), observations=[observations[product] for product in sorted(observations)],
         period_only=result['period_only'], coverage=result['coverage'], conflicts=[], admissions=result['admissions'],
-        attempts=result['attempts'], krx_attempts=[], copied_original_admission=admitted, original_krx_receipts=[])
+        attempts=result['attempts'], krx_attempts=[], copied_original_admission=admitted, original_krx_receipts=[],
+        **({key: result[key] for key in ('physical_accounting', 'physical_http')} if 'physical_accounting' in result else {}))
 
 
 def _project_legacy_value(result, captures, chart, cutoff, admitted, fallback_attempts, originals):

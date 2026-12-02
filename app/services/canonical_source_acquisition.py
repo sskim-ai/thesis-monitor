@@ -395,9 +395,12 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
                 exit_receipt = dict(receipt=exit_receipt, failures=cleanup_failures,
                     protocol_cleanup=bridge.cleanup_failure, status='CLEANUP_NOT_PROVEN')
             durable_json(root/'native-exit.json', exit_receipt, exclusive=True)
+            provider_attempts = sum(len(r['attempts']) for r in dispatcher.results.values())
+            if regular_night:
+                from app.services.regular_kis_night import regular_night_dispatched_slots
+                provider_attempts += len(regular_night_dispatched_slots(dispatcher.run_ledger, dispatcher.plan))
             durable_json(root/'acquisition-outcome.json', dict(completed_at=now().isoformat(), phases=result,
-                logical_results=dispatcher.results, provider_attempts=sum(len(r['attempts']) for r in dispatcher.results.values())
-                    + len(result.get('kis-night-rest', {}).get('value', {}).get('attempts', ())),
+                logical_results=dispatcher.results, provider_attempts=provider_attempts,
                 model_calls=0, production_side_effects=0), exclusive=True)
         finally:
             if test_worker is not None:

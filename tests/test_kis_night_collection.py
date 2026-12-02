@@ -14,7 +14,8 @@ from pydantic import SecretStr
 import pytest
 
 from app.services.kis_night_collection import (
-    KIS_MASTER_URL, KIS_QUOTE_PATH, KIS_TR_ID, LEGACY_PLAN_CONTRACT, KisNightTokenStore, NightPlan, NightResponse,
+    KIS_MASTER_URL, KIS_QUOTE_PATH, KIS_TR_ID, LEGACY_PLAN_CONTRACT, NOT_DISPATCHED_PROVIDER_STOP,
+    KisNightTokenStore, NightDispatchTransport, NightPlan, NightResponse,
     collect_kis_night, copy_kis_night_admissions, execute_kis_night_request, prepare_kis_night,
     replay_kis_night_admissions,
 )
@@ -186,10 +187,10 @@ async def test_partial_master_and_existing_memory_token_reuse(tmp_path):
 
 
 @async_test
-@pytest.mark.parametrize('outcome', ['429', 'timeout', 'late', 'bad_auth'])
+@pytest.mark.parametrize('outcome', ['401', '403', '429', 'timeout', 'late', 'bad_auth'])
 async def test_provider_halt_cutoff_or_auth_error_never_spends_following_slots(tmp_path, outcome):
     responses = {
-        '429': {'KOSPI200:D': (429, b'{}', 0)},
+        **{str(status): {'KOSPI200:D': (status, b'{}', 0)} for status in (401, 403, 429)},
         'timeout': {'KOSPI200:D': (None, None, 601)},
         'late': {'KOSPI200:D': (200, sample('KOSPI200'), 601)},
         'bad_auth': {'auth': (200, b'{"msg_cd":"EGW_ERROR"}', 0)},
@@ -198,9 +199,11 @@ async def test_provider_halt_cutoff_or_auth_error_never_spends_following_slots(t
     result = await collect(tmp_path, wire, plan_at(tmp_path))
     assert not result['observations']
     assert len(wire.calls) == (2 if outcome == 'bad_auth' else 3)
-    if outcome == '429':
-        assert result['coverage']['KOSDAQ150:D'] == 'PROVIDER_429_STOP'
-        assert result['attempts'][-1]['http_status'] == 429
+    assert result['physical_http'] == len(result['attempts']) == len(wire.calls)
+    if outcome.isdecimal():
+        assert all(result['coverage'][slot] == NOT_DISPATCHED_PROVIDER_STOP for slot in FULL_SLOTS[3:])
+        assert result['attempts'][-1]['http_status'] == int(outcome)
+        assert result['attempts'][-1]['status'] == f'HTTP_{outcome}_PROVIDER_STOP'
     elif outcome == 'bad_auth':
         assert result['coverage']['auth'] == 'KIS_NIGHT_AUTH_PROVIDER_ERROR'
     else:
@@ -264,7 +267,7 @@ async def test_bounded_stream_receives_no_large_raw():
     async def reply(request):
         return httpx.Response(200, content=b'x' * (513 * 1024))
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(reply), trust_env=False) as client:
+    async with httpx.AsyncClient(transport=NightDispatchTransport(httpx.MockTransport(reply)), trust_env=False) as client:
         request = NightRequest('KOSPI200:D', 'GET', 'https://invalid.example.test/never-live')
         result = await execute_kis_night_request(client, request, lambda: PROBE_CLOCK)
     assert result.status == 200 and result.body is None
