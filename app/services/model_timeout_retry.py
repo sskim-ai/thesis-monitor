@@ -405,7 +405,7 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
 def read_no_send_partition(cycle, *, plan, invocation_journal):
     """Cold integrity readback of validated stage artifacts; no live Owner is issued."""
     from app.services.model_invocation_journal import read_invocation_journal
-    from app.services.new_buyer_request_owner import validate_result
+    from app.services.production_b2_execution import verify_accepted_artifact
     from app.services.research_artifact_budget import plain_path
     from app.services.research_no_send_run import PARTIAL, RESEARCH_STAGES, TERMINAL
     from app.services.research_request_storage import load_stage_request, load_stage_response
@@ -473,14 +473,7 @@ def read_no_send_partition(cycle, *, plan, invocation_journal):
     for ticker, row in b2['rows'].items():
         folder = plain_path(cycle/'b2'/ticker)
         result = row['result']
-        final = result['attempts'][-1]
-        raw = plain_path(folder/f"attempt-{final['ordinal']}"/'response.raw').read_bytes()
-        if (hashlib.sha256(raw).hexdigest() != final['raw_sha256'] or json.loads(raw) != result['output']
-                or json.loads(plain_path(folder/'accepted.json').read_bytes()) != result
-                or json.loads(plain_path(folder/'authorization.json').read_bytes()) != row['authorization']
-                or validate_result(result['output'],json.loads(plain_path(folder/'request.json').read_bytes()),
-                    expected_request_sha256=result['request_sha256'])['status'] != 'PASS'):
-            raise ValueError('research_timeout_cold_b2_artifact_drift')
+        verify_accepted_artifact(folder, result, row['authorization'])
     if plan.batch_local_dependencies:
         for stage in ('CORE','A','B'):
             expected_omissions = {t:r for t,r in omitted.items() if r['status']==stage+'_UNISSUED_TIMEOUT'}
@@ -503,7 +496,7 @@ def read_no_send_partition(cycle, *, plan, invocation_journal):
             from app.services.production_b2_execution import verify_b2_output_rejection
 
             evidence = verify_b2_output_rejection(folder, ordinal=omission['attempts'],
-                classification=omission['classification'], expected_ticker=ticker)
+                classification=omission['classification'], expected_ticker=ticker, archived=True)
             if evidence != journal['format_rejected'][omission['slot_id']]:
                 raise ValueError('research_cold_b2_format_reject_artifact_drift')
     result = dict(status=terminal['status'], count=len(messages), expected=len(binding['message_ids']),

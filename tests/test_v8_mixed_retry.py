@@ -42,7 +42,7 @@ def deny_live(monkeypatch):
 
 
 def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subjects=None, market='us',
-                tail_outcomes=None):
+                tail_outcomes=None, compact_b2=False):
     from app.services import production_message_renderer as render, model_timeout_retry as timeout
     from app.services import research_artifact_budget as artifacts
     from app.services.accepted_calibration_message_service import AcceptedDetailedCalibrationPlan, AcceptedMarketCalibration
@@ -54,6 +54,7 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
     from tests.test_r9_rev7_detailed_renderer import inputs as detailed_inputs
     from tests.test_m12ds_r4_r1_production_calibration import plan_for
     from tests.test_production_b2_execution import body
+    from tests.test_b2_compact_output import _wire
     from tests.test_m12ds_r4_r4_market_balance import source as market_source, catalog as market_catalog
 
     # These tiny synthetic model artifacts exercise retry/rendering, not disk
@@ -155,7 +156,7 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
         data['census'] = blocker_census([coverage],expected_subjects=[ticker])
         data.update(coverage_sha=data['coverage']['receipt_sha256'],census_sha=data['census']['receipt_sha256'])
         from app.services.new_buyer_request_owner import build_request
-        requests[ticker] = build_request(**data)
+        requests[ticker] = build_request(**data, compact_wire=compact_b2)
         packets[ticker],stocks[ticker],cores[ticker],pa[ticker],pb[ticker] = packet,src,core,a,baseline.decision
     monkeypatch.setattr(render,'stock_plan',lambda session,ticker,packet:accepted[ticker])
     monkeypatch.setattr(timeout.os,'killpg',lambda *args:(_ for _ in ()).throw(ProcessLookupError()))
@@ -170,6 +171,10 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
                 return b'{}'
             if outcome == 'empty':
                 return b''
+            if compact_b2:
+                request = requests[ticker]
+                branch = request['output_schema']['anyOf'][0]
+                return json.dumps(_wire(branch)).encode()
             raw = body(requests[ticker])
             if outcome == 'reject':
                 output = json.loads(raw)
@@ -282,6 +287,30 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
     result = asyncio.run(UnifiedMarketRun(config,bridge).run(market,date(2026,11,11)))
     return SimpleNamespace(result=result,budget=budget,plan=plan,calls=calls,cycle=config.root/plan.cohort.run_id)
 
+
+
+@pytest.mark.parametrize('tail_outcomes', [
+    {'BBB': ('timeout', 'pass')},
+    {'BBB': ('timeout', 'timeout'), 'CCC': ('malformed',)},
+])
+def test_compact_b2_regular_cold_partition_with_timeout_and_peer_output(tmp_path, monkeypatch, tail_outcomes):
+    from app.services.model_timeout_retry import read_no_send_partition
+
+    fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=('AAA', 'BBB', 'CCC'),
+                          tail_outcomes=tail_outcomes, compact_b2=True)
+    result = fixture.result
+    assert result['status'] == (TERMINAL if 'CCC' not in tail_outcomes else PARTIAL), result.get('error_chain')
+    replay = read_no_send_partition(fixture.cycle, plan=fixture.plan, invocation_journal=fixture.budget.journal.path)
+    assert replay['timeout_retries'] == 1
+    original = json.loads((fixture.cycle/'b2/AAA/accepted.json').read_bytes())
+    assert original['contract'] == 'production-b2-accepted-result-v2'
+    assert original['output'] != original['wire_output']
+    assert 'AAA' in {row['message_id'] for row in result['messages']}
+    if 'CCC' in tail_outcomes:
+        assert replay['unissued'] == ['BBB', 'CCC']
+        assert replay['format_rejected']['CCC']['status'] == 'B2_RESPONSE_FORM_FAILURE'
+    else:
+        assert replay['unissued'] == []
 
 @pytest.mark.parametrize('outcomes,attempts,cap', [([],29,1),(['timeout'],30,1),([],29,0)])
 def test_mixed_full_real_stage_render_chain(tmp_path,monkeypatch,outcomes,attempts,cap):

@@ -11,6 +11,7 @@ from app.services.accepted_stock_plan import bind_accepted_stock
 from app.services.cross_market_decision_engine_service import DecisionEvidencePacket
 from app.services.detailed_stock_message_service import DetailedStockMessagePlan, detailed_render
 from app.services.kr_forward_valuation_message import KrForwardMessagePlan, render as render_kr
+from app.services.new_buyer_request_owner import semantic_input
 from app.services.production_b2_execution import (
     ProductionB2ExecutionAuthorizationV2, parse_authorization, verify_authorization,
 )
@@ -91,7 +92,7 @@ def _bound_inputs(prepared, auth, request, *, envelope_sha256):
         core_sha256=digest(base.core), pass_a_sha256=digest(base.pass_a),
         pass_b_sha256=digest(base.accepted_calibration.decision))
     if (prepared.packet.ticker != auth.ticker or base.valuation.security_id != auth.security_id
-            or digest(prepared.entry_context) != request['provider_request']['input']['authority_digests']['context']):
+            or digest(prepared.entry_context) != semantic_input(request)['authority_digests']['context']):
         raise ValueError('render_context_accepted_scope')
     verify_authorization(request, auth, **binding)
     return binding

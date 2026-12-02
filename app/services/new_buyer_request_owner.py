@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from app.services import new_buyer_base_contract as v1
+from app.services import new_buyer_compact_output as compact
 from app.services import new_buyer_v2_contract as contract
 from app.services import new_buyer_v2_policy as policy
 from scripts.kis_eps_wire_calibration import digest, sealed
@@ -93,7 +94,7 @@ def economic_price_diagnostics(official, model_input, blocked=()):
 
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
-                  step2_quality=False):
+                  step2_quality=False, compact_wire=False):
     if not enabled:
         return None
     before = digest([v1_request,coverage,census,legacy_records,confidence])
@@ -273,11 +274,15 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),
         stance_capability=branches)
     schema = contract.output_schema(model_input)
-    wire, projection = project_provider_wire_schema(v1.obj(dict(new_buyer_shadow=schema)))
+    if compact_wire:
+        provider, input_projection, projection = _compact_provider(model_input, schema)
+        wire = provider['response_schema']
+    else:
+        wire, projection = project_provider_wire_schema(v1.obj(dict(new_buyer_shadow=schema)))
+        provider = dict(prompt=contract.prompt_for(model_input),input=model_input,response_schema=wire)
     scan = scan_provider_structured_output_schema(wire)
     if scan['status'] != 'PASS':
         raise ValueError('v2_provider_wire_gap')
-    provider = dict(prompt=contract.prompt_for(model_input),input=model_input,response_schema=wire)
     visible_strings = list(_strings(provider))
     legacy_refs = {r['claim_ref'] for r in legacy['rows']}
     for ref in legacy_refs:
@@ -299,6 +304,9 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         delivery_authorized=False,default_enabled=False)
     if digest([v1_request,coverage,census,legacy_records,confidence]) != before:
         raise ValueError('v2_authority_mutation')
+    if compact_wire:
+        request.update(contract=compact.CONTRACT, semantic_input=model_input,
+                       semantic_input_sha256=digest(model_input), input_projection=input_projection)
     return sealed(request)
 
 
@@ -325,8 +333,40 @@ def _required_order_only(schema):
     return result
 
 
+def _compact_provider(model_input, internal):
+    from app.services.model_input_projection import project_context, projection_receipt
+
+    wire_input, _ = project_context('B2', model_input)
+    wire, schema_projection = compact.wire_schema(internal)
+    provider = dict(prompt=compact.output_instructions(contract.prompt_for(model_input)),
+                    input=wire_input, response_schema=wire)
+    return provider, projection_receipt('B2', [model_input['ticker']], model_input, provider,
+                                        validation_schema=internal), schema_projection
+
+
+def is_compact(request):
+    return request.get('contract') == compact.CONTRACT
+
+
+def semantic_input(request):
+    return request['semantic_input'] if is_compact(request) else request['provider_request']['input']
+
+
 def provider_payload(request, *, expected_request_sha256):
     from scripts.kis_eps_wire_calibration import verified
+    if is_compact(request):
+        verified(request, compact.CONTRACT)
+        model_input = semantic_input(request)
+        internal = contract.output_schema(model_input)
+        provider, projection, schema_projection = _compact_provider(model_input, internal)
+        actual = request['provider_request']
+        if (request['semantic_input_sha256'] != digest(model_input)
+                or request['request_sha256'] != expected_request_sha256 or digest(actual) != expected_request_sha256
+                or actual != provider or request['output_schema'] != internal
+                or request['provider_wire_receipt'] != schema_projection or request['input_projection'] != projection
+                or scan_provider_structured_output_schema(provider['response_schema'])['status'] != 'PASS'):
+            raise ValueError('b2_compact_request_freeze_drift')
+        return deepcopy(provider)
     verified(request,contract.CONTRACT)
     provider = request['provider_request']
     if (request['request_sha256'] != expected_request_sha256 or digest(provider) != expected_request_sha256
@@ -341,9 +381,42 @@ def provider_payload(request, *, expected_request_sha256):
     return deepcopy(provider)
 
 
-def validate_result(output, request, *, expected_request_sha256):
-    provider = provider_payload(request,expected_request_sha256=expected_request_sha256)
-    errors = v1.validate_json_schema(output,provider['response_schema'])
+def evaluate_wire_output(output, request, *, expected_request_sha256):
+    """Return the validator verdict, expanded output and the optional expansion proof."""
+    provider = provider_payload(request, expected_request_sha256=expected_request_sha256)
+    errors = v1.validate_json_schema(output, provider['response_schema'])
     if errors:
-        return dict(status='FAIL',errors=['V2_WIRE_OUTPUT_SHAPE']+errors)
-    return contract.validate_output(output['new_buyer_shadow'],provider['input'])
+        return dict(status='FAIL', errors=['V2_WIRE_OUTPUT_SHAPE'] + errors), None, None
+    expanded, proof = output, None
+    if is_compact(request):
+        try:
+            expanded, proof = compact.expand(output, request['output_schema'])
+        except ValueError as exc:
+            return dict(status='FAIL', errors=[str(exc)]), None, None
+        proof.update(semantic_input_sha256=request['semantic_input_sha256'], request_sha256=expected_request_sha256,
+                     provider_schema_sha256=digest(provider['response_schema']),
+                     internal_schema_sha256=digest(request['output_schema']),
+                     input_projection_sha256=digest(request['input_projection']),
+                     wire_output_sha256=digest(output), expanded_output_sha256=digest(expanded))
+    return contract.validate_output(expanded['new_buyer_shadow'], semantic_input(request)), expanded, proof
+
+
+def validate_result(output, request, *, expected_request_sha256):
+    return evaluate_wire_output(output, request, expected_request_sha256=expected_request_sha256)[0]
+
+
+def verify_accepted_output(result, request):
+    """Re-expand a retained wire decision and verify its full result and hashes."""
+    current = is_compact(request)
+    expected_contract = 'production-b2-accepted-result-v2' if current else 'production-b2-accepted-result-v1'
+    if (result.get('contract') != expected_contract or result.get('status') != 'PASS'
+            or result.get('output_sha256') != digest(result.get('output'))):
+        raise ValueError('b2_accepted_output_custody')
+    wire = result['wire_output'] if current else result['output']
+    verdict, expanded, proof = evaluate_wire_output(wire, request,
+        expected_request_sha256=result['request_sha256'])
+    if (verdict['status'] != 'PASS' or result['output'] != expanded
+            or (current and (result['wire_output_sha256'] != digest(wire)
+                             or result['expansion_receipt'] != proof))):
+        raise ValueError('b2_accepted_output_expansion_drift')
+    return verdict

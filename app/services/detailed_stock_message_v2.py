@@ -1597,8 +1597,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     if not isinstance(base, DetailedStockMessagePlan):
         raise ValueError("detailed_v2_complete_business_owner_required")
     detailed_render(packet, base)
-    payload = canonical.provider_payload(b2_request, expected_request_sha256=authorization.request_sha256)
-    context = payload["input"]
+    context = canonical.semantic_input(b2_request)
     if (authorization.generation_id != base.execution_generation_id
             or authorization.source_generation_id != base.source_generation_id
             or context["source_generation"] != base.source_generation_id
@@ -1609,8 +1608,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             or authorization.pass_b_sha256 != digest(base.accepted_calibration.decision)
             or digest(context["authority_digests"]) != authorization.authority_sha256):
         raise ValueError("detailed_v2_current_authority_mismatch")
-    if (b2_result.get("contract") != "production-b2-accepted-result-v1"
-            or b2_result.get("generation_id") != base.execution_generation_id
+    if (b2_result.get("generation_id") != base.execution_generation_id
             or b2_result.get("ticker") != base.ticker
             or b2_result.get("security_id") != authorization.security_id
             or b2_result.get("authorization_sha256") != digest(authorization.model_dump(mode="json"))
@@ -1618,10 +1616,10 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             or b2_result.get("output_sha256") != digest(b2_result.get("output"))
             or b2_result.get("status") != "PASS"):
         raise ValueError("detailed_v2_accepted_b2_required")
-    verdict = canonical.validate_result(b2_result["output"], b2_request,
-        expected_request_sha256=authorization.request_sha256)
-    if verdict["status"] != "PASS":
-        raise ValueError("detailed_v2_semantic_reject")
+    try:
+        canonical.verify_accepted_output(b2_result, b2_request)
+    except (KeyError, ValueError) as exc:
+        raise ValueError('detailed_v2_semantic_reject') from exc
     output = b2_result["output"]["new_buyer_shadow"]
     axes = b2.presentation_plan(output, context)
     decision = base.accepted_calibration.decision
@@ -1679,7 +1677,7 @@ def render_detailed_v2(packet, plan, *, entry_context=None):
         b2_result=plan.b2_result, authorization=plan.authorization, entry_context=entry_context)
     if expected != plan:
         raise ValueError("detailed_v2_plan_changed")
-    model_input = plan.b2_request['provider_request']['input']
+    model_input = canonical.semantic_input(plan.b2_request)
     if model_input.get('step2_quality_version') == 1:
         from datetime import datetime
         from zoneinfo import ZoneInfo

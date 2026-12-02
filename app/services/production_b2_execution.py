@@ -15,6 +15,7 @@ from app.services.unified_run_artifacts import durable_bytes, durable_json
 from app.services.unified_runtime_v2 import CONTRACT as RUNTIME
 from app.services.unified_snapshot_contract import ContractModel, digest
 from app.services import new_buyer_base_contract as wire_contract
+from app.services import new_buyer_compact_output as compact
 from app.services import new_buyer_v2_contract as economic_contract
 from app.services import new_buyer_v2_policy as economic_policy
 from app.services import new_buyer_request_owner as canonical
@@ -22,6 +23,8 @@ from app.services.production_model_profile import sol_high
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 
 SHA = r"^[a-f0-9]{64}$"
+# Reviewed ac4fae74's unchanged V2 schema and validation behavior. Read only.
+_LEGACY_VALIDATOR_SHA256 = '13ad4d005c57d7a21f2973d08b7b0abb1acd92e74ba07401c30650506ee040eb'
 
 
 def file_sha(module):
@@ -84,7 +87,7 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
             raise ValueError('sol_high_b2_retry_forbidden')
     retries = (2 if execution_profile is None else 0) if retries is None else retries
     payload = canonical.provider_payload(request, expected_request_sha256=request["request_sha256"])
-    current = payload["input"]
+    current = canonical.semantic_input(request)
     authority = current["authority_digests"]
     source_generation_id = source_generation_id or generation_id
     if (current["source_generation"] != source_generation_id
@@ -92,19 +95,25 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
             or authority.get("pass_a") != pass_a_sha256
             or authority.get("accepted_b") != pass_b_sha256):
         raise ValueError("production_b2_current_authority_mismatch")
+    validators = [file_sha(canonical), file_sha(economic_contract), file_sha(wire_contract)]
+    if canonical.is_compact(request):
+        from app.services import model_input_projection
+
+        validators.extend((file_sha(compact), file_sha(model_input_projection)))
     return cls(
         generation_id=generation_id, source_generation_id=source_generation_id,
         ticker=current["ticker"], security_id=current["security_id"],
         request_sha256=digest(payload), prompt_sha256=digest(payload["prompt"]),
         schema_sha256=digest(payload["response_schema"]), policy_sha256=file_sha(economic_policy),
-        validator_sha256=digest([file_sha(canonical), file_sha(economic_contract), file_sha(wire_contract)]),
+        validator_sha256=digest(validators),
         authority_sha256=digest(authority), source_envelope_sha256=source_envelope_sha256,
         owner_sha256=owner_sha256, core_sha256=core_sha256, pass_a_sha256=pass_a_sha256,
         pass_b_sha256=pass_b_sha256, transport_form_retries=retries)
 
 
 def verify_authorization(request, authorization, *, generation_id, source_envelope_sha256,
-                         owner_sha256, core_sha256, pass_a_sha256, pass_b_sha256, source_generation_id=None):
+                         owner_sha256, core_sha256, pass_a_sha256, pass_b_sha256, source_generation_id=None,
+                         archived=False):
     if type(authorization) not in (ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2):
         raise ValueError('production_b2_authorization_type')
     expected = authorize_b2(request, generation_id=generation_id,
@@ -112,6 +121,8 @@ def verify_authorization(request, authorization, *, generation_id, source_envelo
         core_sha256=core_sha256, pass_a_sha256=pass_a_sha256, pass_b_sha256=pass_b_sha256,
         retries=authorization.transport_form_retries, source_generation_id=source_generation_id,
         execution_profile=SOL_HIGH_V1 if type(authorization) is ProductionB2ExecutionAuthorizationV2 else None)
+    if archived and not canonical.is_compact(request) and authorization.validator_sha256 == _LEGACY_VALIDATOR_SHA256:
+        expected = expected.model_copy(update={'validator_sha256': _LEGACY_VALIDATOR_SHA256})
     if expected != authorization:
         raise ValueError("production_b2_detached_authorization_drift")
 
@@ -173,9 +184,13 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
     return result
 
 
-def _read_wire_output(raw, schema):
+def _decode_b2_raw(raw, request):
+    return compact.decode_wire(raw) if canonical.is_compact(request) else json.loads(raw)
+
+
+def _read_wire_output(raw, schema, request):
     try:
-        parsed = json.loads(raw)
+        parsed = _decode_b2_raw(raw, request)
     except (UnicodeError, ValueError, RecursionError):
         return None, 'RESPONSE_FORM_FAILURE', ['JSON_DECODE_FAILURE']
     if wire_contract.validate_json_schema(parsed, schema):
@@ -218,7 +233,7 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
                "generation_id": authorization.generation_id, "classification": "INTENT"}
         attempt = directory / f"attempt-{ordinal}"
         durable_json(attempt / "intent.json", row, exclusive=True)
-        parsed = None
+        wire = expanded = proof = None
         try:
             from app.services.research_no_send_run import current_stage_timer
             scope = dict(stage='B2', panel=authorization.ticker) if type(authorization) is ProductionB2ExecutionAuthorizationV2 else {}
@@ -250,15 +265,18 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
             # Raw bytes are durable before decoding or semantic validation.
             durable_bytes(attempt / "response.raw", raw, exclusive=True)
             row["raw_sha256"] = hashlib.sha256(raw).hexdigest()
-            parsed, classification, errors = _read_wire_output(raw, payload['response_schema'])
+            wire, classification, errors = _read_wire_output(raw, payload['response_schema'], frozen)
             if classification:
                 row['classification'] = classification
                 if isolate_output:
                     row['output_errors'] = errors
             else:
-                verdict = canonical.validate_result(parsed, frozen, expected_request_sha256=authorization.request_sha256)
+                verdict, expanded, proof = canonical.evaluate_wire_output(wire, frozen,
+                    expected_request_sha256=authorization.request_sha256)
                 row.update(classification="SEMANTIC_REJECT" if verdict["status"] != "PASS" else "ACCEPTED",
                            semantic_verdict=verdict)
+                if proof is not None:
+                    row['expansion_receipt_sha256'] = digest(proof)
         if request != frozen or digest(payload) != authorization.request_sha256:
             raise ValueError("production_b2_request_mutation")
         attempts.append(row)
@@ -270,21 +288,22 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
         if isolate_output and row['classification'] in B2_FORMAT_OMISSION_BY_CLASSIFICATION:
             raise B2OutputReject(ordinal, row['classification'])
         if row["classification"] == "ACCEPTED":
-            result = _accepted_b2(authorization, parsed, attempts)
+            result = _accepted_b2(authorization, expanded, attempts, wire=wire, proof=proof)
             durable_json(directory / "accepted.json", result, exclusive=True)
             return result
     raise ModelTransportError("production_b2_transport_form_budget_exhausted")
 
 
 def verify_b2_semantic_rejection(directory, *, ordinal, expected_request=None,
-                                 expected_authorization=None, expected_ticker=None):
+                                 expected_authorization=None, expected_ticker=None, archived=True):
     """Keep the existing semantic proof format for preserved campaigns."""
     return verify_b2_output_rejection(directory, ordinal=ordinal, classification='SEMANTIC_REJECT',
-        expected_request=expected_request, expected_authorization=expected_authorization, expected_ticker=expected_ticker)
+        expected_request=expected_request, expected_authorization=expected_authorization, expected_ticker=expected_ticker,
+        archived=archived)
 
 
 def verify_b2_output_rejection(directory, *, ordinal, classification, expected_request=None,
-                               expected_authorization=None, expected_ticker=None):
+                               expected_authorization=None, expected_ticker=None, archived=False):
     """Read and independently verify a rejected, reaped regular B2 attempt."""
     from app.services.research_artifact_budget import plain_path
 
@@ -311,7 +330,7 @@ def verify_b2_output_rejection(directory, *, ordinal, classification, expected_r
         raise ValueError(f'production_b2_{proof_type}_original_binding')
     authority = auth.model_dump(include={"generation_id", "source_generation_id", "source_envelope_sha256",
         "owner_sha256", "core_sha256", "pass_a_sha256", "pass_b_sha256"})
-    verify_authorization(request, auth, **authority)
+    verify_authorization(request, auth, **authority, archived=archived)
     payload = canonical.provider_payload(request, expected_request_sha256=auth.request_sha256)
     scope = dict(request_sha256=auth.request_sha256, authorization_sha256=digest(auth_value),
                  generation_id=auth.generation_id)
@@ -355,12 +374,13 @@ def verify_b2_output_rejection(directory, *, ordinal, classification, expected_r
                                   or type(obs.get('cli_returncode')) is not int
                                   or obs['cli_returncode'] != 0 or obs.get('cli_started') is not True))):
         raise ValueError(f'production_b2_{proof_type}_worker_response_binding')
-    parsed, actual_classification, errors = _read_wire_output(raw, payload['response_schema'])
+    parsed, actual_classification, errors = _read_wire_output(raw, payload['response_schema'], request)
     if semantic:
         if actual_classification:
             raise ValueError("production_b2_semantic_response_not_wire_valid")
-        verdict = canonical.validate_result(parsed, request, expected_request_sha256=auth.request_sha256)
-        if verdict.get("status") != "FAIL" or receipt.get("semantic_verdict") != verdict:
+        verdict, _, proof = canonical.evaluate_wire_output(parsed, request, expected_request_sha256=auth.request_sha256)
+        if (verdict.get("status") != "FAIL" or receipt.get("semantic_verdict") != verdict
+                or receipt.get('expansion_receipt_sha256') != (digest(proof) if proof is not None else None)):
             raise ValueError("production_b2_semantic_verdict_binding")
         reason = dict(semantic_errors=verdict['errors'])
     else:
@@ -373,13 +393,55 @@ def verify_b2_output_rejection(directory, *, ordinal, classification, expected_r
                 attempt_id=obs["invocation"], prompt_sha256=prompt_sha256, schema_sha256=schema_sha256, **reason)
 
 
-def _accepted_b2(authorization, parsed, attempts):
-    return {"contract": "production-b2-accepted-result-v1", "generation_id": authorization.generation_id,
+def _accepted_b2(authorization, expanded, attempts, *, wire=None, proof=None):
+    result = {"contract": "production-b2-accepted-result-v1", "generation_id": authorization.generation_id,
                 "ticker": authorization.ticker, "security_id": authorization.security_id,
                 "request_sha256": authorization.request_sha256,
                 "authorization_sha256": digest(authorization.model_dump(mode="json")),
-                "output": parsed, "output_sha256": digest(parsed), "attempts": attempts,
+                "output": expanded, "output_sha256": digest(expanded), "attempts": attempts,
                 "semantic_retries": 0, "status": "PASS"}
+    if proof is not None:
+        result.update(contract='production-b2-accepted-result-v2', wire_output=wire, wire_output_sha256=digest(wire),
+                      expansion_receipt=proof)
+    return result
+
+
+def verify_accepted_artifact(directory, result, expected_authorization):
+    """Read canonical stored request, original raw and versioned accepted proof."""
+    from app.services.research_artifact_budget import plain_path
+
+    directory = plain_path(Path(directory))
+    request = json.loads(plain_path(directory/'request.json').read_bytes())
+    auth_record = json.loads(plain_path(directory/'authorization.json').read_bytes())
+    attempt = result['attempts'][-1]
+    if type(attempt['ordinal']) is not int or attempt['ordinal'] < 1:
+        raise ValueError('b2_cold_attempt_ordinal')
+    attempt_dir = directory/f"attempt-{attempt['ordinal']}"
+    raw_path = plain_path(attempt_dir/'response.raw')
+    if canonical.is_compact(request) and not 0 < raw_path.stat().st_size <= 128*1024:
+        raise ValueError('b2_cold_raw_length')
+    raw = raw_path.read_bytes()
+    expected_wire = result['wire_output'] if canonical.is_compact(request) else result['output']
+    if (hashlib.sha256(raw).hexdigest() != attempt['raw_sha256'] or _decode_b2_raw(raw, request) != expected_wire
+            or json.loads(plain_path(directory/'accepted.json').read_bytes()) != result
+            or auth_record != expected_authorization):
+        raise ValueError('research_timeout_cold_b2_artifact_drift')
+    canonical.verify_accepted_output(result, request)
+    if canonical.is_compact(request):
+        profile = SOL_HIGH_V1 if auth_record.get('execution_profile') == SOL_HIGH_V1.contract else None
+        auth = parse_authorization(auth_record, execution_profile=profile)
+        scope = auth.model_dump(include={'generation_id', 'source_generation_id', 'source_envelope_sha256',
+                                        'owner_sha256', 'core_sha256', 'pass_a_sha256', 'pass_b_sha256'})
+        verify_authorization(request, auth, **scope)
+        binding = dict(ordinal=attempt['ordinal'], generation_id=auth.generation_id, request_sha256=auth.request_sha256,
+                       authorization_sha256=digest(auth_record))
+        if (auth.model_dump(mode='json') != auth_record or result['authorization_sha256'] != binding['authorization_sha256']
+                or json.loads(plain_path(attempt_dir/'intent.json').read_bytes()) != dict(binding, classification='INTENT')
+                or json.loads(plain_path(attempt_dir/'receipt.json').read_bytes()) != attempt
+                or attempt.get('classification') != 'ACCEPTED' or any(attempt.get(k) != v for k,v in binding.items())
+                or attempt.get('expansion_receipt_sha256') != digest(result['expansion_receipt'])):
+            raise ValueError('b2_cold_expansion_receipt_drift')
+    return request
 
 
 def recover_saved_b2(request, authorization, *, current_binding, directory, runtime_root=None, invocation_run_id=None):
@@ -387,7 +449,7 @@ def recover_saved_b2(request, authorization, *, current_binding, directory, runt
     from app.services.research_artifact_budget import plain_path
     if type(authorization) is not ProductionB2ExecutionAuthorizationV2:
         raise ValueError('saved_b2_recovery_profile')
-    verify_authorization(request, authorization, **current_binding)
+    verify_authorization(request, authorization, **current_binding, archived=True)
     directory = plain_path(Path(directory))
     def read(name):
         return json.loads(plain_path(directory / name).read_bytes())
@@ -413,19 +475,23 @@ def recover_saved_b2(request, authorization, *, current_binding, directory, runt
                 or any(receipt.get(k) != v for k, v in scope.items())
                 or receipt.get('raw_sha256') != hashlib.sha256(raw).hexdigest())):
         raise ValueError('saved_b2_incomplete_or_unbound_result')
-    parsed = json.loads(raw)
+    parsed = _decode_b2_raw(raw, request)
     payload = canonical.provider_payload(request, expected_request_sha256=authorization.request_sha256)
-    verdict = canonical.validate_result(parsed, request, expected_request_sha256=authorization.request_sha256)
-    if (wire_contract.validate_json_schema(parsed, payload['response_schema'])
-            or verdict['status'] != 'PASS' or receipt is not None and receipt.get('semantic_verdict') != verdict):
+    verdict, expanded, proof = canonical.evaluate_wire_output(parsed, request,
+        expected_request_sha256=authorization.request_sha256)
+    if (wire_contract.validate_json_schema(parsed, payload['response_schema']) or verdict['status'] != 'PASS'
+            or receipt is not None and (receipt.get('semantic_verdict') != verdict
+                or receipt.get('expansion_receipt_sha256') != (digest(proof) if proof is not None else None))):
         raise ValueError('saved_b2_unaccepted_raw')
     if receipt is None:
         receipt = dict(scope, classification='ACCEPTED', raw_sha256=hashlib.sha256(raw).hexdigest(),
             semantic_verdict=verdict, execution_observation=observation)
+        if proof is not None:
+            receipt['expansion_receipt_sha256'] = digest(proof)
         if not raw_path.exists():
             durable_bytes(raw_path, raw, exclusive=True)
         durable_json(receipt_path, receipt, exclusive=True)
-    result = _accepted_b2(authorization, parsed, [receipt])
+    result = _accepted_b2(authorization, expanded, [receipt], wire=parsed, proof=proof)
     path = directory / 'accepted.json'
     if path.exists():
         if read('accepted.json') != result:

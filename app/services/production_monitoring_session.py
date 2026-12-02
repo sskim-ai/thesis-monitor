@@ -518,4 +518,4 @@ class ProductionMonitoringSession:
         coverage, census = self.source["coverage"], self.source["census"]
         return b2.build_request(enabled=True, v1_request=first, coverage=coverage, census=census,
             coverage_sha=coverage["receipt_sha256"], census_sha=census["receipt_sha256"], legacy_records=legacy,
-            step2_quality=True)
+            step2_quality=True, compact_wire=getattr(self, 'compact_model_input', False))
