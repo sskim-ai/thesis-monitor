@@ -187,7 +187,9 @@ class ProductionRuntimeBridgeV1:
                                 payload_sha256=digest(payload), output_sha256=receipt['raw_sha256'])
                         durable_json(path/'receipt.json', receipt, exclusive=True)
                         return dict(batch=request['batch'], subjects=list(request['subjects']), output=output,
-                            payload_sha256=digest(payload), raw_sha256=receipt['raw_sha256'])
+                            payload_sha256=digest(payload), raw_sha256=receipt['raw_sha256'],
+                            **({'wire_projection_sha256': request['wire_projection_sha256']}
+                               if 'wire_projection_sha256' in request else {}))
             durable_json(path/'receipt.json', receipt, exclusive=True)
             if profile and transport_failure is not None:
                 if isinstance(transport_failure, TimeoutError) and not isinstance(transport_failure, ModelTransportError):
@@ -223,6 +225,7 @@ class ProductionRuntimeBridgeV1:
             session = ProductionMonitoringSession(directory/'canonical', market=child.market,
                 generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
                 source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
+                compact_model_input=child.plan.batch_local_dependencies and child.include_summary,
                 **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}))
             return session, collection
         source = collection.packet['monitoring_input']
@@ -282,6 +285,7 @@ class ProductionRuntimeBridgeV1:
                         continue
                     row = by_batch.pop(item['batch'])
                     if (row['subjects']!=list(item['subjects']) or row['payload_sha256']!=digest(item['payload'])
+                            or row.get('wire_projection_sha256') != item.get('wire_projection_sha256')
                             or row['raw_sha256']!=budget.accepted.get(sid)):
                         raise ValueError('production_upstream_payload_drift')
                     session.accept(stage,item,row['output'])
@@ -294,6 +298,7 @@ class ProductionRuntimeBridgeV1:
                 raise ValueError('production_upstream_batch_coverage')
             for item, row in zip(captured, rows, strict=True):
                 if (row['batch'] != item['batch'] or row['subjects'] != list(item['subjects'])
+                        or row.get('wire_projection_sha256') != item.get('wire_projection_sha256')
                         or row['payload_sha256'] != digest(item['payload'])):
                     raise ValueError('production_upstream_payload_drift')
                 session.accept(stage, item, row['output'])

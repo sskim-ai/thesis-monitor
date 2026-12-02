@@ -239,33 +239,44 @@ def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, 
             raise ValueError('render_context_legacy_accepted_drift')
         accepted[stage] = row
     core, a, b = accepted['CORE'], accepted['A'], accepted['B']
-    saved = _read(sealed/'requests'/'pass-b'/market/f'batch-{batch_id:02d}'/'request-receipt.json')
+    request_folder = sealed/'requests'/'pass-b'/market/f'batch-{batch_id:02d}'
+    saved = _read(request_folder/'request-receipt.json')
     if (digest(saved['payload']) != batch['payload_sha256'] or saved['subjects'] != batch['subjects']
+            or saved.get('wire_projection_sha256') != batch.get('wire_projection_sha256')
             or saved['stage'] != 'pass-b' or saved['market'] != market
             or saved['execution_generation_id'] != binding['run_id']
             or saved['source_generation_id'] != binding['source_generation']):
         raise ValueError('render_context_legacy_pass_b_input')
-    # Unpack only the two wire projections. The full context digest must also
-    # match the original B2 authority before the recovered inputs can be used.
-    wire = saved['payload']['input'][ticker]
-    bctx = dict(wire)
-    ids = [r['ref_id'] for r in wire['decision_evidence']]
-    refs = dict(wire['source_evidence_binding'])
-    for key in ('emitted_ref_ids', 'ordered_retained_refs'):
-        if refs.get(key) == {'same_ordered_values_as': 'decision_evidence[].ref_id'}:
-            refs[key] = ids
-    bctx['source_evidence_binding'] = refs
-    if 'native_technical_context' in wire:
-        bctx['native_technical_context'] = domain.pre.native_technical_context(d['view'], bctx)
-    if (model_wire_context('pass-b', {ticker: bctx})[ticker] != wire
-            or wire['r2_core_effects'] != core['effects']
-            or wire['r2_policy_capability']['source_binding_sha256'] != refs['source_use_binding_sha256']):
+    if 'wire_projection_sha256' in saved:
+        from app.services.production_monitoring_session import verify_model_input_files
+
+        schema = _read(request_folder/'internal-semantic-schema.json')
+        if digest(schema) != saved['internal_schema_sha256']:
+            raise ValueError('render_context_pass_b_semantic_schema_drift')
+        bctx = verify_model_input_files(request_folder, saved, schema)[ticker]
+    else:
+        # Recover full context using the archived B wire transform.
+        wire = saved['payload']['input'][ticker]
+        bctx = dict(wire)
+        ids = [r['ref_id'] for r in wire['decision_evidence']]
+        refs = dict(wire['source_evidence_binding'])
+        for key in ('emitted_ref_ids', 'ordered_retained_refs'):
+            if refs.get(key) == {'same_ordered_values_as': 'decision_evidence[].ref_id'}:
+                refs[key] = ids
+        bctx['source_evidence_binding'] = refs
+        if 'native_technical_context' in wire:
+            bctx['native_technical_context'] = domain.pre.native_technical_context(d['view'], bctx)
+        if model_wire_context('pass-b', {ticker: bctx})[ticker] != wire:
+            raise ValueError('render_context_legacy_pass_b_projection_drift')
+    if (bctx['r2_core_effects'] != core['effects']
+            or bctx['r2_policy_capability']['source_binding_sha256'] !=
+                bctx['source_evidence_binding']['source_use_binding_sha256']):
         raise ValueError('render_context_legacy_pass_b_input')
     valuation = bctx['r2_valuation']
     entries = domain.materialize_ranges(valuation, bctx['r2_eligible_range_catalog'], b['tactical_choice'])
     accepted_plan = bind_accepted_stock(ticker=ticker, packet=packet, generation=binding['run_id'],
         source_generation=binding['source_generation'], core=core, decision=b, entries=entries,
-        policy=domain.c.policy, capability=wire['r2_policy_capability'], ranges=valuation,
+        policy=domain.c.policy, capability=bctx['r2_policy_capability'], ranges=valuation,
         detail=(a, bctx, stock))
     prepared = prepare_accepted_stock(packet=packet, accepted=accepted_plan, source=stock,
         core=core, pass_a=a, pass_b_context=bctx, forward=(source.get('forward_views') or {}).get(ticker),

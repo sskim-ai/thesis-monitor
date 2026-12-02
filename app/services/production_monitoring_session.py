@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.services.provider_valuation_calibration_context import require_direction_isolation
+from app.services.model_input_projection import project_context, projection_prompt, projection_receipt
 from app.services.unavailable_price_valuation import shadow_request_context
 from app.services.unified_run_artifacts import durable_bytes, durable_json
 from app.services.unified_snapshot_contract import digest
@@ -57,6 +58,28 @@ def model_wire_context(stage_name, context):
     return projected
 
 
+def verify_model_input_files(path, request, schema):
+    """Read a recorded batch by its frozen projector, or by the legacy identity rule."""
+    from app.services.research_artifact_budget import plain_path
+
+    def read(name):
+        return json.loads(plain_path(path / name).read_bytes())
+
+    full = read('subject-context.json')
+    if 'wire_projection_sha256' not in request:
+        if full != request['payload']['input']:
+            raise ValueError('production_legacy_model_input_drift')
+        return full
+    payload = request['payload']
+    receipt = read('wire-projection.json')
+    if (digest(receipt) != request['wire_projection_sha256']
+            or read('wire-context.json') != payload['input']
+            or receipt != projection_receipt(request['stage'], request['subjects'], full, payload,
+                                             validation_schema=schema)):
+        raise ValueError('production_model_wire_projection_drift')
+    return full
+
+
 class ProductionMonitoringSession:
     POLICY = domain.c.policy
     DETAILED_PRESENTATION = True
@@ -72,10 +95,11 @@ class ProductionMonitoringSession:
     def __init__(self, root, *, market, generation_id, source, source_generation_id=None,
                  authority_native_v2=False, native_owner_parent=None, native_parent_scope=None,
                  manual_native_v1=False, manual_source_owner=None, frozen_cohort=None, cohort_source_owner=None,
-                 batch_local_dependencies=False):
+                 batch_local_dependencies=False, compact_model_input=False):
         if batch_local_dependencies and frozen_cohort is None:
             raise ValueError('partial_batch_requires_frozen_cohort')
         self.batch_local_dependencies = batch_local_dependencies
+        self.compact_model_input = compact_model_input
         self.unissued = {}
         self._failed_batches = set()
         if frozen_cohort is not None:
@@ -328,13 +352,14 @@ class ProductionMonitoringSession:
         if request not in self.captured.get(stage, ()):
             raise ValueError('production_model_build_not_captured')
         path = Path(request['directory'])
+        schema = json.loads((path/'internal-semantic-schema.json').read_bytes())
         if (json.loads((path/'request-receipt.json').read_bytes()) != request
                 or digest(request['payload']) != request['payload_sha256']
-                or json.loads((path/'subject-context.json').read_bytes()) != request['payload']['input']
                 or json.loads((path/'provider-wire-schema.json').read_bytes()) != request['payload']['response_schema']
-                or digest(json.loads((path/'internal-semantic-schema.json').read_bytes())) != request['internal_schema_sha256']
+                or digest(schema) != request['internal_schema_sha256']
                 or (path/'prompt.txt').read_text() != request['payload']['prompt']):
             raise ValueError('production_model_build_receipt_or_source_drift')
+        verify_model_input_files(path, request, schema)
 
     def valuation_context(self, ticker):
         return deepcopy(self.source["valuation_contexts"][ticker])
@@ -375,9 +400,16 @@ class ProductionMonitoringSession:
         if scan["status"] != "PASS":
             raise ValueError("production_provider_wire_schema_gap")
         destination = self.requests / stage_name / self.market / f"batch-{spec['batch']:02d}"
-        context = model_wire_context(stage_name, context)
-        payload = dict(prompt=frozen_context_prompt(stage_name, prompt, context),
-                       input=deepcopy(context), response_schema=wire)
+        compact = getattr(self, 'compact_model_input', False)
+        if compact:
+            projected, _ = project_context(stage_name, context)
+            if stage_name in {'core', 'pass-a'}:
+                require_direction_isolation(projected)
+            prompt = projection_prompt(stage_name, prompt)
+        else:
+            context = projected = model_wire_context(stage_name, context)
+        payload = dict(prompt=frozen_context_prompt(stage_name, prompt, projected),
+                       input=deepcopy(projected), response_schema=wire)
         for name, value in (("subject-context", context), ("internal-semantic-schema", schema),
                             ("provider-wire-schema", wire), ("provider-wire-projection", projection), ("provider-dialect-scan", scan)):
             durable_json(destination / (name + ".json"), value, exclusive=True)
@@ -385,6 +417,11 @@ class ProductionMonitoringSession:
         request = {"directory": str(destination), **spec, "stage": stage_name,
             "execution_generation_id": self.gen, "source_generation_id": self.source_gen,
             "payload": payload, "payload_sha256": digest(payload), "internal_schema_sha256": digest(schema)}
+        if compact:
+            receipt = projection_receipt(stage_name, spec['subjects'], context, payload, validation_schema=schema)
+            durable_json(destination / 'wire-context.json', projected, exclusive=True)
+            durable_json(destination / 'wire-projection.json', receipt, exclusive=True)
+            request['wire_projection_sha256'] = digest(receipt)
         durable_json(destination / "request-receipt.json", request, exclusive=True)
         return request
 
@@ -440,9 +477,9 @@ class ProductionMonitoringSession:
         schema = json.loads((destination / "internal-semantic-schema.json").read_bytes())
         if (digest(schema) != request["internal_schema_sha256"]
                 or digest(request["payload"]) != request["payload_sha256"]
-                or json.loads((destination / "subject-context.json").read_bytes()) != request["payload"]["input"]
                 or domain.owner.validate_json_schema(output, schema)):
             raise ValueError("production_internal_schema_or_request_drift")
+        verify_model_input_files(destination, request, schema)
         spec = {k: request[k] for k in ("market", "batch", "subjects")}
         validated = self.sealed / "validated" / stage / str(request["batch"])
         self._pending_output = (STAGE_NAMES[stage], spec, request, output, validated)
