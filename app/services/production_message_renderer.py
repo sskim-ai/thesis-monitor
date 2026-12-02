@@ -56,9 +56,16 @@ def market_message(session, *, sector_taxonomy_version=None, macro_display_captu
         close = claim['components'][0]['exact_value']
         pct = next((part['exact_value'] for part in claim['components'] if part['value_role'] == 'RETURN'), None)
         completed_night.append(dict(fact_ref=details['fact_ref'], claim_id=claim['claim_id'],
-            date=details['sourced_observation'], label=details['compact_label'], close=close, day_change_pct=pct))
+            date=details['sourced_observation'], label=details['compact_label'], close=close,
+            **(dict(change_pct=pct, reference_session=details['reference_session'],
+                    reference_date=details['reference_date']) if 'kis_night_policy' in details
+               else dict(day_change_pct=pct))))
     if completed_night:
         message['completed_kr_night_summary'] = completed_night
+    if (source.get('night_futures_ownership') or {}).get('kis_night_policy'):
+        missing = source.get('night_futures_cautions') or []
+        if missing:
+            message['kis_night_missing'] = missing
     if include_preopen:
         from app.services.preopen_sources import saved_market_rows
 

@@ -11,16 +11,17 @@ import httpx
 from pydantic import TypeAdapter
 
 from app.jobs.probe_krx_night_futures import (
-    KRX_FUTURES_DAILY_URL, USER_AGENT, _attach_fetch_telemetry,
+    KRX_FUTURES_DAILY_URL, _attach_fetch_telemetry,
     _parse_row, _rows, exact_payload_error, parse_krx_futures_payloads,
 )
 from app.macro.providers.base import MacroProviderResult
 from app.macro.providers.krx import materialize_night_probe
 from app.services.kis_night_collection import (
-    KIS_AUTH_PATH, KIS_MASTER_URL, KIS_ORIGIN, KIS_QUOTE_PATH, NightPlan, NightRequest,
+    KIS_AUTH_PATH, KIS_MASTER_URL, KIS_ORIGIN, KIS_QUOTE_PATH, NightPlan,
     collect_kis_night, copy_kis_night_admissions, execute_kis_night_request,
-    kis_night_cache_path, original_contracts_for_plan, prepare_kis_night,
+    kis_night_cache_path, prepare_kis_night,
 )
+from app.services.kis_night_rest import KIS_NIGHT_POLICY
 from app.services.night_futures_product_scope import PRODUCT_METADATA
 from app.services.night_futures_session_mapping_service import KST
 from app.services.research_artifact_budget import plain_path
@@ -29,7 +30,8 @@ from app.services.unified_snapshot_contract import digest
 
 KIS_PROVIDER = 'kis_night_rest'
 KRX_PROVIDER = 'krx_night_futures'
-CONTRACT = 'selected-regular-kr-night-rest-v1'
+CONTRACT = 'selected-regular-kr-night-rest-v2'
+LEGACY_CONTRACT = 'selected-regular-kr-night-rest-v1'
 COLLECTION_SLICE_SECONDS = 25
 
 
@@ -45,17 +47,14 @@ def night_source_policy(policy):
     return UnifiedSourcePolicy(policy.allowed_providers | {'kis'})
 
 
-def regular_night_endpoints(*, krx_available):
+def regular_night_endpoints():
     def route(url, label, method):
         uri = urlsplit(url)
         return dict(endpoint=label, host=uri.hostname, prefix=uri.path, ports=[uri.port or 443], methods=[method])
 
-    result = {KIS_PROVIDER: [route(KIS_ORIGIN + KIS_AUTH_PATH, 'KIS_NIGHT_AUTH', 'POST'),
+    return {KIS_PROVIDER: [route(KIS_ORIGIN + KIS_AUTH_PATH, 'KIS_NIGHT_AUTH', 'POST'),
                             route(KIS_ORIGIN + KIS_QUOTE_PATH, 'KIS_NIGHT_CHART', 'GET'),
                             route(KIS_MASTER_URL, 'KIS_NIGHT_MASTER', 'GET')]}
-    if krx_available:
-        result[KRX_PROVIDER] = [route(KRX_FUTURES_DAILY_URL, 'KRX_NIGHT_FALLBACK', 'GET')]
-    return result
 
 
 def _fallback_dates(plan):
@@ -80,40 +79,33 @@ def make_regular_night_plan(at, *, settings, kr_run_root):
     path = kis_night_cache_path({'kr': kr_run_root}, settings)
     if path is None or not path.is_absolute():
         raise ValueError('regular_kis_night_cache_unavailable')
-    plan = prepare_kis_night(as_of=at, cache_directory=path, settings=settings)
-    pinned, captures, slots = {}, {}, []
-    for target in _fallback_dates(plan):
-        try:
-            raw, receipt = read_retained_krx_night_partition(path, target, at, plan.session)
-        except (ValueError, OSError, KeyError, TypeError):
-            if settings.krx_open_api_key and any(f'{p}:D' not in plan.cache_keys for p in PRODUCT_METADATA):
-                slots.append(target.isoformat())
-        else:
-            pinned[target.isoformat()] = digest(receipt)
-            captures[target] = raw, receipt
-    if captures:
-        contracts = original_contracts_for_plan(plan, path)
-        day_references = krx_same_contract_day_references(captures, plan.session, contracts, plan.evidence, at)
-        if day_references:
-            plan = prepare_kis_night(as_of=at, cache_directory=path, settings=settings, day_references=day_references)
-    return dict(contract=CONTRACT, chart=plan.to_wire(), cache_directory=str(path),
-                krx_slots=slots, retained_krx=pinned)
+    plan = prepare_kis_night(as_of=at, cache_directory=path, settings=settings,
+        network_allowed=getattr(settings, 'kis_kr_night_rest_enabled', False))
+    return dict(contract=CONTRACT, chart=plan.to_wire(), cache_directory=str(path))
 
 
 def regular_night_slots(value, *, at):
-    if set(value) != {'contract', 'chart', 'cache_directory', 'krx_slots', 'retained_krx'} or value['contract'] != CONTRACT:
+    fields = {'contract', 'chart', 'cache_directory'}
+    legacy = value.get('contract') == LEGACY_CONTRACT
+    if legacy:
+        fields |= {'krx_slots', 'retained_krx'}
+    if set(value) != fields or value['contract'] not in {CONTRACT, LEGACY_CONTRACT}:
         raise ValueError('regular_kis_night_plan_contract')
     plan = NightPlan.from_wire(value['chart'])
+    if plan.as_of != at or not Path(value['cache_directory']).is_absolute() or plan.legacy != legacy:
+        raise ValueError('regular_kis_night_plan_scope')
+    slots = {'kis-night:' + slot: KIS_PROVIDER for slot in plan.slots}
+    if not legacy:
+        return slots
+    # Archived v1 plans keep the original request budget and logical slot identities.
     date_keys = [x.isoformat() for x in _fallback_dates(plan)]
     raw_fallback = value['krx_slots']
     pinned = value['retained_krx']
-    if (plan.as_of != at or not Path(value['cache_directory']).is_absolute()
-            or not isinstance(pinned, dict) or set(pinned) - set(date_keys)
+    if (not isinstance(pinned, dict) or set(pinned) - set(date_keys)
             or any(len(sha) != 64 or set(sha) - set('0123456789abcdef') for sha in pinned.values())
             or set(pinned) & set(raw_fallback) or raw_fallback != [x for x in date_keys if x in raw_fallback]):
         raise ValueError('regular_kis_night_plan_scope')
-    return {**{'kis-night:' + slot: KIS_PROVIDER for slot in plan.slots},
-            **{'kis-night-krx:' + target: KRX_PROVIDER for target in raw_fallback}}
+    return {**slots, **{'kis-night-krx:' + target: KRX_PROVIDER for target in raw_fallback}}
 
 
 def _krx_payload(raw, receipt, target, session, cutoff):
@@ -251,8 +243,8 @@ def krx_same_contract_day_references(captures, session, contract_rows, evidence,
 
 
 class _CountedNightRequest(httpx.AsyncBaseTransport):
-    def __init__(self, inner, ledger, plan, logical, provider, guard, deadline):
-        self.inner, self.ledger, self.plan, self.logical, self.provider, self.guard = inner, ledger, plan, logical, provider, guard
+    def __init__(self, inner, ledger, plan, logical, guard, deadline):
+        self.inner, self.ledger, self.plan, self.logical, self.guard = inner, ledger, plan, logical, guard
         self.deadline = deadline
 
     async def handle_async_request(self, request):
@@ -261,12 +253,12 @@ class _CountedNightRequest(httpx.AsyncBaseTransport):
         ledger, plan = self.ledger, self.plan
         runtime = RuntimeCap(ledger.worker_binding())
         state = runtime.state()
-        if self.provider in state['stopped_providers']:
+        if KIS_PROVIDER in state['stopped_providers']:
             raise httpx.TransportError('optional_night_provider_stopped')
-        key = ledger.before_http(market=plan.market, provider=self.provider, logical_id=self.logical,
+        key = ledger.before_http(market=plan.market, provider=KIS_PROVIDER, logical_id=self.logical,
                                  plan_sha256=plan.plan_sha256)
         try:
-            physical = reserve_request(runtime, request, provider=self.provider, market=plan.market, subject='*',
+            physical = reserve_request(runtime, request, provider=KIS_PROVIDER, market=plan.market, subject='*',
                 phase='SOURCE', owner='RegularKisNightSource', optional_regular_kis_night=self.logical)
         except BaseException:
             ledger.result(key, ok=False)
@@ -291,85 +283,42 @@ class _CountedNightRequest(httpx.AsyncBaseTransport):
 async def collect_regular_night(*, plan, settings, ledger, root, inner, guard, cutoff, clock=None):
     """Use one optional branch of the existing regular Source and shared physical journal."""
     value = plan.kis_night_rest
+    if value['contract'] != CONTRACT:
+        raise ValueError('regular_kis_night_legacy_replay_only')
     chart = NightPlan.from_wire(value['chart'])
     slots = regular_night_slots(value, at=plan.frozen_at)
     cache = plain_path(Path(value['cache_directory']))
     destination = plain_path(Path(root) / 'kis-night-rest')
     clock = clock or (lambda: datetime.now(timezone.utc))
 
-    async def send(request, *, logical, provider):
-        if slots.get(logical) != provider:
+    async def kis_execute(request):
+        logical = 'kis-night:' + request.slot
+        if slots.get(logical) != KIS_PROVIDER:
             raise ValueError('regular_kis_night_unplanned_request')
         remaining = (cutoff - clock()).total_seconds() - 2
         if remaining <= 0:
             return None
         deadline = asyncio.timeout(min(8, remaining))
-        counted = _CountedNightRequest(inner, ledger, plan, logical, provider, guard, deadline)
+        counted = _CountedNightRequest(inner, ledger, plan, logical, guard, deadline)
         async with deadline:
             async with httpx.AsyncClient(transport=counted, follow_redirects=False) as client:
                 return await execute_kis_night_request(client, request, clock)
 
-    async def kis_execute(request):
-        return await send(request, logical='kis-night:' + request.slot, provider=KIS_PROVIDER)
-
-    captures, fallback_attempts = {}, []
-    for label, pin in value['retained_krx'].items():
-        target = date.fromisoformat(label)
-        try:
-            raw, receipt = read_retained_krx_night_partition(cache, target, chart.as_of, chart.session)
-        except (ValueError, OSError):
-            continue
-        if digest(receipt) == pin:
-            captures[target] = raw, receipt
     result = await collect_kis_night(chart, execute=kis_execute, cache_directory=cache,
-        settings=settings, clock=clock, cutoff=cutoff,
-        day_references=krx_same_contract_day_references(captures, chart.session,
-            original_contracts_for_plan(chart, cache), chart.evidence, chart.as_of) if captures else None)
+        settings=settings, clock=clock, cutoff=cutoff)
     admitted = copy_kis_night_admissions(result, cache, destination)
-    if set(result['observations']) != set(PRODUCT_METADATA):
-        for label in value['krx_slots']:
-            if clock() > cutoff:
-                break
-            request = NightRequest('master', 'GET', KRX_FUTURES_DAILY_URL,
-                params={'basDd': label.replace('-', '')}, headers={'AUTH_KEY': settings.krx_open_api_key,
-                'User-Agent': USER_AGENT, 'accept-encoding': 'identity'})
-            try:
-                response = await send(request, logical='kis-night-krx:' + label, provider=KRX_PROVIDER)
-            except TimeoutError:
-                fallback_attempts.append(dict(provider=KRX_PROVIDER, ref=f'krx-{label}.json', status='TIMEOUT'))
-                continue
-            if response is None:
-                break
-            row = dict(provider=KRX_PROVIDER, http_status=response.status, requested_date=label,
-                requested_at=response.sent_at.isoformat(), received_at=response.received_at.isoformat(),
-                ref=f'krx-{label}.json', artifact_sha256=sha256_bytes(response.body) if response.body else None)
-            fallback_attempts.append(row)
-            if response.status in {401, 403, 429}:
-                break
-            if response.status != 200 or not response.body:
-                continue
-            if settings.krx_open_api_key.encode() in response.body:
-                row['artifact_sha256'] = None
-                row['status'] = 'PRIVATE_RESPONSE_REJECTED'
-                continue
-            target = date.fromisoformat(label)
-            try:
-                _krx_payload(response.body, row, target, chart.session, cutoff)
-            except (ValueError, OSError):
-                continue
-            captures[target] = response.body, row
-            try:
-                retain_krx_night_partition(cache, target, response.body, row, session=chart.session, cutoff=cutoff)
-            except OSError:
-                pass  # The current admission still uses its separately sealed generation bytes.
-    for target, (raw, receipt) in captures.items():
-        path, meta = _krx_paths(destination, target)
-        durable_bytes(path, raw, exclusive=True)
-        durable_json(meta, receipt, exclusive=True)
-    return _project_value(result, captures, chart, cutoff, admitted, fallback_attempts, destination)
+    return _project_kis_value(result, cutoff, admitted)
 
 
-def _project_value(result, captures, chart, cutoff, admitted, fallback_attempts, originals):
+def _project_kis_value(result, cutoff, admitted):
+    observations = result['observations']
+    return dict(kis_night_rest=True, kis_night_policy=KIS_NIGHT_POLICY, provider=KIS_PROVIDER,
+        cutoff=cutoff.isoformat(), observations=[observations[product] for product in sorted(observations)],
+        period_only=result['period_only'], coverage=result['coverage'], conflicts=[], admissions=result['admissions'],
+        attempts=result['attempts'], krx_attempts=[], copied_original_admission=admitted, original_krx_receipts=[])
+
+
+def _project_legacy_value(result, captures, chart, cutoff, admitted, fallback_attempts, originals):
     from app.services.kis_night_collection import original_contracts_for_admission
     from app.services.kis_night_rest import build_kis_observation
     krx = project_krx_fallback(captures, chart.session, cutoff)
@@ -379,7 +328,7 @@ def _project_value(result, captures, chart, cutoff, admitted, fallback_attempts,
         for product, day in krx_same_contract_day_references(captures, chart.session, contracts, chart.evidence, cutoff).items():
             if product in kis:
                 kis[product] = build_kis_observation(contracts[product], chart.session,
-                    kis[product]['night_periods'], day_reference=day)
+                    kis[product]['night_periods'], day_reference=day, legacy=True)
     chosen, conflicts = merge_night_observations(kis, krx)
     return dict(kis_night_rest=True, provider=KIS_PROVIDER, cutoff=cutoff.isoformat(),
         observations=[chosen[product] for product in sorted(chosen)],
@@ -393,30 +342,36 @@ def replay_regular_night(*, root, plan_value, value, observed_at, run_id, acquis
     """Reparse copied originals from the sealed generation; never reopen mutable cache."""
     from app.services.kis_night_collection import replay_kis_night_admissions
     policy.require('kis')
-    if value['original_krx_receipts']:
-        policy.require(KRX_PROVIDER)
     cutoff = datetime.fromisoformat(value['cutoff'])
+    regular_night_slots(plan_value, at=observed_at)
     chart = NightPlan.from_wire(plan_value['chart'])
     if not (chart.as_of == observed_at == run_started_at <= cutoff and value['kis_night_rest'] is True):
         raise ValueError('regular_kis_night_replay_clock_mismatch')
+    if value['original_krx_receipts']:
+        if not chart.legacy:
+            raise ValueError('regular_kis_night_unexpected_krx_original')
+        policy.require(KRX_PROVIDER)
     destination = Path(root) / 'kis-night-rest'
     result, copied = replay_kis_night_admissions(destination, chart, cutoff=cutoff,
         admission_sha256=value['copied_original_admission']['sha256'])
-    captures = {}
-    for receipt in value['original_krx_receipts']:
-        target = date.fromisoformat(receipt.get('requested_date') or receipt['ref'].removeprefix('krx-').removesuffix('.json'))
-        raw, retained = read_retained_krx_night_partition(destination, target, min(cutoff, acquisition_cutoff), chart.session)
-        if receipt != retained:
-            raise ValueError('regular_kis_night_krx_receipt_drift')
-        captures[target] = raw, receipt
-    resolved = _project_value(result, captures, chart, cutoff, copied, value['krx_attempts'], destination)
+    if chart.legacy:
+        captures = {}
+        for receipt in value['original_krx_receipts']:
+            target = date.fromisoformat(receipt.get('requested_date') or receipt['ref'].removeprefix('krx-').removesuffix('.json'))
+            raw, retained = read_retained_krx_night_partition(destination, target, min(cutoff, acquisition_cutoff), chart.session)
+            if receipt != retained:
+                raise ValueError('regular_kis_night_krx_receipt_drift')
+            captures[target] = raw, receipt
+        resolved = _project_legacy_value(result, captures, chart, cutoff, copied, value['krx_attempts'], destination)
+    else:
+        resolved = _project_kis_value(result, cutoff, copied)
     if digest(resolved) != digest(value) or digest(value) != expected_value_sha256:
         raise ValueError('regular_kis_night_raw_value_mismatch')
     for row in result['admissions']:
         if datetime.fromisoformat(row['received_at']) > acquisition_cutoff:
             raise ValueError('regular_kis_night_source_received_after_completion')
     source_hashes = {row['body_path']: row['raw_sha256'] for row in result['admissions']}
-    source_hashes.update({receipt['ref']: receipt['artifact_sha256'] for _, receipt in captures.values()})
+    source_hashes.update({receipt['ref']: receipt['artifact_sha256'] for receipt in resolved['original_krx_receipts']})
     return dict(value=resolved, value_sha256=expected_value_sha256,
         original_receipts=[*result['admissions'], *value['original_krx_receipts']],
         source_hashes=source_hashes, original_run_id=run_id, original_acquisition_id=acquisition_id,

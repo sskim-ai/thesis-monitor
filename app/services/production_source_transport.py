@@ -123,8 +123,11 @@ class NativeProductionSourceTransport:
             from app.services.selected_source_dispatch import SelectedSourceDispatcher
             from app.services.selected_source_plan import request_budget,compile_selected_plan
             rebuilt=compile_selected_plan(compiler_args=compiler,kis_plan=kis_plan)
-            if rebuilt['plan'].kis_night_rest is not None and self.settings.kis_kr_night_rest_enabled is not True:
-                raise ValueError('regular_kis_night_settings_not_enabled')
+            night_plan = rebuilt['plan'].kis_night_rest
+            if night_plan is not None and self.settings.kis_kr_night_rest_enabled is not True:
+                from app.services.regular_kis_night import regular_night_slots
+                if regular_night_slots(night_plan, at=rebuilt['plan'].frozen_at):
+                    raise ValueError('regular_kis_night_settings_not_enabled')
             if frozen.get('selected_market') == 'kr':
                 from app.services.selected_kis_sources import require_persisted_plan
                 require_persisted_plan(root, kis_plan, rebuilt['plan'])

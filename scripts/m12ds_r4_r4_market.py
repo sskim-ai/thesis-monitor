@@ -1,6 +1,8 @@
 """Market narrative and final fact rendering share the typed numeric boundary."""
+from app.services.kis_night_rest import KIS_NIGHT_POLICY
 from app.services.market_numeric_claim_service import (
-    COMPLETED_NIGHT_MARKET_CONTRACT, numeric_catalog, validate_catalog, narrative_errors, NUMERIC_FREE_RULE, PROSE_FIELDS,
+    COMPLETED_NIGHT_MARKET_CONTRACT, KIS_NIGHT_PERIOD_REFERENCE_CLAIM, numeric_catalog,
+    validate_catalog, narrative_errors, NUMERIC_FREE_RULE, PROSE_FIELDS,
 )
 from app.services.market_display_view import BREADTH_COUNTS, scoped_kr_breadth
 from scripts import m12ds_r4_r1_market as previous
@@ -52,9 +54,26 @@ If you use an observation in rates_or_macro_context, list its fact_ref in night_
 Keep supporting_refs and contradicting_refs within the existing directional facts.
 """
 
+KIS_ONLY_NIGHT_PROMPT = """
+completed_kr_night_context contains fixed-contract Korean overnight context from KIS.
+observations are completed overnight closes. Interpret a change only when comparison_verified
+is true and use its reference_session and reference_date. DAY means the same contract's preceding
+day-session close. NIGHT means its preceding completed overnight close. An absent comparison
+is unknown. These levels are dated Korean futures, not a current US futures quote.
+period_only gives partial weekly or monthly references without a confirmed daily close.
+Weekly and monthly observations marked in progress or partial cannot establish a completed trend.
+Do not infer index breadth, a market regime or individual stock decisions from this context.
+For any observations or period references used in rates_or_macro_context, list their fact_ref
+in night_context_refs. Keep supporting_refs and contradicting_refs within the existing directional facts.
+"""
+
 
 def prompt_for(context):
-    return PROMPT + COMPLETED_NIGHT_PROMPT if context.get('completed_kr_night_context') else PROMPT
+    night = context.get('completed_kr_night_context')
+    if not night:
+        return PROMPT
+    return PROMPT + (KIS_ONLY_NIGHT_PROMPT if night.get('kis_night_policy') == KIS_NIGHT_POLICY
+                     else COMPLETED_NIGHT_PROMPT)
 
 
 def excluded_night_narrative_errors(row, context, *, fields=PROSE_FIELDS):
@@ -105,23 +124,34 @@ def market_context(packet):
                 narrative_use=True,directional_citation_eligible=False,stock_attribution=False)
     night = packet['market_context'].get('night_futures_ownership') or {}
     if night.get('contract') == COMPLETED_NIGHT_MARKET_CONTRACT:
-        by_fact = {row['fact_id']: row for row in packet['market_context'].get('night_futures') or []}
-        observations = []
+        source = packet['market_context']
+        by_fact = {row['fact_id']: row for row in source.get('night_futures') or []}
+        by_id = {row['fact_id']: row for row in source.get('fact_catalog') or []}
+        observations, period_only = [], []
+        kis_only = night.get('kis_night_policy') == KIS_NIGHT_POLICY
         for claim in context['numeric_catalog']['claims']:
-            if claim['claim_type'] != 'COMPLETED_KR_NIGHT':
-                continue
             metadata = claim['metadata']
-            row = by_fact[metadata['fact_ref']]
-            observations.append(dict(fact_ref=metadata['fact_ref'],
-                series_code=row['series_code'], contract_code=row['contract_code'],
-                received_at=row['received_at'], provider_date=row['provider_raw_bas_dd'],
-                session_start_at=metadata['session_start_at'], session_end_at=metadata['session_end_at'],
-                provider=metadata['provider'], unit='points', comparison_verified=metadata['comparison_verified'],
-                comparison_reason=metadata['comparison_reason'], exact_fields=claim['components'],
-                period_references={period:frame['status'] for period,frame in (row.get('night_periods') or {}).items()}))
-        if observations:
+            if claim['claim_type'] == 'COMPLETED_KR_NIGHT':
+                row = by_fact[metadata['fact_ref']]
+                observations.append(dict(fact_ref=metadata['fact_ref'],
+                    series_code=row['series_code'], contract_code=row['contract_code'],
+                    received_at=row['received_at'], provider_date=row['provider_raw_bas_dd'],
+                    session_start_at=metadata['session_start_at'], session_end_at=metadata['session_end_at'],
+                    provider=metadata['provider'], unit='points', comparison_verified=metadata['comparison_verified'],
+                    comparison_reason=metadata['comparison_reason'], exact_fields=claim['components'],
+                    period_references={period:frame['status'] for period,frame in (row.get('night_periods') or {}).items()},
+                    **(dict(reference_session=metadata['reference_session'], reference_date=metadata['reference_date'])
+                        if kis_only else {})))
+            elif claim['claim_type'] == KIS_NIGHT_PERIOD_REFERENCE_CLAIM:
+                fields = by_id[metadata['fact_ref']]['fields']
+                period_only.append(dict(fact_ref=metadata['fact_ref'], series_code=fields['series_code'],
+                    contract_code=fields['contract_code'], timeframe=fields['timeframe'], status=fields['status'],
+                    provider=fields['provider'], provider_date=fields['provider_raw_date'], received_at=fields['received_at'],
+                    exact_fields=claim['components']))
+        if observations or period_only:
             context['completed_kr_night_context'] = dict(observations=observations,
-                directional_citation_eligible=False, stock_attribution=False)
+                directional_citation_eligible=False, stock_attribution=False,
+                **(dict(kis_night_policy=KIS_NIGHT_POLICY, period_only=period_only) if kis_only else {}))
     elif night.get('state') == 'EXCLUDED_BEFORE_COLLECTION' or str(night.get('state', '')).startswith('UNAVAILABLE_'):
         context['korean_night_futures'] = dict(state=night['state'],
             collected=night.get('collected', night['state'] != 'EXCLUDED_BEFORE_COLLECTION'),
@@ -136,7 +166,7 @@ def market_schema(context):
         schema['properties']['macro_context_refs'] = refs(known, 1 if known else 0, 12)
         schema['required'].append('macro_context_refs')
     if observed := context.get('completed_kr_night_context'):
-        known = [row['fact_ref'] for row in observed['observations']]
+        known = [row['fact_ref'] for row in (*observed['observations'], *observed.get('period_only', ()))]
         schema['properties']['night_context_refs'] = refs(known, 0, len(known))
         schema['required'].append('night_context_refs')
     for key in PROSE_FIELDS:
@@ -157,7 +187,7 @@ def validate_market(row,context):
                 or not set(selected) <= known or (known and not selected)):
             receipt['errors'].append('macro_context_ref_mismatch')
     if observed := context.get('completed_kr_night_context'):
-        known = {item['fact_ref'] for item in observed['observations']}
+        known = {row['fact_ref'] for row in (*observed['observations'], *observed.get('period_only', ()))}
         selected = row.get('night_context_refs')
         if not isinstance(selected, list) or len(selected) != len(set(selected)) or not set(selected) <= known:
             receipt['errors'].append('completed_kr_night_context_ref_mismatch')

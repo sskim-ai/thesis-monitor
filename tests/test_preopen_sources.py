@@ -683,7 +683,7 @@ def test_opening_capture_failure_does_not_change_parsing_or_request_count(tmp_pa
     assert 'private path fixture' not in str(result) and 'hidden-cookie' not in str(result)
 
 
-def test_saved_c1_rates_and_night_end_are_reused_only_when_available_at_opening(monkeypatch, tmp_path):
+def test_saved_c1_rates_keep_opening_reuse_and_historical_krx_night_only_renders_archive(monkeypatch, tmp_path):
     from app.services.market_display_plan import DisplayBinding, DisplayItem
     from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
     from app.services.night_futures_session_mapping_service import US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT
@@ -710,9 +710,11 @@ def test_saved_c1_rates_and_night_end_are_reused_only_when_available_at_opening(
         is_current=True, cutoff=None, completed_at=None,
         messages=[dict(preopen_market=[kr_rate, corporate_rate] if market == 'kr' else [good])]))
     result = execute('kr', at=KR_AT, run_roots={market: tmp_path / market for market in ('us', 'kr')})
-    assert [r['series'] for r in result['market']] == ['KR_GOVT_3Y', 'KR_CORP_3Y_AA_MINUS',
-                                                    'KRX_KOSPI200_NIGHT_FUT']
+    assert [r['series'] for r in result['market']] == ['KR_GOVT_3Y', 'KR_CORP_3Y_AA_MINUS']
     assert result['market'][1]['source_sha256'] == 'a' * 64
     assert result['market'][1]['observation_origin'] == 'SAVED_REGULAR'
-    assert result['market'][2]['night_end_date'] == '2026-11-28'
+    from app.services.preopen_briefing import _completed_night_market_line
+
+    assert good['night_end_date'] == '2026-11-28'
+    assert '11/27 18:00~11/28 06:00 KST 완료' in _completed_night_market_line(good)
     assert not result.get('quotes') and not result['requests']

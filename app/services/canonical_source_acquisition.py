@@ -397,7 +397,7 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
             durable_json(root/'native-exit.json', exit_receipt, exclusive=True)
             durable_json(root/'acquisition-outcome.json', dict(completed_at=now().isoformat(), phases=result,
                 logical_results=dispatcher.results, provider_attempts=sum(len(r['attempts']) for r in dispatcher.results.values())
-                    + sum(len(result.get('kis-night-rest', {}).get('value', {}).get(key, ())) for key in ('attempts', 'krx_attempts')),
+                    + len(result.get('kis-night-rest', {}).get('value', {}).get('attempts', ())),
                 model_calls=0, production_side_effects=0), exclusive=True)
         finally:
             if test_worker is not None:

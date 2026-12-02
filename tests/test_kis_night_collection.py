@@ -14,17 +14,18 @@ from pydantic import SecretStr
 import pytest
 
 from app.services.kis_night_collection import (
-    KIS_MASTER_URL, KIS_QUOTE_PATH, KIS_TR_ID, KisNightTokenStore, NightPlan, NightResponse,
+    KIS_MASTER_URL, KIS_QUOTE_PATH, KIS_TR_ID, LEGACY_PLAN_CONTRACT, KisNightTokenStore, NightPlan, NightResponse,
     collect_kis_night, copy_kis_night_admissions, execute_kis_night_request, prepare_kis_night,
     replay_kis_night_admissions,
 )
+from app.services.kis_night_rest import verified_kis_night_comparison, verified_kis_period_only
 
 
 PROBE_CLOCK = datetime.fromisoformat('2026-12-02T07:30:00+09:00')
 PRODUCT_CODES = {'KOSPI200': 'A01612', 'KOSDAQ150': 'A06612'}
 PRODUCT_ISINS = {'KOSPI200': 'KR4A016C0004', 'KOSDAQ150': 'KR4A066C0003'}
-FULL_SLOTS = ('master', 'auth', 'KOSPI200:D', 'KOSDAQ150:D', 'KOSPI200:DAY',
-              'KOSDAQ150:DAY', 'KOSPI200:W', 'KOSDAQ150:W', 'KOSPI200:M', 'KOSDAQ150:M')
+FULL_SLOTS = ('master', 'auth', 'KOSPI200:D', 'KOSDAQ150:D', 'KOSPI200:W',
+              'KOSDAQ150:W', 'KOSPI200:M', 'KOSDAQ150:M')
 CONFIG = SimpleNamespace(kis_app_key=SecretStr('synthetic-application-key'),
                          kis_app_secret=SecretStr('synthetic-secret-binding'))
 TOKEN = b'{"access_token":"synthetic-memory-only-bearer","expires_in":4000}'
@@ -41,11 +42,16 @@ def master(products=PRODUCT_CODES):
     return result.getvalue()
 
 
-def sample(product, day='20261201', *, close=None, header=None):
+def sample(product, day='20261201', *, close=None, header=None, daily=False):
     value = close or ('840.05' if product == 'KOSPI200' else '1243.00')
     row = dict(stck_bsop_date=day, futs_oprc=value, futs_hgpr=value, futs_lwpr=value, futs_prpr=value, acml_vol='25')
+    rows = [row]
+    if daily:
+        prior = '813.90' if product == 'KOSPI200' else '1266.00'
+        rows.append(dict(stck_bsop_date='20261130', futs_oprc=prior, futs_hgpr=prior,
+                         futs_lwpr=prior, futs_prpr=prior, acml_vol='30'))
     return json.dumps(dict(rt_cd='0', output1=dict(futs_shrn_iscd=header or PRODUCT_CODES[product]),
-                           output2=[row])).encode()
+                           output2=rows)).encode()
 
 
 class MockWire:
@@ -72,7 +78,7 @@ class MockWire:
             assert request.headers['tr_id'] == KIS_TR_ID
             assert request.headers['authorization'] == 'Bearer synthetic-memory-only-bearer'
             assert request.url.endswith(KIS_QUOTE_PATH)
-            body = sample(slot.partition(':')[0])
+            body = sample(slot.partition(':')[0], daily=slot.endswith(':D'))
         status, body, elapsed = self.responses.get(slot, (200, body, 0.01))
         self.now += timedelta(seconds=elapsed)
         return NightResponse(status, body, sent, self.now, error='TIMEOUT' if status is None else None)
@@ -103,25 +109,26 @@ async def test_frozen_physical_scope_reuse_and_exact_copied_receipt(tmp_path):
     assert plan.slots == FULL_SLOTS
     assert NightPlan.from_wire(plan.to_wire()) == plan
     result = await collect(cache, wire, plan)
-    assert result['physical_http'] == len(result['attempts']) == result['maximum_physical_http'] == 10
-    assert len(result['admissions']) == 9
+    assert result['physical_http'] == len(result['attempts']) == result['maximum_physical_http'] == 8
+    assert len(result['admissions']) == 7
     assert [row['slot'] for row in wire.calls] == list(FULL_SLOTS)
-    assert sum(row['tr_id'] == KIS_TR_ID for row in wire.calls) == 8
+    assert sum(row['tr_id'] == KIS_TR_ID for row in wire.calls) == 6
     requests = {row['slot']: row['params'] for row in wire.calls}
     assert requests['KOSPI200:D'] == dict(FID_COND_MRKT_DIV_CODE='CM', FID_INPUT_ISCD='A01612',
         FID_INPUT_DATE_1='20261111', FID_INPUT_DATE_2='20261202', FID_PERIOD_DIV_CODE='D')
     assert requests['KOSDAQ150:W']['FID_INPUT_DATE_1'] == '20260824'
     assert requests['KOSPI200:M']['FID_INPUT_DATE_1'] == '20250829'
-    assert requests['KOSDAQ150:DAY'] == dict(FID_COND_MRKT_DIV_CODE='F', FID_INPUT_ISCD='A06612',
-        FID_INPUT_DATE_1='20261201', FID_INPUT_DATE_2='20261201', FID_PERIOD_DIV_CODE='D')
+    assert all(request['FID_COND_MRKT_DIV_CODE'] == 'CM' for slot, request in requests.items() if ':' in slot)
     products = {row['slot']: row['instrument'] for row in wire.calls if row['tr_id'] == KIS_TR_ID}
-    assert products['KOSDAQ150:D']['isin'] == products['KOSDAQ150:DAY']['isin'] == 'KR4A066C0003'
-    assert products['KOSDAQ150:D']['master_sha256'] == products['KOSDAQ150:DAY']['master_sha256']
+    assert products['KOSDAQ150:D']['isin'] == products['KOSDAQ150:W']['isin'] == 'KR4A066C0003'
+    assert products['KOSDAQ150:D']['master_sha256'] == products['KOSDAQ150:W']['master_sha256']
     assert result['observations']['KOSPI200']['value'] == 840.05
     assert result['observations']['KOSDAQ150']['value'] == 1243
     for product, row in result['observations'].items():
-        assert row['change_pct'] is None and row['evidence_class'] == 'SYNTHETIC'
-        assert result['coverage'][f'{product}:DAY'] == 'KIS_DAY_SESSION_MEANING_UNVERIFIED'
+        assert verified_kis_night_comparison(row) and row['evidence_class'] == 'SYNTHETIC'
+        assert round(row['change_pct'], 2) == (3.21 if product == 'KOSPI200' else -1.82)
+        assert row['reference_date'] == '2026-12-01' and row['reference_session'] == 'NIGHT'
+        assert row['reference_source_record_id'] == row['night_source_record_id']
         assert row['night_periods']['W']['status'] == row['night_periods']['M']['status'] == 'IN_PROGRESS'
     pin = copy_kis_night_admissions(result, cache, exported)
     assert copy_kis_night_admissions(result, cache, exported) == pin
@@ -135,7 +142,7 @@ async def test_frozen_physical_scope_reuse_and_exact_copied_receipt(tmp_path):
 
     following = MockWire(at=PROBE_CLOCK + timedelta(minutes=40))
     later = plan_at(cache, at=following.clock())
-    assert later.slots == () and len(later.cache_keys) == 9
+    assert later.slots == () and len(later.cache_keys) == 7
     reuse = await collect(cache, following, later)
     assert not following.calls and reuse['physical_http'] == 0
     assert reuse['observations']['KOSPI200']['retrieved_at'] == result['observations']['KOSPI200']['retrieved_at']
@@ -153,9 +160,16 @@ async def test_failed_product_and_missing_week_do_not_erase_daily(tmp_path, miss
     assert set(result['observations']) == {healthy}
     assert set(result['observations'][healthy]['night_periods']) == {'D', 'M'}
     assert result['coverage'][f'{missing}:D'] == 'KIS_NIGHT_PROVIDER_ERROR'
-    assert result['coverage'][f'{missing}:W'] == 'KIS_NIGHT_DAILY_REQUIRED'
+    assert result['coverage'][f'{missing}:W'] == 'CAPTURED'
     assert result['coverage'][f'{healthy}:W'] == 'HTTP_FAILURE'
-    assert len(wire.calls) == 7
+    assert len(wire.calls) == 8
+    assert set(result['period_only']) == {missing}
+    assert set(result['period_only'][missing]) == {'W', 'M'}
+    assert all(verified_kis_period_only(frame) for frame in result['period_only'][missing].values())
+    exported = tmp_path / 'result'
+    pin = copy_kis_night_admissions(result, tmp_path, exported)
+    replayed, _ = replay_kis_night_admissions(exported, admission_sha256=pin['sha256'])
+    assert replayed['period_only'] == result['period_only']
 
 
 @async_test
@@ -165,9 +179,9 @@ async def test_partial_master_and_existing_memory_token_reuse(tmp_path):
                          {'expires_in': 4000}, PROBE_CLOCK - timedelta(minutes=3))
     wire = MockWire(responses={'master': (200, master(('KOSDAQ150',)), 0)})
     plan = plan_at(tmp_path, token_store=token_store)
-    assert 'auth' not in plan.slots and len(plan.slots) == 9
+    assert 'auth' not in plan.slots and len(plan.slots) == 7
     result = await collect(tmp_path, wire, plan, token_store=token_store)
-    assert len(wire.calls) == 5 and set(result['observations']) == {'KOSDAQ150'}
+    assert len(wire.calls) == 4 and set(result['observations']) == {'KOSDAQ150'}
     assert result['coverage']['KOSPI200:D'] == 'KIS_NIGHT_CONTRACT_UNAVAILABLE'
 
 
@@ -257,14 +271,28 @@ async def test_bounded_stream_receives_no_large_raw():
     assert result.error == 'BODY_SIZE_LIMIT_EXCEEDED'
 
 
-def test_registered_synthetic_product_allocates_four_slots_without_new_provider_setup(tmp_path, monkeypatch):
+def test_registered_synthetic_product_allocates_three_slots_without_new_provider_setup(tmp_path, monkeypatch):
     from app.services.night_futures_product_scope import PRODUCT_METADATA
 
     registered = replace(PRODUCT_METADATA['KOSDAQ150'], fact_id='market:night_futures:fixture')
     monkeypatch.setitem(PRODUCT_METADATA, 'SYNTHETIC_INDEX', registered)
     plan = plan_at(tmp_path)
-    assert len(plan.slots) == 14
+    assert len(plan.slots) == 11
     assert {slot.rsplit(':', 1)[-1] for slot in plan.slots if slot.startswith('SYNTHETIC_INDEX:')} == {
-        'D', 'DAY', 'W', 'M'
+        'D', 'W', 'M'
     }
     assert plan.slots.count('auth') == plan.slots.count('master') == 1
+
+
+@async_test
+async def test_legacy_day_frozen_plan_decodes_but_cannot_enter_collection(tmp_path):
+    plan = plan_at(tmp_path).to_wire()
+    slots = [*plan['slots'][:4], 'KOSPI200:DAY', 'KOSDAQ150:DAY', *plan['slots'][4:]]
+    with pytest.raises(ValueError, match='KIS_NIGHT_PLAN_INVALID'):
+        NightPlan.from_wire(dict(plan, slots=slots))
+    legacy = NightPlan.from_wire(dict(plan, contract=LEGACY_PLAN_CONTRACT, slots=slots))
+    assert legacy.legacy and legacy.to_wire()['slots'] == slots
+    wire = MockWire()
+    with pytest.raises(ValueError, match='KIS_NIGHT_LEGACY_PLAN_REPLAY_ONLY'):
+        await collect(tmp_path, wire, legacy)
+    assert wire.calls == []

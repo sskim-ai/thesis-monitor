@@ -29,7 +29,7 @@ from app.services.model_timeout_retry import (
     ALL_MODEL_STAGE_ONE_RETRY_V1, B2_PER_TICKER_ONE_RETRY_V1, B2_US2_DIAGNOSTIC_V1,
     B2_SR5_DIAGNOSTIC_V1, roster_model_ceiling,
 )
-from app.services.selected_source_plan import UsNightPolicy, US_NIGHT_EXCLUDED, US_NIGHT_OPTIONAL
+from app.services.selected_source_plan import KIS_NIGHT_REST, UsNightPolicy, US_NIGHT_EXCLUDED, US_NIGHT_OPTIONAL
 
 
 LOCAL_BASIS = 'LOCAL_OPERATOR_SCHEDULED_NO_SEND'
@@ -411,18 +411,25 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     binding = _local_model_binding(config)
     os.environ['KIWOOM_GLOBAL_LANE_REQUIRED'] = '1'
     endpoints = json.loads(config.endpoint_rules.read())
-    if set(endpoints) != LOCAL_PROVIDERS[market]:
+    regular_night = one_shot_tag is None
+    required_providers = LOCAL_PROVIDERS[market]
+    if regular_night:
+        # Older US launch files still list the retired night-only KRX route.
+        if market == 'us':
+            endpoints.pop('krx_night_futures', None)
+            required_providers = required_providers - {'krx_night_futures'}
+        consumer_policy = SelectedConsumerPolicy(us_night=KIS_NIGHT_REST)
+    if set(endpoints) != required_providers:
         raise ValueError('local_schedule_original_provider_scope_required')
     settings = Settings(_env_file=config.settings_env_file, notification_dry_run=True,
         unified_snapshot_enabled=True, unified_snapshot_adapter_version='production-v1',
         unified_snapshot_runtime_contract='unified-query-time-snapshot-v2',
         unified_snapshot_live_delivery_authorized=False, data_dir=str(directory/'results'),
         us_price_structure_v3_enabled=True, kr_price_structure_v3_enabled=True)
-    kis_night_enabled = one_shot_tag is None and settings.kis_kr_night_rest_enabled
     source_policy = POLICY
-    if kis_night_enabled:
+    if regular_night:
         from app.services.regular_kis_night import night_source_policy, regular_night_endpoints
-        endpoints.update(regular_night_endpoints(krx_available=bool(settings.krx_open_api_key)))
+        endpoints.update(regular_night_endpoints())
         source_policy = night_source_policy(POLICY)
     runtime_db_root = Path(config.settings_env_file).parent
     target, device, inode = database_target(settings, runtime_directory=runtime_db_root)
@@ -463,8 +470,8 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             runtime_cap=dict(endpoints=endpoints, market_subjects={'us':[*MARKET_SYMBOLS,*(('000660',) if not diagnostic or 'SKHY' in subjects else ())], 'kr':[]},
                 stop_on_first_external_failure=True,
                 **(dict(optional_night='SELECTED_US_OPTIONAL_NIGHT_V1')
-                   if market == 'us' and consumer_policy.us_night == US_NIGHT_OPTIONAL and not kis_night_enabled else {}),
-                **(dict(optional_regular_kis_night=True) if kis_night_enabled else {}),
+                   if market == 'us' and consumer_policy.us_night == US_NIGHT_OPTIONAL else {}),
+                **(dict(optional_regular_kis_night=True) if regular_night else {}),
                 **(dict(optional_news_429='SELECTED_US_OPTIONAL_NEWS_429_V1') if market == 'us' else {})))
         _, owners, _ = capture_approved_markets(settings=settings, runtime_directory=runtime_db_root,
             approval=approval, generations={market:generation}, policy=source_policy, ledger=ledger,
@@ -493,7 +500,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             ohlcv_source_url=settings.ohlcv_base_url.rstrip('/')+'/ohlcv', run_ledger=ledger, enabled=True,
             include_kr_stock_flow=market == 'kr', kr_stock_chart_v3=market == 'kr',
             us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary,
-            **(dict(kis_night_settings=settings, kis_night_run_root=directory.parent) if kis_night_enabled else {}))
+            **(dict(kis_night_settings=settings, kis_night_run_root=directory.parent) if regular_night else {}))
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
         if market == 'kr':
             from app.services.selected_kis_sources import validate_plan, require_persisted_plan

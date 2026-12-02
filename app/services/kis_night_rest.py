@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import calendar
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -31,6 +32,9 @@ KIS_NIGHT_OBSERVATION_CONTRACT = "kis-kr-night-fixed-contract-v1"
 KIS_NIGHT_PERIOD_CONTRACT = "kis-kr-night-provider-period-v1"
 KIS_NIGHT_PROVIDER = "kis"
 KIS_NIGHT_DWM_PERIODS = ("D", "W", "M")
+KIS_NIGHT_POLICY = "KIS_CM_ONLY"
+KIS_PREVIOUS_NIGHT_BASIS_CONTRACT = "kis-kr-night-previous-close-basis-v1"
+KIS_PREVIOUS_NIGHT_COMPARISON_SEMANTIC = "completed_night_close_minus_immediately_preceding_night_close"
 MAX_MASTER_AGE = timedelta(days=4)
 _DATE_FIELDS = ("stck_bsop_date", "futs_bsop_date", "bsop_date")
 _PRICE_FIELDS = {"open": "futs_oprc", "high": "futs_hgpr", "low": "futs_lwpr", "close": "futs_prpr"}
@@ -265,6 +269,7 @@ def normalize_kis_period(
     source_sha256: str,
     source_ref: str,
     evidence: str = "PROVIDER_RETAINED",
+    legacy: bool = False,
 ) -> dict:
     """Normalize exactly one receipted CM response for its requested period."""
     observed = aware_clock(cutoff)
@@ -298,18 +303,36 @@ def normalize_kis_period(
         raise ValueError("KIS_NO_BOUNDED_OHLC_ROWS")
 
     rows: list[dict] = []
+    raw_daily_dates: Counter[str] = Counter()
     for raw in raw_rows:
         if not isinstance(raw, Mapping):
             raise ValueError("KIS_INVALID_OHLC_ROW")
         if not any(raw.values()):  # Provider fixed-width empty tail.
             continue
-        rows.append(_bar(raw, contract, period, session, received))
+        if not legacy and period == "D":
+            raw_daily_dates[_raw_day(raw).isoformat()] += 1
+        try:
+            bar = _bar(raw, contract, period, session, received)
+        except ValueError as exc:
+            historical_row_error = str(exc) in {
+                "KIS_INVALID_NUMERIC_FIELD", "KIS_PRICE_TICK_OR_VOLUME_INVALID", "KIS_OHLC_RANGE_INVALID",
+                "KIS_ROW_CONTRACT_MISMATCH", "KIS_UNPROVED_NIGHT_START_DATE",
+            }
+            if not (not legacy and period == "D" and historical_row_error
+                    and _raw_day(raw) < session.ui_session_start_date):
+                raise
+        else:
+            rows.append(bar)
     if not rows:
         raise ValueError("KIS_NO_BOUNDED_OHLC_ROWS")
     rows.sort(key=lambda row: row["provider_raw_date"], reverse=True)
-    keys = [row["period_start"] for row in rows]
-    if len(set(keys)) != len(keys):
-        raise ValueError("KIS_DUPLICATE_SESSION_OR_PERIOD")
+    counts = raw_daily_dates or Counter(row["period_start"] for row in rows)
+    if max(counts.values()) > 1:
+        if legacy or period != "D" or counts[session.ui_session_start_date.isoformat()] > 1:
+            raise ValueError("KIS_DUPLICATE_SESSION_OR_PERIOD")
+        rows = [row for row in rows if counts[row["period_start"]] == 1]
+        if not rows:
+            raise ValueError("KIS_LATEST_SESSION_OR_PERIOD_MISSING")
     latest = rows[0]
     if not (date.fromisoformat(latest["period_start"]) <= session.ui_session_start_date <= date.fromisoformat(latest["period_end"])):
         raise ValueError("KIS_LATEST_SESSION_OR_PERIOD_MISSING")
@@ -378,9 +401,64 @@ def _day_price(
     return close, "DAY_CLOSE_VERIFIED"
 
 
-def verify_kis_day_reference(reference, contract, session, *, cutoff, evidence):
-    """Use the acquisition's same DAY-proof gate when freezing its slots."""
-    return _day_price(reference, contract, session, {"cutoff": cutoff, "evidence_class": evidence})
+def _previous_night_proof(contract, session, daily):
+    previous_date = preceding_exchange_session_date("XKRX", session.ui_session_start_date)
+    if previous_date is None or len(daily["rows"]) < 2:
+        return None
+    prior = daily["rows"][1]
+    if prior["provider_raw_date"] != previous_date.isoformat():
+        return None
+    receipt_at = aware_clock(daily["received_at"])
+    previous = kis_night_session_for_raw_date(previous_date, receipt_at)
+    if previous is None or previous.ends_at > session.starts_at:
+        return None
+    if prior != _bar(prior["raw"], contract, "D", session, receipt_at) or prior["status"] != "COMPLETE":
+        return None
+    return dict(
+        provider_raw_date=prior["provider_raw_date"], session_date=previous.night_session_business_date.isoformat(),
+        session_start_at=prior["session_start_at"], session_end_at=prior["session_end_at"],
+        price=prior["close"], source_ref=daily["source_ref"], source_sha256=daily["source_sha256"],
+    )
+
+
+def _previous_night_fields(contract, session, daily, close):
+    prior = _previous_night_proof(contract, session, daily)
+    price = _decimal(daily["rows"][1]["raw"][_PRICE_FIELDS["close"]]) if prior else None
+    return dict(
+        night_provider_policy=KIS_NIGHT_POLICY,
+        reference_night_proof=prior,
+        session_basis_contract=KIS_PREVIOUS_NIGHT_BASIS_CONTRACT if prior else None,
+        reference_session="NIGHT" if prior else None,
+        reference_date=prior["session_date"] if prior else None,
+        reference_price=float(price) if price is not None else None,
+        reference_source_record_id=daily["source_ref"] if prior else None,
+        reference_source_payload_sha256=daily["raw_payload_sha256"] if prior else None,
+        comparison_semantic=KIS_PREVIOUS_NIGHT_COMPARISON_SEMANTIC if prior else None,
+        comparison_reason=("SAME_CONTRACT_PREVIOUS_NIGHT_CLOSE_VERIFIED" if prior
+                           else "SAME_CONTRACT_PREVIOUS_NIGHT_CLOSE_UNAVAILABLE"),
+        change_value=float(close - price) if price is not None else None,
+        change_pct=float((close / price - 1) * 100) if price is not None else None,
+    )
+
+
+def _legacy_day_fields(reference, contract, session, daily, close):
+    from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC, NIGHT_FUTURES_SESSION_BASIS_CONTRACT
+
+    price, reason = _day_price(reference, contract, session, daily)
+    day_ref = dict(reference) if price is not None else None
+    return dict(
+        session_basis_contract=NIGHT_FUTURES_SESSION_BASIS_CONTRACT if day_ref else None,
+        reference_session="DAY" if day_ref else None,
+        reference_date=session.regular_reference_date.isoformat() if day_ref else None,
+        reference_price=float(price) if day_ref else None,
+        reference_source_record_id=day_ref["source_ref"] if day_ref else None,
+        reference_source_payload_sha256=day_ref["source_sha256"] if day_ref else None,
+        reference_day_proof=day_ref,
+        comparison_semantic=NIGHT_COMPARISON_SEMANTIC if day_ref else None,
+        comparison_reason=reason,
+        change_value=float(close - price) if day_ref else None,
+        change_pct=float((close / price - 1) * 100) if day_ref else None,
+    )
 
 
 def build_kis_observation(
@@ -389,12 +467,9 @@ def build_kis_observation(
     periods: Mapping[str, dict],
     *,
     day_reference: Mapping | None = None,
+    legacy: bool = False,
 ) -> dict:
     """Promote the daily close and retain W/M as provider-qualified context."""
-    from app.services.night_futures import (
-        NIGHT_COMPARISON_SEMANTIC,
-        NIGHT_FUTURES_SESSION_BASIS_CONTRACT,
-    )
 
     daily = periods.get("D")
     if daily is None:
@@ -419,7 +494,7 @@ def build_kis_observation(
         latest = raw_period["rows"][0]
         if not date.fromisoformat(latest["period_start"]) <= session.ui_session_start_date <= date.fromisoformat(latest["period_end"]):
             continue
-        # Compare the last DAY-free quotes only for evidence of covered time.
+        # Compare the last CM quotes only for evidence of covered time.
         # Never manufacture period OHLC or imply finality from these checks.
         contains_daily = (
             latest["close"] == close_row["close"]
@@ -435,11 +510,10 @@ def build_kis_observation(
         }
     if "D" not in retained:
         raise ValueError("KIS_LATEST_DAILY_REQUIRED")
-    reference_price, comparison_reason = _day_price(day_reference, contract, session, daily)
     reference_date = session.regular_reference_date.isoformat()
     session_date = session.night_session_business_date.isoformat()
-    comparison = reference_price is not None
-    day_ref = dict(day_reference or {}) if comparison else None
+    comparison = (_legacy_day_fields(day_reference, contract, session, daily, close) if legacy
+                  else _previous_night_fields(contract, session, daily, close))
     return {
         "series_code": SERIES_CODES[contract.product],
         "product": contract.product,
@@ -482,18 +556,20 @@ def build_kis_observation(
         "night_source_record_id": daily["source_ref"],
         "night_source_payload_sha256": daily["raw_payload_sha256"],
         "sample_file_sha256": daily["sample_file_sha256"],
-        "session_basis_contract": NIGHT_FUTURES_SESSION_BASIS_CONTRACT if comparison else None,
-        "reference_session": "DAY" if comparison else None,
-        "reference_date": reference_date if comparison else None,
-        "reference_price": float(reference_price) if comparison else None,
-        "reference_source_record_id": day_ref["source_ref"] if day_ref else None,
-        "reference_source_payload_sha256": day_ref["source_sha256"] if day_ref else None,
-        "reference_day_proof": day_ref,
-        "comparison_semantic": NIGHT_COMPARISON_SEMANTIC if comparison else None,
-        "comparison_reason": comparison_reason,
-        "change_value": float(close - reference_price) if comparison else None,
-        "change_pct": float((close / reference_price - 1) * 100) if comparison else None,
+        **comparison,
         "night_periods": retained,
+    }
+
+
+def build_kis_period_only(contract, session, periods):
+    """Retain eligible W/M as partial context when daily alignment is unavailable."""
+    pin = {**asdict(contract), "expiry": contract.expiry.isoformat()}
+    return {
+        key: dict(frame, status="PARTIAL_PERIOD", current_daily_alignment="UNVERIFIED",
+                  night_provider_policy=KIS_NIGHT_POLICY, covered_last_session_end_at=None,
+                  contract_pin=pin, session_date=session.night_session_business_date.isoformat(),
+                  session_start_at=session.starts_at.isoformat(), session_end_at=session.ends_at.isoformat())
+        for key, frame in periods.items() if key in {"W", "M"}
     }
 
 
@@ -623,6 +699,62 @@ def verified_kis_period(row: Mapping, key: str) -> bool:
         return False
 
 
+def verified_kis_period_only(frame: Mapping) -> bool:
+    """Replay standalone W/M context without asserting daily coverage."""
+    try:
+        pin = frame["contract_pin"]
+        contract = KisNightContract(**{**pin, "expiry": date.fromisoformat(pin["expiry"])})
+        key = frame["period"]
+        start = aware_clock(frame["session_start_at"])
+        end = aware_clock(frame["session_end_at"])
+        sent, received, cutoff = (aware_clock(frame[field]) for field in ("sent_at", "received_at", "cutoff"))
+        session = kis_night_session_for_raw_date(start.astimezone(KST).date(), received)
+        if not (
+            key in {"W", "M"} and session is not None
+            and _identity_valid(contract.product, contract.code, contract.isin)
+            and contract.expiry == kis_delivery_expiry(contract.maturity)
+            and session.ui_session_start_date < contract.expiry
+            and session.starts_at == start and session.ends_at == end <= sent <= received <= cutoff
+            and frame["session_date"] == session.night_session_business_date.isoformat()
+            and frame["contract"] == KIS_NIGHT_PERIOD_CONTRACT
+            and frame["product"] == contract.product and frame["contract_code"] == contract.code
+            and frame["isin"] == contract.isin and frame["currency"] == "KRW" and frame["unit"] == "INDEX_POINTS"
+            and frame["tick"] == str(PRODUCT_METADATA[contract.product].tick)
+            and frame["status"] == "PARTIAL_PERIOD" and frame["covered_last_session_end_at"] is None
+            and frame["current_daily_alignment"] == "UNVERIFIED" and frame["night_provider_policy"] == KIS_NIGHT_POLICY
+            and frame["evidence_class"] in _KIS_EVIDENCE and frame["source_ref"]
+            and _SHA256.fullmatch(frame["source_sha256"])
+        ):
+            return False
+        if frame["evidence_class"] == "PROVIDER_RETAINED" and not (
+            frame["source_sha256"] == frame["raw_payload_sha256"]
+            and _SHA256.fullmatch(contract.master_sha256 or "") and type(contract.master_line) is int
+            and contract.master_line > 0 and _master_current(contract.master_received_at, cutoff)
+        ):
+            return False
+        if frame["evidence_class"] == "RETAINED_EXCERPT" and not (
+            frame["source_sha256"] == frame["sample_file_sha256"] and frame["raw_payload_sha256"] is None
+        ):
+            return False
+        row = frame["rows"][0]
+        day = session.ui_session_start_date
+        return (row == _bar(row["raw"], contract, key, session, received)
+                and date.fromisoformat(row["period_start"]) <= day <= date.fromisoformat(row["period_end"]))
+    except (IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
+def verified_kis_night_comparison(row: Mapping) -> bool:
+    """Replay the exact adjacent, same-contract CM daily denominator."""
+    try:
+        contract, session, daily = _stored_observation_supporting_rows(row)
+        close = _decimal(daily["rows"][0]["raw"][_PRICE_FIELDS["close"]])
+        expected = _previous_night_fields(contract, session, daily, close)
+        return bool(expected["reference_night_proof"] and all(row.get(key) == value for key, value in expected.items()))
+    except (IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
 def verified_kis_day_comparison(row: Mapping) -> bool:
     """A stored change cannot supply or overwrite its own DAY denominator."""
     from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
@@ -634,6 +766,7 @@ def verified_kis_day_comparison(row: Mapping) -> bool:
         close = _decimal(period["rows"][0]["raw"][_PRICE_FIELDS["close"]])
         return bool(
             baseline is not None
+            and row.get("night_provider_policy") is None
             and row.get("reference_session") == "DAY"
             and str(row.get("reference_date")) == session.regular_reference_date.isoformat()
             and row.get("reference_price") == float(baseline)
@@ -645,3 +778,9 @@ def verified_kis_day_comparison(row: Mapping) -> bool:
         )
     except (IndexError, KeyError, TypeError, ValueError):
         return False
+
+
+def verified_kis_comparison(row: Mapping) -> bool:
+    if row.get("night_provider_policy") == KIS_NIGHT_POLICY:
+        return verified_kis_night_comparison(row)
+    return verified_kis_day_comparison(row)

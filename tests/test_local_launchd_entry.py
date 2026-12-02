@@ -157,6 +157,19 @@ def original_cycle_probe(folder, market, monkeypatch, *, one_shot_tag=None, conf
     monkeypatch.setattr(binding, 'binding_from_json', lambda v:SimpleNamespace(executable='OFFLINE'))
     monkeypatch.setattr(binding, 'parent_environment', lambda v:{})
     monkeypatch.setattr(binding, 'validate_binding', lambda *a,**k:None)
+    # Give the offline launch its own disk layout without depending on the
+    # capacity of the interpreter's temporary filesystem.
+    local_home = folder / 'local-home'
+    local_home.mkdir()
+    monkeypatch.setattr(job.pwd, 'getpwuid', lambda _: SimpleNamespace(pw_dir=str(local_home)))
+    statvfs = os.statvfs
+
+    def offline_volume(path):
+        if Path(path).is_relative_to(folder):
+            return SimpleNamespace(f_bavail=16 * 1024**2, f_frsize=4096)
+        return statvfs(path)
+
+    monkeypatch.setattr(os, 'statvfs', offline_volume)
     lock = folder/'lane.lock'
     lock.touch()
     monkeypatch.setattr(lane_module,'configured_lane',lambda:SimpleNamespace(
@@ -172,8 +185,9 @@ def original_cycle_probe(folder, market, monkeypatch, *, one_shot_tag=None, conf
     _, args, _ = compile_market(market, UNIVERSE[market][0])
     credentials = {p:['NOT_A_CREDENTIAL:'+p] for p in args['config_identities']}
     def fixture_credentials(*args, consumer_policy=None):
-        if consumer_policy is not None and consumer_policy.us_night == 'EXCLUDED_BEFORE_COLLECTION':
-            credentials.pop('krx_night_futures')
+        from app.services.selected_source_plan import KIS_NIGHT_REST, US_NIGHT_EXCLUDED
+        if consumer_policy is not None and consumer_policy.us_night in {KIS_NIGHT_REST, US_NIGHT_EXCLUDED}:
+            credentials.pop('krx_night_futures', None)
         return credentials
     monkeypatch.setattr(context,'credential_binding',fixture_credentials)
     observed = {}
@@ -201,6 +215,9 @@ def original_cycle_probe(folder, market, monkeypatch, *, one_shot_tag=None, conf
         kis = json.loads(kis_file.read_bytes()) if kis_file.exists() else None
         actual = request_budget({'plan': SelectedRequestPlan.model_validate(frozen['plan'])}, kis)
         assert identity['plan_http_market'] == market and identity['max_http'] == 0
+        assert 'krx_night_futures' not in actual['providers']
+        assert 'krx_night_futures' not in identity['runtime_cap']['endpoints']
+        assert frozen['plan']['kis_night_rest']['chart']['contract'] == 'kis-kr-night-rest-plan-v2'
         assert next(row['value']['http_budget'] for row in rows if row['event'] == 'PLAN') == actual
     assert identity.get('timeout_retry_cap',0) == 0
     assert identity.get('b2_retry_policy') == ('B2_SR5_DIAGNOSTIC_V1' if sr5 else 'B2_US2_DIAGNOSTIC_V1' if diagnostic else 'B2_PER_TICKER_ONE_RETRY_V1' if market=='us' else None)

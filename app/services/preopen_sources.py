@@ -29,7 +29,8 @@ from app.services.market_session import NEW_YORK, SEOUL, is_exchange_session_dat
 from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
 from app.services.night_futures_product_scope import SERIES as KR_NIGHT_SERIES, SERIES_CODES
 from app.services.night_futures_session_mapping_service import (
-    US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT, map_latest_completed_krx_night_session,
+    US_MORNING_NIGHT_REFERENCE_DATE_CONTRACT, map_latest_completed_kis_night_session,
+    map_latest_completed_krx_night_session,
 )
 from app.services.news_query_service import NewsQueryService
 from app.services.preopen_applicability import confirmed_material_event
@@ -289,17 +290,6 @@ async def _sec_primary(client, url, *, settings, body_limit):
         response.raise_for_status()
 
 
-async def _krx_night_partition(client, day, settings):
-    from app.jobs.probe_krx_night_futures import KRX_FUTURES_DAILY_URL, USER_AGENT
-
-    async with client.stream('GET', KRX_FUTURES_DAILY_URL,
-            params={'basDd': day.strftime('%Y%m%d')},
-            headers={'AUTH_KEY': settings.krx_open_api_key, 'User-Agent': USER_AGENT,
-                     'Accept-Encoding': 'identity'},
-            extensions={'opening_body_limit': 2 * 1024 * 1024}) as response:
-        response.raise_for_status()
-
-
 def _sec_filings(payload, cik, *, first, today):
     if str(payload.get('cik', '')).zfill(10) != cik:
         raise ValueError('sec_submission_issuer_mismatch')
@@ -367,22 +357,28 @@ def saved_market_rows(display, source):
         pct = values.get('return_pct', values.get('change_pct', (None, None)))[0]
         bp = values.get('change_bp', (None, None))[0]
         night = _saved_night_basis(fact)
-        if night and fields.get('provider') == 'kis':
-            from app.services.kis_night_rest import verified_kis_day_comparison
-            if not verified_kis_day_comparison(fields):
+        comparison = {}
+        if night and pct is not None:
+            if night['observation_scope'] == 'COMPLETED_KR_NIGHT':
+                comparison = _kis_comparison_basis(fields, legacy=True)
+            else:
+                comparison = dict(comparison_reference_session='DAY',
+                                  comparison_reference_date=night['regular_reference_date'])
+            if comparison:
+                comparison['comparison_reference_price'] = values.get('reference_price', (None, None))[0]
+            else:
                 pct = None
         if level is None and pct is None and bp is None:
             continue
         publication_sha256 = (fields.get('publication_context') or {}).get('response_sha256')
+        source_sha256 = fields.get('night_source_payload_sha256') or publication_sha256
         results.append(dict(series=fields.get('series_code') or fields.get('symbol') or fields.get('sector_code'),
             provider=fields.get('provider') or ('krx_night_futures' if night else '기존 시장 분석'),
             observed_date=night['night_end_date'] if night else fact['as_of_date'],
             value=level, unit=unit, change_pct=pct, change_bp=bp,
             previous_observed_date=fields.get('previous_observation_date'),
-            source_ref=fact_id, source_url=None, **(night or {}),
-            **({'comparison_reference_price': values.get('reference_price', (None, None))[0] if pct is not None else None}
-                if night else {}),
-            **({'source_sha256': publication_sha256} if publication_sha256 else {})))
+            source_ref=fact_id, source_url=None, **(night or {}), **comparison,
+            **({'source_sha256': source_sha256} if source_sha256 else {})))
     return results
 
 
@@ -417,7 +413,7 @@ def _saved_night_basis(fact):
 
 
 def _kis_night_basis(fields):
-    from app.services.kis_night_rest import verified_kis_observation
+    from app.services.kis_night_rest import verified_kis_observation, verified_kis_period
 
     if not verified_kis_observation(fields):
         return None
@@ -432,85 +428,66 @@ def _kis_night_basis(fields):
             and raw_day == regular.isoformat() and finished == regular + timedelta(days=1)
             and start == datetime.combine(regular, time(18), SEOUL)
             and end == datetime.combine(finished, time(6), SEOUL) and received >= end
-            and (mapped := map_latest_completed_krx_night_session(received)) is not None
-            and mapped.provider_night_bas_dd == finished and mapped.krx_regular_business_date == regular):
+            and (mapped := map_latest_completed_kis_night_session(received)) is not None
+            and mapped.night_session_business_date == finished and mapped.ui_session_start_date == regular):
         return None
     periods = fields.get('night_periods') or {}
-    raw_day_original = periods['D']['rows'][0]['raw']['stck_bsop_date']
     return dict(observation_scope='COMPLETED_KR_NIGHT', night_end_date=finished.isoformat(),
                 regular_reference_date=regular.isoformat(), contract_code=fields['contract_code'],
                 contract_maturity=fields.get('contract_maturity'), contract_isin=fields.get('contract_isin'),
-                provider_raw_bas_dd=raw_day, provider_raw_date=raw_day_original,
+                provider_raw_bas_dd=raw_day, provider_raw_date=raw_day.replace('-', ''),
                 session_start_at=start.isoformat(), session_end_at=end.isoformat(),
                 observation_timestamp=received.isoformat(), comparison_reason=fields.get('comparison_reason'),
-                period_statuses={key: periods[key].get('status') for key in ('W', 'M')
-                                 if isinstance(periods.get(key), dict)},
+                period_statuses={key: periods[key]['status'] if verified_kis_period(fields, key) else None
+                                 for key in ('W', 'M')},
                 evidence_class=fields.get('evidence_class'))
 
 
-def _collected_kis_market_row(fields):
-    from app.services.kis_night_rest import verified_kis_day_comparison
+def _kis_comparison_basis(fields, *, legacy=False):
+    from app.services.kis_night_rest import verified_kis_day_comparison, verified_kis_night_comparison
 
+    if not (verified_kis_night_comparison(fields) or legacy and verified_kis_day_comparison(fields)):
+        return {}
+    return dict(comparison_reference_session=fields['reference_session'],
+                comparison_reference_date=fields['reference_date'],
+                comparison_reference_price=fields['reference_price'],
+                comparison_source_ref=fields['reference_source_record_id'],
+                comparison_source_sha256=fields['reference_source_payload_sha256'])
+
+
+def _collected_kis_market_row(fields):
     basis = _kis_night_basis(fields)
     value = fields.get('value')
     if not basis or type(value) not in {int, float} or not isfinite(value) or value <= 0:
         return None
-    verified_day = verified_kis_day_comparison(fields)
+    comparison = _kis_comparison_basis(fields)
     return dict(series=fields['series_code'], provider=fields['provider'], observed_date=basis['night_end_date'],
                 value=value, unit=fields.get('unit', 'index_points'),
-                change_pct=fields['change_pct'] if verified_day else None,
-                comparison_reference_price=fields['reference_price'] if verified_day else None,
-                comparison_source_ref=fields.get('reference_source_record_id') if verified_day else None,
-                comparison_source_sha256=fields.get('reference_source_payload_sha256') if verified_day else None,
+                change_pct=fields['change_pct'] if comparison else None,
                 source_ref=fields.get('night_source_record_id'), source_url=fields.get('source_url'),
                 source_sha256=fields.get('night_source_payload_sha256'),
-                recorded_at=basis['observation_timestamp'], **basis)
-
-
-def _collected_krx_market_row(fields):
-    basis = _saved_night_basis(dict(fields=fields, fact_type='night_futures'))
-    if not basis:
-        return None
-    return dict(series=fields['series_code'], provider='krx_night_futures', observed_date=basis['night_end_date'],
-                value=fields['value'], unit=fields['unit'], change_pct=fields['change_pct'],
-                comparison_reference_price=fields['reference_price'], source_ref=fields['original_night_receipt'],
-                source_sha256=fields['night_source_payload_sha256'], source_url=fields.get('source_url'),
-                observation_origin='OPENING_HTTP', evidence_class=fields['evidence_class'], **basis)
+                recorded_at=basis['observation_timestamp'], **basis, **comparison)
 
 
 def _current_saved_night(saved, mapping, cutoff):
     observed_at = _instant(saved.get('observation_timestamp'))
-    return (saved.get('observation_scope') in COMPLETED_NIGHT_SCOPES
-            and saved.get('night_end_date') == mapping.provider_night_bas_dd.isoformat()
-            and saved.get('regular_reference_date') == mapping.krx_regular_business_date.isoformat()
+    value = saved.get('value')
+    return (saved.get('provider') in {'kis', 'kis_night_rest'}
+            and saved.get('observation_scope') == 'COMPLETED_KR_NIGHT'
+            and type(value) in {int, float} and isfinite(value) and value > 0
+            and saved.get('source_ref') and saved.get('contract_code')
+            and saved.get('night_end_date') == mapping.night_session_business_date.isoformat()
+            and saved.get('regular_reference_date') == mapping.ui_session_start_date.isoformat()
             and observed_at is not None and observed_at <= cutoff)
 
 
-def _krx_night_capture(receipts, directory, day):
-    attempts = receipts['http_capture']['attempts']
-    if len(attempts) != 1:
-        return None
-    attempt = attempts[0]
-    if attempt.get('body_status') != 'RETAINED' or attempt.get('receipt_status') != 'RETAINED':
-        return None
-    from app.services.research_artifact_budget import plain_path
-
-    body_hash, receipt_hash = attempt['raw_sha256'], attempt['receipt_sha256']
-    try:
-        body = plain_path(directory / f'body-{body_hash}.bin').read_bytes()
-        receipt = json.loads(plain_path(directory / f'receipt-{receipt_hash}.json').read_bytes())
-    except (OSError, ValueError):
-        return None
-    from app.services.unified_snapshot_contract import digest
-
-    if (body_hash != sha256_bytes(body) or receipt_hash != digest(receipt)
-            or receipt.get('raw_sha256') != body_hash or receipt.get('provider') != 'krx_night_futures'
-            or receipt.get('provider_raw_date') != day.isoformat()):
-        return None
-    return body, dict(
-        requested_at=attempt['requested_at'], received_at=attempt['received_at'], http_status=attempt['http_status'],
-        requested_date=day.isoformat(), artifact_sha256=body_hash, provider='krx_night_futures',
-        source_contract='opening-source-capture', ref=attempt['receipt_path'], original_opening_receipt=receipt)
+def _saved_kis_close(saved):
+    if saved.get('comparison_reference_session') == 'NIGHT':
+        return saved
+    # Earlier regular KIS results can have a legacy external DAY comparison.
+    # Their accepted KIS close remains usable in a new opening.
+    return dict({key: value for key, value in saved.items()
+                 if not key.startswith('comparison_')}, change_pct=None)
 
 
 def _market_row(observation, provider, *, source_ref, prior=None, source_url=None):
@@ -694,71 +671,22 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         reference = RetainedSecFiling(directory, metadata_pin, attempts[0]['receipt_sha256'])
         attach_retained_sec_filing(result, rows, reference, base_cutoff=base_cutoff, cutoff=cutoff, **capture_details)
 
-    async def opening_krx_night(client, days):
-        partitions = {}
-        for day in days:
-            found = await read('krx_night_futures', 'night_futures',
-                partial(_krx_night_partition, client, day, settings), provider_raw_date=day.isoformat())
-            if not found:
-                break
-            _, checked, received, receipts = found
-            body = _krx_night_capture(receipts, capture.directory, day)
-            cover('night_futures', 'krx_night_futures', 'CAPTURED' if body else 'UNAVAILABLE',
-                provider_raw_date=day.isoformat(), queried_at=checked.isoformat(),
-                received_at=received.isoformat(), **receipts)
-            if not body:
-                break
-            payload, receipt = body
-            partitions[day] = payload, dict(receipt,
-                evidence_class='PROVIDER_RETAINED' if transport is None else 'SYNTHETIC')
-        return partitions
-
-    async def opening_night(stack, client, saved_rows):
+    async def opening_night(stack, *, allow_provider_request):
         from app.services.kis_night_collection import (
             KisNightTokenStore, collect_kis_night, copy_kis_night_admissions,
-            execute_kis_night_request, kis_night_cache_path, original_contracts_for_admission,
-            original_contracts_for_plan, prepare_kis_night,
+            execute_kis_night_request, kis_night_cache_path, prepare_kis_night,
         )
-        from app.services.kis_night_rest import build_kis_observation
-        from app.services.regular_kis_night import (
-            krx_same_contract_day_references, merge_night_observations, project_krx_fallback,
-            read_retained_krx_night_partition, retain_krx_night_partition,
-        )
-        from app.services.unified_run_artifacts import durable_bytes, durable_json
+        from app.services.kis_night_rest import verified_kis_period_only
 
         token_store = KisNightTokenStore()
-        network = market == 'kr' and enable_network and capture is not None
+        network = allow_provider_request and market == 'kr' and enable_network and capture is not None
         cache = kis_night_cache_path(run_roots, settings)
         evidence = 'PROVIDER_RETAINED' if transport is None else 'SYNTHETIC'
-        plan_inputs = dict(as_of=started, cache_directory=cache, settings=settings,
-                           token_store=token_store, evidence=evidence,
-                           network_allowed=network and cache is not None)
-        plan = prepare_kis_night(**plan_inputs)
-        exact_days = (plan.session.krx_regular_business_date,
-                      plan.session.night_session_business_date) if plan.session else ()
-        krx_partitions = {}
-        for day in exact_days if cache else ():
-            try:
-                raw, receipt = read_retained_krx_night_partition(cache, day, started, plan.session)
-                if receipt.get('evidence_class', evidence) != evidence:
-                    continue
-                if capture:
-                    place = capture.directory / 'kis-night-rest'
-                    durable_bytes(place / f'krx-{day}.body', raw, exclusive=True)
-                    durable_json(place / f'krx-{day}.json', receipt, exclusive=True)
-                krx_partitions[day] = raw, receipt
-            except (OSError, ValueError, TypeError, KeyError):
-                continue
-        day_references = (krx_same_contract_day_references(krx_partitions, plan.session,
-            original_contracts_for_plan(plan, cache), evidence, started) if krx_partitions else {})
-        if day_references:
-            plan = prepare_kis_night(**plan_inputs, day_references=day_references)
-        krx_slots = [day for day in exact_days if day not in krx_partitions] if (
-            network and settings.krx_open_api_key
-            and any(product + ':D' not in plan.cache_keys for product in SERIES_CODES)) else []
+        plan = prepare_kis_night(as_of=started, cache_directory=cache, settings=settings,
+            token_store=token_store, evidence=evidence, network_allowed=network and cache is not None)
         if network and plan.slots:
-            # Credentials and authentication bodies stay outside the general HTTP capture.
-            # The night collector retains quotes and emits a separate physical ledger.
+            # Authentication bypasses general HTTP capture. This collector retains
+            # its original quote bodies and emits the physical attempt ledger.
             kis_client = await stack.enter_async_context(httpx.AsyncClient(
                 timeout=READ_SECONDS, follow_redirects=False, transport=transport))
 
@@ -770,18 +698,12 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         else:
             send = None
         observed = await collect_kis_night(plan, execute=send, cache_directory=cache, settings=settings,
-            clock=clock, cutoff=cutoff if send else started, token_store=token_store,
-            day_references=day_references)
+            clock=clock, cutoff=cutoff if send else started, token_store=token_store)
         proof = {key: observed[key] for key in (
             'plan', 'admitted_at', 'attempts', 'coverage', 'physical_http', 'maximum_physical_http')}
         result['night_futures'] = proof
-        proof['krx_conditional_slots'] = [day.isoformat() for day in krx_slots]
-        proof['combined_maximum_physical_http'] = len(plan.slots) + len(krx_slots)
-        if krx_partitions:
-            proof['krx_reused_originals'] = [receipt for _, receipt in krx_partitions.values()]
         if observed['physical_http']:
             result['requests']['kis_night_rest'] = observed['physical_http']
-        candidate_rows = {}
         if capture and (observed['originals'] or observed['admissions'] or observed['attempts']):
             try:
                 proof['custody'] = dict(root='source/kis-night-rest',
@@ -789,90 +711,17 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             except (OSError, ValueError):
                 proof['custody'] = {'status': 'OPENING_COPY_UNAVAILABLE'}
                 cover('night_futures', 'kis_night_rest', 'UNAVAILABLE', reason='OPENING_COPY_UNAVAILABLE')
-        if not proof.get('custody', {}).get('status'):
-            modes = {admission['slot']: admission['mode'] for admission in observed['admissions']}
-            for product, item in observed['observations'].items():
-                row = _collected_kis_market_row(item)
-                if row:
-                    origin = 'OPENING_HTTP' if modes.get(product + ':D') == 'NEW_ORIGINAL' else 'REUSED_ORIGINAL'
-                    candidate_rows[row['series']] = dict(row, observation_origin=origin)
-
-        saved_valid = {}
-        mapping = map_latest_completed_krx_night_session(started)
-        if mapping is not None:
-            for rows_by_series in saved_rows:
-                for series, saved in rows_by_series.items():
-                    if series in KR_NIGHT_SERIES and _current_saved_night(saved, mapping, started):
-                        saved_valid.setdefault(series, saved)
-        krx_candidates = {series: row for series, row in saved_valid.items()
-                          if row['provider'] == 'krx_night_futures'}
-        raw_candidates = project_krx_fallback(krx_partitions, plan.session, started)
-        missing = (set(KR_NIGHT_SERIES) - candidate_rows.keys() - saved_valid.keys()
-                   - {SERIES_CODES[p] for p in raw_candidates})
-        fallback_days = krx_slots if missing else []
-        proof['krx_fallback_maximum_http'] = len(fallback_days)
-        proof['krx_fallback_dates'] = [day.isoformat() for day in fallback_days]
-        new_partitions = {}
-        if fallback_days:
-            new_partitions = await opening_krx_night(client, fallback_days)
-            krx_partitions.update(new_partitions)
-            raw_candidates = project_krx_fallback(krx_partitions, plan.session, cutoff)
-            if raw_candidates and cache:
-                proof['krx_cache_reuse'] = {}
-                for day, (body, receipt) in new_partitions.items():
-                    try:
-                        retain_krx_night_partition(cache, day, body, receipt, session=plan.session, cutoff=cutoff)
-                        saved = read_retained_krx_night_partition(cache, day, cutoff, plan.session)
-                    except (OSError, ValueError):
-                        outcome = 'ORIGINAL_PREVIEW_ONLY'
-                    else:
-                        outcome = 'REUSABLE_ORIGINAL' if saved == (body, receipt) else 'ORIGINAL_PREVIEW_ONLY'
-                    proof['krx_cache_reuse'][day.isoformat()] = outcome
-        if candidate_rows and krx_partitions:
-            try:
-                contracts = original_contracts_for_admission(observed, cache, session=plan.session,
-                                                             cutoff=cutoff if send else started)
-                proven_day = krx_same_contract_day_references(
-                    krx_partitions, plan.session, contracts, evidence, cutoff if send else started)
-                for product, reference in proven_day.items():
-                    if (series := SERIES_CODES[product]) in candidate_rows:
-                        fields = build_kis_observation(contracts[product], plan.session,
-                            observed['observations'][product]['night_periods'], day_reference=reference)
-                        if updated := _collected_kis_market_row(fields):
-                            candidate_rows[series].update(updated)
-            except (OSError, ValueError):
-                cover('night_futures', 'krx_night_futures', 'PARTIAL', reason='DAY_CUSTODY_UNAVAILABLE')
-        for item in raw_candidates.values():
-            receipt = krx_partitions[plan.session.night_session_business_date][1]
-            row = _collected_krx_market_row(dict(item, evidence_class=evidence,
-                original_night_receipt=receipt['ref']))
-            if row:
-                if plan.session.night_session_business_date not in new_partitions:
-                    row['observation_origin'] = 'REUSED_ORIGINAL'
-                krx_candidates[row['series']] = row
-                saved_valid.setdefault(row['series'], row)
-
-        def comparable(group):
-            return {p: dict(group[s], session_date=group[s]['night_end_date'],
-                            night_source_payload_sha256=group[s].get('source_sha256'))
-                    for p, s in SERIES_CODES.items() if s in group}
-
-        _, conflicts = merge_night_observations(comparable(candidate_rows), comparable(krx_candidates))
-        conflicted = {SERIES_CODES[record['product']] for record in conflicts}
-        for record in conflicts:
-            series = SERIES_CODES[record['product']]
-            cover('night_futures', 'kis_night_rest', 'PARTIAL', reason='SAME_CONTRACT_SOURCE_CONFLICT',
-                series=series, conflict=record, kis_source_ref=candidate_rows[series]['source_ref'],
-                krx_source_ref=krx_candidates[series]['source_ref'])
-        for series in (series for series in KR_NIGHT_SERIES if series not in conflicted):
-            chosen = candidate_rows.get(series) or saved_valid.get(series)
-            if chosen:
-                result['market'].append(chosen)
-                cover('night_futures', chosen['provider'], 'OBSERVED' if
-                    chosen.get('observation_origin') == 'OPENING_HTTP' else 'SAVED', series=series)
-            else:
-                cover('night_futures', 'kis_night_rest', 'UNAVAILABLE',
-                    reason='ELIGIBLE_COMPLETED_NIGHT_UNAVAILABLE', series=series)
+                return {}, {}
+        rows = {}
+        modes = {admission['slot']: admission['mode'] for admission in observed['admissions']}
+        for product, item in observed['observations'].items():
+            if row := _collected_kis_market_row(item):
+                origin = 'OPENING_HTTP' if modes.get(product + ':D') == 'NEW_ORIGINAL' else 'REUSED_ORIGINAL'
+                rows[row['series']] = dict(row, observation_origin=origin)
+        periods = {SERIES_CODES[product]: {key: frame['status'] for key, frame in frames.items()
+                                         if verified_kis_period_only(frame)}
+                   for product, frames in observed.get('period_only', {}).items()}
+        return rows, periods
 
     expected = preceding_exchange_session_date('XNYS', opening_session) if market == 'kr' else (
         opening_session if is_exchange_session_date('XKRX', opening_session) and today == opening_session else None
@@ -907,13 +756,30 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             except (ImportError, OSError, ValueError):
                 enable_network = False
                 cover('market', 'preopen', 'UNAVAILABLE', reason='NETWORK_CLIENT_UNAVAILABLE')
-        night_done = False
-        if getattr(settings, 'kis_kr_night_rest_enabled', False):
+        night_enabled = getattr(settings, 'kis_kr_night_rest_enabled', False)
+        night_rows, night_periods = {}, {}
+        if night_enabled or run_roots.get('kr'):
             try:
-                await opening_night(stack, client, (stored, kr_stored))
-                night_done = True
+                night_rows, night_periods = await opening_night(stack, allow_provider_request=night_enabled)
             except (ImportError, OSError, ValueError):
                 cover('night_futures', 'kis_night_rest', 'UNAVAILABLE', reason='NIGHT_SOURCE_OR_CUSTODY_UNAVAILABLE')
+        mapping = map_latest_completed_kis_night_session(started)
+        saved_night = {}
+        if mapping is not None:
+            for group in (stored, kr_stored):
+                for series in KR_NIGHT_SERIES:
+                    if (item := group.get(series)) and _current_saved_night(item, mapping, started):
+                        saved_night.setdefault(series, _saved_kis_close(item))
+        for series in KR_NIGHT_SERIES:
+            chosen = night_rows.get(series) or saved_night.get(series)
+            if chosen:
+                result['market'].append(chosen)
+                cover('night_futures', chosen['provider'], 'OBSERVED' if
+                    chosen.get('observation_origin') == 'OPENING_HTTP' else 'SAVED', series=series)
+            elif night_enabled or market == 'kr':
+                cover('night_futures', 'kis_night_rest', 'UNAVAILABLE',
+                    reason='ELIGIBLE_COMPLETED_NIGHT_UNAVAILABLE', series=series,
+                    **({'period_statuses': night_periods[series]} if night_periods.get(series) else {}))
         series_set = (*US_ETFS, *US_MACRO, 'USDKRW', *KR_RATES) if market == 'kr' else (*KR_INDICES, *KR_RATES)
         for series in series_set:
             saved = stored.get(series)
@@ -1058,11 +924,5 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                         last_checked_at=_iso(checked) if checked != _NO_NEWS_HISTORY else None,
                         last_attempted_at=_iso(attempted) if attempted != _NO_NEWS_HISTORY else None)
     cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
-    mapping = map_latest_completed_krx_night_session(started)
-    for series in () if night_done else KR_NIGHT_SERIES:
-        saved = stored.get(series) or {}
-        if mapping and _current_saved_night(saved, mapping, started):
-            result['market'].append(saved)
-            cover('market', saved['provider'], 'SAVED', series=series)
     cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_LIVE_SOURCE_UNVERIFIED')
     return result

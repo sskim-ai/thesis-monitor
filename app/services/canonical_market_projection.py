@@ -17,8 +17,11 @@ from app.services.fact_consumer_scope_service import (
 from app.services.market_context_adapter_service import market_context_adapter, NormalizedMarketContext
 from app.services.market_cross_section_service import MarketCrossSection
 from app.services.market_intelligence_service import _SERIES, _observation_fact, _coverage, build_market_intelligence
+from app.services.kis_night_rest import KIS_NIGHT_POLICY, KIS_NIGHT_SOURCE_URL, verified_kis_period_only
 from app.services.market_numeric_claim_service import COMPLETED_NIGHT_MARKET_CONTRACT
-from app.services.night_futures import night_futures_context_row, night_futures_timeframe_facts, summarize_night_futures
+from app.services.night_futures import (
+    kis_timeframe_fact, night_futures_context_row, night_futures_timeframe_facts, summarize_night_futures,
+)
 from app.services.night_futures_product_scope import PRODUCT_METADATA, SERIES as NIGHT_SERIES, SERIES_CODES
 from app.services.night_futures_session_mapping_service import (
     KST, map_latest_completed_krx_night_session, resolve_us_morning_night_reference_date,
@@ -161,6 +164,7 @@ def project_completed_kr_night(night, *, seed, cutoff):
     started = datetime.fromisoformat(seed['started_at'])
     require(observed.utcoffset() is not None and started <= observed <= cutoff,
         'completed_night_source_clock_mismatch')
+    require(value.get('kis_night_policy') in {None, KIS_NIGHT_POLICY}, 'completed_night_provider_policy_mismatch')
     session = map_latest_completed_krx_night_session(observed)
     start = datetime.combine(session.krx_regular_business_date, time(18), KST) if session else None
     end = datetime.combine(session.provider_night_bas_dd, time(6), KST) if session else None
@@ -173,6 +177,9 @@ def project_completed_kr_night(night, *, seed, cutoff):
         coverage_resolved=True, producer_observation_count=len(value['observations']),
         product_coverage=deepcopy(value.get('coverage') or {}),
         source_value_sha256=night['value_sha256'], projected_row_hashes={}, timeframe_refs={})
+    kis_only = value.get('kis_night_policy') == KIS_NIGHT_POLICY
+    if kis_only:
+        ownership.update(kis_night_policy=KIS_NIGHT_POLICY, period_only_hashes={})
     for series in NIGHT_SERIES:
         if len(candidates.get(series, [])) != 1 or end is None:
             continue
@@ -195,6 +202,8 @@ def project_completed_kr_night(night, *, seed, cutoff):
         row = json.loads(json.dumps(night_futures_context_row(item), default=str))
         if row.get('provider') != 'kis':
             row.update(provider='krx_night_futures', source_label='KRX')
+        if kis_only:
+            row['kis_night_policy'] = KIS_NIGHT_POLICY
         row.update(observation_contract=COMPLETED_NIGHT_MARKET_CONTRACT,
             received_at=received.isoformat(),
             session_start_at=start.isoformat(), session_end_at=end.isoformat())
@@ -202,10 +211,15 @@ def project_completed_kr_night(night, *, seed, cutoff):
         rows.append((index, row, frames))
         ownership['projected_row_hashes'][row['fact_id']] = digest(row)
         ownership['timeframe_refs'][row['fact_id']] = [frame['fact_id'] for frame in frames]
+    period_only = []
+    if kis_only and end is not None:
+        period_only = _project_kis_period_only(value, night['source_hashes'], cutoff=cutoff,
+            start=start, end=end, daily_series={row['series_code'] for _, row, _ in rows})
+        ownership['period_only_hashes'] = {fact['fact_id']: digest(fact['fields']) for _, _, fact in period_only}
     ownership['state'] = ('AVAILABLE_FINAL' if len(rows) == len(NIGHT_SERIES)
-        else 'PARTIAL_FINAL' if rows else 'UNAVAILABLE_NO_CURRENT_FINAL_ROW')
+        else 'PARTIAL_FINAL' if rows else 'PERIOD_REFERENCE_ONLY' if period_only else 'UNAVAILABLE_NO_CURRENT_FINAL_ROW')
     ownership['current_consumer_eligible_count'] = len(rows)
-    return rows, ownership
+    return rows, period_only, ownership
 
 
 def _bound_completed_night_row(source, value, hashes, *, cutoff):
@@ -214,32 +228,71 @@ def _bound_completed_night_row(source, value, hashes, *, cutoff):
             receipt.get('ref') == ref and receipt.get('artifact_sha256') == sha
             for receipt in value.get('original_krx_receipts', ())))
 
+    kis_only = value.get('kis_night_policy') == KIS_NIGHT_POLICY
     if source.get('provider') != 'kis':
+        if kis_only:
+            return None
         expected = (source.get('original_night_receipt'), source.get('night_source_payload_sha256'))
         day = (source.get('original_day_receipt'), source.get('reference_source_payload_sha256'))
         return source if krx_receipt(*expected) and krx_receipt(*day) else None
     if source.get('evidence_class') not in {'PROVIDER_RETAINED', 'SYNTHETIC'}:
         return None
     known = {item['receipt_path']: item for item in value.get('admissions', ())}
-    periods = {}
-    for key, period in (source.get('night_periods') or {}).items():
-        receipt = known.get(period.get('source_ref'), {})
-        try:
-            received = datetime.fromisoformat(receipt['received_at'])
-            period_received = datetime.fromisoformat(period['received_at'])
-            payload_hash = receipt['raw_sha256']
-        except (KeyError, TypeError, ValueError):
-            continue
-        if (received.utcoffset() is not None and received <= cutoff
-                and received == period_received and payload_hash
-                and payload_hash == period.get('source_sha256') == hashes.get(receipt.get('body_path'))
-                and receipt.get('slot') == f"{source['product']}:{key}"):
-            periods[key] = period
+    periods = {key: period for key, period in (source.get('night_periods') or {}).items()
+        if _kis_frame_admitted(period, known, hashes, slot=f"{source['product']}:{key}", cutoff=cutoff)}
     if 'D' not in periods:
         return None
     result = dict(source, night_periods=periods)
-    if not krx_receipt(source.get('reference_source_record_id'), source.get('reference_source_payload_sha256')):
+    if kis_only:
+        result['reference_day_proof'] = None  # A CM chart has no qualified DAY close.
+        if not _same_kis_comparison_artifact(source, periods['D']):
+            result['reference_night_proof'] = None
+    elif not krx_receipt(source.get('reference_source_record_id'), source.get('reference_source_payload_sha256')):
         result['reference_day_proof'] = None
+    return result
+
+
+def _same_kis_comparison_artifact(source, daily):
+    proof = source.get('reference_night_proof') or {}
+    return (source.get('reference_source_record_id') == daily['source_ref']
+        and source.get('reference_source_payload_sha256') == daily['raw_payload_sha256']
+        and proof.get('source_ref') == daily['source_ref']
+        and proof.get('source_sha256') == daily['source_sha256'])
+
+
+def _kis_frame_admitted(frame, admissions, hashes, *, slot, cutoff):
+    receipt = admissions.get(frame.get('source_ref'), {})
+    try:
+        received = datetime.fromisoformat(receipt['received_at'])
+        frame_received = datetime.fromisoformat(frame['received_at'])
+        payload_hash = receipt['raw_sha256']
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (received.utcoffset() is not None and received <= cutoff
+        and received == frame_received and bool(payload_hash)
+        and payload_hash == frame.get('source_sha256') == hashes.get(receipt.get('body_path'))
+        and receipt.get('slot') == slot)
+
+
+def _project_kis_period_only(value, hashes, *, cutoff, start, end, daily_series):
+    admissions = {item['receipt_path']: item for item in value.get('admissions', ())}
+    frames = value.get('period_only') or {}
+    result = []
+    for product, series in SERIES_CODES.items():
+        if series in daily_series:
+            continue
+        for key in ('W', 'M'):
+            frame = frames.get(product, {}).get(key)
+            if (not frame or frame.get('product') != product or frame.get('period') != key
+                    or frame.get('session_start_at') != start.isoformat()
+                    or frame.get('session_end_at') != end.isoformat()
+                    or frame.get('evidence_class') not in {'PROVIDER_RETAINED', 'SYNTHETIC'}
+                    or not _kis_frame_admitted(frame, admissions, hashes, slot=f'{product}:{key}', cutoff=cutoff)
+                    or not verified_kis_period_only(frame)):
+                continue
+            fact = kis_timeframe_fact(frame, series_code=series, session_date=end.date().isoformat(),
+                maturity=frame['contract_pin']['maturity'], source=KIS_NIGHT_SOURCE_URL)
+            result.append((product, key, fact))
     return result
 
 
@@ -683,9 +736,9 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
     night_ownership = None
     night = packet.get('night_and_publication_context')
     if night and night['value'].get('kis_night_rest') is True:
-        completed_night, night_ownership = project_completed_kr_night(night, seed=seed, cutoff=cutoff)
+        completed_night, period_only, night_ownership = project_completed_kr_night(night, seed=seed, cutoff=cutoff)
         coverage['night_futures'] = dict(status='available' if night_ownership['state'] == 'AVAILABLE_FINAL'
-            else 'partial' if completed_night else 'unavailable',
+            else 'partial' if completed_night or period_only else 'unavailable',
             state=night_ownership['state'], optional=True, coverage_resolved=True)
         for index, row, frames in completed_night:
             night_rows.append(row)
@@ -694,6 +747,9 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
             facts.extend(frames)
             for ref in [row['fact_id'], *[frame['fact_id'] for frame in frames]]:
                 refs[ref] = [f'night_and_publication_context/value/observations/{index}']
+        for product, key, fact in period_only:
+            facts.append(fact)
+            refs[fact['fact_id']] = [f'night_and_publication_context/value/period_only/{product}/{key}']
         present = {row['series_code'] for row in night_rows}
         night_cautions = [f"{meta.name} 최신 완료 야간선물 미확보"
             for product, meta in PRODUCT_METADATA.items() if SERIES_CODES[product] not in present]
@@ -738,7 +794,7 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
             reason='AGGREGATE_REFERENCE_ONLY_NOT_DIRECTIONAL_AUTHORITY')
     if night_ownership is not None:
         source['night_futures_ownership'] = night_ownership
-        if not night_rows:
+        if not night_rows and not night_ownership.get('period_only_hashes'):
             source['optional_denials']['night_futures'] = deepcopy(night_ownership)
     projected = dict(market=market, assessment_date=assessed.isoformat(), generated_at=cutoff.isoformat(),
         **execution_metadata, market_context=source)

@@ -45,11 +45,11 @@ def credential_binding(settings, market, *, consumer_policy=None):
     else:
         result.pop("naver_news")
     if consumer_policy is not None:
-        from app.services.selected_source_plan import SelectedConsumerPolicy, US_NIGHT_EXCLUDED
+        from app.services.selected_source_plan import KIS_NIGHT_REST, SelectedConsumerPolicy, US_NIGHT_EXCLUDED
         consumer_policy = SelectedConsumerPolicy.model_validate(consumer_policy)
-        if consumer_policy.us_night == US_NIGHT_EXCLUDED:
-            if market != 'us':
-                raise ValueError('selected_us_night_exclusion_us_only')
+        if consumer_policy.us_night == US_NIGHT_EXCLUDED and market != 'us':
+            raise ValueError('selected_us_night_exclusion_us_only')
+        if consumer_policy.us_night in {KIS_NIGHT_REST, US_NIGHT_EXCLUDED}:
             result.pop('krx_night_futures')
     if not all(all(isinstance(v, str) and v.strip() for v in values) for values in result.values()):
         raise ValueError("production_source_credential_missing")

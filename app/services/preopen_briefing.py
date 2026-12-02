@@ -11,6 +11,7 @@ from app.services.market_session import (
     is_exchange_session_date,
     preceding_exchange_session_date,
 )
+from app.services.night_futures import night_comparison_label
 from app.services.preopen_applicability import (
     assess_stock, confirmed_material_event, primary_context_label, retained_primary_context, timely_material_filing,
 )
@@ -154,6 +155,11 @@ _NIGHT_PERIOD_LABELS = {
 }
 
 
+def _night_period_note(periods):
+    return ' / '.join(f'{name} {_NIGHT_PERIOD_LABELS.get(periods.get(period), "미확인")}'
+                      for period, name in (('W', '주봉'), ('M', '월봉'))) + ' 참고'
+
+
 def _completed_night_market_line(obs, *, compact=False):
     label = _MARKET_LABELS.get(obs['series'], obs['series'])
     if obs.get('evidence_class') in {SYNTHETIC, 'SYNTHETIC'}:
@@ -164,8 +170,13 @@ def _completed_night_market_line(obs, *, compact=False):
         label += f" 종가 {obs['value']:,.2f}pt"
     provider = {'kis': '한투', 'kis_night_rest': '한투', 'krx_night_futures': 'KRX', 'krx': 'KRX'}.get(
         obs['provider'], obs['provider'])
+    pct = obs.get('change_pct')
+    reference_session = obs.get('comparison_reference_session')
     if compact:
-        return f"{label} ({obs['night_end_date']} 완료)"
+        label += f" ({obs['night_end_date']} 완료)"
+        if pct is not None and reference_session:
+            label += f' · {night_comparison_label(reference_session)} {pct:+.2f}%'
+        return label
     start = obs.get('session_start_at')
     end = obs.get('session_end_at')
     if start and end:
@@ -176,17 +187,17 @@ def _completed_night_market_line(obs, *, compact=False):
     label += f" ({session} 완료 · {obs['contract_code']} · {provider})"
     if raw_day := obs.get('provider_raw_bas_dd'):
         label += f' · 공급자 표기일 {raw_day}'
-    if obs.get('change_pct') is not None:
+    if pct is not None:
         baseline = obs.get('comparison_reference_price')
-        reference = f' {baseline:,.2f}pt' if baseline is not None else ''
-        label += (f" · {obs['regular_reference_date']} 같은 계약 주간 종가{reference} 대비 "
-                  f"{obs['change_pct']:+.2f}%")
+        price = f' {baseline:,.2f}pt' if baseline is not None else ''
+        reference_date = obs.get('comparison_reference_date') or obs['regular_reference_date']
+        reference = (f'같은 계약 직전 야간 종가({reference_date} 종료)' if reference_session == 'NIGHT'
+                     else f'{reference_date} 같은 계약 주간 종가')
+        label += f' · {reference}{price} 대비 {pct:+.2f}%'
     else:
-        label += ' · 같은 계약 주간 종가 미확인으로 대비 미산출'
+        label += ' · 동일 계약 비교 종가 미확보'
     if periods := obs.get('period_statuses'):
-        statuses = [f'{name} {_NIGHT_PERIOD_LABELS.get(periods.get(period), "미확인")}'
-                    for period, name in (('W', '주봉'), ('M', '월봉'))]
-        label += ' · ' + ' / '.join(statuses) + ' 참고'
+        label += ' · ' + _night_period_note(periods)
     return label
 
 
@@ -421,7 +432,14 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         market_lines.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {zone_label}')
     completed_night = [obs for obs in sources['market']
                         if obs.get('observation_scope') in _COMPLETED_NIGHT_SCOPES]
+    missing_night = []
+    for obs in coverage:
+        if obs.get('reason') == 'ELIGIBLE_COMPLETED_NIGHT_UNAVAILABLE' and obs.get('series') in _MARKET_LABELS:
+            missing_night.append(_MARKET_LABELS[obs['series']] + ' 완료 종가 자료 부족')
+            if periods := obs.get('period_statuses'):
+                missing_night[-1] += ' · ' + _night_period_note(periods)
     market_lines.extend(_market_line(obs) for obs in sources['market'])
+    market_lines.extend(missing_night)
     if any(obs.get('observation_origin') == 'OPENING_HTTP' for obs in sources['market']):
         market_lines.append(f'장전 조회 종료 {min(generated_at, window.collection_end).astimezone(zone):%H:%M} {zone_label}')
     if not sources['market']:
@@ -511,7 +529,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     if news_coverage := _news_coverage_line(coverage):
         market_lines.append(news_coverage)
     incomplete = sum(r['status'] in {'UNAVAILABLE', 'PARTIAL', 'NOT_QUERIED', 'DISABLED', 'TIMEOUT', 'LOCK_BUSY'}
-                     for r in coverage if r.get('topic') not in {'quotes', 'news'} and r.get('provider') != 'futures')
+                     for r in coverage if r.get('topic') not in {'quotes', 'news'} and r.get('provider') != 'futures'
+                     and r.get('reason') != 'ELIGIBLE_COMPLETED_NIGHT_UNAVAILABLE')
     if incomplete:
         market_lines.append(f'일부 추가 자료 미확인 ({incomplete}개 조회 범위)')
     actual_prices = observed_prices - synthetic_prices
@@ -536,9 +555,9 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     else:
         missing_price = '장전 주식 현재가 미확보' if completed_night else '장전 실제 가격 미확보'
         summary_lines.append(f'오늘 확인 · {missing_price} · 개장 후 가격과 기존 진입 조건 대조')
-    if completed_night:
-        summary_lines.append('한국 완료 야간선물 · ' + ' / '.join(
-            _completed_night_market_line(obs, compact=True) for obs in completed_night))
+    if completed_night or missing_night:
+        summary_lines.append('한국 완료 야간선물 · ' + ' / '.join([
+            *(_completed_night_market_line(obs, compact=True) for obs in completed_night), *missing_night]))
     opening_updates.sort(key=lambda update: (update.priority, update.ticker))
     summary_lines.extend(update.text for update in opening_updates[:_OPENING_UPDATE_LIMIT])
     summary_lines.extend(_overflow_update_lines(opening_updates[_OPENING_UPDATE_LIMIT:]))

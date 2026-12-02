@@ -4,14 +4,16 @@ from hashlib import sha256
 import json
 from math import isclose, isfinite
 
+from app.services.kis_night_rest import KIS_NIGHT_POLICY, verified_kis_night_comparison
 from app.services.official_night_market_eligibility_service import night_market_eligibility, night_catalog_matches
-from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC
+from app.services.night_futures import NIGHT_COMPARISON_SEMANTIC, night_comparison_label
 from app.services.night_futures_product_scope import PRODUCT_METADATA, SERIES_CODES
 from app.services.us_full_message_service import _night_timeframe_block
 
 CONTRACT = "market-numeric-claim-v1"
 FORMATTER = "market-numeric-formatter-v1"
 COMPLETED_NIGHT_MARKET_CONTRACT = "completed-kr-night-market-v1"
+KIS_NIGHT_PERIOD_REFERENCE_CLAIM = "KIS_NIGHT_PERIOD_REFERENCE"
 PROSE_FIELDS = ("breadth_state", "leadership", "flows_or_participation", "rates_or_macro_context")
 NUMERIC_FREE_RULE = """Market narrative must be qualitative Korean with no numeric literals, dates,
 tenors, maturity codes or instrument names containing digits. Do not spell quantities out
@@ -64,6 +66,47 @@ def _eligible(fact, completed, assessed):
     return fields.get("today_signal_eligible") is True and fields.get("temporal_role") == "CURRENT_OBSERVATION"
 
 
+def _registered_night_component(registry, owner, field, role, unit, observed=None):
+    path = 'fields.' + field
+    entry = registry.get((owner['fact_id'], path), {})
+    value = owner['fields'].get(field)
+    if (entry.get('registered') is not True or entry.get('value') != value
+            or entry.get('unit') != unit or not number(value)):
+        raise ValueError('completed_night_numeric_unregistered:' + field)
+    return component(owner['fact_id'], path, value, role, unit, observed or owner['as_of_date'],
+        scope='NIGHT_FUTURES_MODULE')
+
+
+def _night_title(fields):
+    product, = [name for name, series in SERIES_CODES.items() if series == fields['series_code']]
+    label = PRODUCT_METADATA[product].name
+    maturity = str(fields.get('contract_maturity') or '').replace('-', '')
+    if len(maturity) == 6 and maturity.isdecimal():
+        return f"{label} {maturity[:4]}년 {int(maturity[4:])}월물"
+    return f"{label} {fields['contract_code']}"
+
+
+def _period_reference_text(fields, *, points=False):
+    period = fields.get('period') or fields.get('timeframe')
+    label = '주봉' if period in {'W', 'WEEKLY'} else '월봉'
+    status_text = {
+        'IN_PROGRESS': '진행 중', 'PARTIAL_PERIOD': '일부 기간',
+        'COMPLETE': '완료 기간', 'FINAL': '완료 기간',
+    }.get(fields['status'], '기간 상태 미확인')
+    return f"{label} {fields['close']:,.2f}{'pt' if points else ''} ({status_text} 참고)"
+
+
+def _night_reference(row):
+    if row.get('reference_session') == 'NIGHT':
+        if row.get('kis_night_policy') == KIS_NIGHT_POLICY and verified_kis_night_comparison(row):
+            return 'same_contract_prior_night_close'
+    elif (row.get('reference_session') == 'DAY'
+            and row.get('comparison_semantic') == NIGHT_COMPARISON_SEMANTIC
+            and row.get('reference_date') == row.get('regular_reference_date')):
+        return 'same_contract_day_close'
+    raise ValueError('completed_night_reference_mismatch')
+
+
 def completed_night_claim(row, fact, registry, timeframes):
     """Render registered, sealed observations independently of directional facts."""
     ref = row['fact_id']
@@ -74,66 +117,70 @@ def completed_night_claim(row, fact, registry, timeframes):
             or start.utcoffset() is None or end.utcoffset() is None or start >= end):
         raise ValueError('completed_night_catalog_binding_mismatch')
 
-    def registered(owner, field, role, units):
-        entry = registry.get((owner['fact_id'], 'fields.' + field), {})
-        value = owner['fields'].get(field)
-        if (entry.get('registered') is not True or entry.get('value') != value
-                or entry.get('unit') not in units or not number(value)):
-            raise ValueError('completed_night_numeric_unregistered:' + field)
-        return component(owner['fact_id'], 'fields.' + field, value, role, entry['unit'], day,
-                         scope='NIGHT_FUTURES_MODULE')
-
-    parts = [registered(fact, 'value', 'LEVEL', {'points'})]
+    parts = [_registered_night_component(registry, fact, 'value', 'LEVEL', 'points')]
     parents = [row['night_source_record_id']]
+    kis_only = row.get('kis_night_policy') == KIS_NIGHT_POLICY
+    unit_label = 'pt' if kis_only else ''
+    formula = None
     comparison = row.get('change_pct') is not None
     if comparison:
         price, baseline, delta, pct = (row[key] for key in ('value', 'reference_price', 'change_value', 'change_pct'))
-        if (row.get('comparison_semantic') != NIGHT_COMPARISON_SEMANTIC
-                or row.get('reference_session') != 'DAY'
-                or row.get('reference_date') != row.get('regular_reference_date')
-                or not all(number(value) for value in (price, baseline, delta, pct))
+        basis = _night_reference(row)
+        if (not all(number(value) for value in (price, baseline, delta, pct))
                 or baseline <= 0 or not isclose(price - baseline, delta, abs_tol=1e-8)
                 or not isclose(delta / baseline * 100, pct, abs_tol=1e-6)
                 or not row.get('reference_source_record_id')):
             raise ValueError('completed_night_reference_mismatch')
-        parts += [registered(fact, key, role, units) for key, role, units in (
-            ('reference_price', 'BASELINE', {'points'}), ('change_value', 'DELTA', {'points'}),
-            ('change_pct', 'RETURN', {'pct'}))]
-        parents.append(row['reference_source_record_id'])
-        compare_text = f"주간장 대비 {pct:+.2f}% (동일 계약 {row['reference_date']} 종가 {baseline:,.2f})"
+        parts += [_registered_night_component(registry, fact, key, role, unit,
+            row['reference_date'] if kis_only and key == 'reference_price' else None) for key, role, unit in (
+            ('reference_price', 'BASELINE', 'points'), ('change_value', 'DELTA', 'points'),
+            ('change_pct', 'RETURN', 'pct'))]
+        if not kis_only or row['reference_source_record_id'] != row['night_source_record_id']:
+            parents.append(row['reference_source_record_id'])
+        label = night_comparison_label(row['reference_session'])
+        compare_text = f"{label} {pct:+.2f}% (동일 계약 {row['reference_date']} 종가 {baseline:,.2f}{unit_label})"
+        formula = f'(night_close / {basis} - 1) * 100'
     else:
-        compare_text = '동일 계약 주간 종가 미확인 · 주간장 대비 미산출'
+        compare_text = ('동일 계약 비교 종가 미확보' if kis_only
+                        else '동일 계약 주간 종가 미확인 · 주간장 대비 미산출')
 
-    period_reference = []
+    period_reference = {}
     for frame in timeframes:
         fields = frame['fields']
         period = fields.get('period') or fields.get('timeframe')
         if period in {'W', 'M', 'WEEKLY', 'MONTHLY'}:
-            keys = (('W', 'WEEKLY'), ('M', 'MONTHLY'))
-            index = next(i for i, names in enumerate(keys) if period in names)
-            status = fields['status']
-            label = ('주봉', '월봉')[index]
-            status_text = {
-                'IN_PROGRESS': '진행 중', 'PARTIAL_PERIOD': '일부 기간',
-                'COMPLETE': '완료 기간', 'FINAL': '완료 기간',
-            }.get(status, '기간 상태 미확인')
-            parts.append(registered(frame, 'close', 'PERIOD_REFERENCE', {'points'}))
-            period_reference.append(f"{label} {fields['close']:,.2f} ({status_text} 참고)")
+            parts.append(_registered_night_component(registry, frame, 'close', 'PERIOD_REFERENCE', 'points', day))
+            key = 'W' if period in {'W', 'WEEKLY'} else 'M'
+            period_reference[key] = _period_reference_text(fields, points=kis_only)
     provider_label = '한투' if row['provider'] == 'kis' else row['source_label']
-    product, = [name for name, series in SERIES_CODES.items() if series == row['series_code']]
-    label = PRODUCT_METADATA[product].name
-    maturity = str(row.get('contract_maturity') or '').replace('-', '')
-    title = f"{label} {maturity[:4]}년 {int(maturity[4:])}월물" if len(maturity) == 6 and maturity.isdecimal() else f"{label} {row['contract_code']}"
+    title = _night_title(row)
     clock = start.strftime('%m/%d %H:%M') + '–' + end.strftime('%m/%d %H:%M')
-    text = f"{title} · 완료 야간 종가 {row['value']:,.2f} ({clock}, {provider_label} 표기일 {row['provider_raw_bas_dd']})\n{compare_text}"
-    if period_reference:
-        text += '\n' + ' · '.join(period_reference)
-    return claim('COMPLETED_KR_NIGHT', parts, text, parents=parents,
-        formula='(night_close / same_contract_day_close - 1) * 100' if comparison else None,
+    text = f"{title} · 완료 야간 종가 {row['value']:,.2f}{unit_label} ({clock}, {provider_label} 표기일 {row['provider_raw_bas_dd']})\n{compare_text}"
+    if kis_only:
+        text += '\n' + ' · '.join(period_reference.get(key, missing) for key, missing in (
+            ('W', '주봉 미확보'), ('M', '월봉 미확보')))
+    elif period_reference:
+        text += '\n' + ' · '.join(period_reference.values())
+    return claim('COMPLETED_KR_NIGHT', parts, text, parents=parents, formula=formula,
         metadata=dict(fact_ref=ref, fact_sha256=digest(fact), sourced_observation=day,
             compact_label=title, session_start_at=source, session_end_at=reference,
             provider=row['provider'], comparison_reason=row.get('comparison_reason'),
-            comparison_verified=comparison, raw_sha256=row['night_source_payload_sha256']))
+            comparison_verified=comparison, raw_sha256=row['night_source_payload_sha256'],
+            **(dict(reference_session=row.get('reference_session'), reference_date=row.get('reference_date'),
+                    kis_night_policy=KIS_NIGHT_POLICY) if kis_only else {})))
+
+
+def _period_only_claim(fact, registry):
+    fields = fact['fields']
+    if (fact['fact_type'] != 'night_futures_timeframe' or fields['state'] != 'PERIOD_REFERENCE'
+            or fields['timeframe'] not in {'WEEKLY', 'MONTHLY'} or fields['provider'] != 'kis'
+            or fields['status'] != 'PARTIAL_PERIOD'):
+        raise ValueError('kis_night_period_reference_mismatch')
+    part = _registered_night_component(registry, fact, 'close', 'PERIOD_REFERENCE', 'points')
+    title = _night_title(fields)
+    text = f"{title} · 한투 {_period_reference_text(fields, points=True)} · 일봉 미확보"
+    return claim(KIS_NIGHT_PERIOD_REFERENCE_CLAIM, [part], text, parents=[fields['source_record_id']],
+        metadata=dict(fact_ref=fact['fact_id'], compact_label=title, raw_sha256=fields['source_sha256']))
 
 
 def numeric_catalog(source, *, market, assessment_date, eligible_refs):
@@ -241,10 +288,10 @@ def numeric_catalog(source, *, market, assessment_date, eligible_refs):
             metadata=dict(fact_sha256=digest(fact),registry_row_sha256=digest(row),
                 scope='AGGREGATE_ONLY_NOT_STOCK_ATTRIBUTION',source_ref=alias)))
     registry = {(item['fact_id'], item['field_path']): item for item in source.get('numeric_registry') or []}
+    owner = source.get('night_futures_ownership') or {}
     for row in source.get("night_futures") or []:
         if row.get('observation_contract') == COMPLETED_NIGHT_MARKET_CONTRACT:
             ref = row['fact_id']
-            owner = source.get('night_futures_ownership') or {}
             if (owner.get('contract') != COMPLETED_NIGHT_MARKET_CONTRACT
                     or (owner.get('projected_row_hashes') or {}).get(ref) != digest(row)):
                 raise ValueError('completed_night_ownership_mismatch')
@@ -289,6 +336,13 @@ def numeric_catalog(source, *, market, assessment_date, eligible_refs):
             formula="night_close - same_contract_regular_close; change / regular_close * 100",
             metadata={"eligibility":receipt,"row_sha256":digest(row),"timeframes":row["night_timeframes"],
                       "night_source_sha256":row["night_source_payload_sha256"],"baseline_source_sha256":row["reference_source_payload_sha256"]}))
+    if owner.get('kis_night_policy') == KIS_NIGHT_POLICY:
+        periods = owner['period_only_hashes']
+        for ref in sorted(periods, key=lambda ref: (ref.rsplit(':', 1)[0], ref.endswith(':m'))):
+            fact = by_id[ref]
+            if digest(fact['fields']) != periods[ref]:
+                raise ValueError('kis_night_period_reference_ownership_mismatch')
+            claims.append(_period_only_claim(fact, registry))
     payload = dict(contract=CONTRACT,market=market,assessment_date=assessment_date,source_sha256=digest(source),
                    eligible_refs=sorted(eligible),claims=claims,suppressed=suppressed)
     return {**payload,"catalog_sha256":digest(payload)}

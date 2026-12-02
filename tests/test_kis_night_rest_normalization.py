@@ -12,7 +12,9 @@ from app.services.kis_night_rest import (
     kis_delivery_expiry,
     normalize_kis_period,
     select_kis_contracts,
+    verified_kis_comparison,
     verified_kis_day_comparison,
+    verified_kis_night_comparison,
     verified_kis_observation,
 )
 from app.services.night_futures import (
@@ -56,12 +58,12 @@ def _norm(payload, contract, *, period="D", cutoff=CUTOFF, received=None):
     )
 
 
-def _observation(day_reference=None):
+def _observation(day_reference=None, *, legacy=False):
     contract = _contract()
     session = map_latest_completed_krx_night_session(CUTOFF)
     payloads = {"D": _payload(contract), "W": _payload(contract, "20261130"), "M": _payload(contract)}
     periods = {key: _norm(payload, contract, period=key) for key, payload in payloads.items()}
-    return build_kis_observation(contract, session, periods, day_reference=day_reference)
+    return build_kis_observation(contract, session, periods, day_reference=day_reference, legacy=legacy)
 
 
 def test_unproved_special_hours_do_not_create_a_normal_session_or_remove_newer_daily():
@@ -96,7 +98,7 @@ def test_distinguishes_kis_raw_krx_end_and_qualifies_latest_close_without_day():
     assert [fact["fields"]["state"] for fact in facts] == ["CURRENT_OBSERVATION", "PERIOD_REFERENCE", "PERIOD_REFERENCE"]
     assert all(fact["fields"]["unit"] == "INDEX_POINTS" for fact in facts)
     assert "840.05pt" in render_night_futures(summary)
-    assert "주간장 대비 미산출" in render_night_futures(summary)
+    assert row['comparison_reason'] == 'SAME_CONTRACT_PREVIOUS_NIGHT_CLOSE_UNAVAILABLE'
 
 
 def _day_reference():
@@ -109,7 +111,7 @@ def _day_reference():
 
 
 def test_only_qualified_day_row_becomes_comparison_and_tampering_retains_close():
-    row = _observation(_day_reference())
+    row = _observation(_day_reference(), legacy=True)
     assert verified_kis_day_comparison(row)
     assert row["change_pct"] == pytest.approx((840.05 / 830 - 1) * 100)
     assert night_futures_context_row(summarize_night_futures({"observations": [row]}).items[0])[
@@ -126,9 +128,65 @@ def test_only_qualified_day_row_becomes_comparison_and_tampering_retains_close()
     ("received_at", "2026-12-02T08:52:00+09:00"),
 ])
 def test_day_receipt_mismatch_only_withholds_change(field, value):
-    row = _observation({**_day_reference(), field: value})
+    row = _observation({**_day_reference(), field: value}, legacy=True)
     assert verified_kis_observation(row)
     assert row["change_pct"] is None and row["comparison_reason"] != "DAY_CLOSE_VERIFIED"
+
+
+def _older_row(day, price):
+    return {"stck_bsop_date": day, "futs_oprc": price, "futs_hgpr": price, "futs_lwpr": price,
+            "futs_prpr": price, "acml_vol": "26314"}
+
+
+def test_previous_night_uses_adjacent_raw_daily_row_and_does_not_reuse_krx_day():
+    contract = _contract()
+    payload = _payload(contract)
+    payload["output2"] = [_older_row("20261127", "760.05"), *payload["output2"],
+                          _older_row("20261130", "813.90")]
+    row = build_kis_observation(contract, map_latest_completed_kis_night_session(CUTOFF),
+                                {"D": _norm(payload, contract)}, day_reference=_day_reference())
+    assert verified_kis_night_comparison(row) and verified_kis_comparison(row)
+    assert not verified_kis_day_comparison(row)
+    assert row["reference_session"] == "NIGHT"
+    proof = row["reference_night_proof"]
+    assert proof["provider_raw_date"] == "2026-11-30"
+    assert proof["session_start_at"] == "2026-11-30T18:00:00+09:00"
+    assert proof["session_end_at"] == "2026-12-01T06:00:00+09:00"
+    assert row["reference_price"] == 813.9 and row["reference_date"] == "2026-12-01"
+    assert round(row["change_pct"], 2) == 3.21
+    altered = deepcopy(row)
+    altered["reference_night_proof"]["price"] = 830
+    assert not verified_kis_night_comparison(altered) and verified_kis_observation(altered)
+
+
+@pytest.mark.parametrize("gap", ["missing", "bad_tick", "other_contract", "duplicate"])
+def test_bad_or_missing_immediate_night_does_not_use_older_row_or_discard_close(gap):
+    contract = _contract()
+    payload = _payload(contract)
+    payload["output2"].append(_older_row("20261127", "760.05"))
+    prior = _older_row("20261130", "813.90")
+    if gap == "bad_tick":
+        payload["output2"].append(dict(prior, futs_prpr="813.91"))
+    if gap == "other_contract":
+        payload["output2"].append(dict(prior, futs_shrn_iscd="A06612"))
+    if gap == "duplicate":
+        payload["output2"].extend((prior, dict(prior, futs_prpr="813.95")))
+    row = build_kis_observation(contract, map_latest_completed_kis_night_session(CUTOFF),
+                                {"D": _norm(payload, contract)})
+    assert verified_kis_observation(row) and not verified_kis_comparison(row)
+    assert row["value"] == 840.05 and row["change_pct"] is None
+
+
+def test_previous_night_calendar_spans_weekend_but_keeps_actual_completion_date():
+    at = CUTOFF - timedelta(days=1)
+    contract = _contract()
+    payload = _payload(contract, "20261130")
+    payload["output2"].append(_older_row("20261127", "760.05"))
+    row = build_kis_observation(contract, map_latest_completed_kis_night_session(at),
+                                {"D": _norm(payload, contract, cutoff=at)})
+    assert verified_kis_night_comparison(row)
+    assert row["reference_night_proof"]["provider_raw_date"] == "2026-11-27"
+    assert row["reference_date"] == "2026-11-28"
 
 
 def test_week_and_month_are_independent_raw_provider_outputs_and_do_not_hide_daily():

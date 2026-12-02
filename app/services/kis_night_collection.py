@@ -27,10 +27,12 @@ KIS_QUOTE_PATH = '/uapi/domestic-futureoption/v1/quotations/inquire-daily-fuopch
 KIS_MASTER_URL = 'https://new.real.download.dws.co.kr/common/master/fo_idx_code_mts.mst.zip'
 KIS_TR_ID = 'FHKIF03020100'
 KIS_MIN_SPACING_SECONDS = 1.101
-PLAN_CONTRACT = 'kis-kr-night-rest-plan-v1'
+PLAN_CONTRACT = 'kis-kr-night-rest-plan-v2'
+LEGACY_PLAN_CONTRACT = 'kis-kr-night-rest-plan-v1'
 RECEIPT_CONTRACT = 'kis-kr-night-rest-original-v1'
 RECEIPT_NAME = re.compile(r'receipt-[0-9]{20}-[a-f0-9]{64}\.json')
-PERIOD_LOOKBACK = {'D': 21, 'DAY': 1, 'W': 100, 'M': 460}
+PERIOD_LOOKBACK = {'D': 21, 'W': 100, 'M': 460}
+LEGACY_PERIOD_ORDER = ('D', 'DAY', 'W', 'M')
 EVIDENCE = ('PROVIDER_RETAINED', 'SYNTHETIC')
 
 
@@ -66,9 +68,10 @@ class NightPlan:
     slots: tuple[str, ...]
     cache_keys: dict[str, str]
     evidence: str = 'PROVIDER_RETAINED'
+    legacy: bool = False
 
     def to_wire(self):
-        return dict(contract=PLAN_CONTRACT, as_of=self.as_of.isoformat(),
+        return dict(contract=LEGACY_PLAN_CONTRACT if self.legacy else PLAN_CONTRACT, as_of=self.as_of.isoformat(),
                     start_date=self.session.ui_session_start_date.isoformat() if self.session else None,
                     end_date=self.session.night_session_business_date.isoformat() if self.session else None,
                     slots=list(self.slots), cache_keys=dict(self.cache_keys), evidence=self.evidence)
@@ -77,7 +80,8 @@ class NightPlan:
     def from_wire(cls, value):
         as_of = _clock(value['as_of'])
         session = map_latest_completed_kis_night_session(as_of)
-        known = ('master', 'auth', *_quote_slots())
+        legacy = value.get('contract') == LEGACY_PLAN_CONTRACT
+        known = ('master', 'auth', *_quote_slots(legacy=legacy))
         slots = tuple(value['slots'])
         cache_keys = value['cache_keys']
         if (not isinstance(cache_keys, dict) or set(cache_keys) - set(known)
@@ -86,7 +90,7 @@ class NightPlan:
                 or any(not _valid_receipt_path(path) for path in cache_keys.values())
                 or value['evidence'] not in EVIDENCE or (not session and (slots or cache_keys))):
             raise ValueError('KIS_NIGHT_PLAN_INVALID')
-        result = cls(as_of, session, slots, cache_keys, value['evidence'])
+        result = cls(as_of, session, slots, cache_keys, value['evidence'], legacy=legacy)
         if result.to_wire() != value:
             raise ValueError('KIS_NIGHT_PLAN_CHANGED')
         return result
@@ -148,8 +152,9 @@ def kis_night_cache_path(run_roots, settings=None):
     return plain_path(Path(kr_root) / 'kis-night-cache') if kr_root else None
 
 
-def _quote_slots():
-    return tuple(f'{product}:{kind}' for kind in PERIOD_LOOKBACK for product in PRODUCT_METADATA)
+def _quote_slots(*, legacy=False):
+    periods = LEGACY_PERIOD_ORDER if legacy else PERIOD_LOOKBACK
+    return tuple(f'{product}:{kind}' for kind in periods for product in PRODUCT_METADATA)
 
 
 def _master_request():
@@ -164,8 +169,8 @@ def _auth_request(credentials):
 
 def _quote_request(slot, session, contract, *, credentials=None, token=None):
     kind = slot.partition(':')[2]
-    # The retained CM probe requested through the end date and returned a
-    # start-date bar. An F DAY candidate is requested for the DAY date only.
+    # CM ends at the session end date and returns a start-date bar. F exists
+    # here only to compare already archived legacy request receipts on replay.
     last = session.ui_session_start_date if kind == 'DAY' else session.night_session_business_date
     first = last if kind == 'DAY' else last - timedelta(days=PERIOD_LOOKBACK[kind])
     params = dict(FID_COND_MRKT_DIV_CODE='F' if kind == 'DAY' else 'CM',
@@ -274,7 +279,7 @@ def _day_candidate(payload, contract, session):
         raise ValueError('KIS_DAY_CANDIDATE_DATE_UNAVAILABLE')
 
 
-def _normalize(request, receipt, raw, contract, session, cutoff, relative):
+def _normalize(request, receipt, raw, contract, session, cutoff, relative, *, legacy=False):
     from app.services.kis_night_rest import normalize_kis_period
 
     kind = request.slot.partition(':')[2]
@@ -286,7 +291,8 @@ def _normalize(request, receipt, raw, contract, session, cutoff, relative):
         return dict(status='KIS_DAY_SESSION_MEANING_UNVERIFIED', source_ref=relative)
     return normalize_kis_period(payload, contract=contract, period=kind, session=session,
                                 sent_at=receipt['sent_at'], received_at=receipt['received_at'], cutoff=cutoff,
-                                source_sha256=receipt['raw_sha256'], source_ref=relative, evidence=receipt['evidence'])
+                                source_sha256=receipt['raw_sha256'], source_ref=relative, evidence=receipt['evidence'],
+                                legacy=legacy)
 
 
 def _find(cache_directory, request, cutoff, evidence, accept):
@@ -302,10 +308,9 @@ def _find(cache_directory, request, cutoff, evidence, accept):
     return None, None
 
 
-def prepare_kis_night(*, as_of, cache_directory, settings=None, day_references=None,
+def prepare_kis_night(*, as_of, cache_directory, settings=None,
                       token_store=None, evidence='PROVIDER_RETAINED', network_allowed=True):
     """Freeze slots after checking, and pinning, the eligible original files."""
-    from app.services.kis_night_rest import verify_kis_day_reference
 
     as_of = _clock(as_of)
     if evidence not in EVIDENCE:
@@ -318,14 +323,11 @@ def prepare_kis_night(*, as_of, cache_directory, settings=None, day_references=N
     cache_keys = {'master': cached} if cached else {}
     missing = []
     for slot in _quote_slots():
-        product, _, kind = slot.partition(':')
+        product = slot.partition(':')[0]
         if cached and product not in contracts:
             continue
         if cached:
             contract = contracts[product]
-            if kind == 'DAY' and verify_kis_day_reference((day_references or {}).get(product),
-                    contract, target, cutoff=as_of, evidence=evidence)[0] is not None:
-                continue
             request = _quote_request(slot, target, contract)
             found, _ = _find(cache_directory, request, as_of, evidence,
                              lambda receipt, raw, relative: _normalize(
@@ -432,17 +434,19 @@ def _error_code(error, fallback):
 
 
 async def collect_kis_night(plan, *, execute, cache_directory, settings=None, clock, cutoff=None,
-                            day_references=None, token_store=None, sleep=asyncio.sleep):
+                            token_store=None, sleep=asyncio.sleep):
     """Consume only frozen slots. The two products and later periods fail independently."""
-    from app.services.kis_night_rest import build_kis_observation, verify_kis_day_reference
+    from app.services.kis_night_rest import build_kis_observation, build_kis_period_only
 
     plan = NightPlan.from_wire(plan.to_wire())
+    if plan.legacy:
+        raise ValueError('KIS_NIGHT_LEGACY_PLAN_REPLAY_ONLY')
     cutoff = _clock(cutoff) if cutoff is not None else plan.as_of
     if cutoff < plan.as_of:
         raise ValueError('KIS_NIGHT_CUTOFF_BEFORE_PLAN')
     cache_directory = plain_path(cache_directory) if cache_directory is not None else None
     result = dict(plan=plan.to_wire(), cutoff=cutoff.isoformat(), maximum_physical_http=len(plan.slots), physical_http=0,
-                  admitted_at=None, observations={}, attempts=[], admissions=[], originals=[], coverage={})
+                  admitted_at=None, observations={}, period_only={}, attempts=[], admissions=[], originals=[], coverage={})
     if plan.session is None:
         result['coverage']['session'] = 'KIS_NIGHT_SESSION_UNRESOLVED'
         return result
@@ -574,29 +578,21 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
         if slot not in plan.cache_keys and not token:
             coverage[slot] = 'KIS_NIGHT_AUTH_UNAVAILABLE'
             continue
-        if kind != 'D' and 'D' not in periods[product]:
-            coverage[slot] = 'KIS_NIGHT_DAILY_REQUIRED'
-            continue
-        if kind == 'DAY' and verify_kis_day_reference((day_references or {}).get(product), contract,
-                plan.session, cutoff=cutoff, evidence=plan.evidence)[0] is not None:
-            coverage[slot] = 'KIS_NIGHT_DAY_CLOSE_REUSED'
-            continue
         request = _quote_request(slot, plan.session, contract, credentials=credentials, token=token)
         parsed = await obtain(request, lambda receipt, raw, relative: _normalize(
             request, receipt, raw, contract, plan.session, cutoff, relative))
-        if parsed is None:
-            continue
-        if kind == 'DAY':
-            coverage[slot] = parsed['status']
-        else:
+        if parsed is not None:
             periods[product][kind] = parsed
     for product, rows in periods.items():
         if 'D' in rows:
             try:
                 result['observations'][product] = build_kis_observation(
-                    contracts[product], plan.session, rows, day_reference=(day_references or {}).get(product))
+                    contracts[product], plan.session, rows)
             except ValueError as exc:
                 coverage[f'{product}:D'] = _error_code(exc, 'KIS_NIGHT_OBSERVATION_UNAVAILABLE')
+        if product not in result['observations'] and (period_only := build_kis_period_only(
+                contracts[product], plan.session, rows)):
+            result['period_only'][product] = period_only
     result['admitted_at'] = _clock(clock()).isoformat()
     return result
 
@@ -633,7 +629,7 @@ def original_contracts_for_admission(result, originals, *, session, cutoff):
 
 def replay_kis_night_admissions(directory, chart=None, *, cutoff=None, admission_sha256=None, day_references=None):
     """Replay the original pinned choices in a generation, with no shared-cache scan."""
-    from app.services.kis_night_rest import build_kis_observation
+    from app.services.kis_night_rest import build_kis_observation, build_kis_period_only
 
     directory = plain_path(directory)
     path = plain_path(directory / 'admission.json')
@@ -666,24 +662,31 @@ def replay_kis_night_admissions(directory, chart=None, *, cutoff=None, admission
     contracts = original_contracts_for_admission(
         receipt, directory, session=plan.session, cutoff=cutoff) if 'master' in references else {}
     periods = {product: {} for product in contracts}
-    for slot in _quote_slots():
+    for slot in _quote_slots(legacy=plan.legacy):
         if slot not in references:
             continue
         product, _, kind = slot.partition(':')
-        if product not in contracts or (kind != 'D' and 'D' not in periods[product]):
+        if product not in contracts or (plan.legacy and kind != 'D' and 'D' not in periods[product]):
             raise ValueError('KIS_NIGHT_RUN_ADMISSION_SERIES_MISMATCH')
         relative, original, raw = references[slot]
         request = _quote_request(slot, plan.session, contracts[product])
         if original['request'] != request.public():
             raise ValueError('KIS_NIGHT_RUN_ADMISSION_REQUEST_MISMATCH')
-        parsed = _normalize(request, original, raw, contracts[product], plan.session, cutoff, relative)
+        parsed = _normalize(request, original, raw, contracts[product], plan.session, cutoff, relative,
+                            legacy=plan.legacy)
         if kind != 'DAY':
             periods[product][kind] = parsed
     observations = {
         product: build_kis_observation(contracts[product], plan.session, rows,
-                                       day_reference=(day_references or {}).get(product))
+                                       day_reference=(day_references or {}).get(product), legacy=plan.legacy)
         for product, rows in periods.items() if 'D' in rows
     }
     paths = {row['receipt_path'] for row in (*receipt['originals'], *receipt['admissions'])}
     copied = dict(path='admission.json', sha256=receipt_sha, original_count=len(paths))
-    return dict(receipt, observations=observations), copied
+    result = dict(receipt, observations=observations)
+    if not plan.legacy:
+        result['period_only'] = {
+            product: standalone for product, rows in periods.items() if product not in observations
+            if (standalone := build_kis_period_only(contracts[product], plan.session, rows))
+        }
+    return result, copied

@@ -7,7 +7,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.macro.providers.market import MARKET_SYMBOLS
-from app.services.market_numeric_claim_service import COMPLETED_NIGHT_MARKET_CONTRACT, digest, number, numeric_catalog
+from app.services.market_numeric_claim_service import (
+    COMPLETED_NIGHT_MARKET_CONTRACT, KIS_NIGHT_PERIOD_REFERENCE_CLAIM, digest, number, numeric_catalog,
+)
 from app.services.macro_source_time import CONTRACT as TIME_CONTRACT
 from app.services.market_display_view import BREADTH_COUNTS, MarketUserDisplayView, scoped_kr_breadth, verify_display_view
 from app.services.dated_macro_display_claims import MacroCaptureSelection
@@ -411,7 +413,7 @@ def build_display_plan(source, *, market, assessment_date, eligible_refs, displa
     catalog = numeric_catalog(source, market=market, assessment_date=assessment_date, eligible_refs=eligible_refs)
     if completed_night:
         for item in catalog['claims']:
-            if item['claim_type'] != 'COMPLETED_KR_NIGHT':
+            if item['claim_type'] not in {'COMPLETED_KR_NIGHT', KIS_NIGHT_PERIOD_REFERENCE_CLAIM}:
                 continue
             parts = [part for part in item['components'] if part['field_path'].startswith('fields.')]
             bindings = [bind(by_id[p['source_fact_ref']], p['field_path'].removeprefix('fields.'),

@@ -8,6 +8,7 @@ from decimal import ROUND_FLOOR
 from zoneinfo import ZoneInfo
 
 from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED
+from app.services.night_futures import night_comparison_label
 from app.services.unified_snapshot_contract import digest
 
 
@@ -257,7 +258,7 @@ def _concise_stock_lines(row):
     return lines
 
 
-def _render(market, completed, cutoff, rows, completed_night=()):
+def _render(market, completed, cutoff, rows, completed_night=(), night_missing=()):
     stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
     done = [r for r in rows if r['status']=='COMPLETE']
     counts = {k:sum(r['economic']==k for r in done) for k in ('ATTRACTIVE','WAIT','AVOID')}
@@ -269,9 +270,18 @@ def _render(market, completed, cutoff, rows, completed_night=()):
         f"기업·가격 매력 {counts['ATTRACTIVE']} · 대기 {counts['WAIT']} · 회피 {counts['AVOID']} · 미완료/제한 {len(rows)-len(done)}",
         '가격은 기준 종가·관찰 구간이며 매수 주문가가 아님. RR2는 기존 구조 유지 전제.']
     for night in completed_night:
-        change = night['day_change_pct']
-        comparison = f"주간장 대비 {change:+.2f}%" if change is not None else "주간장 대비 미산출"
-        lines.append(f"한국 완료 야간 · {night['label']} {night['close']:,.2f} ({night['date']}) · {comparison}")
+        kis_only = 'reference_session' in night
+        if kis_only:
+            change = night['change_pct']
+            comparison = night_comparison_label(night['reference_session'])
+            if change is not None:
+                comparison += f" {change:+.2f}%"
+        else:
+            change = night['day_change_pct']
+            comparison = f"주간장 대비 {change:+.2f}%" if change is not None else "주간장 대비 미산출"
+        unit = 'pt' if kis_only else ''
+        lines.append(f"한국 완료 야간 · {night['label']} {night['close']:,.2f}{unit} ({night['date']}) · {comparison}")
+    lines.extend(night_missing)
     reviews = [row['price_review'] for row in done if 'price_review' in row]
     if reviews:
         adopted = sum(review['candidate'] is not None for review in reviews)
@@ -345,14 +355,17 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             rows.append(row)
     binding=dict(market=market,generation=generation,subjects=list(subjects),completed=completed,cutoff=cutoff,rows=rows)
     night = (market_message or {}).get('completed_kr_night_summary') or []
-    if night:
+    night_missing = (market_message or {}).get('kis_night_missing') or []
+    if night or night_missing:
         if (market_message['message_id'] != 'MARKET_' + market.upper()
                 or market_message['generation_id'] != generation
                 or len({row['fact_ref'] for row in night}) != len(night)):
             raise ValueError('summary_night_market_binding_drift')
         binding['completed_kr_night_parent'] = dict(
             plan_sha256=market_message['plan_sha256'], observations=night)
-    text=_render(market,completed,cutoff,rows,night)
+        if night_missing:
+            binding['completed_kr_night_parent']['missing'] = night_missing
+    text=_render(market,completed,cutoff,rows,night,night_missing)
     return dict(message_id='SUMMARY_'+market.upper(),generation_id=generation,text=text,
         plan_sha256=digest(binding),content_sha256=digest(text),summary_binding=binding)
 

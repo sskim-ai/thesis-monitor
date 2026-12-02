@@ -12,7 +12,7 @@ from app.services.selected_source_composition import (
     SelectedSourceRunBinding, code_fingerprints, raw_owner_binding, validate_composition,
 )
 from app.services.selected_source_plan import (
-    SelectedConsumerPolicy, SelectedStockPlan, SCOPE, US_NIGHT_EXCLUDED,
+    KIS_NIGHT_REST, SelectedConsumerPolicy, SelectedStockPlan, SCOPE, US_NIGHT_EXCLUDED,
     compile_selected_plan, request_budget, us_night_excluded,
 )
 from app.services.unified_snapshot_contract import digest
@@ -154,7 +154,7 @@ def test_selected_binding_requires_explicit_policy_for_none_and_keeps_default_wi
         SelectedSourceRunBinding.model_validate(dict(wire, night_publication_receipt_sha256=digest('old')))
 
 
-def test_actual_registered_cycle_freezes_exclusion_before_any_financial_dispatch(tmp_path, monkeypatch):
+def test_regular_registered_cycle_retires_legacy_route_before_any_financial_dispatch(tmp_path, monkeypatch):
     from app.jobs import unified_market_snapshot as job
     from tests.test_local_launchd_entry import original_cycle_probe
     from tests.test_manual_source_budget import offline_only
@@ -169,7 +169,12 @@ def test_actual_registered_cycle_freezes_exclusion_before_any_financial_dispatch
     result = original_cycle_probe(tmp_path, 'us', monkeypatch,
         config_overrides={'us_night_policy':US_NIGHT_EXCLUDED})
     frozen = json.loads((tmp_path/'source/production-frozen-source-plan.json').read_bytes())
-    assert us_night_excluded(frozen)
+    assert frozen['candidate']['consumer_policy']['us_night'] == KIS_NIGHT_REST
+    assert frozen['candidate']['night_query_dates'] == []
+    assert frozen['plan']['kis_night_rest']['chart']['slots'] == []
     assert 'krx_night_futures' not in frozen['config_identities']
+    ledger = [json.loads(line) for line in (tmp_path/'campaign.jsonl').read_text().splitlines()]
+    assert 'krx_night_futures' not in ledger[0]['identity']['runtime_cap']['endpoints']
+    assert 'krx_night_futures' not in next(row['value']['http_budget']['providers'] for row in ledger if row['event']=='PLAN')
     assert result['financial_HTTP'] == result['models'] == 0
     assert len(frozen['plan']['subjects']) == 14

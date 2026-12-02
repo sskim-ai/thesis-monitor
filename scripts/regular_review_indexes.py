@@ -67,12 +67,21 @@ def night_provenance(root):
         expected_value_sha256=digest(stage['value']), policy=night_source_policy(POLICY), run_started_at=start,
         acquisition_cutoff=datetime.fromisoformat(outcome['completed_at']))
     value = result['value']
-    return dict(source_kind='EXACT_REGULAR_KR_NIGHT_REST', run_id=result['original_run_id'],
+    index = dict(source_kind='EXACT_REGULAR_KR_NIGHT_REST', run_id=result['original_run_id'],
         value_sha256=result['value_sha256'], observed_at=result['observed_at'], cutoff=value['cutoff'],
         admission=admission.relative_to(root).as_posix(), receipts=result['original_receipts'],
-        coverage=value['coverage'], conflicts=value['conflicts'],
+        coverage=value['coverage'], conflicts=value.get('conflicts', []),
         sessions=[{key:row.get(key) for key in ('product','provider','session_date','provider_raw_bas_dd',
             'contract_code','contract_isin','comparison_reason','retrieved_at')} for row in value['observations']])
+    if value.get('kis_night_policy') == 'KIS_CM_ONLY':
+        index['provider_policy'] = value['kis_night_policy']
+        index['period_only'] = value.get('period_only', {})
+        for row, observation in zip(index['sessions'], value['observations'], strict=True):
+            row.update({key: observation.get(key) for key in (
+                'session_start_at', 'session_end_at', 'value', 'change_pct', 'comparison_semantic',
+                'reference_session', 'reference_date', 'reference_price', 'reference_night_proof',
+            )})
+    return index
 
 
 def _annual_provenance(root, ticker, acquisition, annual):
