@@ -591,6 +591,13 @@ class OfficialProductionModelTransport:
                     raise ValueError('sol_high_worker_receipt_drift_or_output_limit')
                 if (dynamic or saved) and proof.get('model_plan_scope') != slot_scope:
                     raise ValueError('sol_high_worker_slot_receipt_drift')
+                if (dynamic and stage == 'B2' and 'original_authorization_sha256' in slot_scope
+                        and (not raw or proof.get('raw_sha256') != sha256_bytes(raw)
+                             or type(proof.get('raw_bytes')) is not int or proof['raw_bytes'] != len(raw)
+                             or type(proof.get('cli_returncode')) is not int or proof['cli_returncode'] != 0
+                             or (proof.get('input_boundary') or {}).get('state')
+                             != 'DECLARED_INPUT_WITH_DOCUMENTED_RUNTIME_LIMITS')):
+                    raise ValueError('production_b2_worker_original_raw_drift')
             if artifacts is not None:
                 artifacts.check(path=path)
             return raw

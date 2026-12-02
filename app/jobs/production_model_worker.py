@@ -31,6 +31,8 @@ def main():
         receipt = dict(status="FAIL", error_code=exc.code, process_started=exc.process_started)
         if hasattr(exc,'cli_returncode'):receipt['cli_returncode']=exc.cli_returncode
         if hasattr(exc,'diagnosis'):receipt['diagnosis']=exc.diagnosis
+        if exc.code == 'FINAL_OUTPUT_MALFORMED' and hasattr(exc, 'transport_receipt'):
+            receipt['transport'] = exc.transport_receipt
     except Exception as exc:
         receipt = dict(status="FAIL", error_code="PRODUCTION_WIRE_INTERNAL_FAILURE", error_type=type(exc).__name__)
     else:

@@ -11,6 +11,7 @@ from app.services.market_session import (
     is_exchange_session_date,
     preceding_exchange_session_date,
 )
+from app.services.monitoring_summary import B2_OUTPUT_OMISSION_LABELS
 from app.services.night_futures import night_comparison_label
 from app.services.preopen_applicability import (
     assess_stock, confirmed_material_event, primary_context_label, retained_primary_context, timely_material_filing,
@@ -385,6 +386,7 @@ class _OpeningUpdate:
     text: str
     has_detail: bool
     filing_id: str | None = None
+    output_omission: str | None = None
 
 
 def _overflow_update_lines(updates):
@@ -398,7 +400,8 @@ def _overflow_update_lines(updates):
         # filings and action conditions even when their details were emitted.
         if not update.has_detail:
             reference = f' ({update.filing_id})' if update.filing_id else ''
-            indices['상세 미발행 · ' + update.category].append(update.ticker + reference)
+            omission = f' · {update.output_omission}' if update.output_omission else ''
+            indices[f'상세 미발행 · {update.category}{omission}'].append(update.ticker + reference)
         elif update.priority <= 2:
             indices['상세 참조 · ' + update.category].append(update.ticker)
     lines.extend(f'{label} · {", ".join(tickers)}' for label, tickers in indices.items())
@@ -474,10 +477,11 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         immediate += result.review == 'CONFIRMED'
         conditional += result.review == 'CONFIRMED_CONDITIONAL'
         state = result.state
+        output_omission = B2_OUTPUT_OMISSION_LABELS.get(row['status'])
         if row['status'].endswith('_UNISSUED_TIMEOUT'):
             state = '본 분석 시간 초과 · 상세 미완료'
-        elif row['status'] == 'B2_SEMANTIC_REJECTED':
-            state = '본 분석 B2 응답 의미 검증 거절 · 상세 미완료'
+        elif output_omission:
+            state = f'본 분석 {output_omission} · 상세 미완료'
         lines = [f'{ticker} · {state}']
         if ticker in supplements:
             lines.append(_supplement_line(supplements[ticker], base, zone, zone_label))
@@ -521,7 +525,7 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         elif unsupported:
             lines.append(f'확인 범위 밖 SEC 공시 유형 {len(unsupported_forms)}개')
         opening_updates.append(_OpeningUpdate(priority, ticker, label, '\n'.join(lines), ticker in originals,
-            official_material.get('id') if official_material else None))
+            official_material.get('id') if official_material else None, output_omission=output_omission))
     reviews = sorted(new_review_lines)
     market_lines.extend(line for _, line in reviews[:_OPENING_UPDATE_LIMIT])
     if len(reviews) > _OPENING_UPDATE_LIMIT:

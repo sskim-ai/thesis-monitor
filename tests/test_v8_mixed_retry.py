@@ -164,6 +164,12 @@ def fixture_run(tmp_path, monkeypatch, outcomes=(), *, cap=1, limited=True, subj
         def respond(ticker, outcome):
             if outcome in ('timeout', 'auth'):
                 return outcome
+            if outcome == 'malformed':
+                return b'not json'
+            if outcome == 'schema':
+                return b'{}'
+            if outcome == 'empty':
+                return b''
             raw = body(requests[ticker])
             if outcome == 'reject':
                 output = json.loads(raw)
@@ -372,13 +378,19 @@ def test_mixed_retry_exhaustion_preserves_verified_partial_messages(tmp_path,mon
 
 @pytest.mark.parametrize("reject_index", (0, 2, 4), ids=("first", "middle", "last"))
 @pytest.mark.parametrize("after_timeout", (False, True), ids=("first-attempt", "timeout-retry"))
-def test_b2_stage_isolates_only_the_bound_semantic_rejection(tmp_path, monkeypatch, reject_index, after_timeout):
-    from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED, read_no_send_partition
+@pytest.mark.parametrize("failure,status,classification", (
+    ('reject', 'B2_SEMANTIC_REJECTED', 'SEMANTIC_REJECT'),
+    ('malformed', 'B2_RESPONSE_FORM_FAILURE', 'RESPONSE_FORM_FAILURE'),
+    ('schema', 'B2_PROVIDER_SCHEMA_FAILURE', 'PROVIDER_SCHEMA_FAILURE'),
+))
+def test_b2_stage_isolates_only_the_bound_semantic_rejection(
+        tmp_path, monkeypatch, reject_index, after_timeout, failure, status, classification):
+    from app.services.model_timeout_retry import read_no_send_partition
 
     subjects = ("AAA", "BBB", "CCC", "DDD", "EEE")
     rejected = subjects[reject_index]
     recovered, exhausted, *_ = [t for t in subjects if t != rejected]
-    outcomes = {rejected: ("timeout", "reject") if after_timeout else ("reject",),
+    outcomes = {rejected: ("timeout", failure) if after_timeout else (failure,),
                 recovered: ("timeout", "pass"), exhausted: ("timeout", "timeout")}
     fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=subjects, tail_outcomes=outcomes)
     result = fixture.result
@@ -386,24 +398,83 @@ def test_b2_stage_isolates_only_the_bound_semantic_rejection(tmp_path, monkeypat
     assert [m["message_id"] for m in result["messages"]] == ["MARKET_US", *[t for t in subjects if t not in {rejected, exhausted}]]
     assert all(m["NO_SEND"] for m in result["messages"])
     reject = result["unissued"][rejected]
-    assert reject["status"] == B2_SEMANTIC_REJECTED and reject["attempts"] == 1 + after_timeout
+    assert reject['status'] == status and reject['attempts'] == 1 + after_timeout
     assert result["unissued"][exhausted]["status"] == "B2_UNISSUED_TIMEOUT"
     raw_folder = fixture.cycle / "b2" / rejected
     assert not (raw_folder / "accepted.json").exists()
-    assert (raw_folder / f"attempt-{1 + after_timeout}" / "response.raw").is_file()
+    attempt = raw_folder / f'attempt-{1 + after_timeout}'
+    assert json.loads((attempt/'receipt.json').read_bytes())['classification'] == classification
+    if failure != 'reject':
+        assert (attempt/'response.raw').read_bytes() == (b'not json' if failure == 'malformed' else b'{}')
+        assert reject['classification'] == classification
     assert not (raw_folder / f"attempt-{2 + after_timeout}").exists()
     calls = [call for call in fixture.calls if call["stage"] == "B2"]
     expected_retry_order = [t for t in subjects if len(outcomes.get(t, ())) == 2]
     assert [call["panel"] for call in calls] == [*subjects, *expected_retry_order]
-    assert len(fixture.budget.semantic_rejected) == 1 and len(fixture.budget.exhausted) == 1
+    ledger_key = 'semantic_rejected' if failure == 'reject' else 'format_rejected'
+    assert len(getattr(fixture.budget, ledger_key)) == 1 and len(fixture.budget.exhausted) == 1
+    assert fixture.budget.run_ledger.state()[ledger_key] == getattr(fixture.budget, ledger_key)
     assert fixture.budget.retry_used == 2 + after_timeout
     cold = read_no_send_partition(fixture.cycle, plan=fixture.plan, invocation_journal=fixture.budget.journal.path)
     assert cold["count"] == len(result["messages"])
     assert cold["unissued"] == sorted((rejected, exhausted))
+    assert cold[ledger_key] == {rejected: reject}
     path = raw_folder / f"attempt-{1 + after_timeout}" / "response.raw"
     path.write_bytes(path.read_bytes()+b" ")
-    with pytest.raises(ValueError, match="semantic"):
+    with pytest.raises(ValueError, match='semantic' if failure == 'reject' else 'output'):
         read_no_send_partition(fixture.cycle, plan=fixture.plan, invocation_journal=fixture.budget.journal.path)
+
+
+@pytest.mark.parametrize('mutation', ('raw', 'request', 'worker', 'journal', 'campaign', 'worker_raw', 'empty'))
+def test_b2_format_rejection_without_exact_proof_stops_following_calls(tmp_path, monkeypatch, mutation):
+    from app.services import production_runtime_bridge as bridge
+    from app.services.selected_run_lifecycle import SelectedRunLedger
+    from app.services.unified_snapshot_contract import encoded
+
+    verify = bridge.verify_b2_output_rejection
+
+    def verify_after_mutation(directory, **scope):
+        if mutation == 'raw':
+            (directory/'attempt-1'/'response.raw').write_bytes(b'other malformed bytes')
+        elif mutation == 'request':
+            path = directory/'request.json'
+            path.write_bytes(encoded(dict(json.loads(path.read_bytes()), request_sha256=digest('wrong request'))))
+        elif mutation == 'worker':
+            path = directory/'attempt-1'/'receipt.json'
+            row = json.loads(path.read_bytes())
+            row['execution_observation']['cli_returncode'] = 22
+            path.write_bytes(encoded(row))
+        return verify(directory, **scope)
+
+    def replace_proof(record):
+        def record_modified(self, slot_or_key, evidence, **kwargs):
+            return record(self, slot_or_key, dict(evidence, authorization_sha256=digest('wrong intent')), **kwargs)
+        return record_modified
+
+    if mutation == 'journal':
+        monkeypatch.setattr(SolHighCallBudget, 'record_b2_rejection', replace_proof(SolHighCallBudget.record_b2_rejection))
+    elif mutation == 'campaign':
+        monkeypatch.setattr(SelectedRunLedger, 'model_b2_format_rejected',
+            replace_proof(SelectedRunLedger.model_b2_format_rejected))
+    elif mutation == 'worker_raw':
+        communicate = old.FixtureWorker.communicate
+
+        async def change_worker_raw(worker, raw):
+            result = await communicate(worker, raw)
+            frame = json.loads(raw)
+            if frame['slot_scope']['stage'] == 'B2':
+                (Path(frame['directory'])/'raw-output.json').write_bytes(b'bad json')
+            return result
+
+        monkeypatch.setattr(old.FixtureWorker, 'communicate', change_worker_raw)
+    else:
+        monkeypatch.setattr(bridge, 'verify_b2_output_rejection', verify_after_mutation)
+    fixture = fixture_run(tmp_path, monkeypatch, limited=False, subjects=('AAA', 'BBB'),
+        tail_outcomes={'AAA': ('empty' if mutation == 'empty' else 'malformed',)})
+    assert fixture.result['status'] == 'FAILED_NO_SEND'
+    assert not fixture.result.get('messages') and not fixture.result.get('unissued')
+    assert [call['panel'] for call in fixture.calls if call['stage'] == 'B2'] == ['AAA']
+    assert fixture.budget.stopped and not fixture.budget.run_ledger.state()['format_rejected']
 
 
 def test_b2_auth_error_still_aborts_after_one_proved_semantic_rejection(tmp_path, monkeypatch):

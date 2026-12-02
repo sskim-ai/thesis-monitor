@@ -7,7 +7,9 @@ from datetime import datetime
 from decimal import ROUND_FLOOR
 from zoneinfo import ZoneInfo
 
-from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED
+from app.services.model_timeout_retry import (
+    B2_FORMAT_OMISSION_BY_CLASSIFICATION, B2_OUTPUT_OMISSION_STATUSES, B2_SEMANTIC_REJECTED,
+)
 from app.services.night_futures import night_comparison_label
 from app.services.unified_snapshot_contract import digest
 
@@ -15,7 +17,12 @@ from app.services.unified_snapshot_contract import digest
 TIMEOUT_OMISSION_STATUSES = frozenset({
     'CORE_UNISSUED_TIMEOUT', 'A_UNISSUED_TIMEOUT', 'B_UNISSUED_TIMEOUT', 'B2_UNISSUED_TIMEOUT',
 })
-OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | {B2_SEMANTIC_REJECTED}
+B2_OUTPUT_OMISSION_LABELS = {
+    B2_FORMAT_OMISSION_BY_CLASSIFICATION['RESPONSE_FORM_FAILURE']: 'B2 응답 JSON 형식 오류',
+    B2_FORMAT_OMISSION_BY_CLASSIFICATION['PROVIDER_SCHEMA_FAILURE']: 'B2 응답 전송 스키마 불일치',
+    B2_SEMANTIC_REJECTED: 'B2 응답 의미 검증 거절',
+}
+OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | B2_OUTPUT_OMISSION_STATUSES
 
 
 def preopen_source_context(source):
@@ -298,8 +305,8 @@ def _render(market, completed, cutoff, rows, completed_night=(), night_missing=(
                 status = row['status']
                 if status in TIMEOUT_OMISSION_STATUSES:
                     label = status.split('_',1)[0]+' 타임아웃·분석 미완료'
-                elif status == B2_SEMANTIC_REJECTED:
-                    label = 'B2 응답 의미 검증 거절·분석 미완료'
+                elif status in B2_OUTPUT_OMISSION_LABELS:
+                    label = B2_OUTPUT_OMISSION_LABELS[status]+'·분석 미완료'
                 else:
                     label = '판단 자료 부족(OBSERVE) · '+row.get('price','미확보')
                 lines.append(row['ticker']+' — '+label)

@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 
 from pydantic import Field
 
+from app.services.model_timeout_retry import B2_FORMAT_OMISSION_BY_CLASSIFICATION
 from app.services.unified_run_artifacts import durable_bytes, durable_json
 from app.services.unified_runtime_v2 import CONTRACT as RUNTIME
 from app.services.unified_snapshot_contract import ContractModel, digest
@@ -123,12 +124,21 @@ class SemanticReject(ValueError):
     """A schema-valid semantic object is final and must never be retried."""
 
 
-class B2SemanticReject(SemanticReject):
+class B2OutputReject(ValueError):
+    """A durably saved regular B2 response requires local rejection proof."""
+
+    def __init__(self, ordinal, classification):
+        super().__init__('production_b2_semantic_reject_no_retry' if classification == 'SEMANTIC_REJECT'
+                         else 'production_b2_output_reject_no_retry')
+        self.ordinal = ordinal
+        self.classification = classification
+
+
+class B2SemanticReject(B2OutputReject, SemanticReject):
     """The canonical B2 validator rejected a durably saved response."""
 
     def __init__(self, ordinal):
-        super().__init__("production_b2_semantic_reject_no_retry")
-        self.ordinal = ordinal
+        super().__init__(ordinal, 'SEMANTIC_REJECT')
 
 
 class ModelTransport(Protocol):
@@ -136,9 +146,11 @@ class ModelTransport(Protocol):
 
 
 async def execute_b2(request, authorization, *, current_binding, transport: ModelTransport, directory: Path,
-                     deferred_retry=False):
+                     deferred_retry=False, isolate_output=False):
     from app.services.production_model_transport import OfficialProductionModelTransport
     saved = type(transport) is OfficialProductionModelTransport and transport.saved_plan is not None
+    if isolate_output and (saved or type(authorization) is not ProductionB2ExecutionAuthorizationV2):
+        raise ValueError('production_b2_regular_output_isolation_scope')
     if saved:
         plan = transport.saved_plan
         if (deferred_retry or type(authorization) is not ProductionB2ExecutionAuthorizationV2
@@ -149,7 +161,7 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
     initial = transport.total if saved else None
     try:
         result = await _execute_b2(request, authorization, current_binding=current_binding, transport=transport,
-            directory=directory, deferred_retry=deferred_retry, bounded_saved=saved)
+            directory=directory, deferred_retry=deferred_retry, bounded_saved=saved, isolate_output=isolate_output)
     except BaseException as exc:
         if saved and transport.total > initial:
             unknown = isinstance(exc, (TimeoutError, asyncio.CancelledError)) or str(exc) in {
@@ -161,7 +173,19 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
     return result
 
 
-async def _execute_b2(request, authorization, *, current_binding, transport, directory, deferred_retry, bounded_saved):
+def _read_wire_output(raw, schema):
+    try:
+        parsed = json.loads(raw)
+    except (UnicodeError, ValueError, RecursionError):
+        return None, 'RESPONSE_FORM_FAILURE', ['JSON_DECODE_FAILURE']
+    if wire_contract.validate_json_schema(parsed, schema):
+        # Additional-property diagnostics can contain model-supplied text.
+        return parsed, 'PROVIDER_SCHEMA_FAILURE', ['WIRE_SCHEMA_VALIDATION_FAILED']
+    return parsed, None, None
+
+
+async def _execute_b2(request, authorization, *, current_binding, transport, directory, deferred_retry, bounded_saved,
+                      isolate_output):
     verify_authorization(request, authorization, **current_binding)
     frozen = deepcopy(request)
     payload = canonical.provider_payload(frozen, expected_request_sha256=authorization.request_sha256)
@@ -226,19 +250,15 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
             # Raw bytes are durable before decoding or semantic validation.
             durable_bytes(attempt / "response.raw", raw, exclusive=True)
             row["raw_sha256"] = hashlib.sha256(raw).hexdigest()
-            try:
-                parsed = json.loads(raw)
-            except (UnicodeError, ValueError):
-                row["classification"] = "RESPONSE_FORM_FAILURE"
+            parsed, classification, errors = _read_wire_output(raw, payload['response_schema'])
+            if classification:
+                row['classification'] = classification
+                if isolate_output:
+                    row['output_errors'] = errors
             else:
-                errors = wire_contract.validate_json_schema(parsed, payload["response_schema"])
-                if errors:
-                    row["classification"] = "PROVIDER_SCHEMA_FAILURE"
-                else:
-                    verdict = canonical.validate_result(parsed, frozen,
-                        expected_request_sha256=authorization.request_sha256)
-                    row.update(classification="SEMANTIC_REJECT" if verdict["status"] != "PASS" else "ACCEPTED",
-                               semantic_verdict=verdict)
+                verdict = canonical.validate_result(parsed, frozen, expected_request_sha256=authorization.request_sha256)
+                row.update(classification="SEMANTIC_REJECT" if verdict["status"] != "PASS" else "ACCEPTED",
+                           semantic_verdict=verdict)
         if request != frozen or digest(payload) != authorization.request_sha256:
             raise ValueError("production_b2_request_mutation")
         attempts.append(row)
@@ -247,6 +267,8 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
             if type(authorization) is ProductionB2ExecutionAuthorizationV2 and not bounded_saved:
                 raise B2SemanticReject(ordinal)
             raise SemanticReject("production_b2_semantic_reject_no_retry")
+        if isolate_output and row['classification'] in B2_FORMAT_OMISSION_BY_CLASSIFICATION:
+            raise B2OutputReject(ordinal, row['classification'])
         if row["classification"] == "ACCEPTED":
             result = _accepted_b2(authorization, parsed, attempts)
             durable_json(directory / "accepted.json", result, exclusive=True)
@@ -256,6 +278,13 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
 
 def verify_b2_semantic_rejection(directory, *, ordinal, expected_request=None,
                                  expected_authorization=None, expected_ticker=None):
+    """Keep the existing semantic proof format for preserved campaigns."""
+    return verify_b2_output_rejection(directory, ordinal=ordinal, classification='SEMANTIC_REJECT',
+        expected_request=expected_request, expected_authorization=expected_authorization, expected_ticker=expected_ticker)
+
+
+def verify_b2_output_rejection(directory, *, ordinal, classification, expected_request=None,
+                               expected_authorization=None, expected_ticker=None):
     """Read and independently verify a rejected, reaped regular B2 attempt."""
     from app.services.research_artifact_budget import plain_path
 
@@ -266,6 +295,10 @@ def verify_b2_semantic_rejection(directory, *, ordinal, expected_request=None,
 
     if type(ordinal) is not int or ordinal not in (1, 2):
         raise ValueError("production_b2_semantic_attempt_scope")
+    semantic = classification == 'SEMANTIC_REJECT'
+    if not semantic and classification not in B2_FORMAT_OMISSION_BY_CLASSIFICATION:
+        raise ValueError('production_b2_output_rejection_classification')
+    proof_type = 'semantic' if semantic else 'output'
     auth_value = read("authorization.json")
     auth = ProductionB2ExecutionAuthorizationV2.model_validate(auth_value)
     request = read("request.json")
@@ -275,7 +308,7 @@ def verify_b2_semantic_rejection(directory, *, ordinal, expected_request=None,
             or auth_value != auth.model_dump(mode="json")
             or plain_path(directory / "accepted.json").exists()
             or (ordinal == 1 and plain_path(directory / "attempt-2").exists())):
-        raise ValueError("production_b2_semantic_original_binding")
+        raise ValueError(f'production_b2_{proof_type}_original_binding')
     authority = auth.model_dump(include={"generation_id", "source_generation_id", "source_envelope_sha256",
         "owner_sha256", "core_sha256", "pass_a_sha256", "pass_b_sha256"})
     verify_authorization(request, auth, **authority)
@@ -290,17 +323,17 @@ def verify_b2_semantic_rejection(directory, *, ordinal, expected_request=None,
         if (read(f"{prefix}/intent.json") != dict(binding, classification="INTENT")
                 or any(receipt.get(key) != value for key, value in binding.items())
                 or receipt.get("classification") != classification):
-            raise ValueError("production_b2_semantic_receipt_binding")
+            raise ValueError(f'production_b2_{proof_type}_receipt_binding')
         return receipt
 
     if ordinal == 2:
         first = check_receipt(1, "TRANSPORT_FAILURE")
         if "raw_sha256" in first or plain_path(directory / "attempt-1/response.raw").exists():
-            raise ValueError("production_b2_semantic_previous_attempt_binding")
-    receipt = check_receipt(ordinal, "SEMANTIC_REJECT")
+            raise ValueError(f'production_b2_{proof_type}_previous_attempt_binding')
+    receipt = check_receipt(ordinal, classification)
     path = plain_path(directory / f"attempt-{ordinal}/response.raw")
     if not 0 < path.stat().st_size <= 128 * 1024:
-        raise ValueError("production_b2_semantic_response_size")
+        raise ValueError(f'production_b2_{proof_type}_response_size')
     raw = path.read_bytes()
     response_sha256 = hashlib.sha256(raw).hexdigest()
     obs = receipt.get("execution_observation", {})
@@ -317,18 +350,27 @@ def verify_b2_semantic_rejection(directory, *, ordinal, expected_request=None,
             or obs.get("prompt_sha256") != prompt_sha256 or obs.get("schema_sha256") != schema_sha256
             or obs.get("worker_dispatched") is not True or obs.get("worker_reaped") is not True
             or obs.get("worker_group_reaped") is not True or obs.get("worker_returncode") != 0
-            or obs.get("timeout_layer") is not None):
-        raise ValueError("production_b2_semantic_worker_response_binding")
-    parsed = json.loads(raw)
-    if wire_contract.validate_json_schema(parsed, payload["response_schema"]):
-        raise ValueError("production_b2_semantic_response_not_wire_valid")
-    verdict = canonical.validate_result(parsed, request, expected_request_sha256=auth.request_sha256)
-    if verdict.get("status") != "FAIL" or receipt.get("semantic_verdict") != verdict:
-        raise ValueError("production_b2_semantic_verdict_binding")
+            or obs.get("timeout_layer") is not None
+            or (not semantic and (type(obs.get('worker_returncode')) is not int
+                                  or type(obs.get('cli_returncode')) is not int
+                                  or obs['cli_returncode'] != 0 or obs.get('cli_started') is not True))):
+        raise ValueError(f'production_b2_{proof_type}_worker_response_binding')
+    parsed, actual_classification, errors = _read_wire_output(raw, payload['response_schema'])
+    if semantic:
+        if actual_classification:
+            raise ValueError("production_b2_semantic_response_not_wire_valid")
+        verdict = canonical.validate_result(parsed, request, expected_request_sha256=auth.request_sha256)
+        if verdict.get("status") != "FAIL" or receipt.get("semantic_verdict") != verdict:
+            raise ValueError("production_b2_semantic_verdict_binding")
+        reason = dict(semantic_errors=verdict['errors'])
+    else:
+        if (actual_classification != classification or receipt.get('output_errors') != errors
+                or 'semantic_verdict' in receipt):
+            raise ValueError('production_b2_output_rejection_verdict_binding')
+        reason = dict(classification=classification, output_errors=errors)
     return dict(attempts=ordinal, request_sha256=auth.request_sha256, authorization_sha256=scope["authorization_sha256"],
                 response_sha256=response_sha256, failure_receipt_sha256=digest(receipt),
-                semantic_errors=verdict["errors"], attempt_id=obs["invocation"],
-                prompt_sha256=prompt_sha256, schema_sha256=schema_sha256)
+                attempt_id=obs["invocation"], prompt_sha256=prompt_sha256, schema_sha256=schema_sha256, **reason)
 
 
 def _accepted_b2(authorization, parsed, attempts):

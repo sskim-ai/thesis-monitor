@@ -290,6 +290,8 @@ def validate_slot_scope(plan, scope):
         source_generation=slot.source_generation, execution_profile=slot.execution_profile,
         payload_sha256=_sha(scope['payload_sha256']), build_receipt_sha256=_sha(scope['build_receipt_sha256']),
         dependency_outputs=scope['dependency_outputs'])
+    if slot.stage == 'B2' and plan.batch_local_dependencies and 'original_authorization_sha256' in scope:
+        expected['original_authorization_sha256'] = _sha(scope['original_authorization_sha256'])
     if (scope != expected or not isinstance(scope['dependency_outputs'], dict)
             or set(scope['dependency_outputs']) != set(slot.dependencies)):
         raise ValueError('model_worker_slot_scope_drift')

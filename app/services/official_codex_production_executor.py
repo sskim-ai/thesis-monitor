@@ -174,7 +174,7 @@ def _run_observed_market(command, *, cwd, prompt, stdout, stderr, timeout, optio
 def invoke_official_bound(*, codex_bin, prompt, output, log, schema, cwd, timeout,
                           state_namespace, request, receipt_contract):
     """Execute only a separately authorized production request."""
-    from app.services.production_model_transport import request_profile
+    from app.services.production_model_transport import CONTRACT_V3, request_profile
     profile = request_profile(request)
     validate_binding(request.binding, codex_bin, profile=profile)
     request.execution_policy.validate()
@@ -294,14 +294,31 @@ def invoke_official_bound(*, codex_bin, prompt, output, log, schema, cwd, timeou
         raise OfficialShadowError("INPUT_CHANGED_DURING_INVOCATION", process_started=True)
     if not output.is_file() or output.is_symlink() or not output.stat().st_size:
         raise OfficialShadowError("FINAL_OUTPUT_EMPTY", process_started=True)
+    scope = request.model_plan_scope or {}
+    regular_b2 = (receipt_contract == CONTRACT_V3 and request.observe_timeout and scope.get('stage') == 'B2'
+                  and len(scope.get('subjects', ())) == 1 and scope.get('original_authorization_sha256'))
+    if regular_b2 and output.stat().st_size > 128 * 1024:
+        raise OfficialShadowError('FINAL_OUTPUT_MALFORMED', process_started=True)
+    raw = output.read_bytes()
+    malformed = None
     try:
-        final = json.loads(output.read_bytes())
+        final = json.loads(raw)
         if not isinstance(final, dict):
             raise ValueError
-    except (ValueError, UnicodeError) as exc:
-        raise OfficialShadowError("FINAL_OUTPUT_MALFORMED", process_started=True) from exc
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        malformed = exc
+        if not regular_b2:
+            raise OfficialShadowError("FINAL_OUTPUT_MALFORMED", process_started=True) from exc
     receipt["input_boundary"] = classify_input_events(log.read_bytes())
     receipt['cli_returncode']=process.returncode
     if receipt["input_boundary"]["state"] != "DECLARED_INPUT_WITH_DOCUMENTED_RUNTIME_LIMITS":
         raise OfficialShadowError(receipt["input_boundary"]["state"], process_started=True)
+    if regular_b2:
+        receipt.update(raw_sha256=hashlib.sha256(raw).hexdigest(), raw_bytes=len(raw))
+    if malformed is not None:
+        # Preserve the failed parse and separately attest the zero-exit CLI's exact bytes.
+        failure = OfficialShadowError('FINAL_OUTPUT_MALFORMED', process_started=True)
+        failure.cli_returncode = process.returncode
+        failure.transport_receipt = receipt
+        raise failure from malformed
     return receipt

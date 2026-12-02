@@ -128,7 +128,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 approved_max_invocations-self.b2_retry_policy['base_slots'])
             if self.b2_retry_policy else timeout_retry_cap)
         self.exhausted, self.timeouts, self.attempts = set(), {}, {}
-        self.semantic_rejected = {}
+        self.semantic_rejected, self.format_rejected = {}, {}
         self.physical_calls = self.retry_used = 0
         self.active_attempts = {}
         if run_ledger is not None and run_ledger.identity.get('timeout_retry_cap',0) != timeout_retry_cap:
@@ -182,7 +182,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 state[k] for k in ('used', 'bound', 'accepted', 'inherited', 'stopped'))
             self.exhausted, self.timeouts, self.attempts, self.physical_calls, self.retry_used = (
                 state[k] for k in ('exhausted','timeouts','attempts','physical_calls','retry_used'))
-            self.semantic_rejected = state['semantic_rejected']
+            self.semantic_rejected, self.format_rejected = state['semantic_rejected'], state['format_rejected']
 
     def stop(self, *, global_stop=True):
         self.stopped = True
@@ -234,6 +234,9 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             source_generation=slot.source_generation, execution_profile=slot.execution_profile,
             payload_sha256=request['payload_sha256'], build_receipt_sha256=digest(request),
             dependency_outputs={key: self.accepted[key] for key in slot.dependencies})
+        if stage == 'B2' and self.plan.batch_local_dependencies and 'original_authorization_sha256' in request:
+            from app.services.model_execution_plan import _sha
+            scope['original_authorization_sha256'] = _sha(request['original_authorization_sha256'])
         if self.journal is not None:
             self._journal_state('BIND', slot_id=slot.slot_id, scope=scope)
         else:
@@ -361,6 +364,9 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.run_ledger.result(self.run_intents[slot_id], ok=True)
 
     def record_semantic_rejection(self, slot_id, evidence):
+        self.record_b2_rejection(slot_id, evidence, format_failure=False)
+
+    def record_b2_rejection(self, slot_id, evidence, *, format_failure):
         from app.services.model_timeout_retry import stage_tail_retry
 
         self._verify_plan()
@@ -368,9 +374,13 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 or slot_id not in self.active_attempts or slot_id not in self.run_intents
                 or self.active_attempts[slot_id] != self.attempts[slot_id][-1]):
             raise ValueError('model_b2_semantic_rejection_not_in_active_process')
-        self._journal_state('B2_SEMANTIC_REJECTED', slot_id=slot_id, evidence=evidence)
+        event = 'B2_FORMAT_REJECTED' if format_failure else 'B2_SEMANTIC_REJECTED'
+        self._journal_state(event, slot_id=slot_id, evidence=evidence)
         try:
-            self.run_ledger.model_b2_semantic_rejected(self.run_intents[slot_id], evidence)
+            if format_failure:
+                self.run_ledger.model_b2_format_rejected(self.run_intents[slot_id], evidence)
+            else:
+                self.run_ledger.model_b2_semantic_rejected(self.run_intents[slot_id], evidence)
         except Exception:
             self.stop()
             raise
@@ -383,9 +393,12 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                       plan_sha256=self.plan.sha256 if self.plan is not None else None)
         if self.retry_enabled:
             result.update(physical_attempts=self.physical_calls, remaining=self.maximum-self.physical_calls,
-                          timeout_retries=self.retry_used, unissued=len(self.exhausted)+len(self.semantic_rejected))
+                          timeout_retries=self.retry_used,
+                          unissued=len(self.exhausted) + len(self.semantic_rejected) + len(self.format_rejected))
         if self.semantic_rejected:
             result['semantic_rejected'] = self.semantic_rejected
+        if self.format_rejected:
+            result['format_rejected'] = self.format_rejected
         if self.b2_retry_policy:
             result['b2_retry_policy'] = self.b2_retry_policy
             from app.services.model_timeout_retry import stage_tail_retry, dependency_skips

@@ -422,18 +422,24 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             omitted = outputs['B2']['output'].get('unissued',{})
             exhausted = getattr(calls,'exhausted',set())
             semantic_rejected = set(getattr(calls, 'semantic_rejected', {}))
-            failed = exhausted | semantic_rejected
-            from app.services.model_timeout_retry import B2_SEMANTIC_REJECTED, stage_tail_retry, dependency_skips
+            format_rejected = set(getattr(calls, 'format_rejected', {}))
+            rejected = semantic_rejected | format_rejected
+            failed = exhausted | rejected
+            from app.services.model_timeout_retry import (
+                B2_FORMAT_OMISSION_BY_CLASSIFICATION, B2_SEMANTIC_REJECTED, stage_tail_retry, dependency_skips,
+            )
             from app.services.monitoring_summary import TIMEOUT_OMISSION_STATUSES
             tail = stage_tail_retry(getattr(calls,'b2_retry_policy',None))
             skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted)
             timeout_slots = {row['slot_id'] for row in omitted.values() if row['status'] in TIMEOUT_OMISSION_STATUSES}
             semantic_slots = {row['slot_id'] for row in omitted.values() if row['status'] == B2_SEMANTIC_REJECTED}
+            format_slots = {row['slot_id'] for row in omitted.values()
+                            if row['status'] in B2_FORMAT_OMISSION_BY_CLASSIFICATION.values()}
             if (omitted and not getattr(calls,'retry_enabled',False)
-                    or (semantic_rejected and not tail) or exhausted & semantic_rejected
+                    or (rejected and not tail) or exhausted & rejected or semantic_rejected & format_rejected
                     or sorted(m['message_id'] for m in messages) != sorted(set(bridge.child_binding['message_ids'])-set(omitted))
                     or digest(messages) != outputs['VALIDATE']['output']['content_sha256']
-                    or exhausted != timeout_slots or semantic_rejected != semantic_slots
+                    or exhausted != timeout_slots or semantic_rejected != semantic_slots or format_rejected != format_slots
                     or accepted != {s.slot_id for s in bridge.child.plan.slots}-failed-skipped
                     or set(calls.used)&skipped
                     or calls.used & inherited or accepted != (calls.used-failed) | inherited

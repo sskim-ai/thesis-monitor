@@ -192,7 +192,7 @@ class SelectedRunLedger:
             state.update(active_markets=list(self.identity['children']), registrations={},
                 registration_pending=False, registration_markets=[], selected_subjects={}, rendered_markets={}, failed_markets={},
                 registration_revalidations={}, timeout_attempts={}, timed_out={}, timeout_exhausted=[],
-                semantic_rejected={}, retry_used=0)
+                semantic_rejected={}, format_rejected={}, retry_used=0)
             previous, count = None, 0
             for line in raw.splitlines():
                 row = json.loads(line)
@@ -569,13 +569,13 @@ class SelectedRunLedger:
                     or (scope.get('slot_stages',{}).get(slot) not in ('CORE','A','B','B2')
                         or not stage_tail_retry(per_ticker) if event=='MODEL_SLOT_TIMEOUT_EXHAUSTED'
                         else scope.get('slot_stages',{}).get(slot) != 'B2')
-                    or slot in s['timeout_exhausted'] or slot in s['semantic_rejected']
+                    or slot in s['timeout_exhausted'] or slot in s['semantic_rejected'] or slot in s['format_rejected']
                     or not calls or any(key not in s['timed_out'] for key in calls)
                     or (len(calls)!=2 if per_ticker else len(calls)==1 and s['retry_used']<cap)):
                 raise ValueError('selected_model_b2_timeout_not_exhausted')
             s['timeout_exhausted'].append(slot)
-        elif event == 'MODEL_B2_SEMANTIC_REJECTED':
-            from app.services.model_invocation_journal import validate_semantic_rejection
+        elif event in ('MODEL_B2_SEMANTIC_REJECTED', 'MODEL_B2_FORMAT_REJECTED'):
+            from app.services.model_invocation_journal import validate_semantic_rejection, validate_format_rejection
             from app.services.model_timeout_retry import stage_tail_retry
 
             key, evidence = v['key'], v['evidence']
@@ -587,13 +587,20 @@ class SelectedRunLedger:
                     or call.get('kind') != 'MODEL' or call.get('stage') != 'B2'
                     or not stage_tail_retry(binding) or slot not in binding['b2_slots']
                     or not call.get('payload_sha256')
-                    or slot in s['semantic_rejected'] or slot in s['timeout_exhausted']
+                    or slot in s['semantic_rejected'] or slot in s['format_rejected'] or slot in s['timeout_exhausted']
                     or key in s['timed_out'] or key in s['completed'] or not attempts or attempts[-1] != key
+                    or any(prior not in s['timed_out'] for prior in attempts[:-1])
                     or (s['runtime'] or {}).get('pending')
                     or (s['runtime'] or {}).get('first_external_failure') is not None):
                 raise ValueError('selected_b2_semantic_rejection_not_admissible')
-            validate_semantic_rejection(evidence, call['attempt'], payload_sha256=call['payload_sha256'])
-            s['semantic_rejected'][slot] = evidence
+            if event == 'MODEL_B2_SEMANTIC_REJECTED':
+                validate_semantic_rejection(evidence, call['attempt'], payload_sha256=call['payload_sha256'])
+                s['semantic_rejected'][slot] = evidence
+            else:
+                validate_format_rejection(evidence, call['attempt'], payload_sha256=call['payload_sha256'])
+                if evidence['authorization_sha256'] != call.get('original_authorization_sha256'):
+                    raise ValueError('selected_b2_format_rejection_authorization')
+                s['format_rejected'][slot] = evidence
             s['pending'] = None
         elif event == 'MODEL_OUTPUT_REJECTED':
             key=v['key'];call=s['used'].get(key,{})
@@ -620,16 +627,21 @@ class SelectedRunLedger:
             required_slots = set(s['models'].get(m,{}).get('slot_ids',()))
             omitted = set(v.get('timeout_slots',()))
             semantic = set(v.get('semantic_slots', ()))
+            format_failures = set(v.get('format_slots', ()))
             if (omitted != set(s['timeout_exhausted']) or not omitted<=required_slots):
                 raise ValueError('selected_partial_render_timeout_binding')
             if semantic != set(s['semantic_rejected']) or omitted & semantic or not semantic <= required_slots:
                 raise ValueError('selected_partial_render_semantic_binding')
+            if (format_failures != set(s['format_rejected']) or (omitted | semantic) & format_failures
+                    or not format_failures <= required_slots):
+                raise ValueError('selected_partial_render_format_binding')
             from app.services.model_timeout_retry import dependency_skips
             skipped = dependency_skips(s['models'].get(m,{}).get('b2_retry_binding'),omitted)
             if (not staged or m not in required or m in s['rendered_markets'] or s['pending']
                     or s['state']!='MODEL_BUDGETED' or m not in s['models']
                     or (s['models'][m].get('inherited_market_slot') and not s['models'][m].get('market_lineage'))
-                    or len(completed) != len(set(completed)) or set(completed) != required_slots-omitted-semantic-skipped):
+                    or len(completed) != len(set(completed))
+                    or set(completed) != required_slots - omitted - semantic - format_failures - skipped):
                 raise ValueError('selected_market_render_incomplete')
             s['rendered_markets'][m] = v['result_sha256']
             accounted=set(s['rendered_markets'])|set(s['failed_markets'])
@@ -783,6 +795,8 @@ class SelectedRunLedger:
             if (slot['stage'] == 'B2'
                     and stage_tail_retry(state['models'].get(slot['market'], {}).get('b2_retry_binding'))):
                 extra['payload_sha256'] = slot['payload_sha256']
+                if 'original_authorization_sha256' in slot:
+                    extra['original_authorization_sha256'] = slot['original_authorization_sha256']
         self._event('INTENT', key=key, kind='MODEL', market=slot['market'], slot=slot['slot_id'], plan=plan.sha256, **extra)
         return key
 
@@ -793,6 +807,10 @@ class SelectedRunLedger:
     def model_b2_semantic_rejected(self, key, evidence):
         self._external()
         self._event('MODEL_B2_SEMANTIC_REJECTED', key=key, evidence=evidence)
+
+    def model_b2_format_rejected(self, key, evidence):
+        self._external()
+        self._event('MODEL_B2_FORMAT_REJECTED', key=key, evidence=evidence)
 
     def model_b2_timeout_exhausted(self, slot):
         self._external()
@@ -900,17 +918,20 @@ class SelectedRunLedger:
                 raise ValueError('selected_mixed_limitation_terminal_required')
             verify_mixed_render(child.plan, messages, result.get('limitation_receipts',{}), omitted=omissions,
                 include_summary=child.include_summary)
+        from app.services.model_timeout_retry import B2_OUTPUT_OMISSION_STATUSES, B2_SEMANTIC_REJECTED, b2_rejection_status
+
         b2_slots = {s.subjects[0]:s.slot_id for s in child.plan.slots if s.stage=='B2'}
         if child.plan.batch_local_dependencies:
             state = self.state()
             roots = set(state['timeout_exhausted'])
             expected = {t:(s.slot_id,s.stage+'_UNISSUED_TIMEOUT')
                         for s in child.plan.slots if s.slot_id in roots for t in s.subjects}
-            expected_semantic = {t:dict(status='B2_SEMANTIC_REJECTED', slot_id=slot,
-                **state['semantic_rejected'][slot]) for t, slot in b2_slots.items() if slot in state['semantic_rejected']}
-            semantic = {t:row for t,row in omissions.items() if row.get('status')=='B2_SEMANTIC_REJECTED'}
-            timed_out = {t:row for t,row in omissions.items() if t not in semantic}
-            valid_omissions = (semantic == expected_semantic
+            rejected = {**state['semantic_rejected'], **state['format_rejected']}
+            expected_rejected = {t:dict(status=b2_rejection_status(rejected[slot]), slot_id=slot,
+                **rejected[slot]) for t, slot in b2_slots.items() if slot in rejected}
+            output_rejected = {t:row for t,row in omissions.items() if row.get('status') in B2_OUTPUT_OMISSION_STATUSES}
+            timed_out = {t:row for t,row in omissions.items() if t not in output_rejected}
+            valid_omissions = (output_rejected == expected_rejected
                 and {t:(row.get('slot_id'),row.get('status')) for t,row in timed_out.items()} == expected
                 and all(row.get('attempts')==2 for row in timed_out.values()))
         else:
@@ -929,11 +950,15 @@ class SelectedRunLedger:
                 or [r.get('stage') for r in result.get('stage_receipts',[])]!=list(RESEARCH_STAGES)
                 or any(r.get('status')!='PASS' for r in result['stage_receipts'])):
             raise ValueError('selected_original_market_terminal_required')
-        timeout_slots = {row['slot_id'] for row in omissions.values() if row['status'] != 'B2_SEMANTIC_REJECTED'}
-        semantic_slots = {row['slot_id'] for row in omissions.values() if row['status'] == 'B2_SEMANTIC_REJECTED'}
+        timeout_slots = {row['slot_id'] for row in omissions.values() if row['status'] not in B2_OUTPUT_OMISSION_STATUSES}
+        semantic_slots = {row['slot_id'] for row in omissions.values() if row['status'] == B2_SEMANTIC_REJECTED}
+        format_slots = {row['slot_id'] for row in omissions.values()
+                        if row['status'] in B2_OUTPUT_OMISSION_STATUSES - {B2_SEMANTIC_REJECTED}}
         extra = dict(timeout_slots=sorted(timeout_slots)) if timeout_slots else {}
         if semantic_slots:
             extra['semantic_slots'] = sorted(semantic_slots)
+        if format_slots:
+            extra['format_slots'] = sorted(format_slots)
         self._event('RENDER_MARKET',market=child.market,result_sha256=digest(result), **extra)
         return result
 

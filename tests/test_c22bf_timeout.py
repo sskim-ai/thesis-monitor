@@ -174,6 +174,13 @@ class FixtureWorker:
                     str(inputs/'provider-wire-schema.json'),'-o',str(out),'-'],
                 qualification_sha256=request.binding.qualification_sha256,prompt_sha256=request.prompt_sha256,
                 schema_sha256=request.schema_sha256,model_plan_scope=request.model_plan_scope,transport_attempts=1)
+            if 'original_authorization_sha256' in (request.model_plan_scope or {}):
+                output = out.read_bytes()
+                transport.update(raw_sha256=sha256_bytes(output), raw_bytes=len(output), cli_returncode=0,
+                    input_boundary={'state':'DECLARED_INPUT_WITH_DOCUMENTED_RUNTIME_LIMITS'})
+                cli_exit = folder/'market-cli-exit.json'
+                if not cli_exit.exists():
+                    durable_json(cli_exit, dict(process_started=True, cli_returncode=0, timed_out=False), exclusive=True)
             durable_json(folder/'transport-receipt.json',dict(status='PASS',transport=transport),exclusive=True)
         return b'',b''
 

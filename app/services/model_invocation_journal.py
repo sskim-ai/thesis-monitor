@@ -7,18 +7,21 @@ import re
 
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.model_timeout_retry import (
-    validate_timeout, validate_b2_retry_binding, market_timeout_retry_cap, b2_retry_budget_bounds, stock_slot_retry,
+    B2_FORMAT_OMISSION_BY_CLASSIFICATION, validate_timeout, validate_b2_retry_binding,
+    market_timeout_retry_cap, b2_retry_budget_bounds, stock_slot_retry,
     stage_tail_retry, dependency_skips, initial_stage_done, earlier_stages_done,
 )
 
 
 def _empty():
     return dict(bound={}, used=set(), accepted={}, inherited={}, stopped=False,
-                attempts={}, timeouts={}, exhausted=set(), semantic_rejected={}, retry_used=0, physical_calls=0)
+                attempts={}, timeouts={}, exhausted=set(), semantic_rejected={}, format_rejected={},
+                retry_used=0, physical_calls=0)
 
 
 def running_slots(state, policy):
-    unresolved = state['used']-state['accepted'].keys()-state['exhausted']-state['semantic_rejected'].keys()
+    unresolved = (state['used'] - state['accepted'].keys() - state['exhausted']
+                  - state['semantic_rejected'].keys() - state['format_rejected'].keys())
     if not stage_tail_retry(policy):
         return unresolved
     return {s for s in unresolved if len(state['attempts'].get(s,()))!=len(state['timeouts'].get(s,()))}
@@ -37,6 +40,16 @@ def validate_semantic_rejection(evidence, attempt, *, payload_sha256=None):
             or not isinstance(errors, list) or not errors
             or any(not isinstance(error, str) or not error for error in errors)):
         raise ValueError('model_journal_semantic_rejection_proof')
+
+
+def validate_format_rejection(evidence, attempt, *, payload_sha256=None):
+    if (not isinstance(evidence, dict) or not isinstance(evidence.get('classification'), str)
+            or evidence['classification'] not in B2_FORMAT_OMISSION_BY_CLASSIFICATION
+            or 'output_errors' not in evidence or 'semantic_errors' in evidence):
+        raise ValueError('model_journal_format_rejection_proof')
+    binding = {key: value for key, value in evidence.items() if key not in ('classification', 'output_errors')}
+    validate_semantic_rejection(dict(binding, semantic_errors=evidence['output_errors']), attempt,
+        payload_sha256=payload_sha256)
 
 
 def read_invocation_journal(raw, identity=None):
@@ -136,7 +149,8 @@ def _apply(state, event, value, identity):
         slot = value['slot_id']
         cap = identity.get('timeout_retry_cap', 0)
         retry_enabled = bool(cap or policy)
-        unresolved = state['used'] - state['accepted'].keys() - state['exhausted'] - state['semantic_rejected'].keys()
+        unresolved = (state['used'] - state['accepted'].keys() - state['exhausted']
+                      - state['semantic_rejected'].keys() - state['format_rejected'].keys())
         tail = stage_tail_retry(policy)
         running = running_slots(state,policy)
         parked = unresolved-running
@@ -212,7 +226,7 @@ def _apply(state, event, value, identity):
                     or (len(attempts) != 2 if policy else len(attempts) == 1 and state['retry_used'] < cap)):
                 raise ValueError('model_journal_b2_exhaustion_unproven')
             state['exhausted'].add(slot)
-        elif event == 'B2_SEMANTIC_REJECTED':
+        elif event in ('B2_SEMANTIC_REJECTED', 'B2_FORMAT_REJECTED'):
             scope = state['bound'].get(slot, {})
             attempts = state['attempts'].get(slot, ())
             evidence = value['evidence']
@@ -220,8 +234,14 @@ def _apply(state, event, value, identity):
                     or len(scope.get('subjects', ())) != 1 or not attempts
                     or len(state['timeouts'].get(slot, ())) != len(attempts) - 1):
                 raise ValueError('model_journal_semantic_rejection_scope')
-            validate_semantic_rejection(evidence, attempts[-1], payload_sha256=scope['payload_sha256'])
-            state['semantic_rejected'][slot] = evidence
+            if event == 'B2_SEMANTIC_REJECTED':
+                validate_semantic_rejection(evidence, attempts[-1], payload_sha256=scope['payload_sha256'])
+                state['semantic_rejected'][slot] = evidence
+            else:
+                validate_format_rejection(evidence, attempts[-1], payload_sha256=scope['payload_sha256'])
+                if evidence['authorization_sha256'] != scope.get('original_authorization_sha256'):
+                    raise ValueError('model_journal_format_rejection_authorization')
+                state['format_rejected'][slot] = evidence
         elif event == 'ACCEPT':
             if (slot not in running or retry_enabled and (
                     len(state['timeouts'].get(slot, ())) == len(state['attempts'][slot])

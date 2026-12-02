@@ -12,8 +12,8 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from app.services.production_b2_execution import (
-    B2SemanticReject, ModelTransportError, SemanticReject, authorize_b2, execute_b2,
-    verify_b2_semantic_rejection,
+    B2OutputReject, ModelTransportError, SemanticReject, authorize_b2, execute_b2,
+    verify_b2_output_rejection,
 )
 from app.services.production_message_renderer import market_message, stock_message
 from app.services.production_monitoring_session import ProductionMonitoringSession
@@ -28,7 +28,7 @@ from app.services.production_model_profile import sol_high
 from app.services import new_buyer_request_owner as canonical_b2
 
 
-async def execute_stage_tail(items, issue, *, budget, allow_b2_semantic=False):
+async def execute_stage_tail(items, issue, *, budget, allow_b2_output_rejection=False):
     """Serial first pass, then one FIFO retry of only proved timeouts.
     Items are (frozen slot id, request/call descriptor); no persistence or resume.
     """
@@ -37,9 +37,13 @@ async def execute_stage_tail(items, issue, *, budget, allow_b2_semantic=False):
     async def run_slot(slot, item, retry):
         try:
             rows[slot] = await issue(item, retry)
-        except B2SemanticReject as exc:
-            if (not allow_b2_semantic
-                    or budget.semantic_rejected.get(slot, {}).get('attempts') != exc.ordinal):
+        except B2OutputReject as exc:
+            if not allow_b2_output_rejection:
+                raise
+            semantic = exc.classification == 'SEMANTIC_REJECT'
+            proof = (budget.semantic_rejected if semantic else budget.format_rejected).get(slot, {})
+            if (proof.get('attempts') != exc.ordinal
+                    or proof.get('classification', 'SEMANTIC_REJECT') != exc.classification):
                 raise
 
     for slot,item in items:
@@ -298,7 +302,7 @@ class ProductionRuntimeBridgeV1:
         return market_message(session)
 
     def _final_stage_messages(self, request, session, collection, budget, tail):
-        from app.services.model_timeout_retry import verify_tail_coverage
+        from app.services.model_timeout_retry import B2_OUTPUT_OMISSION_STATUSES, verify_tail_coverage
 
         stage = request['stage']
         b2 = request['inputs']['B2']['output']
@@ -313,9 +317,10 @@ class ProductionRuntimeBridgeV1:
             raise ValueError('production_partial_b2_no_send_required')
         if tail:
             verify_tail_coverage(b2, budget.plan, exhausted=budget.exhausted, bound=budget.bound,
-                attempts=budget.attempts, semantic_rejected=getattr(budget, 'semantic_rejected', {}))
+                attempts=budget.attempts, semantic_rejected=getattr(budget, 'semantic_rejected', {}),
+                format_rejected=getattr(budget, 'format_rejected', {}))
             if {t:r for t,r in omitted.items()
-                    if r['status'] not in {'B2_UNISSUED_TIMEOUT', 'B2_SEMANTIC_REJECTED'}} != session.unissued:
+                    if r['status'] not in {'B2_UNISSUED_TIMEOUT', *B2_OUTPUT_OMISSION_STATUSES}} != session.unissued:
                 raise ValueError('production_stage_tail_restored_omission_drift')
         elif omitted:
             from app.services.model_timeout_retry import verify_b2_coverage
@@ -432,7 +437,8 @@ class ProductionRuntimeBridgeV1:
         if tail:
             from app.services.model_timeout_retry import verify_tail_coverage
             verify_tail_coverage(request['inputs']['B2']['output'], budget.plan, exhausted=budget.exhausted,
-                bound=budget.bound, attempts=budget.attempts, semantic_rejected=getattr(budget, 'semantic_rejected', {}))
+                bound=budget.bound, attempts=budget.attempts, semantic_rejected=getattr(budget, 'semantic_rejected', {}),
+                format_rejected=getattr(budget, 'format_rejected', {}))
         verify_mixed_render(budget.plan, messages, receipts, omitted=binding['omissions'], include_summary=True)
         result = dict(messages=deepcopy(messages), generation_id=binding['generation_id'], finality_claim='NOT_CLAIMED')
         if 'limitation_receipts' in validated:
@@ -452,7 +458,7 @@ class ProductionRuntimeBridgeV1:
         validate_stage_v2(probe, request)
         stage = request['stage']
         from app.services.model_timeout_retry import (
-            B2_SEMANTIC_REJECTED, semantic_omissions, stage_tail_retry, timeout_omissions,
+            B2_OUTPUT_OMISSION_STATUSES, b2_output_omissions, stage_tail_retry, timeout_omissions,
         )
         budget = getattr(self.model,'call_budget',None)
         tail = stage_tail_retry(getattr(budget,'b2_retry_policy',None))
@@ -545,13 +551,16 @@ class ProductionRuntimeBridgeV1:
                 item,auth,binding,b2_scope = calls[ticker]
                 try:
                     result = await execute_b2(item,auth,current_binding=binding,transport=self.model,directory=directory/ticker,
+                        **({'isolate_output':True} if tail else {}),
                         **({'deferred_retry':True} if retry else {}))
-                except B2SemanticReject as exc:
+                except B2OutputReject as exc:
                     if not tail or b2_scope is None:
                         raise
-                    evidence = verify_b2_semantic_rejection(directory/ticker, ordinal=exc.ordinal,
+                    evidence = verify_b2_output_rejection(directory/ticker, ordinal=exc.ordinal,
+                        classification=exc.classification,
                         expected_request=item, expected_authorization=auth, expected_ticker=ticker)
-                    budget.record_semantic_rejection(b2_scope['slot_id'], evidence)
+                    budget.record_b2_rejection(b2_scope['slot_id'], evidence,
+                        format_failure=exc.classification != 'SEMANTIC_REJECT')
                     raise
                 if b2_scope is not None:
                     budget.record_acceptance(b2_scope['slot_id'],payload_sha256=auth.request_sha256,
@@ -562,17 +571,18 @@ class ProductionRuntimeBridgeV1:
                              if s.stage=='B2' and s.subjects[0] in ordinary]
                 if {t for _,t in scheduled}!=set(ordinary):
                     raise ValueError('production_stage_tail_b2_scope')
-                accepted = await execute_stage_tail(scheduled,issue,budget=budget,allow_b2_semantic=True)
+                accepted = await execute_stage_tail(scheduled,issue,budget=budget,allow_b2_output_rejection=True)
                 rows = {t:accepted[s] for s,t in scheduled if s in accepted}
                 unissued = timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts)
                 if {t:r for t,r in unissued.items() if r['status']!='B2_UNISSUED_TIMEOUT'}!=upstream_omitted:
                     raise ValueError('production_stage_tail_upstream_omission_drift')
-                rejected = semantic_omissions(budget.plan,budget.semantic_rejected,budget.bound,budget.attempts)
+                rejected = b2_output_omissions(budget.plan, budget.semantic_rejected, budget.format_rejected,
+                    budget.bound, budget.attempts)
                 if (unissued.keys() | rows.keys()) & rejected.keys():
                     raise ValueError('production_stage_tail_b2_semantic_coverage_overlap')
                 unissued.update(rejected)
                 for ticker,omission in unissued.items():
-                    if omission['status'] in {'B2_UNISSUED_TIMEOUT', B2_SEMANTIC_REJECTED}:
+                    if omission['status'] in {'B2_UNISSUED_TIMEOUT', *B2_OUTPUT_OMISSION_STATUSES}:
                         durable_json(directory/ticker/'unissued.json',omission,exclusive=True)
             else:
                 for ticker in ordinary:
