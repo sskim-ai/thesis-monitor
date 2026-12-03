@@ -66,7 +66,8 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
     from app.services.selected_source_composition import SelectedSourceRunBinding
     from app.services.canonical_source_inputs import build_source_replay_inputs
     from app.services.canonical_source_composition import compose_source_owners
-    from app.services.scoped_monitoring_research import prepare_scoped_research_source
+    from app.services.scoped_monitoring_research import prepare_exact_research_source, prepare_scoped_research_source
+    from app.services.exact_research_admission import PURPOSE
     from app.services.model_execution_plan import compile_model_plan
     from app.services.research_no_send_run import MarketResearchChild
     market=frozen['selected_market']
@@ -89,8 +90,11 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
     coverage,forward=coverage_and_forward(root=root,frozen=frozen,whole=whole,
         collection_seal_sha256=digest(outcome),kis_plan=kis_plan,kis_view=kis,business_projections=projections)
     local={t:v['fresh_financial_binding']['technical_inputs']['local_seed'] for t,v in args['stock_inputs'].items()}
-    source,owner,cohort=prepare_scoped_research_source(enabled=True,market=market,subjects=tuple(local),
-        registration_owner=registration_owner,whole=whole,local_seeds=local,
+    independent = frozen.get('execution_purpose') == PURPOSE
+    prepare = prepare_exact_research_source if independent else prepare_scoped_research_source
+    owner_args = {'research_owner': registration_owner} if independent else {'registration_owner': registration_owner}
+    source,owner,cohort=prepare(enabled=True,market=market,subjects=tuple(local),
+        **owner_args,whole=whole,local_seeds=local,
         valuation_contexts=coverage['contexts'],generation=frozen['generation_id'],
         coverage=coverage['coverage'],census=coverage['census'],forward_views=forward or None,
         allow_partial_evidence=frozen.get('available_evidence_policy')=='FIELD_LOCAL_DATED_USE_V1',

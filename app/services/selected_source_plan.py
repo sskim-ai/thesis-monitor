@@ -13,6 +13,7 @@ from app.macro.providers.eia import EIA_SERIES
 from app.macro.providers.fred import FRED_SERIES
 from app.macro.providers.market import MARKET_SYMBOLS
 from app.services.bounded_financial_acquisition import make_plan
+from app.services.exact_research_admission import PURPOSE as EXACT_RESEARCH
 from app.services.kiwoom_kr_market_context_service import kiwoom_market_reads
 from app.services.market_session import korea_market_session, us_market_session
 from app.services.scoped_source_plan import ScopedStockRead
@@ -207,7 +208,7 @@ def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False
 
 class SelectedRequestPlan(RequestPlan):
     contract: Literal['selected-original-source-request-plan-v1'] = WIRE_CONTRACT
-    purpose: Literal['SELECTED_ORIGINAL_RESEARCH_V1','ROUTINE_US_NO_SEND_SOURCE'] = SCOPE
+    purpose: Literal['SELECTED_ORIGINAL_RESEARCH_V1','ROUTINE_US_NO_SEND_SOURCE','EXACT_RESEARCH_NO_SEND'] = SCOPE
     market: Literal['us','kr']
     subjects: tuple[str,...]
     stock_plan_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -232,6 +233,8 @@ class SelectedRequestPlan(RequestPlan):
         if (routine != (self.purpose == 'ROUTINE_US_NO_SEND_SOURCE')
                 or routine and self.market != 'us'):
             raise ValueError('selected_routine_source_plan_scope')
+        if self.purpose == EXACT_RESEARCH and len(self.subjects) != 1:
+            raise ValueError('exact_research_single_source_subject_required')
         if (not self.subjects or tuple(sorted(set(self.subjects)))!=self.subjects
                 or self.unresolved_roles or any(d.transient_retry_max!=0 for d in self.descriptors)):
             raise ValueError('selected_complete_bounded_wire_required')
@@ -256,6 +259,10 @@ class SelectedRequestPlan(RequestPlan):
 def compile_selected_plan(*,compiler_args,kis_plan=None):
     from app.services.canonical_source_plan import compile_slots
     from app.services.production_source_plan import _compiler_identity
+    compiler_args = dict(compiler_args)
+    exact = compiler_args.pop('exact_research', False)
+    if type(exact) is not bool:
+        raise ValueError('exact_research_compiler_purpose')
     stock=compiler_args['stock']
     if stock.market == 'kr':
         from app.services.selected_kis_sources import validate_plan
@@ -279,7 +286,8 @@ def compile_selected_plan(*,compiler_args,kis_plan=None):
                 physical_slot=slot, provider=provider, classification='OPTIONAL_EXACT_KR_NIGHT_REST')
     raw=result['plan'].model_dump()
     result['plan']=SelectedRequestPlan(**raw,market=stock.market,subjects=stock.subjects,
-        purpose='ROUTINE_US_NO_SEND_SOURCE' if stock.routine_us_no_send_source_seconds is not None else SCOPE,
+        purpose=(EXACT_RESEARCH if exact else 'ROUTINE_US_NO_SEND_SOURCE'
+            if stock.routine_us_no_send_source_seconds is not None else SCOPE),
         routine_us_no_send_source_seconds=stock.routine_us_no_send_source_seconds,
         stock_plan_sha256=digest(stock.model_dump(mode='json')),
         compiler_input_sha256=_compiler_identity(compiler_args),

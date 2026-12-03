@@ -7,6 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.services import prospective_class_c_owner as registration
+from app.services import exact_research_admission as exact
 from app.services.selected_kis_sources import build_plan as build_kis_plan
 from app.services.selected_source_plan import SCOPE, COUNTS, build_stock_plan, compile_selected_plan
 from app.services.selected_source_registration import local_seed
@@ -15,7 +16,19 @@ from app.services.unified_snapshot_contract import digest
 from app.services.unified_stock_event_input import make_read
 
 
-def freeze_registered_child(*, registration_owner, policy, code_sha, native, native_owner_root,
+def freeze_registered_child(*, registration_owner, **options):
+    if options.get('enabled') is True:
+        registration._state(registration_owner)
+    return _freeze_selected_child(source_owner=registration_owner, **options)
+
+
+def freeze_exact_child(*, research_owner, **options):
+    if options.get('enabled') is True:
+        exact.data(research_owner)
+    return _freeze_selected_child(source_owner=research_owner, **options)
+
+
+def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_owner_root,
                             config_identities, configured_kr_pages, listing_rows, kis_static_hashes,
                             completed_close_documentation=None, official_identities=None,
                             consumer_policy=None, master_id=None, ohlcv_source_url=None, enabled=False, run_ledger=None,
@@ -26,14 +39,17 @@ def freeze_registered_child(*, registration_owner, policy, code_sha, native, nat
         raise ValueError('selected_source_context_default_off')
     if run_ledger is None:
         raise ValueError('selected_one_campaign_ledger_required')
-    document,receipt=registration._state(registration_owner)
+    document,receipt=exact.source_state(source_owner)
+    independent = receipt['purpose'] == exact.PURPOSE
+    if independent != (run_ledger.identity.get('purpose') == exact.PURPOSE):
+        raise ValueError('exact_research_source_ledger_purpose_mismatch')
     market,generation=receipt['market'],receipt['generation_id']
     if consumer_policy is not None:
         if not master_id or master_id==generation:
             raise ValueError('selected_distinct_master_id_required')
         if market=='us' and (not ohlcv_source_url or not completed_close_documentation):
             raise ValueError('selected_original_market_route_and_close_documentation_required')
-    registration.require_generation(registration_owner,generation,purpose=receipt['purpose'])
+    exact.require_source_generation(source_owner,generation,purpose=receipt['purpose'])
     at=datetime.fromisoformat(receipt['cutoff'])
     identities={r['record']['ticker']:r['record']
         for role in document['roles'].values() for r in role['records'] if r['table']=='securitymaster'}
@@ -42,13 +58,15 @@ def freeze_registered_child(*, registration_owner, policy, code_sha, native, nat
     stock=build_stock_plan(market=market,identities=identities,at=at,generation=generation,
         code_sha=code_sha,counts=COUNTS,native=native,registration_sha256=digest(receipt),
         routine_us_no_send_source_seconds=receipt.get('routine_us_no_send_source_seconds'))
-    private_local=local_seed(registration_owner,stock=stock,policy=policy)
+    private_local=local_seed(source_owner,stock=stock,policy=policy)
     records=list(identities.values())
     news=[make_read(security=s,market=market,run_id=generation,lookback_days=3,security_records=records) for s in records]
     compiler=dict(stock=stock,identities=identities,news_reads=news,config_identities=config_identities,
         configured_kr_pages=configured_kr_pages,kr_post_acquisition_completeness_approved=True,
         exact_financial_owner=True,valuation_market_types=routing_markets(identities,listing_rows=listing_rows),
         transient_retry_max=0)
+    if independent:
+        compiler['exact_research'] = True
     if market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr':
         compiler['dart_business_report'] = True
     if include_kr_stock_flow is not False:

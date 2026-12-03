@@ -175,6 +175,7 @@ def invoke_official_bound(*, codex_bin, prompt, output, log, schema, cwd, timeou
                           state_namespace, request, receipt_contract):
     """Execute only a separately authorized production request."""
     from app.services.production_model_transport import CONTRACT_V3, request_profile
+    from app.services.exact_research_lease import native_model_lease_options
     profile = request_profile(request)
     validate_binding(request.binding, codex_bin, profile=profile)
     request.execution_policy.validate()
@@ -273,6 +274,7 @@ def invoke_official_bound(*, codex_bin, prompt, output, log, schema, cwd, timeou
             environment=invocation_environment(request.binding,
                 root=cwd.parent/'runtime-state',namespace=request.request_id)
             options={} if environment is None else dict(env=environment)
+            options.update(native_model_lease_options())
             if profile is not None and ((request.model_plan_scope or {}).get("stage") == "MARKET"
                                         or getattr(request,"observe_timeout",False)):
                 process = _run_observed_market(command, cwd=cwd, prompt=prompt_bytes, stdout=events,

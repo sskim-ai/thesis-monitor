@@ -618,6 +618,10 @@ class SyntheticModelProcess:
                     if self.case == 11 and observation["effect"] in ADVERSE else "CONTEXT_ONLY")
                 for key, observation in list(item["observed_propositions"].items())[:8]])
                 for ticker, item in context.items()})
+            for ticker, row in response["cores"].items():
+                subject = schema["properties"]["cores"]["properties"][ticker]
+                if "business_assessment" in subject["required"]:
+                    row["business_assessment"] = raw_schema_response(subject["properties"]["business_assessment"])
         else:
             if stage == "B":
                 for subject in schema["properties"]["decisions"]["properties"].values():

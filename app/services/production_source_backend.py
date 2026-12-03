@@ -56,13 +56,24 @@ def runtime_code_identity():
 
 class CanonicalProductionSourceBackend:
     @staticmethod
-    async def prepare_registered(*, settings, registration_owner, run_ledger, root, frozen, compiler,
+    async def prepare_registered(*, registration_owner, **arguments):
+        return await CanonicalProductionSourceBackend._prepare_selected(
+            registration_owner=registration_owner, exact_research=False, **arguments)
+
+    @staticmethod
+    async def prepare_exact_research(*, research_owner, **arguments):
+        return await CanonicalProductionSourceBackend._prepare_selected(
+            registration_owner=research_owner, exact_research=True, **arguments)
+
+    @staticmethod
+    async def _prepare_selected(*, settings, registration_owner, run_ledger, root, frozen, compiler,
                                  credentials, policy, deadline, kis_plan=None, retained_sec=None,
                                  execution_generation=None, mixed_limitations=False, transport=None,
                                  manual_no_send=False, manual_source_seconds=None,
-                                 routine_us_no_send_source_seconds=None, native_settings=None):
+                                 routine_us_no_send_source_seconds=None, native_settings=None, exact_research=False):
         """Shared selected Source-only boundary; registration and plan stay original."""
         from app.services import prospective_class_c_owner as registration
+        from app.services import exact_research_admission as research
         from app.services.selected_source_plan import SelectedRequestPlan, SelectedStockPlan, SCOPE
         from app.services.selected_source_preparation import prepare_child
 
@@ -73,9 +84,19 @@ class CanonicalProductionSourceBackend:
                 or type(routine_us_no_send_source_seconds) is not int
                 or not 600 <= routine_us_no_send_source_seconds <= 1800):
             raise ValueError('registered_routine_source_budget_invalid')
-        registration.require_generation(registration_owner, frozen['generation_id'],
-            purpose=registration.ROUTINE_SCOPE if routine else registration.SCOPE)
+        if exact_research:
+            if (routine or manual_no_send or manual_source_seconds is not None
+                    or frozen.get('execution_purpose') != research.PURPOSE):
+                raise ValueError('production_exact_research_source_purpose_mismatch')
+            _, admission = research.data(registration_owner, generation=frozen['generation_id'], policy=policy)
+            if run_ledger.identity.get('source_admission_sha256') != digest(admission):
+                raise ValueError('production_exact_research_source_ledger_mismatch')
+        else:
+            registration.require_generation(registration_owner, frozen['generation_id'],
+                purpose=registration.ROUTINE_SCOPE if routine else registration.SCOPE)
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
+        if exact_research != (plan.purpose == research.PURPOSE):
+            raise ValueError('production_selected_research_plan_purpose_mismatch')
         if (run_ledger.state()['plans'].get(plan.market) != plan.plan_sha256
                 or frozen.get('shared_run_ledger') != run_ledger.worker_binding()):
             raise ValueError('production_registered_plan_ledger_mismatch')
@@ -84,6 +105,9 @@ class CanonicalProductionSourceBackend:
             raise ValueError('production_registered_sealed_plan_mismatch')
         ceiling = 600
         authority_expires = None
+        if exact_research:
+            authority_expires = datetime.fromisoformat(admission['expires_at'])
+            ceiling = 1800 if plan.market == 'us' else 600
         if routine:
             decision = registration._approval(run_ledger.approval)
             _, owner_receipt = registration._state(registration_owner)

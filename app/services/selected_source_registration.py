@@ -200,6 +200,9 @@ def capture_approved_markets(*, settings, runtime_directory, approval, generatio
 
 def local_seed(owner, *, stock, policy):
     """Use the original authenticated document, never a persisted public receipt."""
+    from app.services.exact_research_admission import ExactResearchAdmission, source_document
+    if type(owner) is ExactResearchAdmission:
+        return source_document(owner, stock=stock, policy=policy)
     from app.services.unified_local_seed_bridge import admit_pinned_local_seed
     from app.services.unified_snapshot_contract import digest, encoded
     original.require_generation(owner, stock.run_id,

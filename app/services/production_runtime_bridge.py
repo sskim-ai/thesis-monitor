@@ -229,7 +229,8 @@ class ProductionRuntimeBridgeV1:
             session = ProductionMonitoringSession(directory/'canonical', market=child.market,
                 generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
                 source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
-                compact_model_input=child.plan.batch_local_dependencies and child.include_summary,
+                compact_model_input=child.plan.batch_local_dependencies and (
+                    child.include_summary or getattr(self, 'exact_research_compact', False)),
                 **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}),
                 **({'core_recovery_enabled':True} if child.plan.core_timeout_retry_mode else {}))
             return session, collection
@@ -471,10 +472,14 @@ class ProductionRuntimeBridgeV1:
         from app.services.production_message_renderer import limitation_message
         child_binding = getattr(self,'child_binding',{})
         include_summary = child_binding.get('include_summary') is True
+        private_holder = getattr(self, 'exact_research_holder', None)
+        if private_holder is not None and (include_summary or len(subjects) != 1):
+            raise ValueError('research_holder_exact_subject_only')
         messages = [self._render_market(session)] + [
             (limitation_message(session,t,include_summary=True) if include_summary else limitation_message(session,t))
             if t in limits else stock_message(session,t,b2_rows[t],**scope,
-                **({'include_summary':True} if include_summary else {}))
+                **({'include_summary':True} if include_summary else {}),
+                **({'private_holder':private_holder} if private_holder is not None else {}))
             for t in subjects if t not in omitted]
         if include_summary:
             from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY, summary_message, telegram_message_parts

@@ -65,12 +65,13 @@ class SealedNativeBridge(httpx.AsyncBaseTransport):
                     raise SourceSafetyStop('native_input_drift')
                 if self._test_worker is None:
                     from app.services.production_source_configuration import native_child_environment
+                    from app.services.exact_research_lease import exact_research_spawn_options
                     child_env = native_child_environment(self._settings) if self._settings is not None else None
                     self.process = await asyncio.create_subprocess_exec(*native_worker_command(),
                         '--owner-root', str(self.owner_root), '--input', str(self.input_path), '--sha256', self.input_sha256,
                         '--output', str(self.output), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024,
-                        cwd=Path(__file__).resolve().parents[2], env=child_env)
+                        cwd=Path(__file__).resolve().parents[2], env=child_env, **exact_research_spawn_options())
                 else:
                     self.process = await self._test_worker.launch(
                         owner_root=self.owner_root, input_path=self.input_path,

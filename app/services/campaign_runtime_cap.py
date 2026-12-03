@@ -129,6 +129,12 @@ def apply_plan_http_event(state, event, value, identity):
                 or any(type(n) is not int or n <= 0 for n in caps.values())
                 or budget['total'] != sum(caps.values())):
             raise ValueError('PHYSICAL_FROZEN_BUDGET_INVALID_OR_ALREADY_BOUND')
+        if limits := identity.get('exact_research_limits'):
+            read = limits['identity_http']
+            if (budget['total'] + sum(read.values()) > limits['max_http'] or any(
+                    caps.get(provider, 0) + read.get(provider, 0) > limits['providers'].get(provider, 0)
+                    for provider in caps.keys() | read.keys())):
+                raise ValueError('exact_research_provider_or_physical_budget_exceeded')
         state.update(http_budget=budget, http_slots=value['http_slots'], http_plan=value['sha256'],
                      logical_provider=None)
     elif event == 'INTENT' and value['kind'] == 'HTTP':
@@ -253,6 +259,11 @@ class RuntimeCap:
                 if row['event']=='REGISTRATION':
                     capture_cutoff=row['value']['receipt']['cutoff']
                     market_capture_cutoffs.update({m:capture_cutoff for m in pending_markets})
+                if row['event']=='EXACT_RESEARCH_ADMITTED':
+                    receipt = row['value']['receipt']
+                    if identity.get('source_admission_sha256') != digest(receipt):
+                        raise ValueError('EXACT_RESEARCH_CAMPAIGN_SOURCE_ADMISSION_MISMATCH')
+                    market_capture_cutoffs[row['value']['market']] = receipt['cutoff']
                 if identity.get('plan_http_market') and row['event'] in ('PLAN', 'INTENT', 'RESULT'):
                     apply_plan_http_event(state,row['event'],row['value'],identity)
                 if row['event']=='PLAN':
@@ -287,8 +298,13 @@ class RuntimeCap:
                 if (identity.get('fresh_timeout_retry_market') or identity.get('plan_http_market')) and (
                         value['market'] not in frozen_plans or value['market'] in closed_source):
                     raise ValueError('CAMPAIGN_FROZEN_OPEN_SOURCE_REQUIRED')
-                if capture_cutoff and now>=datetime.fromisoformat(capture_cutoff)+timedelta(hours=1):
-                    raise ValueError('CAMPAIGN_ORIGINAL_CAPTURE_WINDOW_EXPIRED')
+                if capture_cutoff:
+                    at = datetime.fromisoformat(capture_cutoff)
+                    if identity.get('source_admission_sha256'):
+                        if now < at:
+                            raise ValueError('EXACT_RESEARCH_SOURCE_CUTOFF_NOT_REACHED')
+                    elif now >= at + timedelta(hours=1):
+                        raise ValueError('CAMPAIGN_ORIGINAL_CAPTURE_WINDOW_EXPIRED')
                 maximum=identity.get('wallclock_seconds_max')
                 if maximum is not None and (now-datetime.fromisoformat(identity['authorized_at'])).total_seconds()>=maximum:
                     raise ValueError('CAMPAIGN_WALLCLOCK_EXHAUSTED')

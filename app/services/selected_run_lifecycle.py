@@ -31,7 +31,8 @@ class SelectedRunLedger:
                  max_http, max_models, database_identity, onboarding=False, database_budget=None,
                  wallclock_seconds_max=None, runtime_cap=None, onboarding_subjects=None,
                  staged_markets=False, capture_max_private_export_bytes=None, timeout_retry_cap=0, b2_retry_policy=None,
-                 timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None):
+                 timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
+                 exact_research_owner=None):
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
         from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, roster_model_ceiling
@@ -64,6 +65,19 @@ class SelectedRunLedger:
             max_models=max_models, database_identity=database_identity, retry=0, send=False)
         if core_timeout_retry_mode is not None:
             self.identity['core_timeout_retry_mode'] = core_timeout_retry_mode
+        if exact_research_owner is not None:
+            from app.services.exact_research_admission import PURPOSE, data
+            _, receipt = data(exact_research_owner)
+            scope = receipt['scope']
+            market = receipt['market']
+            if (not current_single_market or database_identity is not None or capture_max_private_export_bytes is not None
+                    or plan_http_market != market or receipt['approval_sha256'] != self.identity['approval_sha256']
+                    or children[market]['generation'] != receipt['generation_id']
+                    or set(children[market]['subjects']) != set(receipt['bindings'])):
+                raise ValueError('exact_research_campaign_scope_mismatch')
+            self.identity.update(purpose=PURPOSE, source_admission_sha256=digest(receipt),
+                exact_research_limits={'max_http': scope['max_http'], 'providers': scope['provider_caps'],
+                    'identity_http': receipt['official_receipt'].get('identity_http', {})})
         if plan_http_market is not None:
             if (plan_http_market not in children or onboarding or max_http or provider_caps
                     or runtime_cap is None or not staged_markets):
@@ -151,6 +165,8 @@ class SelectedRunLedger:
                 raise ValueError('runtime_cap_endpoints_and_fourteen_model_max_required')
             self.identity['runtime_cap'] = deepcopy(runtime_cap)
         self._event('OPEN')
+        if exact_research_owner is not None:
+            self._event('EXACT_RESEARCH_ADMITTED', market=market, receipt=receipt)
         registration.bind_run_stop(approval,self.stop)
 
     def _external(self):
@@ -206,7 +222,8 @@ class SelectedRunLedger:
             state.update(active_markets=list(self.identity['children']), registrations={},
                 registration_pending=False, registration_markets=[], selected_subjects={}, rendered_markets={}, failed_markets={},
                 registration_revalidations={}, timeout_attempts={}, timed_out={}, timeout_exhausted=[],
-                semantic_rejected={}, format_rejected={}, retry_used=0, core_completed={}, core_scopes={}, model_outputs={})
+                semantic_rejected={}, format_rejected={}, retry_used=0, core_completed={}, core_scopes={},
+                model_outputs={}, research_source_admission=None, research_source_cutoff=None)
             previous, count = None, 0
             for line in raw.splitlines():
                 row = json.loads(line)
@@ -235,6 +252,22 @@ class SelectedRunLedger:
         staged = self.identity.get('staged_markets', False)
         required = set(s['active_markets']) if staged else set(children)
         if event == 'OPEN': return
+        if self.identity.get('source_admission_sha256') and (
+                event.startswith('REGISTRATION') or event.startswith('DB_')
+                or event in {'REGISTERED_SUBJECTS','PREOPEN_CORRECTION'}):
+            raise ValueError('exact_research_campaign_has_no_database_or_registration_authority')
+        if event == 'EXACT_RESEARCH_ADMITTED':
+            market = v['market']
+            receipt = v['receipt']
+            if (s['research_source_admission'] is not None or s['state'] != 'APPROVED_FROZEN_RUN'
+                    or self.identity.get('source_admission_sha256') != digest(receipt)
+                    or market not in required or receipt['market'] != market
+                    or set(receipt['bindings']) != set(children[market]['subjects'])):
+                raise ValueError('exact_research_ledger_source_admission_changed')
+            s['research_source_admission'] = digest(receipt)
+            s['research_source_cutoff'] = receipt['cutoff']
+            s['selected_subjects'][market] = list(children[market]['subjects'])
+            return
         if self.identity.get('plan_http_market') and event in ('PLAN', 'INTENT', 'RESULT'):
             from app.services.campaign_runtime_cap import runtime_state, apply_plan_http_event
             if s['runtime'] is None:
@@ -393,7 +426,7 @@ class SelectedRunLedger:
             s['selected_subjects'][market] = list(subjects)
         elif event == 'PLAN':
             m = v['market']
-            if (s['registration'] is None or m not in required or m in s['plans']
+            if (s['registration'] is None and s['research_source_admission'] is None or m not in required or m in s['plans']
                     or (staged and m not in s['selected_subjects']) or (not staged and s['source_http_total'])):
                 raise ValueError('selected_plan_must_freeze_once_before_http')
             s['plans'][m] = v['sha256']
@@ -774,6 +807,9 @@ class SelectedRunLedger:
         if (getattr(plan, 'routine_us_no_send_source_seconds', None) != seconds
                 or seconds is not None and (market != 'us' or plan.purpose != registration.ROUTINE_SCOPE)):
             raise ValueError('selected_routine_source_plan_approval_mismatch')
+        from app.services.exact_research_admission import PURPOSE
+        if (plan.purpose == PURPOSE) != (self.identity.get('purpose') == PURPOSE):
+            raise ValueError('selected_research_plan_admission_mismatch')
         bound = {}
         if self.identity.get('plan_http_market'):
             from app.services.selected_source_plan import SelectedRequestPlan, request_budget, request_http_slots
@@ -792,10 +828,11 @@ class SelectedRunLedger:
         c = self.selected_child(child.market)
         a = child.owner.acceptance()
         state = self.state()
+        source_admission = state['research_source_admission'] or (state['registrations'][child.market]['sha256']
+            if self.identity.get('staged_markets') else state['registration'])
         if (a['generation_id'] != c.get('execution_generation',c['generation'])
                 or a['source_generation_id'] != c['generation'] or a['subjects'] != list(c['subjects'])
-                or a['registration_capture_receipt_sha256'] != (state['registrations'][child.market]['sha256']
-                    if self.identity.get('staged_markets') else state['registration'])
+                or a['registration_capture_receipt_sha256'] != source_admission
                 or a['request_plan_sha256'] != state['plans'].get(child.market)):
             raise ValueError('selected_admitted_child_scope_changed')
         self._event('SOURCE', market=child.market, sha256=digest(a))
@@ -907,7 +944,14 @@ class SelectedRunLedger:
 
     def _external_http(self, *, require_registration):
         self._external()
-        receipt = self.state()['registration_receipt']
+        state = self.state()
+        if self.identity.get('source_admission_sha256'):
+            cutoff = state['research_source_cutoff']
+            if (not require_registration or not cutoff
+                    or datetime.now(timezone.utc) < datetime.fromisoformat(cutoff)):
+                raise ValueError('exact_research_source_cutoff_not_reached')
+            return
+        receipt = state['registration_receipt']
         if ((require_registration and receipt is None) or (receipt is not None and
                 (require_registration or not self.identity.get('staged_markets')) and
                 datetime.now(timezone.utc) >= datetime.fromisoformat(receipt['cutoff'])+timedelta(hours=1))):

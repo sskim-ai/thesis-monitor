@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import Field, model_serializer, model_validator
 
 from app.services.canonical_source_composition import SourceRunBinding
+from app.services import exact_research_admission as exact
 from app.services.market_session import korea_market_session, us_market_session
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import digest,encoded
@@ -38,7 +39,7 @@ def code_fingerprints():
 
 class SelectedSourceRunBinding(SourceRunBinding):
     contract: Literal['selected-original-source-run-binding-v1']=CONTRACT
-    execution_purpose: Literal['MANUAL_SHADOW_UNSENT','ROUTINE_US_NO_SEND_SOURCE']='MANUAL_SHADOW_UNSENT'
+    execution_purpose: Literal['MANUAL_SHADOW_UNSENT','ROUTINE_US_NO_SEND_SOURCE','EXACT_RESEARCH_NO_SEND']='MANUAL_SHADOW_UNSENT'
     master_id: str=Field(min_length=1)
     child_id: str=Field(min_length=1)
     market: Literal['us','kr']
@@ -79,6 +80,8 @@ class SelectedSourceRunBinding(SourceRunBinding):
             raise ValueError('selected_us_night_exclusion_binding_mismatch')
         if self.execution_purpose == 'ROUTINE_US_NO_SEND_SOURCE' and self.market != 'us':
             raise ValueError('selected_routine_source_binding_us_only')
+        if self.execution_purpose == exact.PURPOSE and len(self.subjects) != 1:
+            raise ValueError('exact_research_binding_subject_scope')
         session=(us_market_session if self.market=='us' else korea_market_session)(self.started_at)
         if (self.parent_run_id!=self.child_id or self.master_id==self.child_id
                 or tuple(sorted(set(self.subjects)))!=self.subjects
@@ -178,7 +181,6 @@ def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id,filin
     from app.services.unified_source_composition import _resolve
     from app.services.selected_source_plan import decode_stock_plan,SCOPE
     from app.services.selected_source_registration import local_seed
-    from app.services import prospective_class_c_owner as registration
     from app.services.whole_source_code_owner_registry import WholeSourceCodeOwnerRegistry
     if frozen.get('scope')!=SCOPE or not master_id:
         raise ValueError('selected_whole_explicit_scope_required')
@@ -187,8 +189,9 @@ def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id,filin
         raise ValueError('selected_whole_current_registration_required')
     owner=prospective_owners[plan.market]
     local=local_seed(owner,stock=plan,policy=policy)
-    _,reg=registration._state(owner)
-    if frozen['registration_receipt_sha256']!=digest(reg):
+    _,reg=exact.source_state(owner)
+    if (frozen['registration_receipt_sha256']!=digest(reg)
+            or (reg['purpose'] == exact.PURPOSE) != (frozen.get('execution_purpose') == exact.PURPOSE)):
         raise ValueError('selected_registration_frozen_receipt_drift')
     inputs,errors=stock_inputs(root,frozen,policy,outcome,prospective_owners=prospective_owners)
     if errors or set(inputs)!=set(plan.subjects):

@@ -83,6 +83,15 @@ def _exact(document, expected):
 
 
 def _local(document, *, market, session_key, cutoff, ticker, policy, cycle_owner=None, prospective_owner=None):
+    from app.services.exact_research_admission import SEED, data, seed_identity
+    if document['contract'] == SEED:
+        original, _ = data(prospective_owner, policy=policy)
+        security = seed_identity(document)
+        if (cycle_owner is not None or document != original or document['market'] != market
+                or document['session'] != session_key or datetime.fromisoformat(document['cutoff']) != cutoff
+                or security['ticker'] != ticker):
+            raise ValueError('exact_research_stock_local_seed_binding_changed')
+        return {'securitymaster': security}
     for role in document["roles"]:
         projection = local_owner(role=role, market=market, session_key=session_key,
             policy=policy, cycle_owner=cycle_owner, prospective_owner=prospective_owner).project_and_validate(json.dumps(document).encode(), cutoff)
@@ -318,11 +327,12 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
         from app.services.unified_cycle_owner import require_generation
         require_generation(cycle_owner, plan.run_id)
     if prospective_owner is not None:
-        from app.services.prospective_class_c_owner import require_generation
-        require_generation(prospective_owner, plan.run_id, purpose=execution_purpose)
+        from app.services.exact_research_admission import require_source_generation
+        require_source_generation(prospective_owner, plan.run_id, purpose=execution_purpose)
     tables = _local(local_seed, market=market, session_key=session_key, cutoff=plan.frozen_at,
         ticker=ticker, policy=policy, cycle_owner=cycle_owner, prospective_owner=prospective_owner)
-    security, watch, thesis = (tables[k] for k in ("securitymaster", "watchlistitem", "investmentthesis"))
+    security = tables['securitymaster']
+    thesis = tables.get('investmentthesis')
     if security["canonical_security_id"] != reads[0].canonical_security_id:
         raise ValueError("stock_local_security_receipt_mismatch")
     price_projection = None
@@ -557,7 +567,7 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
     chart = {"available": False if isolated_price else bool(timeframes),
         "quality": "unavailable" if isolated_price else "fresh", "source": "kiwoom",
         "timeframes": timeframes, "structure": _compact_chart_structure(structure) if structure else {},
-        "stored_price_rules": json.loads(thesis["price_rules"])}
+        "stored_price_rules": json.loads(thesis["price_rules"]) if thesis is not None else {}}
     event_evidence = event_binding["evidence"] if event_binding else []
     at = business_cutoff or plan.frozen_at
     facts = build_source_fact_catalog(assessment_date=at.date(), capital_actions=[], evidence=event_evidence,
@@ -575,12 +585,15 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
                 observation_time=price_state.observation_time.isoformat(),
                 temporal_scope='SOURCE_ATTEMPT_OBSERVATION_NOT_PRICE_ASOF')))
     company = tables.get("company", {})
-    stock = {"ticker": ticker, "company_name": watch["company_name"], "thesis_version": thesis["version"],
+    thesis_context = {} if thesis is None else {
+        "core_thesis": thesis["core_thesis"], "time_horizon": thesis.get("time_horizon"),
+        **{k: json.loads(thesis[k]) for k in ("thesis_drivers", "validation_metrics", "strengthen_signals",
+            "weaken_signals", "invalidation_signals", "market_expectations", "valuation_framework", "macro_exposures")}}
+    company_name = tables['watchlistitem']['company_name'] if thesis is not None else security['company_name']
+    stock = {"ticker": ticker, "company_name": company_name, "thesis_version": thesis['version'] if thesis is not None else None,
         "industry": company.get("industry"), "sector": company.get("sector"),
         "business_model": company.get("business_units"), "revenue_sources": company.get("revenue_sources"),
-        "thesis": {"core_thesis": thesis["core_thesis"], "time_horizon": thesis.get("time_horizon"),
-            **{k: json.loads(thesis[k]) for k in ("thesis_drivers", "validation_metrics", "strengthen_signals",
-                "weaken_signals", "invalidation_signals", "market_expectations", "valuation_framework", "macro_exposures")}},
+        "thesis": thesis_context,
         "evidence": event_evidence, "valuation": valuation, "price_and_positioning": price_and_positioning,
         "chart_context": chart, "fact_catalog": facts, "numeric_registry": build_numeric_registry(facts),
         "current_price_context": select_current_price_context({"decision": decision}),
@@ -613,7 +626,7 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
             basis_equivalence_proven=False, corporate_action_conversion='NOT_PROVEN_NOT_INFERRED',
             regular_close_state=price_state.state)
     stock["knowledge_routing"] = investment_framework_routing(stock["industry"], stock["business_model"],
-        thesis["core_thesis"], sector=stock["sector"], revenue_sources=stock["revenue_sources"],
+        thesis_context.get('core_thesis', ''), sector=stock["sector"], revenue_sources=stock["revenue_sources"],
         has_earnings=bool(financial_refs), has_price_context=bool(decision["current_price"]),
         preliminary_earnings=bool(valuation.get("earnings_context_is_preliminary")),
         has_adr_basis_risk=security.get("security_type") in {"adr", "gdr"})

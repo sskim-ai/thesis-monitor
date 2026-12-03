@@ -111,7 +111,7 @@ def prepare_stock_message(session, ticker):
         market_context=getattr(session, 'projected', {}).get(session.market, {}).get('context', {}))
 
 
-def finish_stock_message(prepared, request, authorization, result, *, include_summary):
+def finish_stock_message(prepared, request, authorization, result, *, include_summary, private_holder=None):
     packet, entry_context = prepared.packet, prepared.entry_context
     plan = build_detailed_plan_v2(packet=packet, base=prepared.base, b2_request=request,
         entry_context=entry_context, b2_result=result, authorization=authorization)
@@ -126,14 +126,23 @@ def finish_stock_message(prepared, request, authorization, result, *, include_su
         from app.services.selected_news_rate_limit import disclose
         message = disclose(message, [prepared.base.source_stock.get('event_view', {})],
                            expected_count=1, allow_partition=include_summary)
+    if private_holder is not None:
+        if include_summary or message.get('NO_SEND') is not True:
+            raise ValueError('private_holder_requires_exact_no_send_render')
+        from app.services.exact_research_holder import project_holder
+
+        projection, stock = private_holder
+        message['personal_holder'] = project_holder(projection, stock, packet=packet, plan=plan,
+            entry_context=entry_context, company_text_sha256=message['content_sha256'])
     return message
 
 
-def stock_message(session, ticker, b2_row, *, execution_profile=None, include_summary=False):
+def stock_message(session, ticker, b2_row, *, execution_profile=None, include_summary=False, private_holder=None):
     prepared = prepare_stock_message(session, ticker)
     return finish_stock_message(prepared, session.b2_request(ticker),
         parse_authorization(b2_row['authorization'], execution_profile=execution_profile),
-        b2_row['result'], include_summary=include_summary)
+        b2_row['result'], include_summary=include_summary,
+        **({'private_holder':private_holder} if private_holder is not None else {}))
 
 
 def limitation_message(session, ticker, *, include_summary=False):

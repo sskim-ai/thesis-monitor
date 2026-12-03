@@ -30,7 +30,7 @@ POLICY = UnifiedSourcePolicy(frozenset({'kiwoom', 'local', 'canonical_local', 's
 def fresh_inputs(root, ticker, *, current_only=False, conflict=False, insurance=False,
                  verified_identity=False, policy=POLICY, security_overrides=None, empty_financial=False,
                  denied_quality=False, plan=None, cohort_securities=None, completed_price=True, financial_scale=1,
-                 dart_operating_rows=()):
+                 dart_operating_rows=(), exact_research_owner=None):
     plan = plan or stock_plan_fixture.__wrapped__()
     reads = [r for r in plan.reads if r.subject == ticker]
     market, session_key = reads[0].market, reads[0].latest_completed_session
@@ -45,24 +45,30 @@ def fresh_inputs(root, ticker, *, current_only=False, conflict=False, insurance=
         updated_at=plan.frozen_at)
     if security_overrides:
         security = SecurityMaster.model_validate({**security.model_dump(), **security_overrides})
-    engine = create_engine('sqlite://')
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        records = [SecurityMaster.model_validate(s) for s in cohort_securities] if cohort_securities else [security]
-        if cohort_securities:
-            security = next(s for s in records if s.ticker == ticker)
-        for s in records:
-            session.add(s)
-            session.add(WatchlistItem(ticker=s.ticker, company_name=s.company_name,
-                exchange=s.exchange, created_at=plan.frozen_at, activated_at=plan.frozen_at,
-                registration_requested_at=plan.frozen_at))
-            session.add(InvestmentThesis(ticker=s.ticker, version=1, core_thesis='Synthetic configured business',
-                                         created_at=plan.frozen_at))
-        session.commit()
-        local = project_local_seed(session, market=market, session_key=session_key,
-                                    cutoff=plan.frozen_at, policy=policy)
-        identity = security.model_dump(mode='json')
-    engine.dispose()
+    if exact_research_owner is not None:
+        from app.services.exact_research_admission import source_document, seed_identity
+        local = source_document(exact_research_owner, stock=plan, policy=policy)
+        identity = seed_identity(local)
+        security = SecurityMaster.model_validate(identity)
+    else:
+        engine = create_engine('sqlite://')
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            records = [SecurityMaster.model_validate(s) for s in cohort_securities] if cohort_securities else [security]
+            if cohort_securities:
+                security = next(s for s in records if s.ticker == ticker)
+            for s in records:
+                session.add(s)
+                session.add(WatchlistItem(ticker=s.ticker, company_name=s.company_name,
+                    exchange=s.exchange, created_at=plan.frozen_at, activated_at=plan.frozen_at,
+                    registration_requested_at=plan.frozen_at))
+                session.add(InvestmentThesis(ticker=s.ticker, version=1, core_thesis='Synthetic configured business',
+                                             created_at=plan.frozen_at))
+            session.commit()
+            local = project_local_seed(session, market=market, session_key=session_key,
+                                        cutoff=plan.frozen_at, policy=policy)
+            identity = security.model_dump(mode='json')
+        engine.dispose()
     receipts, artifacts, roles = {}, {}, {}
     for read in reads:
         rows = bars(400)
@@ -87,6 +93,9 @@ def fresh_inputs(root, ticker, *, current_only=False, conflict=False, insurance=
         cutoff=date.fromisoformat(session_key), observed_at=plan.frozen_at.isoformat(), roles=roles)
     technical = freeze_hashes(dict(plan=plan, ticker=ticker, receipts=receipts, artifacts=artifacts,
         local_seed=local, financial=None, components=components, policy=policy))
+    if exact_research_owner is not None:
+        from app.services.exact_research_admission import PURPOSE
+        technical.update(prospective_owner=exact_research_owner, execution_purpose=PURPOSE)
     if market == 'us' and completed_price:
         from tests.completed_price_fixtures import source
         from app.services.completed_price_state import bind_source

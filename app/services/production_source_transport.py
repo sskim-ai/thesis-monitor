@@ -56,9 +56,10 @@ async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_
     env.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", THESIS_MONITOR_ENV_FILE="",
         DATABASE_URL="sqlite://", NOTIFICATION_DRY_RUN="true", ENABLE_LIVE_PROVIDERS="false",
         UNIFIED_SNAPSHOT_ENABLED="false")
+    from app.services.exact_research_lease import exact_research_spawn_options
     process = await asyncio.create_subprocess_exec(sys.executable, "-B", "-m", "app.jobs.production_kis_worker",
         cwd=ROOT, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE)
+        stderr=asyncio.subprocess.PIPE, **exact_research_spawn_options())
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(json.dumps(frame).encode()), remaining)
     except BaseException:
@@ -140,9 +141,16 @@ class NativeProductionSourceTransport:
             if any(d.endpoint_operation == 'dart_report' for d in dispatcher.plan.descriptors):
                 from app.services.retained_dart_reports import DartReportStore
                 # The regular job writes <run_root>/kr-<session>/source.
-                if root.name != 'source' or not re.fullmatch(r'kr-[0-9]{4}-[0-9]{2}-[0-9]{2}', root.parent.name):
+                from app.services.exact_research_admission import PURPOSE
+                if dispatcher.plan.purpose == PURPOSE:
+                    retained_root = Path(frozen['research_kr_archive_root'])
+                    if not retained_root.is_absolute() or any(p.is_symlink() for p in (retained_root,*retained_root.parents)):
+                        raise ValueError('exact_research_dart_archive_path_denied')
+                elif root.name != 'source' or not re.fullmatch(r'kr-[0-9]{4}-[0-9]{2}-[0-9]{2}', root.parent.name):
                     raise ValueError('dart_report_regular_run_root_required')
-                dispatcher.dart_report_store = DartReportStore(root.parent.parent, source_root=root)
+                else:
+                    retained_root = root.parent.parent
+                dispatcher.dart_report_store = DartReportStore(retained_root, source_root=root)
         else:
             if self.run_ledger is not None:
                 raise ValueError('selected_campaign_cannot_enter_full22_transport')

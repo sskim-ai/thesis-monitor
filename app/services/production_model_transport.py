@@ -484,9 +484,11 @@ class OfficialProductionModelTransport:
         work_deadline = parent_deadline - min(WORKER_GROUP_CLEANUP_SECONDS, overhead)
         # Worker evidence goes to bounded files. Unread stdout/stderr pipes
         # would let a surviving descendant hide a completed leader's exit.
+        from app.services.exact_research_lease import exact_research_spawn_options
         spawn = self.worker_factory(sys.executable, "-B", "-m", "app.jobs.production_model_worker",
             cwd=ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            **exact_research_spawn_options(env))
         # Cancellation during spawn can leave no process handle in the caller.
         observation = self.observations.setdefault(panel, {})
         observation['worker_dispatched'] = None

@@ -8,6 +8,7 @@ import os
 from datetime import datetime, timezone
 
 from app.services import canonical_native_source_owner as original
+from app.services import exact_research_admission as exact
 from app.services import prospective_class_c_owner as registration
 from app.services.canonical_market_projection import project_production_market_context
 from app.services.canonical_monitoring_source import prepare_monitoring_source
@@ -20,7 +21,7 @@ ACCEPTANCE = 'same-run-admitted-research-source-v1'
 
 
 def _acceptance(row):
-    return dict(contract=ACCEPTANCE, generation_id=row['generation_id'],
+    result = dict(contract=ACCEPTANCE, generation_id=row['generation_id'],
         source_generation_id=row['source']['source_generation_id'], market=row['market'],
         subjects=list(row['subjects']), registration_sha256=row['registration_sha256'],
         registration_capture_receipt_sha256=row['registration_capture_receipt_sha256'],
@@ -29,6 +30,10 @@ def _acceptance(row):
         accepted_at=row['accepted_at'], registration_cutoff=row['registration_cutoff'],
         model_input_cutoffs={t:row['source']['stocks'][t]['packet']['generated_at'] for t in row['subjects']},
         purpose='OFFLINE_READ_SAME_RUN_NOT_EXTERNAL_CALL_AUTHORITY')
+    if row.get('exact_research_scope_sha256'):
+        result['source_admission_purpose'] = exact.PURPOSE
+        result['exact_research_scope_sha256'] = row['exact_research_scope_sha256']
+    return result
 
 
 class ScopedPreparedResearchOwner(original.CanonicalPreparedSourceOwner):
@@ -62,12 +67,16 @@ class ScopedPreparedResearchOwner(original.CanonicalPreparedSourceOwner):
         if market != row['market']:
             raise ValueError('research_source_market_not_owned')
         source = row['source']
-        return dict(contract=CONTRACT, market=market, generation_id=row['generation_id'],
+        result = dict(contract=CONTRACT, market=market, generation_id=row['generation_id'],
             source_generation_id=source['source_generation_id'], subjects=list(row['subjects']),
             outer_source_envelope_sha256=row['outer_sha256'], prepared_source_sha256=row['source_sha256'],
             inner_consumed_source_sha256=digest(source), registration_sha256=row['registration_sha256'],
             subject_sha256={t:digest(dict(stock=source['stocks'][t], prepared=source['prepared'][t]))
                 for t in row['subjects']})
+        if row.get('exact_research_scope_sha256'):
+            result['source_admission_purpose'] = exact.PURPOSE
+            result['exact_research_scope_sha256'] = row['exact_research_scope_sha256']
+        return result
 
     def resolve_cohort(self, market):
         """Validate the live record once per check, never cache it across calls."""
@@ -92,7 +101,15 @@ class ScopedPreparedResearchOwner(original.CanonicalPreparedSourceOwner):
         return deepcopy(seeds[ticker])
 
 
-def prepare_scoped_research_source(*, enabled=False, market, subjects, registration_owner,
+def prepare_scoped_research_source(*, registration_owner, **options):
+    return _prepare_scoped_source(source_owner=registration_owner, independent=False, **options)
+
+
+def prepare_exact_research_source(*, research_owner, **options):
+    return _prepare_scoped_source(source_owner=research_owner, independent=True, **options)
+
+
+def _prepare_scoped_source(*, enabled=False, market, subjects, source_owner, independent,
                                    whole, local_seeds, valuation_contexts, generation, coverage, census,
                                    forward_views=None,allow_partial_evidence=False,execution_generation=None,
                                    mixed_limitations=False):
@@ -108,14 +125,20 @@ def prepare_scoped_research_source(*, enabled=False, market, subjects, registrat
     if market not in ('us','kr') or not subjects or len(set(subjects)) != len(subjects):
         raise ValueError('scoped_research_exact_subjects_required')
     purpose = whole.get('seed', {}).get('execution_purpose', registration.SCOPE)
-    registration.require_generation(registration_owner, generation, purpose=purpose)
-    _, reg = registration._state(registration_owner)
+    if independent != (purpose == exact.PURPOSE) or independent and len(subjects) != 1:
+        raise ValueError('scoped_research_source_purpose_mismatch')
+    exact.require_source_generation(source_owner, generation, purpose=purpose)
+    document, reg = exact.source_state(source_owner)
     if (reg['market'] != market or not set(subjects) <= set(reg['bindings'])
             or set(whole['packets']) != {market}
             or set(whole['packets'][market]['stocks']) != set(subjects)
             or set(local_seeds) != set(subjects) or set(valuation_contexts) != set(subjects)):
         raise ValueError('scoped_research_registered_source_coverage')
+    if independent and local_seeds != {subjects[0]: document}:
+        raise ValueError('exact_research_seed_not_admitted')
     projector=project_production_market_context
+    if independent and whole.get('seed',{}).get('contract') != 'selected-original-source-run-binding-v1':
+        raise ValueError('exact_research_original_selected_market_source_binding_required')
     if whole.get('seed',{}).get('contract')=='selected-original-source-run-binding-v1':
         from app.services.selected_source_composition import project_market,SelectedSourceRunBinding
         binding=SelectedSourceRunBinding.model_validate(whole['seed'])
@@ -154,15 +177,17 @@ def prepare_scoped_research_source(*, enabled=False, market, subjects, registrat
             and prepared['view_receipt']['raw_source_sha256'] == digest(stock), 'original_subject_scope_required')
     limits = tuple(t for t in subjects if source['prepared'][t]['mode'] == 'UNKNOWN_LIMIT') if mixed_limitations else ()
     # Admission still requires the original live registration at this instant.
-    registration.require_generation(registration_owner, generation, purpose=purpose)
-    if digest(registration._state(registration_owner)[1]) != digest(reg):
+    exact.require_source_generation(source_owner, generation, purpose=purpose)
+    if digest(exact.source_state(source_owner)[1]) != digest(reg):
         raise ValueError('scoped_research_registration_changed_during_admission')
     row = dict(source=deepcopy(source), source_sha256=digest(source),
         outer_sha256=digest(whole), generation_id=execution_generation, pid=os.getpid(), closed=False,
         market=market, subjects=subjects, registration_sha256=digest(reg),
-        registration_capture_receipt_sha256=reg['capture_receipt_sha256'],
+        registration_capture_receipt_sha256=digest(reg) if independent else reg['capture_receipt_sha256'],
         request_plan_sha256=whole['seed'].get('request_plan_sha256'),
         registration_cutoff=reg['cutoff'], accepted_at=datetime.now(timezone.utc).isoformat())
+    if independent:
+        row['exact_research_scope_sha256'] = digest(reg['scope'])
     if limits:
         # The full registration projection is model-invisible and not a subject packet.
         row['limitation_seeds'] = {t: deepcopy(local_seeds[t]) for t in limits}

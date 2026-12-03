@@ -53,6 +53,11 @@ class SelectedSourceDispatcher(SealedDispatcher):
         if run_ledger is None:
             raise ValueError('selected_one_campaign_ledger_required')
         self.plan = SelectedRequestPlan.model_validate(plan)
+        from app.services.exact_research_admission import ExactResearchAdmission, PURPOSE
+        independent = self.plan.purpose == PURPOSE
+        if independent != (type(registration_owner) is ExactResearchAdmission) or independent != (
+                run_ledger.identity.get('purpose') == PURPOSE):
+            raise ValueError('selected_source_exact_research_purpose_mismatch')
         rebuilt = compile_selected_plan(compiler_args=compiler_args,kis_plan=kis_plan)
         stock = compiler_args['stock']
         if (stock.planning_only or rebuilt['plan']!=self.plan
@@ -103,9 +108,11 @@ class SelectedSourceDispatcher(SealedDispatcher):
             raise SourceSafetyStop('selected_registration_scope_changed')
         # Rebuilding the unchanged Class-C projection recreates memory DBs.
         # The original live Owner still checks expiry, revoke, code and policy.
-        from app.services import prospective_class_c_owner as registration
-        registration.require_generation(self.registration_owner, self.stock.run_id,
-            purpose=registration.ROUTINE_SCOPE if self.stock.routine_us_no_send_source_seconds is not None else registration.SCOPE)
+        from app.services.prospective_class_c_owner import ROUTINE_SCOPE, SCOPE
+        from app.services.exact_research_admission import PURPOSE, require_source_generation
+        purpose = self.plan.purpose if self.plan.purpose == PURPOSE else (
+            ROUTINE_SCOPE if self.stock.routine_us_no_send_source_seconds is not None else SCOPE)
+        require_source_generation(self.registration_owner, self.stock.run_id, purpose=purpose)
 
     async def execute(self,*args,**kwargs):
         self._require_current()

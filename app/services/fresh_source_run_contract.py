@@ -47,6 +47,11 @@ def reject_current_carryin(value):
 
 
 def validate_local_seed(seed):
+    from app.services.exact_research_admission import SEED, seed_identity
+    if seed.get('contract') == SEED:
+        seed_identity(seed)
+        reject_current_carryin(seed)
+        return
     if seed.get('contract') != 'unified-local-seed-projection-v1':
         raise ValueError('fresh_run_static_seed_ineligible')
     if seed.get('denials'):
