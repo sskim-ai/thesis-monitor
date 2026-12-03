@@ -33,6 +33,23 @@ def now():
     return datetime.now(timezone.utc)
 
 
+def event_target(session, records, read, *, exact_research=False):
+    target = None
+    for raw in records:
+        row = SecurityMaster.model_validate(raw)
+        session.add(row)
+        if exact_research and read.security['id'] is None and raw == read.security:
+            if target is not None:
+                raise ValueError('event_exact_identity_ambiguous')
+            target = row
+    session.commit()
+    if target is None and read.security['id'] is not None:
+        target = session.get(SecurityMaster, read.security['id'])
+    if target is None or target.id is None or target.ticker != read.subject:
+        raise ValueError('event_clean_persisted_identity_required')
+    return target
+
+
 class PublicationCapture(httpx.AsyncBaseTransport):
     def __init__(self, sealed, name, run_id, root):
         self.sealed, self.name, self.run_id, self.root = sealed, name, run_id, root
@@ -327,11 +344,10 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
         engine = create_engine('sqlite://')
         SecurityMaster.__table__.create(engine)
         try:
+            from app.services.exact_research_admission import PURPOSE
             with Session(engine) as session:
-                for raw in frozen['security_records']:
-                    session.add(SecurityMaster.model_validate(raw))
-                session.commit()
-                target = session.get(SecurityMaster, read.security['id'])
+                target = event_target(session, frozen['security_records'], read,
+                    exact_research=frozen.get('execution_purpose') == PURPOSE)
                 await EventAcquisition(transport, cutoff=at, max_attempts=1).collect(session, provider, target,
                     lookback_days=read.lookback_days, aliases=list(read.aliases))
         finally:
