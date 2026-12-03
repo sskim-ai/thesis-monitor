@@ -46,7 +46,6 @@ class ExactResearchScope(ContractModel):
         from app.services.model_timeout_retry import roster_model_ceiling
         if (self.exchange not in supported or (self.market == 'kr') != self.ticker.isdigit()
                 or not self.starts_at <= self.analysis_as_of < self.ends_at
-                or self.context_sha256 is not None and self.stock_receipt_sha256 is None
                 or not valid_provider_scope(self.provider_caps, self.max_http)
                 or bool({'kiwoom', 'ohlcv_analyst'} & self.provider_caps.keys()) != (self.kiwoom_lane_start_sequence is not None)
                 or self.max_model_attempts != roster_model_ceiling([self.ticker])):

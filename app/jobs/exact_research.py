@@ -138,13 +138,17 @@ def verify_transport(transport, *, configuration_sha256):
         return
     context = projection['context']
     instrument, stock_pin = context['instrument'], context['stock']
-    handoff = stock['handoff']
     if (projection['sha256'] != scope['context_sha256'] or digest(context) != scope['context_sha256']
-            or context['version'] != 'TM_RESEARCH_CONTEXT_V1' or digest(handoff) != stock_pin['handoff_sha256']
+            or context['version'] != 'TM_RESEARCH_CONTEXT_V1'
+            or (stock_pin is None) != (stock is None)
+            or stock_pin is not None and digest(stock['handoff']) != stock_pin['handoff_sha256']
             or projection['allowed_states'] != ['HOLD', 'ADD', 'REDUCE', 'REVIEW']
             or (instrument['ticker'], instrument['market'].lower(), instrument['exchange']) != (
                 ticker, market, scope['exchange'])
-            or _when(context['analysis_as_of']) != _when(scope['analysis_as_of'])):
+            or instrument['currency'] != ('KRW' if market == 'kr' else 'USD')
+            or context['analysis_as_of'] is not None and _when(context['analysis_as_of']) != _when(scope['analysis_as_of'])
+            or any(entry and entry.get('provided_at') and _when(entry['provided_at']) > _when(scope['analysis_as_of'])
+                   for entry in context['user_inputs'].values())):
         raise ValueError('exact_research_context_projection_drift')
 
 

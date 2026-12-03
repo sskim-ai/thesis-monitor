@@ -446,7 +446,7 @@ The live source controller has no route here until the *whole* plan is admitted.
                         await result.aclose()
                     return result
                 try:
-                    if not d.mandatory and (
+                    if getattr(transport, 'research_local_timeout', False) or not d.mandatory and (
                             d.provider == 'krx_night_futures' and getattr(transport, 'optional_night_timeout', False)
                             or d.endpoint_operation == 'dart_report' and getattr(transport, 'optional_dart_timeout', False)):
                         # Share this exact request deadline with its metered

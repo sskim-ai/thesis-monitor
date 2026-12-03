@@ -5,6 +5,7 @@ use. Original Worker, account STOP/Lane, parsers and economic owners still apply
 """
 from pathlib import Path
 import re
+import httpx
 
 from app.services.sealed_fresh_dispatch import SealedDispatcher
 from app.services.sealed_response_binding import binding_owner_hash
@@ -121,7 +122,22 @@ class SelectedSourceDispatcher(SealedDispatcher):
             parent, wire = self, kwargs['transport']
             logical = args[0] if args else kwargs['logical_id']
             descriptor = next(d for d in self.plan.descriptors if d.logical_request_id == logical)
-            from app.services.campaign_runtime_cap import OPTIONAL_NEWS_429, OPTIONAL_NIGHT
+            from app.services.campaign_runtime_cap import (
+                OPTIONAL_NEWS_429, OPTIONAL_NIGHT, _RESEARCH_LOCAL_PROVIDERS, research_provider_failure,
+            )
+            isolate = (ledger.identity.get('runtime_cap', {}).get('isolate_exact_research_provider_failure') is True
+                       and descriptor.provider in _RESEARCH_LOCAL_PROVIDERS and descriptor.max_transport_attempts == 1)
+            if (isolate and descriptor.provider in ledger.state()['runtime'].get('research_stopped_providers', ())
+                    and not any(kwargs.get(key) for key in ('retained_sec_document', 'retained_dart_document',
+                                                             'unavailable_dart_origin'))):
+                raise httpx.TransportError('exact_research_provider_quarantined')
+
+            def isolated_attempt(cap):
+                if not isolate:
+                    return None
+                return next((key for key, attempt in cap.state()['attempts'].items()
+                    if attempt.get('research_logical_slot') == logical
+                    and research_provider_failure(attempt, ledger.identity)), None)
             from app.services.selected_news_rate_limit import optional_scope
             optional = (optional_scope(self.plan, descriptor) if
                 ledger.identity.get('runtime_cap', {}).get('optional_news_429') == OPTIONAL_NEWS_429 else None)
@@ -130,13 +146,14 @@ class SelectedSourceDispatcher(SealedDispatcher):
             dart_report = bool(ledger.identity.get('plan_http_market') == 'kr' and not descriptor.mandatory
                 and descriptor.endpoint_operation == 'dart_report' and descriptor.response_binding
                 and descriptor.response_binding.kind == 'DART_REPORT')
-            report_unavailable = None
+            report_unavailable = isolated_failure = None
             class CountedTransport:
                 optional_night_timeout = optional_night is not None
                 optional_dart_timeout = dart_report
+                research_local_timeout = isolate
 
                 async def handle_async_request(self, request):
-                    nonlocal report_unavailable
+                    nonlocal report_unavailable, isolated_failure
                     parent._require_current()
                     key = parent.run_ledger.before_http(market=parent.plan.market, provider=descriptor.provider,
                         logical_id=logical, plan_sha256=parent.plan.plan_sha256)
@@ -167,6 +184,9 @@ class SelectedSourceDispatcher(SealedDispatcher):
                             if optional_night and metered is not None else None)
                         if dart_report and metered is not None:
                             report_unavailable = unavailable = _dart_unavailable(metered.cap, logical, ledger.identity)
+                        if metered is not None:
+                            isolated_failure = isolated_attempt(metered.cap)
+                            unavailable = unavailable or isolated_failure
                         parent.run_ledger.result(key, ok=False,
                             **({'optional_unavailable':unavailable} if unavailable else {}))
                         raise
@@ -184,6 +204,9 @@ class SelectedSourceDispatcher(SealedDispatcher):
                         report_unavailable = optional_attempt = _dart_unavailable(metered.cap, logical, ledger.identity)
                         if optional_attempt is None:
                             raise SourceSafetyStop('selected_optional_dart_physical_result_missing')
+                    if metered is not None:
+                        isolated_failure = isolated_attempt(metered.cap)
+                        optional_attempt = optional_attempt or isolated_failure
                     parent.run_ledger.result(key, ok=False if optional_attempt else response.status_code not in (401,403,429),
                         **({'optional_unavailable':optional_attempt} if optional_attempt else {}))
                     return response
@@ -197,6 +220,8 @@ class SelectedSourceDispatcher(SealedDispatcher):
         optional_429 = (ledger is not None and optional and final['status'] == 'FAILED'
             and len(final['attempts']) == 1 and final['attempts'][0]['status'] == 429
             and final['attempts'][0].get('error') is None)
+        if ledger is not None and isolated_failure and final['status'] == 'FAILED':
+            return final
         if ledger is not None and dart_report and final['status'] == 'FAILED':
             if report_unavailable:
                 return final

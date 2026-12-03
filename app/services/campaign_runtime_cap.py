@@ -118,6 +118,25 @@ def optional_regular_night_result(attempt, identity):
                  'WriteError', 'RemoteProtocolError', 'ProxyError', 'CloseError'}))
 
 
+_RESEARCH_LOCAL_PROVIDERS = frozenset({'sec_edgar', 'opendart', 'fred', 'eia', 'ecos',
+                                      'finnhub', 'google_news_rss', 'naver_news'})
+_RESEARCH_TEMPORARY_HTTP = frozenset({408, 429, 500, 502, 503, 504})
+_RESEARCH_TIMEOUTS = frozenset({'TimeoutError', 'ConnectTimeout', 'ReadTimeout', 'WriteTimeout', 'PoolTimeout'})
+
+
+def research_provider_failure(attempt, identity):
+    market = identity.get('plan_http_market')
+    return (identity.get('runtime_cap', {}).get('isolate_exact_research_provider_failure') is True
+        and identity.get('exact_research_limits', {}).get('max_http', 0) is None
+        and attempt.get('market') == market and attempt.get('phase') == 'SOURCE'
+        and attempt.get('generation') == identity.get('children', {}).get(market, {}).get('generation')
+        and attempt.get('owner') == 'SelectedSourceDispatcher'
+        and attempt.get('provider') in _RESEARCH_LOCAL_PROVIDERS
+        and bool(attempt.get('research_logical_slot')) and attempt.get('transport_entered') is True
+        and (attempt.get('outcome') == 'HTTP_RESPONSE' and attempt.get('status') in _RESEARCH_TEMPORARY_HTTP
+             or attempt.get('outcome') == 'TRANSPORT_UNKNOWN' and attempt.get('error_type') in _RESEARCH_TIMEOUTS))
+
+
 def apply_plan_http_event(state, event, value, identity):
     """Replay the same frozen budget and pending Source slot in parent and worker."""
     market = identity['plan_http_market']
@@ -152,7 +171,8 @@ def apply_plan_http_event(state, event, value, identity):
             allowed = match and int(match[1]) == state['providers'].get('kis', 0) + 1
         else:
             allowed = state['http_slots'].get(slot) == provider
-        if not allowed or state['providers'].get(provider, 0) >= state['http_budget']['providers'].get(provider, 0):
+        if (not allowed or provider in state.get('research_stopped_providers', ())
+                or state['providers'].get(provider, 0) >= state['http_budget']['providers'].get(provider, 0)):
             raise ValueError('PHYSICAL_OUTSIDE_FROZEN_SOURCE_SLOTS')
         state['logical_provider'] = provider
         state['logical_slot'] = slot
@@ -178,6 +198,8 @@ def apply_runtime_event(state,event,value,identity):
             if value.get('optional_regular_kis_night') and value['optional_regular_kis_night'] != state.get('logical_slot'):
                 raise ValueError('PHYSICAL_OPTIONAL_REGULAR_NIGHT_SLOT_MISMATCH')
             max_http, provider_caps = state['http_budget']['total'], state['http_budget']['providers']
+            if caps.get('isolate_exact_research_provider_failure') is True:
+                value = {**value, 'research_logical_slot': state['logical_slot']}
             state['logical_provider'] = None
         else:
             max_http, provider_caps = identity['max_http'], identity['provider_caps']
@@ -208,12 +230,17 @@ def apply_runtime_event(state,event,value,identity):
         night_unavailable = optional_night_result(state['attempts'][key], identity)
         dart_unavailable = optional_dart_result(state['attempts'][key], identity)
         regular_night_unavailable = optional_regular_night_result(state['attempts'][key], identity)
+        isolated = research_provider_failure(state['attempts'][key], identity)
+        if isolated and not optional_news_result(state['attempts'][key], identity):
+            blocked = state.setdefault('research_stopped_providers', [])
+            if provider not in blocked:
+                blocked.append(provider)
         if (not optional_news_result(state['attempts'][key], identity)
-                and not (night_unavailable or dart_unavailable or regular_night_unavailable)
+                and not (night_unavailable or dart_unavailable or regular_night_unavailable or isolated)
                 and identity['runtime_cap'].get('stop_on_first_external_failure') and
                 (value['outcome']=='TRANSPORT_UNKNOWN' or (value.get('status') or 0)>=400)):
             state['first_external_failure']=key
-        if (night_unavailable or value.get('status') in (401,403,429)
+        if (night_unavailable or isolated or value.get('status') in (401,403,429)
                 or (value['outcome']=='TRANSPORT_UNKNOWN' and not (dart_unavailable or regular_night_unavailable))):
             if provider not in state['stopped_providers']:
                 state['stopped_providers'].append(provider)

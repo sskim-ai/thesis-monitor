@@ -10,6 +10,7 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
     from app.services.monitoring_summary import accepted_stock_summary
 
     context = projection['context']
+    stock_pin = context['stock'] or {}
     model_input = owner.semantic_input(plan.b2_request)
     private_input = model_input.get('personal_holder_context')
     if private_input is None:
@@ -66,11 +67,11 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
         current=dict(action=action, reason='MODEL_ADJUDICATED_PRIVATE_CONTEXT',
             actual_execution=execution_review, candidate_states=executions),
         chart=dict(disposition=private_input['stock_reference']['chronology'],
-            reason='DATED_STOCK_REFERENCE_WITHOUT_COMPANY_OR_PRICE_AUTHORITY',
-            stock_completed_session=stock['handoff']['source'].get('bar_as_of_label'),
+            reason='DATED_STOCK_REFERENCE_WITHOUT_COMPANY_OR_PRICE_AUTHORITY' if stock else 'NO_STOCK_REFERENCE',
+            stock_completed_session=stock['handoff']['source'].get('bar_as_of_label') if stock else None,
             canonical_completed_session=private_input['canonical_completed_session'],
-            receipt_reference=context['stock']['receipt_reference'],
-            handoff_sha256=context['stock']['handoff_sha256'], review_evidence_ids=context['stock']['evidence_ids'],
+            receipt_reference=stock_pin.get('receipt_reference'),
+            handoff_sha256=stock_pin.get('handoff_sha256'), review_evidence_ids=stock_pin.get('evidence_ids', []),
             independent_view=context['independent_analysis']),
         input_status={key: value['status'] for key, value in context['user_inputs'].items() if value is not None},
         calculations=projection['calculations'], text='\n'.join(lines))

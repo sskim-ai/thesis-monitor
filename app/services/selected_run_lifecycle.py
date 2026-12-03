@@ -595,17 +595,20 @@ class SelectedRunLedger:
             optional = v.get('optional_unavailable')
             if optional is not None:
                 from app.services.campaign_runtime_cap import (optional_dart_result, optional_news_result,
-                    optional_night_result, optional_regular_night_result)
+                    optional_night_result, optional_regular_night_result, research_provider_failure)
                 attempt = (s.get('runtime') or {}).get('attempts', {}).get(optional, {})
                 news = optional_news_result(attempt, self.identity)
                 night = optional_night_result(attempt, self.identity)
                 dart = optional_dart_result(attempt, self.identity)
                 regular_night = optional_regular_night_result(attempt, self.identity)
+                isolated = research_provider_failure(attempt, self.identity)
                 scope = attempt.get('optional_news' if news else 'optional_night', {})
                 expected = 'HTTP:kr:' + attempt['optional_dart'] if dart else 'HTTP:us:' + scope.get('logical_id', '')
                 if regular_night:
                     expected = 'HTTP:' + attempt['market'] + ':' + attempt['optional_regular_kis_night']
-                if v['ok'] is not False or not (news or night or dart or regular_night) or v['key'] != expected:
+                if isolated:
+                    expected = 'HTTP:' + attempt['market'] + ':' + attempt['research_logical_slot']
+                if v['ok'] is not False or not (news or night or dart or regular_night or isolated) or v['key'] != expected:
                     if attempt.get('optional_dart'):
                         raise ValueError('selected_optional_dart_result_not_original_failure')
                     raise ValueError('selected_optional_night_result_not_original_failure'

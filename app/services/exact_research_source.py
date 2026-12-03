@@ -604,6 +604,7 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
             wallclock_seconds_max=max(1, round((scope.ends_at - scope.starts_at).total_seconds())),
             runtime_cap=dict(endpoints=endpoints, market_subjects={'us': market_symbols, 'kr': []},
                 stop_on_first_external_failure=True, optional_regular_kis_night=True,
+                **({'isolate_exact_research_provider_failure': True} if scope.max_http is None else {}),
                 **({'optional_news_429': OPTIONAL_NEWS_429} if market == 'us' else {})),
             plan_http_market=market, exact_research_owner=owner)
         listing = (json.loads((root/'static/kr-list-routing.json').read_bytes())['list'] if market == 'kr' else [])
@@ -656,6 +657,23 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
                 execution_generation=execution, mixed_limitations=market == 'us', transport=collector, native_settings=settings,
                 retained_sec=retained_sec or None)
         except (ValueError, TimeoutError) as error:
+            from app.services.campaign_runtime_cap import research_provider_failure
+            state = ledger.state()
+            runtime = state['runtime']
+            failures = {key: dict(provider=attempt['provider'], slot=attempt['research_logical_slot'],
+                                  http_status=attempt.get('status'), error_type=attempt.get('error_type'))
+                        for key, attempt in runtime['attempts'].items()
+                        if research_provider_failure(attempt, ledger.identity)}
+            qualification_gap = (str(error) == 'production_source_request_coverage_gap'
+                                 or str(error).startswith('SOURCE_PARTIAL:'))
+            if (failures and qualification_gap and not runtime['pending'] and state['pending'] is None
+                    and runtime['first_external_failure'] is None and state['state'] != 'STOPPED_NO_SEND'):
+                outcome = root / 'acquisition-outcome.json'
+                durable_json(Path(directory) / 'source-provider-limitations.json', dict(
+                    status='NOT_SOURCE_ADMITTED', source_plan_sha256=plan.plan_sha256, failures=failures,
+                    acquisition_outcome_sha256=sha256_bytes(outcome.read_bytes())), exclusive=True)
+                raise ExactResearchSourceRefusal('EXACT_RESEARCH_PROVIDER_EVIDENCE_INCOMPLETE',
+                                                 source_accounting(ledger)['provider_http']) from error
             if code := _confirmed_source_failure(ledger):
                 raise ExactResearchSourceRefusal(code, source_accounting(ledger)['provider_http']) from error
             raise
