@@ -345,11 +345,12 @@ async def _acquire_all(*, root, frozen, settings, dispatcher, inner, policy, gua
         SecurityMaster.__table__.create(engine)
         try:
             from app.services.exact_research_admission import PURPOSE
-            with Session(engine) as session:
-                target = event_target(session, frozen['security_records'], read,
-                    exact_research=frozen.get('execution_purpose') == PURPOSE)
+            ephemeral = frozen.get('execution_purpose') == PURPOSE and read.security['id'] is None
+            with Session(engine, expire_on_commit=not ephemeral) as session:
+                target = event_target(session, frozen['security_records'], read, exact_research=ephemeral)
                 await EventAcquisition(transport, cutoff=at, max_attempts=1).collect(session, provider, target,
-                    lookback_days=read.lookback_days, aliases=list(read.aliases))
+                    lookback_days=read.lookback_days, aliases=list(read.aliases),
+                    **({'frozen_security':read.security} if ephemeral else {}))
         finally:
             engine.dispose()
         normalization = json.loads((path/'normalization.json').read_bytes())

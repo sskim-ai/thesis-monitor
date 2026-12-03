@@ -234,6 +234,15 @@ class EventReceiptTransport(httpx.AsyncBaseTransport):
             await self.inner.aclose()
 
 
+def event_receipt_security(target, frozen_security=None):
+    current = target.model_dump(mode="json")
+    if frozen_security is None:
+        return current
+    if current["id"] is None or {**current, "id":None} != frozen_security:
+        raise ValueError("event_original_ephemeral_identity_mismatch")
+    return frozen_security
+
+
 class EventAcquisition:
     def __init__(self, transport: EventReceiptTransport, *, cutoff: datetime, max_attempts: int = 1):
         if cutoff.utcoffset() is None or not 1 <= max_attempts <= 10:
@@ -242,7 +251,7 @@ class EventAcquisition:
         self.transport.cutoff = cutoff
         self._used = False
 
-    async def collect(self, session, provider, target, *, lookback_days: int, aliases: list[str]):
+    async def collect(self, session, provider, target, *, lookback_days: int, aliases: list[str], frozen_security=None):
         from app.providers.filings import OpenDARTProvider, SecEdgarProvider
         from app.providers.news import GoogleNewsRSSProvider, NaverNewsProvider
         from app.services.collection_service import _raw_event_to_model
@@ -253,6 +262,7 @@ class EventAcquisition:
             raise ValueError("event_clean_persisted_identity_required")
         if lookback_days < 1:
             raise ValueError("event_lookback_required")
+        receipt_security = event_receipt_security(target, frozen_security)
         self.transport.policy.require(target.identity_provider)
         self._used = True
         provider.transport, provider.as_of = self.transport, self.cutoff.date()
@@ -284,7 +294,7 @@ class EventAcquisition:
         values = [_raw_event_to_model(r).model_dump(mode="json", exclude={"id", "created_at"}) for r in normalized]
         # Preserve exact owner defaults separately; no event row is inserted.
         value = {**self.transport.identity, "ticker": target.ticker,
-            "security_record_id": target.id, "security_record_sha256": digest(target.model_dump(mode="json")),
+            "security_record_id": receipt_security["id"], "security_record_sha256": digest(receipt_security),
             "cutoff": self.cutoff.isoformat(), "lookback_days": lookback_days,
             "children": self.transport.children, "attempts": attempts, "rejected": rejected,
             "candidates": candidates,
