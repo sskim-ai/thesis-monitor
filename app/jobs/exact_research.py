@@ -225,6 +225,15 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
     scope = transport['request_scope']
     result = dict(contract=RESULT, NO_SEND=True, request_scope=scope,
         **{key: transport[key] for key in ('request_sha256','approval_plan_sha256','configuration_sha256')})
+    if transport['holder_context'] is not None:
+        from app.services.exact_research_holder_review import schema_validator
+        try:
+            schema_validator()
+        except ImportError:
+            result.update(status='PARTIAL', missing=['EXACT_RESEARCH_HOLDER_VALIDATOR_UNAVAILABLE'],
+                          accounting=dict(financial_http=0, model_invocations=0, providers={}))
+            durable_json(directory/'RESULT.json', result, exclusive=True)
+            return result
     settings = settings.model_copy(update={'data_dir':str(directory)})
     begin_code = runtime_code_identity()
     source_transport = {key: value for key, value in transport.items() if key not in {'holder_context','stock_reference'}}

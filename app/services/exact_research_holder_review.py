@@ -149,12 +149,16 @@ def validate_context(context):
     return context
 
 
-def validate_output(value, context):
-    """Check the actual model field; never infer or replace its decision."""
+def schema_validator():
     from jsonschema import Draft202012Validator
 
+    return Draft202012Validator
+
+
+def validate_output(value, context):
+    """Check the actual model field; never infer or replace its decision."""
     validate_context(context)
-    errors = list(Draft202012Validator(schema(context)).iter_errors(value))
+    errors = list(schema_validator()(schema(context)).iter_errors(value))
     if errors:
         raise ValueError('exact_holder_output_closed_schema_rejected')
     review = value['review']

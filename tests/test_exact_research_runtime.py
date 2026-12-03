@@ -50,6 +50,26 @@ def transport(market='us', ticker='XACT', *, with_holder=False):
                 configuration_sha256='c'*64, holder_context=projection, stock_reference=stock)
 
 
+def test_missing_holder_validator_closes_before_source(tmp_path, monkeypatch):
+    from app.services import exact_research_holder_review
+
+    def unavailable():
+        raise ModuleNotFoundError("No module named 'jsonschema'")
+
+    def unexpected(**kwargs):
+        pytest.fail('a missing validator must not dispatch Source or a model')
+
+    monkeypatch.setattr(exact_research_holder_review, 'schema_validator', unavailable)
+    directory = tmp_path/'common'
+    result = asyncio.run(runtime.run_exact_research(transport(with_holder=True), policy={},
+        configuration_sha256='c'*64, directory=directory, settings=Settings(_env_file=None),
+        source_factory=unexpected, adapter_factory=unexpected))
+    assert result['status'] == 'PARTIAL'
+    assert result['missing'] == ['EXACT_RESEARCH_HOLDER_VALIDATOR_UNAVAILABLE']
+    assert result['accounting'] == {'financial_http':0, 'model_invocations':0, 'providers':{}}
+    assert result['NO_SEND'] and (directory/'RESULT.json').is_file()
+
+
 @pytest.mark.parametrize(('code','providers'), [('EXACT_RESEARCH_OFFICIAL_IDENTITY_MISSING',{}),
                                                 ('EXACT_RESEARCH_IDENTITY_RATE_LIMITED',{'sec_edgar':1})])
 def test_confirmed_source_refusal_preserves_private_scope_and_never_builds_model(tmp_path, code, providers):
