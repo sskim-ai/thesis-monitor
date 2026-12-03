@@ -103,7 +103,8 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
         from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY
         child=MarketResearchChild(compile_model_plan(cohort,topology='CANONICAL_PRODUCTION',
             batch_local_dependencies=batch_local_dependencies,core_timeout_retry_mode=core_timeout_retry_mode),owner,
-            include_summary=True, summary_presentation_version=REGULAR_ACTION_SUMMARY)
+            include_summary=not independent,
+            summary_presentation_version=None if independent else REGULAR_ACTION_SUMMARY)
         child.verify()
     except Exception:
         owner.close();raise
