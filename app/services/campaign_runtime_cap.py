@@ -131,7 +131,9 @@ def apply_plan_http_event(state, event, value, identity):
             raise ValueError('PHYSICAL_FROZEN_BUDGET_INVALID_OR_ALREADY_BOUND')
         if limits := identity.get('exact_research_limits'):
             read = limits['identity_http']
-            if (budget['total'] + sum(read.values()) > limits['max_http'] or any(
+            if (caps.keys() | read.keys()) - limits['providers'].keys():
+                raise ValueError('exact_research_provider_or_physical_budget_exceeded')
+            if limits['max_http'] is not None and (budget['total'] + sum(read.values()) > limits['max_http'] or any(
                     caps.get(provider, 0) + read.get(provider, 0) > limits['providers'].get(provider, 0)
                     for provider in caps.keys() | read.keys())):
                 raise ValueError('exact_research_provider_or_physical_budget_exceeded')

@@ -338,8 +338,10 @@ async def _capture_identity(scope, *, approval, directory, url, params, headers,
     if (decision.user_message_sha256 != scope.approval_plan_sha256 or decision.subjects != (scope.ticker,)
             or decision.effective_at < scope.starts_at or decision.expires_at != scope.ends_at):
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_IDENTITY_APPROVAL_MISMATCH', attempts)
-    if (attempts.get(provider, 0) + 1 >= scope.provider_caps.get(provider, 0)
-            or sum(attempts.values()) + 1 >= scope.max_http):
+    identity_slots = 2 if provider == 'sec_edgar' else 1
+    if (provider not in scope.provider_caps or attempts.get(provider, 0) >= identity_slots
+            or scope.max_http is not None and (attempts.get(provider, 0) + 1 >= scope.provider_caps[provider]
+                                               or sum(attempts.values()) + 1 >= scope.max_http)):
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_IDENTITY_PROVIDER_BUDGET_REQUIRED', attempts)
     now = datetime.now(timezone.utc)
     remaining = (scope.analysis_as_of - now).total_seconds()
@@ -410,7 +412,8 @@ async def discover_identity(scope, policy, *, approval, directory, settings, inn
             raise ExactResearchSourceRefusal('EXACT_RESEARCH_SHARED_IDENTITY_ROUTING_UNQUALIFIED') from error
     provider, label = ('opendart','OpenDART') if scope.market == 'kr' else ('sec_edgar','SEC')
     # Preserve the existing downstream reserve; never expand the approved cap.
-    if scope.provider_caps.get(provider, 0) < (3 if pending_submissions else 2):
+    if (provider not in scope.provider_caps or scope.max_http is not None
+            and scope.provider_caps[provider] < (3 if pending_submissions else 2)):
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_IDENTITY_PROVIDER_BUDGET_REQUIRED')
     directory = Path(directory)
     if pending_submissions:

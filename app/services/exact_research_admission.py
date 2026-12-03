@@ -34,8 +34,8 @@ class ExactResearchScope(ContractModel):
     configuration_sha256: str = Field(pattern=SHA)
     stock_receipt_sha256: str | None = Field(default=None, pattern=SHA)
     context_sha256: str | None = Field(default=None, pattern=SHA)
-    provider_caps: dict[str, int]
-    max_http: int = Field(ge=1, strict=True)
+    provider_caps: dict[str, int | None]
+    max_http: int | None = Field(ge=1, strict=True)
     max_model_attempts: int = Field(ge=1, strict=True)
     identity_discovery: bool = Field(default=False, strict=True)
     kiwoom_lane_start_sequence: int | None = Field(default=None, ge=0, strict=True)
@@ -47,12 +47,21 @@ class ExactResearchScope(ContractModel):
         if (self.exchange not in supported or (self.market == 'kr') != self.ticker.isdigit()
                 or not self.starts_at <= self.analysis_as_of < self.ends_at
                 or self.context_sha256 is not None and self.stock_receipt_sha256 is None
-                or not self.provider_caps or any(type(v) is not int or v < 1 for v in self.provider_caps.values())
-                or self.max_http != sum(self.provider_caps.values())
+                or not valid_provider_scope(self.provider_caps, self.max_http)
                 or bool({'kiwoom', 'ohlcv_analyst'} & self.provider_caps.keys()) != (self.kiwoom_lane_start_sequence is not None)
                 or self.max_model_attempts != roster_model_ceiling([self.ticker])):
             raise ValueError('exact_research_scope_incomplete')
         return self
+
+
+def valid_provider_scope(providers, maximum):
+    if not isinstance(providers, dict) or not providers:
+        return False
+    if maximum is None:
+        # Null counts denote permission to use a named provider, not a physical limit.
+        return all(value is None for value in providers.values())
+    return (type(maximum) is int and all(type(value) is int and value > 0 for value in providers.values())
+            and maximum == sum(providers.values()))
 
 
 class ExactResearchAdmission:
@@ -91,11 +100,13 @@ def issue(*, approval, scope, security, official_receipt, source_generation, pol
     identity_counts = {'opendart': 1} if scope.market == 'kr' else {'sec_edgar': 1}
     if submissions_receipt is not None:
         if (scope.market != 'us' or not isinstance(submissions_receipt, str)
-                or not re.fullmatch(SHA, submissions_receipt) or scope.provider_caps.get('sec_edgar', 0) < 3
+                or not re.fullmatch(SHA, submissions_receipt) or 'sec_edgar' not in scope.provider_caps
+                or scope.max_http is not None and scope.provider_caps['sec_edgar'] < 3
                 or identity_http != {'sec_edgar': 2}):
             raise ValueError('exact_research_identity_http_not_approved')
         identity_counts = {'sec_edgar': 2}
     if identity_http and (not scope.identity_discovery or identity_http != identity_counts
+                         or set(identity_http) - scope.provider_caps.keys()
                          or any(type(value) is not int for value in identity_http.values())):
         raise ValueError('exact_research_identity_http_not_approved')
     if not (security.ticker == scope.ticker and security.exchange == scope.exchange

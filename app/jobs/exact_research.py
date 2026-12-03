@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from app.config import Settings
 from app.jobs.unified_market_snapshot import _local_model_binding, _local_model_runtime, load_adapter
+from app.services.exact_research_admission import valid_provider_scope
 from app.services.exact_research_lease import inherited_schedule_lease
 from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, roster_model_ceiling
 from app.services.production_source_backend import runtime_code_identity
@@ -89,7 +90,11 @@ def verify_operator_dispatch(transport, *, policy, policy_path, policy_sha256, d
                != tuple(execution[key] for key in ('request_id','run_id','ticker','market','exchange','analysis_as_of'))
             or scope['execution_window'] != plan['execution_window']
             or scope['provider_caps'] != plan['maximum_provider_physical_http']
-            or scope['max_http'] != sum(scope['provider_caps'].values())
+            or (scope['max_http'] is None) != (plan.get('model_internal_usage') == 'AUTHENTICATED_MCP_RESEARCH')
+            or scope['max_http'] is None and (
+                state['queue_approval'].get('authority') != 'AUTHENTICATED_MCP_RESEARCH'
+                or record.get('ingress_authority') != 'AUTHENTICATED_MCP_RESEARCH'
+                or configuration['markets'][scope['market']]['providers'] != sorted(scope['provider_caps']))
             or scope['identity_discovery'] != plan['identity_discovery']
             or scope['context_sha256'] != plan['research_context_sha256']
             or scope['stock_receipt_sha256'] != plan['stock_receipt_sha256']
@@ -119,6 +124,7 @@ def verify_transport(transport, *, configuration_sha256):
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', scope['request_id'])
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,159}', scope['run_id'])
             or not _when(window['starts_at']) <= _when(scope['analysis_as_of']) < _when(window['ends_at'])
+            or not valid_provider_scope(scope['provider_caps'], scope['max_http'])
             or type(scope['identity_discovery']) is not bool
             or type(scope['max_model_attempts']) is not int
             or scope['max_model_attempts'] != roster_model_ceiling([ticker])):
