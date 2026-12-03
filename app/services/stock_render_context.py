@@ -85,7 +85,7 @@ def _context_path(directory, ticker):
     return plain_path(directory / 'render-context' / (ticker + '.context.json'))
 
 
-def _bound_inputs(prepared, auth, request, *, envelope_sha256):
+def _bound_inputs(prepared, auth, request, *, envelope_sha256, archived=False):
     base = prepared.base.base if isinstance(prepared.base, KrForwardMessagePlan) else prepared.base
     binding = dict(generation_id=base.execution_generation_id, source_generation_id=base.source_generation_id,
         owner_sha256=base.source_stock_sha256, source_envelope_sha256=envelope_sha256,
@@ -94,15 +94,16 @@ def _bound_inputs(prepared, auth, request, *, envelope_sha256):
     if (prepared.packet.ticker != auth.ticker or base.valuation.security_id != auth.security_id
             or digest(prepared.entry_context) != semantic_input(request)['authority_digests']['context']):
         raise ValueError('render_context_accepted_scope')
-    verify_authorization(request, auth, **binding)
+    verify_authorization(request, auth, **binding, archived=archived)
     return binding
 
 
 def _store_prepared(directory, prepared, *, request, authorization, slot_id,
-                    snapshot_sha256, pass_b_stage_sha256, cutoff, completed):
+                    snapshot_sha256, pass_b_stage_sha256, cutoff, completed, archived=False):
     wrapped = isinstance(prepared.base, KrForwardMessagePlan)
     base = prepared.base.base if wrapped else prepared.base
-    _bound_inputs(prepared, authorization, request, envelope_sha256=authorization.source_envelope_sha256)
+    _bound_inputs(prepared, authorization, request, envelope_sha256=authorization.source_envelope_sha256,
+                  archived=archived)
     original = encoded(base.source_stock)
     source_digest = base.source_stock_sha256
     if sha256_bytes(original) != source_digest:
@@ -160,7 +161,7 @@ def cleanup_render_contexts(directory, *, index_sha256):
 
 
 def load_render_context(directory, ticker, *, descriptor_sha256, request, authorization,
-                        snapshot_sha256, pass_b_stage_sha256, slot_id, cutoff, completed):
+                        snapshot_sha256, pass_b_stage_sha256, slot_id, cutoff, completed, archived=False):
     path = _context_path(directory, ticker)
     value = _read(path)
     if digest(value) != descriptor_sha256:
@@ -191,7 +192,8 @@ def load_render_context(directory, ticker, *, descriptor_sha256, request, author
         plan = DetailedStockMessagePlan.model_validate(dict(ctx.plan, source_stock=source))
         detailed_render(packet, plan)
     prepared = PreparedStockRender(packet, plan, ctx.entry_context, ctx.market_guard)
-    binding = _bound_inputs(prepared, authorization, request, envelope_sha256=authorization.source_envelope_sha256)
+    binding = _bound_inputs(prepared, authorization, request, envelope_sha256=authorization.source_envelope_sha256,
+                           archived=archived)
     return SavedRenderContext(prepared, request, authorization, binding, snapshot_sha256, slot_id, descriptor_sha256)
 
 
@@ -208,7 +210,7 @@ def _stage_response(root, terminal, stage, snapshot_pin):
     return response
 
 
-def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, authorization):
+def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, authorization, archived=False):
     """Rebuild the pure builder's inputs from the original cohort's accepted artifacts."""
     binding = terminal['child_binding']
     snapshot_pin = terminal['messages'][0]['snapshot_sha256']
@@ -282,7 +284,8 @@ def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, 
     prepared = prepare_accepted_stock(packet=packet, accepted=accepted_plan, source=stock,
         core=core, pass_a=a, pass_b_context=bctx, forward=(source.get('forward_views') or {}).get(ticker),
         valuation_context=source['valuation_contexts'].get(ticker), market_context=source['markets'][market]['context'])
-    _bound_inputs(prepared, authorization, request, envelope_sha256=digest(collection['production_envelope']))
+    _bound_inputs(prepared, authorization, request, envelope_sha256=digest(collection['production_envelope']),
+                  archived=archived)
     return prepared
 
 
@@ -328,7 +331,7 @@ def load_saved_render_context(*, run_root, base, ticker, cache_root, expected_de
         original_binding = {k:getattr(auth,k) for k in ('generation_id', 'source_generation_id', 'source_envelope_sha256',
                             'owner_sha256', 'core_sha256', 'pass_a_sha256', 'pass_b_sha256')}
         try:
-            verify_authorization(request, auth, **original_binding)
+            verify_authorization(request, auth, **original_binding, archived=True)
         except (ValueError, TypeError, KeyError) as exc:
             raise ValueError('BASE_REQUEST_CONTRACT_INCOMPATIBLE') from exc
         index_pin = stage.get('retained_context_index_sha256')
@@ -348,15 +351,15 @@ def load_saved_render_context(*, run_root, base, ticker, cache_root, expected_de
             directory = plain_path(Path(cache_root)/'legacy'/snapshot_pin)
             if expected_descriptor_sha256 is None:
                 prepared = legacy_render_context(root, snapshot=base.source_snapshot(),
-                    terminal=terminal, ticker=ticker, request=request, authorization=auth)
-                pin = _store_prepared(directory, prepared, **scope)
+                    terminal=terminal, ticker=ticker, request=request, authorization=auth, archived=True)
+                pin = _store_prepared(directory, prepared, **scope, archived=True)
                 receipt = dict(snapshot_sha256=snapshot_pin, terminal_sha256=digest(terminal),
                     stage_receipts_sha256=digest(terminal['stage_receipts']), request_sha256=digest(request),
                     authorization_sha256=digest(auth_value), descriptor_sha256=pin)
                 _store(_context_path(directory,ticker).with_suffix('.receipt.json'), encoded(receipt)+b'\n', 'result')
                 return SavedRenderContext(prepared, request, auth, original_binding, snapshot_pin, omission['slot_id'], pin)
             pin = expected_descriptor_sha256
-        return load_render_context(directory, ticker, descriptor_sha256=pin, **scope)
+        return load_render_context(directory, ticker, descriptor_sha256=pin, **scope, archived=True)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
         if str(exc) == 'BASE_REQUEST_CONTRACT_INCOMPATIBLE':
             raise

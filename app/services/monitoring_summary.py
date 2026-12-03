@@ -173,7 +173,18 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
         price_basis=valuation.price_basis if comparable else None,
         status='CONDITIONAL' if boundary is not None else 'UNSELECTED' if selected else
             'UNRESOLVED' if history.get('candidates') else 'UNAVAILABLE')
-    if price_review and 'archive_outcome' in price_review:
+    if 'valuation_method_owner' in context:
+        from app.services.valuation_method_owner import projection as method_projection
+        method = method_projection(context, output)
+        if method['preferred_value'] is not None:
+            method_row = next((row for row in plan.rows if row.row_id == 'valuation:independent-method-scenario'), None)
+            if method_row is None or method['catalog_sha256'] not in method_row.source_hashes:
+                raise ValueError('summary_independent_method_render_binding')
+            economics = dict(candidate_id=method['candidate_id'], origin='MODEL_ASSUMPTION_SCENARIO',
+                side=method['selection']['boundary'].upper(), price=method['preferred_value'],
+                price_basis=None, status='CONDITIONAL', candidate_sha256=method['catalog_sha256'],
+                current_price_comparison=method['comparison']['state'])
+    if price_review and 'archive_outcome' in price_review and economics.get('origin') != 'MODEL_ASSUMPTION_SCENARIO':
         economics['selection_outcome'] = price_review['archive_outcome']
         if selected and candidate_row and selected['candidate_sha256'] in candidate_row.source_hashes:
             economics['candidate_sha256'] = selected['candidate_sha256']
@@ -261,6 +272,12 @@ def accepted_stock_summary(packet, plan, entry_context):
                         and selected.get('quote_basis_comparable') is not True):
                     economic += '(조건부·가격기준 미확정)'
     projection = _economic_price_projection(context, output)
+    method = None
+    if 'valuation_method_owner' in context:
+        from app.services.valuation_method_owner import projection as method_projection, presentation_lines
+        method = method_projection(context, output)
+        if method['preferred_value'] is not None:
+            economic = price(method['preferred_value']) + ' 이하 조건부 선호 검토 (모델 가정)'
     action_class = ('REVIEW_NOW' if action=='신규 매수 검토 가능'
                     else 'CONDITIONAL' if action.startswith('조건부 신규 매수 검토 가능')
                     else 'AVOID' if output['new_buyer']=='AVOID' else 'WAIT')
@@ -278,6 +295,7 @@ def accepted_stock_summary(packet, plan, entry_context):
         economic=output['new_buyer'],technical=state,entry_quality=assessment.quality,
         rr=rr_text, **({'rr_basis': rr_basis} if rr_basis else {}), support=(price(entries['tactical_watch_low'])+'–'+price(entries['tactical_watch_high']) if support else '미산출'),
         rr2=rr2,economic_preferred=economic,action=action,action_class=action_class,
+        **({'economic_method': method} if method is not None else {}),
         **({'price_review': projection} if projection is not None else {}), plan_sha256=plan.acceptance_sha256,
         preopen=_preopen_stock(packet, plan, base, context, output, assessment, session, selected,
                                support, scenario, value, projection))

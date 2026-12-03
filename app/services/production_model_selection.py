@@ -37,7 +37,10 @@ class _CatalogModel(BaseModel):
     # App Server can add picker metadata without changing these selection fields.
     model_config = ConfigDict(frozen=True)
     model: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
-    isDefault: bool = Field(strict=True)
+    # Some installed CLI catalogs expose picker order/priority without a default
+    # flag. That is valid observation metadata, not evidence of model omission.
+    isDefault: bool | None = Field(default=None, strict=True)
+    priority: int | None = Field(default=None, strict=True)
     hidden: bool = Field(default=False, strict=True)
     supportedReasoningEfforts: tuple[_ReasoningEffort, ...]
     # Older App Server catalog responses omit this field.
@@ -73,6 +76,10 @@ class RunModelSelection(ContractModel):
     selection_policy: SelectionPolicy
     configured_model: str
     catalog_candidate: str | None = None
+    catalog_observed_order: tuple[str, ...] = ()
+    catalog_explicit_priorities: dict[str, int] = Field(default_factory=dict)
+    catalog_high_supported: tuple[str, ...] = ()
+    catalog_default_flag_present: bool | None = None
     effective_requested_model: str
     provider_resolved_model: Literal['UNOBSERVED'] = 'UNOBSERVED'
     reasoning_effort: str
@@ -100,6 +107,12 @@ def _inspect_recommended(configuration, *, cli_version, now):
     except ValueError:
         return observed, 'MODEL_CATALOG_SHAPE_UNSUPPORTED'
     observed.update(catalog_source=catalog.source, catalog_observed_at=catalog.observed_at)
+    models = catalog.result.data
+    observed.update(catalog_observed_order=tuple(row.model for row in models),
+        catalog_explicit_priorities={row.model: row.priority for row in models if row.priority is not None},
+        catalog_high_supported=tuple(row.model for row in models if SOL_HIGH_V1.effort in {
+            effort.reasoningEffort for effort in row.supportedReasoningEfforts}),
+        catalog_default_flag_present=any(row.isDefault is not None for row in models))
     if catalog.source != 'APP_SERVER_MODEL_LIST':
         return observed, 'ACCOUNT_RECOMMENDATION_UNCONFIRMED'
     if (configuration.account_provider_sha256 is None
@@ -109,9 +122,12 @@ def _inspect_recommended(configuration, *, cli_version, now):
         return observed, 'MODEL_CATALOG_CLI_VERSION_MISMATCH'
     if catalog.expires_at is None or not catalog.observed_at <= now <= catalog.expires_at:
         return observed, 'MODEL_CATALOG_FRESHNESS_UNCONFIRMED'
-    models = catalog.result.data
     if catalog.result.nextCursor is not None or len({row.model for row in models}) != len(models):
         return observed, 'MODEL_CATALOG_SCOPE_INCOMPLETE_OR_AMBIGUOUS'
+    if models and all(row.isDefault is None for row in models):
+        return observed, 'RECOMMENDED_MODEL_DEFAULT_UNOBSERVED'
+    if any(row.isDefault is None for row in models):
+        return observed, 'RECOMMENDED_MODEL_DEFAULT_SCOPE_INCOMPLETE'
     defaults = [row for row in models if row.isDefault]
     if len(defaults) != 1 or defaults[0].hidden:
         return observed, 'RECOMMENDED_MODEL_NOT_UNIQUE'

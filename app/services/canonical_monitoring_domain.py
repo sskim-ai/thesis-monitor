@@ -116,6 +116,20 @@ class CanonicalMonitoringDomain:
                     from app.services.provider_valuation_calibration_context import with_axis_refs
                     ctx['valuation_context'] = snapshot_context
                     schemas[t] = with_axis_refs(schemas[t], snapshot_context)
+                if getattr(self, 'economic_method_scenarios', False):
+                    from app.services import valuation_method_owner as methods
+                    source = self.fresh_stocks[t]
+                    security = source.get('preopen_source', {}).get('security')
+                    if security is not None and snapshot_context is not None:
+                        inputs = methods.build_inputs(context=ctx, valuation_view=source['valuation_view'],
+                            security=security, assessment_date=self.projected[spec['market']]['packet']['assessment_date'],
+                            forward_view=self.source.get('forward_views', {}).get(t))
+                        if not hasattr(self, 'valuation_method_inputs'):
+                            self.valuation_method_inputs = {}
+                        self.valuation_method_inputs[t] = inputs
+                        ctx['valuation_method_inputs'] = methods.model_inputs(inputs)
+                        schemas[t]['properties']['valuation_method_proposals'] = methods.schema(inputs)
+                        schemas[t]['required'].append('valuation_method_proposals')
             schema=add_limits(c.schemas.obj({'decisions':c.schemas.obj(schemas)}),self.prepared,spec['subjects'])
             from app.services.provider_valuation_calibration_context import context_prompt
             extra = '\n' + context_prompt(contexts) if any('valuation_context' in ctx for ctx in contexts.values()) else ''
@@ -133,6 +147,9 @@ class CanonicalMonitoringDomain:
                           ' descriptive, not compensation or fair value. B retains its business/holder'
                           ' duties and provisional NewBuyer contract; B2 evaluates the economic stance.'
                           ' Never offset active material risk with a historical price relationship.')
+            if any('valuation_method_inputs' in ctx for ctx in contexts.values()):
+                from app.services.valuation_method_owner import PROMPT
+                extra += '\n' + PROMPT
             requests.append(self.capture('pass-b',spec,contexts,schema,c.schemas.B_PROMPT+'\n'+c.LIMIT_PROMPT+extra))
         self.freeze_stage('pass-b',requests)
         return requests
@@ -142,17 +159,29 @@ class CanonicalMonitoringDomain:
         self.validate_limits(raw,'pass-b',spec,dest)
         accepted={}
         for t in self.partition(spec):
+            original = raw['decisions'][t]
+            decision = {key: value for key, value in original.items() if key != 'valuation_method_proposals'}
             snapshot_context = self.valuation_context(t)
             if snapshot_context is not None:
                 from app.services.provider_valuation_calibration_context import validate_calibration_output
-                audit = validate_calibration_output(raw['decisions'][t], snapshot_context)
+                audit = validate_calibration_output(decision, snapshot_context)
                 self.receipt(dest/(t+'-valuation-use.json'), audit)
             cap=c.policy.axis_capability(self.cores[t],self.chains[t],self.catalogs[t],self.subjects[t]['decision_evidence'])
             p.require(cap==self.caps[t],'capability_drift')
-            row,receipt=c.validate_decision(raw['decisions'][t],mode='EVIDENCE_BASED',cap=cap,valuation=self.ranges[t],recovery={})
+            row,receipt=c.validate_decision(decision,mode='EVIDENCE_BASED',cap=cap,valuation=self.ranges[t],recovery={})
             self.receipt(dest/(t+'-policy-validation.json'),receipt)
             self.entries[t]=materialize_ranges(self.ranges[t],self.entries[t],row['tactical_choice'])
             accepted[t]=row
+            if 'valuation_method_inputs' in self.bctx[t]:
+                from app.services import valuation_method_owner as methods
+                if not hasattr(self, 'valuation_method_bundles'):
+                    self.valuation_method_bundles = {}
+                bundle = methods.compile_bundle(self.valuation_method_inputs[t], original['valuation_method_proposals'],
+                    accepted_b=row, context=self.bctx[t])
+                self.valuation_method_bundles[t] = bundle
+                p.write(dest/(t+'-valuation-method-owner.json'), bundle)
+            elif 'valuation_method_proposals' in original:
+                raise ValueError('valuation_method_proposal_without_frozen_authority')
         p.write(dest/'accepted.json',accepted)
         self.brows.update(accepted)
 

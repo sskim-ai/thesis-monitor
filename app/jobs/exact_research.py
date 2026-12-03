@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from copy import deepcopy
 from datetime import datetime
 import json
 import os
@@ -194,7 +195,9 @@ def _adapter(*, settings, child, policy, artifact_root, ledger):
                                              artifact_root/'source':'source', ledger.path:'result'})
     return load_adapter(settings, child=child, binding=binding, runtime_root=runtime,
         journal_path=journal,
-        run_ledger=ledger, approved_max_invocations=2 * len(child.plan.slots),
+        run_ledger=ledger, approved_max_invocations=roster_model_ceiling(
+            [subject.ticker for subject in child.plan.cohort.subjects],
+            core_timeout_retry_mode=child.plan.core_timeout_retry_mode),
         approved_plan_sha256=child.plan.sha256, b2_retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1,
         artifact_budget=artifacts)
 
@@ -244,15 +247,27 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
                     'kiwoom_lane_start_sequence'))
                 or any(approved[key] != transport[key] for key in (
                     'request_sha256','approval_plan_sha256','configuration_sha256'))
-                or 2 * len(child.plan.slots) > scope['max_model_attempts']
+                or roster_model_ceiling([scope['ticker']],
+                    core_timeout_retry_mode=child.plan.core_timeout_retry_mode) > scope['max_model_attempts']
                 or runtime_code_identity() != begin_code):
             raise ValueError('exact_research_common_model_admission_drift')
         ledger.bind_model_plan(child)
+        from app.services.exact_research_window import source_window, MINIMUM_MODEL_START_SECONDS
+        model_window = source_window(scope['execution_window']['ends_at'], scope['market'].lower())
+        durable_json(directory/'model-window.json', model_window, exclusive=True)
+        if model_window['remaining_seconds'] < MINIMUM_MODEL_START_SECONDS:
+            result.update(status='PARTIAL', missing=['EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT'],
+                          accounting=_accounting(ledger))
+            durable_json(directory/'RESULT.json', result, exclusive=True)
+            return result
         adapter = (adapter_factory or _adapter)(settings=settings, child=child, policy=policy,
                                                artifact_root=directory, ledger=ledger)
+        adapter.model.exact_research_model_window = True
         adapter.exact_research_compact = True
+        adapter.exact_research_scope = deepcopy(scope)
         if transport['holder_context'] is not None:
-            adapter.exact_research_holder = (transport['holder_context'], transport['stock_reference']['handoff']['source'])
+            adapter.exact_research_holder = (deepcopy(transport['holder_context']),
+                                            deepcopy(transport['stock_reference']))
         # The regular launcher selects a scheduled session before this same
         # runner. An independent request has its own Source-admitted session.
         terminal = await run_prepared_research(adapter, root=directory/RUNTIME_RUNS, enabled=True,

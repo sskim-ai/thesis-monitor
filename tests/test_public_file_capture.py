@@ -41,6 +41,31 @@ def test_default_off(tmp_path):
     assert not (tmp_path/'none').exists()
 
 
+def test_explicit_identity_provider_scope_does_not_widen_default_archive(tmp_path, archive):
+    raw=b'{}'
+    at=datetime.now(timezone.utc).isoformat()
+
+    def receipt(provider):
+        return dict(run_id='SYNTHETIC',provider=provider,raw_birth='CURRENT_HTTP',status=200,
+            started_at=at,captured_at=at,raw_sha256=digest(raw),request={})
+
+    assert 'capture_providers' not in json.loads(archive.path.read_bytes())
+    with pytest.raises(ValueError,match='original_receipt_required'):
+        archive.capture('SYNTHETIC','SEC','synthetic-key',raw,receipt('SEC'))
+    explicit=FileCaptureArchive(tmp_path/'identity-only',run_id='SYNTHETIC',started_at=at,
+        securities=[SECURITY],code_pins={},enabled=True,capture_providers=('SEC',))
+    explicit.capture('SYNTHETIC','SEC','synthetic-key',raw,receipt('SEC'))
+    for provider in ('OpenDART','KIS','Arbitrary'):
+        with pytest.raises(ValueError,match='original_receipt_required'):
+            explicit.capture('SYNTHETIC',provider,'synthetic-key',raw,receipt(provider))
+    readonly=FileCaptureArchive.open_read_only(explicit.path.parent,
+        expected_manifest_sha256=explicit.manifest_sha256)
+    assert len(readonly.list_captures('SYNTHETIC','SEC'))==1
+    with pytest.raises(ValueError,match='explicit_provider_scope_required'):
+        FileCaptureArchive(tmp_path/'unsupported',run_id='SYNTHETIC',started_at=at,
+            securities=[SECURITY],code_pins={},enabled=True,capture_providers=('Arbitrary',))
+
+
 def test_original_snapshot_replay_and_readonly_restart(archive):
     pair(archive)
     new=FileCaptureArchive.open_read_only(archive.path.parent,expected_manifest_sha256=archive.manifest_sha256)

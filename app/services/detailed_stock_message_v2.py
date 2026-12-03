@@ -1589,6 +1589,20 @@ def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None):
     ])
 
 
+def _method_scenario_row(context, output):
+    from app.services.valuation_method_owner import projection, presentation_lines, numeric_registry
+    value = projection(context, output)
+    if value is None:
+        return None
+    candidate = value['candidate']
+    refs = (() if candidate is None else (candidate['candidate_id'],
+        *candidate['denominator']['evidence_refs'], *(r['ref_id'] for r in candidate['evidence'])))
+    return _row('valuation', 'independent-method-scenario', '\n'.join(presentation_lines(value)),
+        facts=refs, hashes=(value['catalog_sha256'], value['owner_receipt_sha256'], digest(value)),
+        numeric=tuple(r['key'] for r in numeric_registry(value)),
+        formatting='accepted-independent-economic-method-v1')
+
+
 def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization, entry_context=None):
     presentation = base
     if isinstance(base, KrForwardMessagePlan):
@@ -1661,11 +1675,20 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         rows += (provider_reference,)
     historical = _historical_price_row(context, output, assessment, scenario_row=scenario_row)
     if historical is not None:
+        if 'valuation_method_owner' in context and not context.get('historical_price_context', {}).get('candidates'):
+            # The historical path is unavailable, not every economic method.
+            historical = _row(historical.section, historical.row_id.split(':', 1)[1],
+                historical.text.replace('가격 후보 미생성', '역사 배수 가격 후보 미생성'),
+                facts=historical.source_fact_ids, hashes=historical.source_hashes,
+                numeric=historical.numeric_registry_keys, formatting=historical.formatting_contract)
         rows += (historical,)
-    elif step2:
+    elif step2 and 'valuation_method_owner' not in context:
         rows += (_row('valuation','historical-price-unavailable',
             '경제적 선호 가격 미산출 · 적격 주당지표·역사적 배수 조합 미확보',
             facts=(),hashes=(digest(b2_request),),formatting='existing-deterministic-historical-reference-v1'),)
+    method = _method_scenario_row(context, output)
+    if method is not None:
+        rows += (method,)
     binding = dict(base=presentation.acceptance_sha256, request=digest(b2_request), result=digest(b2_result),
         authorization=digest(authorization.model_dump(mode="json")), rows=[r.model_dump(mode="json") for r in rows])
     return DetailedStockMessagePlanV2(base=presentation, b2_request=b2_request, b2_result=b2_result,

@@ -126,19 +126,30 @@ class CurrentValuationView(ContractModel):
     provider_reference_context: dict | None = None
     official_per_share: dict | None = None
     retained_multiple_history: dict | None = None
+    independent_filing_denominators: dict | None = None
 
     @model_serializer(mode='wrap')
     def omit_absent_provider_reference(self, handler):
         result = handler(self)
         if self.provider_reference_context is None:
             result.pop('provider_reference_context', None)
-        for name in ('official_per_share', 'retained_multiple_history'):
+        for name in ('official_per_share', 'retained_multiple_history', 'independent_filing_denominators'):
             if getattr(self, name) is None:
                 result.pop(name, None)
         return result
 
     @model_validator(mode='after')
     def basis_receipt_binding(self):
+        independent = self.independent_filing_denominators
+        if independent is not None:
+            if (self.price is not None or independent.get('contract') != 'independent-filing-denominator-owner-v1'
+                    or independent.get('receipt_sha256') != digest({k:v for k,v in independent.items() if k != 'receipt_sha256'})
+                    or (independent.get('ticker'), independent.get('run_id'), independent.get('security_sha256'),
+                        independent.get('source_price_context_sha256'), independent.get('financial_projection_sha256')) !=
+                       (self.ticker, self.run_id, self.security_sha256, self.price_context_sha256, self.financial_projection_sha256)
+                    or any(row.get('quote_basis_comparable') or row.get('simple_multiple') is not None
+                           for row in independent.get('methods', {}).values())):
+                raise ValueError('independent_filing_denominator_source_binding')
         receipt = self.security_basis_receipt
         if receipt is not None:
             if (receipt.ticker != self.ticker or receipt.run_id != self.run_id
@@ -231,7 +242,8 @@ def derive_current_valuation(*, ticker, run_id, security, price, projection, iss
     if unavailable:
         from app.services.unavailable_price_valuation import derive
         return derive(ticker=ticker, run_id=run_id, security=security, price=price,
-            projection=projection, price_state=price_state, native_input=native_input)
+            projection=projection, price_state=price_state, native_input=native_input,
+            denominator_source_inputs=denominator_source_inputs, issuer_bridge=issuer_bridge)
     current_price = price['current_price']
     price_owned = price['price_basis'] in {'close', 'regular_close'}
     if unadjusted_price_binding is not None:

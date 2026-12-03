@@ -67,7 +67,7 @@ def _quality_b2(root, path, request, rows):
         return result
     accepted = _read(accepted_path)
     authorization = _quality_file(root, path.with_name('authorization.json').relative_to(root))
-    verify_accepted_artifact(path.parent, accepted, _read(authorization))
+    verify_accepted_artifact(path.parent, accepted, _read(authorization), archived=True)
     attempt = accepted['attempts'][-1]
     raw_path = _quality_file(root, (path.parent / f"attempt-{attempt['ordinal']}" / 'response.raw').relative_to(root))
     result.update(authorization=_quality_ref(root, authorization), accepted=_quality_ref(root, accepted_path),
@@ -202,6 +202,40 @@ def valuation_provenance(root):
     return dict(retained_annual=annuals, archive=archives)
 
 
+def economic_method_provenance(root):
+    """Index B proposals, deterministic arithmetic and the exact accepted B2 pick."""
+    from app.services.new_buyer_request_owner import semantic_input, provider_payload, verify_accepted_output
+    from app.services.valuation_method_owner import verify_semantic, projection, numeric_registry
+    from app.services.unified_snapshot_contract import digest
+    rows = []
+    for path in sorted(root.glob('results/**/b2/*/request.json')):
+        request = _read(path)
+        context = semantic_input(request)
+        if 'valuation_method_owner' not in context:
+            continue
+        provider_payload(request, expected_request_sha256=request['request_sha256'])
+        verify_semantic(context)
+        owner = context['valuation_method_owner']
+        row = dict(ticker=context['ticker'], request=path.relative_to(root).as_posix(),
+            owner='/semantic_input/valuation_method_owner', owner_sha256=owner['receipt_sha256'],
+            catalog_sha256=context['valuation_method_catalog']['catalog_sha256'],
+            proposed_catalog_sha256=owner['catalog']['catalog_sha256'],
+            source_view_sha256=owner['inputs']['source_view_sha256'],
+            accepted_b_sha256=owner['accepted_b_sha256'],
+            proposal_count=len(owner['proposals']), candidate_count=len(context['valuation_method_catalog']['candidates']),
+            input_classifications=['FACT', 'DERIVED', 'MODEL_ASSUMPTION', 'VERSIONED_POLICY_ASSUMPTION'],
+            status='B2_UNACCEPTED', selected=None, numeric_registry=[])
+        accepted_path = path.with_name('accepted.json')
+        if accepted_path.is_file():
+            accepted = _read(accepted_path)
+            verify_accepted_output(accepted, request)
+            value = projection(context, accepted['output']['new_buyer_shadow'])
+            row.update(status='B2_ACCEPTED', accepted=accepted_path.relative_to(root).as_posix(),
+                accepted_sha256=digest(accepted), selected=value, numeric_registry=numeric_registry(value))
+        rows.append(row)
+    return dict(contract='economic-method-provenance-index-v1', rows=rows) if rows else None
+
+
 def night_provenance(root):
     """Index the already copied and replayable normal night source corpus."""
     from app.services.production_source_context import POLICY
@@ -292,6 +326,9 @@ def _archive_provenance(root, ticker, path):
         result[key] = dict(path=source.relative_to(root).as_posix(),
                            sha256=hashlib.sha256(source.read_bytes()).hexdigest())
     result['archive_binding'] = result['compact_history']['path'] + f'#/series/{owners[0]}/archive'
+    from app.services.valuation_history_windows import summarize_kr_pit_windows
+    result['completed_calendar_windows'] = summarize_kr_pit_windows(
+        _read(audit_path), expected_audit_sha256=history['series'][owners[0]]['archive']['audit_sha256'])
     return result
 
 
@@ -403,6 +440,9 @@ def export_indexes(root, output, verification=None):
     provenance = valuation_provenance(root)
     if any(provenance.values()):
         files['review/VALUATION_PROVENANCE_INDEX.json'] = provenance
+    methods = economic_method_provenance(root)
+    if methods is not None:
+        files['review/ECONOMIC_METHOD_PROVENANCE_INDEX.json'] = methods
     night = night_provenance(root)
     if night is not None:
         files['review/KR_NIGHT_PROVENANCE_INDEX.json'] = night

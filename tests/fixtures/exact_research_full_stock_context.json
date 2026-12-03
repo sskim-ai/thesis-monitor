@@ -1,0 +1,511 @@
+{
+  "holder_context": {
+    "allowed_states": [
+      "HOLD",
+      "ADD",
+      "REDUCE",
+      "REVIEW"
+    ],
+    "calculations": {
+      "currency": "USD",
+      "current": [
+        {
+          "action": "HOLD",
+          "cash_after": "250000",
+          "cash_before": "250000",
+          "cash_change": "0",
+          "change_from_start": "-98000",
+          "evaluated_capital": "1064000",
+          "evaluation_price": "8140",
+          "historical_realized": null,
+          "hold_share_value": "814000",
+          "hold_unrealized": "-206900",
+          "position_quantity_after": "100",
+          "position_quantity_before": "100",
+          "quantity_source": "NOT_PROVIDED",
+          "remaining_unrealized": "-206900",
+          "scenario_cost_basis_pnl": "-206900",
+          "scenario_remaining_unrealized": "-206900",
+          "scenario_share_value": "814000",
+          "starting_capital": "1162000",
+          "state": "NO_TRADE"
+        },
+        {
+          "action": "ADD",
+          "assumed_trade_cash_flow": "-228000",
+          "cash_after": "22000",
+          "cash_before": "250000",
+          "cash_change": "-228000",
+          "change_from_start": "-122500",
+          "evaluated_capital": "1039500",
+          "evaluation_price": "8140",
+          "historical_realized": null,
+          "hold_share_value": "814000",
+          "hold_unrealized": "-206900",
+          "position_quantity_after": "125",
+          "position_quantity_before": "100",
+          "quantity_source": "USER_SCENARIO",
+          "remaining_unrealized": "-231400",
+          "scenario_cost_basis_pnl": "-231400",
+          "scenario_realized": null,
+          "scenario_remaining_unrealized": "-231400",
+          "scenario_share_value": "1017500",
+          "starting_capital": "1162000",
+          "state": "ASSUMED_FILL"
+        },
+        {
+          "action": "REDUCE",
+          "assumed_trade_cash_flow": "228000",
+          "cash_after": "478000",
+          "cash_before": "250000",
+          "cash_change": "228000",
+          "change_from_start": "-73500",
+          "evaluated_capital": "1088500",
+          "evaluation_price": "8140",
+          "historical_realized": null,
+          "hold_share_value": "814000",
+          "hold_unrealized": "-206900",
+          "position_quantity_after": "75",
+          "position_quantity_before": "100",
+          "quantity_source": "USER_SCENARIO",
+          "remaining_unrealized": "-155175",
+          "scenario_cost_basis_pnl": "-182400",
+          "scenario_realized": "-27225",
+          "scenario_remaining_unrealized": "-155175",
+          "scenario_share_value": "610500",
+          "starting_capital": "1162000",
+          "state": "ASSUMED_FILL"
+        }
+      ],
+      "current_scope": "KNOWN_INPUTS_ONLY",
+      "fees_included": false,
+      "future": [
+        {
+          "action": "ADD",
+          "assumed_fill": {
+            "assumed_trade_cash_flow": "-215000",
+            "break_even_at_fill": {
+              "changed_required_rise_ratio": "0.149674418604651162790697674",
+              "existing_required_rise_ratio": "0.187093023255813953488372093",
+              "fill_price": "8600"
+            },
+            "cash_after": "35000",
+            "cash_before": "250000",
+            "cash_change": "-215000",
+            "change_from_start": "-109500",
+            "evaluated_capital": "1052500",
+            "evaluation_price": "8140",
+            "historical_realized": null,
+            "hold_share_value": "814000",
+            "hold_unrealized": "-206900",
+            "path_at_invalidation": {
+              "additional_rr": "2.608695652173913043478260870",
+              "current_forward_change": "-109500",
+              "current_pnl": "-108900",
+              "current_to_fill": "-52000",
+              "fill_to_invalidation": "-57500",
+              "hold_pnl_at_invalidation": "-206900",
+              "incremental_cash": "215000",
+              "new_average_cost": "9887.2",
+              "same_price_pnl_at_fill_after": "-160900",
+              "same_price_pnl_at_fill_before": "-160900",
+              "total_pnl_at_invalidation": "-218400"
+            },
+            "position_quantity_after": "125",
+            "position_quantity_before": "100",
+            "remaining_unrealized": "-218400",
+            "scenario_cost_basis_pnl": "-218400",
+            "scenario_realized": null,
+            "scenario_remaining_unrealized": "-218400",
+            "scenario_share_value": "1017500",
+            "starting_capital": "1162000",
+            "state": "ASSUMED_FILL"
+          },
+          "failed_before_fill": "NO_TRADE",
+          "failed_before_fill_comparison": {
+            "cash_after": "250000",
+            "cash_before": "250000",
+            "cash_change": "0",
+            "change_from_start": "-98000",
+            "evaluated_capital": "1064000",
+            "evaluation_price": "8140",
+            "historical_realized": null,
+            "hold_share_value": "814000",
+            "hold_unrealized": "-206900",
+            "position_quantity_after": "100",
+            "position_quantity_before": "100",
+            "remaining_unrealized": "-206900",
+            "scenario_cost_basis_pnl": "-206900",
+            "scenario_remaining_unrealized": "-206900",
+            "scenario_share_value": "814000",
+            "starting_capital": "1162000"
+          },
+          "unfilled": "NO_TRADE",
+          "unfilled_comparison": {
+            "cash_after": "250000",
+            "cash_before": "250000",
+            "cash_change": "0",
+            "change_from_start": "-98000",
+            "evaluated_capital": "1064000",
+            "evaluation_price": "8140",
+            "historical_realized": null,
+            "hold_share_value": "814000",
+            "hold_unrealized": "-206900",
+            "position_quantity_after": "100",
+            "position_quantity_before": "100",
+            "remaining_unrealized": "-206900",
+            "scenario_cost_basis_pnl": "-206900",
+            "scenario_remaining_unrealized": "-206900",
+            "scenario_share_value": "814000",
+            "starting_capital": "1162000"
+          }
+        }
+      ],
+      "future_scope": "HYPOTHETICAL_FILL_ONLY",
+      "input_statuses": {
+        "available_cash": "KNOWN",
+        "average_cost": "KNOWN",
+        "comparison_price": "KNOWN",
+        "observed_price": "KNOWN",
+        "quantity": "KNOWN",
+        "realized_pnl": "UNKNOWN"
+      },
+      "price_authority": "USER_SUPPLIED_SCENARIO_ONLY"
+    },
+    "context": {
+      "analysis_as_of": "2026-12-03T10:34:31.803430+00:00",
+      "current_choices": [
+        {
+          "action": "HOLD",
+          "reason": "Wait"
+        },
+        {
+          "action": "ADD",
+          "quantity": "25",
+          "reason": "Opportunity"
+        },
+        {
+          "action": "REDUCE",
+          "quantity": "25",
+          "reason": "Exposure risk"
+        }
+      ],
+      "future_scenarios": [
+        {
+          "action": "ADD",
+          "assumed_price": "8600",
+          "assumed_quantity": "25",
+          "available_cash_at_fill": "250000",
+          "condition": "Confirm the zone",
+          "failed_before_fill": "Check existing risk",
+          "invalidation": "8140",
+          "target": "9800",
+          "unfilled": "No add"
+        }
+      ],
+      "independent_analysis": {
+        "actor": "CHART ANALYST",
+        "counter_evidence": [
+          {
+            "evidence_ids": [
+              "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary"
+            ],
+            "summary": "Recent structure remains weak"
+          }
+        ],
+        "positive_evidence": [
+          {
+            "evidence_ids": [
+              "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary"
+            ],
+            "summary": "Recovery is possible"
+          }
+        ],
+        "summary": "synthetic independent analysis",
+        "version": "1.0.8"
+      },
+      "instrument": {
+        "currency": "USD",
+        "exchange": "NASDAQ",
+        "market": "US",
+        "share_basis": "TRADED_SECURITY",
+        "ticker": "ZZFIX"
+      },
+      "stock": {
+        "evidence_ids": [
+          "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary"
+        ],
+        "handoff_sha256": "57360d524479e46e2079f29996de04e653c1bba8ab5ab99f6c0a383b0b2787b1",
+        "receipt_reference": "US_ZZFIX_2026-11-11_symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json"
+      },
+      "user_inputs": {
+        "available_cash": {
+          "status": "KNOWN",
+          "value": "250000"
+        },
+        "average_cost": {
+          "status": "KNOWN",
+          "value": "10209"
+        },
+        "comparison_price": {
+          "status": "KNOWN",
+          "value": "8140"
+        },
+        "observed_price": {
+          "status": "KNOWN",
+          "value": "9120"
+        },
+        "quantity": {
+          "status": "KNOWN",
+          "value": "100"
+        },
+        "realized_pnl": {
+          "status": "UNKNOWN",
+          "value": null
+        }
+      },
+      "version": "TM_RESEARCH_CONTEXT_V1"
+    },
+    "sha256": "bc5f2cdc44f2756e827f4138396b4bdecc92b40bfeb53e7ed25b1d7bc3719c94"
+  },
+  "research_personal_context": {
+    "payload": {
+      "analysis_as_of": "2026-12-03T10:34:31.803430+00:00",
+      "current_choices": [
+        {
+          "action": "HOLD",
+          "reason": "Wait"
+        },
+        {
+          "action": "ADD",
+          "quantity": "25",
+          "reason": "Opportunity"
+        },
+        {
+          "action": "REDUCE",
+          "quantity": "25",
+          "reason": "Exposure risk"
+        }
+      ],
+      "future_scenarios": [
+        {
+          "action": "ADD",
+          "assumed_price": "8600",
+          "assumed_quantity": "25",
+          "available_cash_at_fill": "250000",
+          "condition": "Confirm the zone",
+          "failed_before_fill": "Check existing risk",
+          "invalidation": "8140",
+          "target": "9800",
+          "unfilled": "No add"
+        }
+      ],
+      "independent_analysis": {
+        "actor": "CHART ANALYST",
+        "counter_evidence": [
+          {
+            "evidence_ids": [
+              "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary"
+            ],
+            "summary": "Recent structure remains weak"
+          }
+        ],
+        "positive_evidence": [
+          {
+            "evidence_ids": [
+              "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary"
+            ],
+            "summary": "Recovery is possible"
+          }
+        ],
+        "summary": "synthetic independent analysis",
+        "version": "1.0.8"
+      },
+      "instrument": {
+        "currency": "USD",
+        "exchange": "NASDAQ",
+        "market": "US",
+        "share_basis": "TRADED_SECURITY",
+        "ticker": "ZZFIX"
+      },
+      "stock": {
+        "evidence_ids": [
+          "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary"
+        ],
+        "handoff_sha256": "57360d524479e46e2079f29996de04e653c1bba8ab5ab99f6c0a383b0b2787b1",
+        "receipt_reference": "US_ZZFIX_2026-11-11_symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json"
+      },
+      "user_inputs": {
+        "available_cash": {
+          "status": "KNOWN",
+          "value": "250000"
+        },
+        "average_cost": {
+          "status": "KNOWN",
+          "value": "10209"
+        },
+        "comparison_price": {
+          "status": "KNOWN",
+          "value": "8140"
+        },
+        "observed_price": {
+          "status": "KNOWN",
+          "value": "9120"
+        },
+        "quantity": {
+          "status": "KNOWN",
+          "value": "100"
+        },
+        "realized_pnl": {
+          "status": "UNKNOWN",
+          "value": null
+        }
+      },
+      "version": "TM_RESEARCH_CONTEXT_V1"
+    },
+    "sha256": "bc5f2cdc44f2756e827f4138396b4bdecc92b40bfeb53e7ed25b1d7bc3719c94"
+  },
+  "stock_name": "US_ZZFIX_2026-11-11_symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+  "stock_receipt": {
+    "handoff": {
+      "analyst_interpretation": {
+        "actor": "NONE",
+        "evidence_ids": [],
+        "text": null
+      },
+      "code_decision": {
+        "decision_fingerprint": null,
+        "entry_review_eligible": null,
+        "entry_state": null,
+        "grade": null,
+        "policy_revision": null,
+        "rank": null,
+        "rank_scope": null,
+        "scores": null,
+        "setup": null,
+        "status": "NOT_EVALUATED_FOR_MARKET"
+      },
+      "contract_version": "SS_TO_TM_TECHNICAL_V1",
+      "evidence": [
+        {
+          "bar_as_of_label": "2026-11-11",
+          "currency": "USD",
+          "data": {
+            "code_decision": {
+              "grade": null,
+              "rank": null,
+              "status": "NOT_EVALUATED_FOR_MARKET"
+            },
+            "currency": "USD",
+            "generated_at": "2026-11-12T00:00:00+00:00",
+            "history": {
+              "daily": {
+                "bar_completion": "NOT_VERIFIED"
+              }
+            },
+            "instrument": {
+              "exchange": "ND",
+              "market": "US",
+              "name": "Fixture",
+              "stable_id": "US:ND:ZZFIX",
+              "symbol": "ZZFIX"
+            },
+            "latest": {
+              "daily": {
+                "close": 48.25,
+                "date": "2026-11-11"
+              }
+            },
+            "limitations": [],
+            "provider": "kiwoom",
+            "schema": "SS_SYMBOL_CHART_R14_V1",
+            "supply_demand": {
+              "status": "NOT_APPLICABLE"
+            },
+            "trading_value_unit": "PROVIDER_NORMALIZED_NOT_FX_CONVERTED",
+            "volume_unit": "shares"
+          },
+          "evidence_id": "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary",
+          "kind": "summary",
+          "market": "US",
+          "source_reference": {
+            "analysis_id": "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "input_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "symbol": "ZZFIX",
+          "timeframe": "daily"
+        }
+      ],
+      "instrument": {
+        "currency": "USD",
+        "exchange": "ND",
+        "market": "US",
+        "name": "Fixture",
+        "source_stable_id": "US:ND:ZZFIX",
+        "symbol": "ZZFIX",
+        "thesis_security_id": null
+      },
+      "observations": {
+        "flow": null,
+        "reference_close": {
+          "bar_as_of_label": "2026-11-11",
+          "basis": "INPUT_DAILY_CLOSE_NOT_LIVE_QUOTE",
+          "currency": "USD",
+          "evidence_id": "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary",
+          "timeframe": "daily",
+          "value": 48.25
+        },
+        "risk_reference": null,
+        "structure_events": [],
+        "timeframes": {
+          "daily": {
+            "bar": {
+              "close": 48.25,
+              "date": "2026-11-11"
+            },
+            "bar_as_of_label": "2026-11-11",
+            "bar_completion": "NOT_VERIFIED",
+            "currency": "USD",
+            "evidence_id": "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/daily/summary",
+            "timeframe": "daily",
+            "units": {
+              "RSI14": "index_points",
+              "price": "CURRENCY",
+              "returns_and_distances": "percent",
+              "trading_value": "PROVIDER_NORMALIZED_NOT_FX_CONVERTED",
+              "volume": "shares",
+              "volume_ratio": "ratio"
+            }
+          },
+          "monthly": {},
+          "weekly": {}
+        }
+      },
+      "origin": {
+        "kind": "USER_SYMBOL_QUERY",
+        "user_requested": true
+      },
+      "quality": {
+        "bar_completion": "NOT_VERIFIED",
+        "missing": [
+          "observations.flow:NOT_APPLICABLE"
+        ],
+        "source_authenticity_status": "NOT_CERTIFIED"
+      },
+      "source": {
+        "analysis_id": "symbol-r14-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bar_as_of_label": "2026-11-11",
+        "generated_at": "2026-11-12T00:00:00+00:00",
+        "price_basis": "INPUT_DAILY_CLOSE_NOT_LIVE_QUOTE",
+        "provider": "kiwoom",
+        "snapshot_id": null,
+        "source_kind": "NORMALIZED_SYMBOL_CHART_RESULT",
+        "tool_schema": "SS_CHART_MCP_R14_V1"
+      }
+    },
+    "identity": {
+      "status": "IDENTITY_PENDING",
+      "thesis_security_id": null
+    }
+  }
+}

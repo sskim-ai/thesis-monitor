@@ -46,7 +46,7 @@ class Denominator(ContractModel):
     kind: Literal['FY1_EPS', 'BPS']
     origin: Literal['REPORTED_ESTIMATE', 'REPORTED_VALUE', 'DERIVED_VERIFIED_VALUE']
     value: float = Field(allow_inf_nan=False, strict=True)
-    unit: Literal['CURRENCY_PER_CURRENT_TRADED_SHARE']
+    unit: Literal['CURRENCY_PER_CURRENT_TRADED_SHARE', 'CURRENCY_PER_REPORTED_COMMON_SHARE']
     period: str = Field(min_length=1)
     observed_on: date
     owner_receipt_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
@@ -57,7 +57,7 @@ class Evidence(ContractModel):
     subject: Subject
     ref_id: str = Field(min_length=1)
     as_of: date
-    role: Literal['BUSINESS_DRIVER', 'COUNTEREVIDENCE', 'COMPARABLE_PE', 'COMPARABLE_PB']
+    role: Literal['BUSINESS_DRIVER', 'COUNTEREVIDENCE', 'BUSINESS_CONTEXT', 'COMPARABLE_PE', 'COMPARABLE_PB']
     owner_receipt_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
     multiple_low: float | None = Field(default=None, allow_inf_nan=False, strict=True)
     multiple_high: float | None = Field(default=None, allow_inf_nan=False, strict=True)
@@ -193,7 +193,8 @@ def _owned_refs(refs, facts, *, role, subject):
         raise ValueError('duplicate_valuation_evidence_refs')
     for ref in refs:
         row = facts.get(ref)
-        if row is None or row.subject != subject or row.as_of > subject.assessment_date or row.role != role:
+        allowed = {role, 'BUSINESS_CONTEXT'} if role in {'BUSINESS_DRIVER', 'COUNTEREVIDENCE'} else {role}
+        if row is None or row.subject != subject or row.as_of > subject.assessment_date or row.role not in allowed:
             raise ValueError('valuation_method_evidence_not_owned')
     return [facts[ref] for ref in refs]
 
@@ -242,6 +243,9 @@ def _candidate(proposal, *, subject, denominators, facts):
     explained = proposal.basis != 'ARBITRARY_SENSITIVITY'
     if not proposal.rationale.strip() or any(not value.strip() for value in proposal.invalidators):
         raise ValueError('valuation_method_explanation_missing')
+    from app.services.detailed_stock_message_service import _safe_prose
+    for text in (proposal.rationale, *proposal.invalidators):
+        _safe_prose(text, (*proposal.basis_refs, *proposal.driver_refs, *proposal.counterevidence_refs))
     if explained and (not drivers or not counter or not proposal.invalidators):
         raise ValueError('valuation_explained_method_requires_drivers_counterevidence_and_invalidators')
     comparables = []
@@ -289,19 +293,26 @@ def _candidate(proposal, *, subject, denominators, facts):
     return dict(candidate_id=f'value-method:{digest(row)}', **row)
 
 
-def compile_method_catalog(*, subject, proposals, denominators, evidence):
+def compile_method_catalog(*, subject, proposals, denominators, evidence, isolate_duplicate_methods=False):
     """Keep one sealed candidate per proposed method without guessing any input."""
-    if len(proposals) > len(METHODS) or len({p.method_id for p in proposals}) != len(proposals):
+    duplicates = {p.method_id for p in proposals if sum(other.method_id == p.method_id for other in proposals) > 1}
+    if len(proposals) > len(METHODS) or duplicates and not isolate_duplicate_methods:
         raise ValueError('valuation_methods_require_one_proposal_per_method')
     sources, facts = _catalog_by_ref(denominators), _catalog_by_ref(evidence)
-    candidates, exclusions = [], []
+    candidates = []
+    exclusions = [dict(method_id=method, state='UNAVAILABLE', reason='DUPLICATE_METHOD_PROPOSALS')
+                  for method in sorted(duplicates)]
     for proposal in sorted(proposals, key=lambda p: p.method_id):
+        if proposal.method_id in duplicates:
+            continue
         try:
             candidates.append(_candidate(proposal, subject=subject, denominators=sources, facts=facts))
         except ValueError as error:
             exclusions.append(dict(method_id=proposal.method_id, state='UNAVAILABLE', reason=str(error)))
     catalog = dict(contract=CONTRACT, subject=subject.model_dump(mode='json'), candidates=candidates,
                    excluded=exclusions, production_authorized=False)
+    if isolate_duplicate_methods:
+        catalog['proposal_policy'] = 'EXCLUDE_AMBIGUOUS_METHOD_KEEP_ORIGINAL_PROPOSALS_V1'
     return dict(catalog, catalog_sha256=digest(catalog))
 
 
@@ -340,14 +351,16 @@ def selection_schema(catalog):
 
 
 def accept_method_selection(selection, catalog, *, expected_catalog_sha256, subject, proposals, denominators,
-                            evidence, current_price=None):
+                            evidence, current_price=None, isolate_duplicate_methods=False):
     """Recalculate authority at the local B2 boundary before materializing any value."""
     rebuilt = compile_method_catalog(subject=subject, proposals=proposals, denominators=denominators,
-                                     evidence=evidence)
+                                     evidence=evidence, isolate_duplicate_methods=isolate_duplicate_methods)
     if rebuilt != catalog or rebuilt['catalog_sha256'] != expected_catalog_sha256:
         raise ValueError('valuation_method_catalog_changed')
     if not selection.rationale.strip():
         raise ValueError('valuation_method_selection_reason_missing')
+    from app.services.detailed_stock_message_service import _safe_prose
+    _safe_prose(selection.rationale, selection.counterevidence_refs)
     candidate = next((row for row in rebuilt['candidates'] if row['candidate_id'] == selection.candidate_id), None)
     if (selection.candidate_id is not None and candidate is None
             or candidate is None and selection.state != 'METHOD_REJECTED'):

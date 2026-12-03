@@ -11,6 +11,8 @@ import re
 from app.services.vnext_research_store import digest, encoded, plain
 
 CONTRACT = 'public-file-capture-archive-v1'
+_DEFAULT_CAPTURE_PROVIDERS = frozenset({'Finnhub','KIS','Kiwoom'})
+_SUPPORTED_CAPTURE_PROVIDERS = _DEFAULT_CAPTURE_PROVIDERS | {'OpenDART','SEC'}
 
 
 def find_capture(store, run_id, provider, key):
@@ -39,7 +41,7 @@ def run_started_at(store, run_id):
 
 class FileCaptureArchive:
     """Default-off, single-run public source storage; no SQL or grant restoration."""
-    def __init__(self, root, *, run_id, started_at, securities, code_pins, enabled=False):
+    def __init__(self, root, *, run_id, started_at, securities, code_pins, enabled=False, capture_providers=None):
         if enabled is not True:
             raise ValueError('file_capture_explicit_enable_required')
         root=plain(root)
@@ -47,10 +49,16 @@ class FileCaptureArchive:
                 or datetime.fromisoformat(started_at).utcoffset() is None
                 or not securities or len({s['ticker'] for s in securities})!=len(securities)):
             raise ValueError('file_capture_run_identity_required')
+        if capture_providers is not None and (not isinstance(capture_providers,(tuple,list,set,frozenset))
+                or not capture_providers or len(set(capture_providers))!=len(capture_providers)
+                or not set(capture_providers)<=_SUPPORTED_CAPTURE_PROVIDERS):
+            raise ValueError('file_capture_explicit_provider_scope_required')
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
         self.path=root/'archive.json'
         self._manifest=dict(contract=CONTRACT,run_id=run_id,started_at=started_at,
             securities=securities,code_pins=code_pins,authority_issued=False)
+        if capture_providers is not None:
+            self._manifest['capture_providers']=sorted(capture_providers)
         self._write(self.path,encoded(self._manifest))
         self._manifest_sha=digest(self.path.read_bytes())
         self.read_only=False
@@ -87,6 +95,10 @@ class FileCaptureArchive:
     def _check(self, run_id):
         if run_id!=self._manifest['run_id'] or digest(self._read(self.path))!=self._manifest_sha:
             raise ValueError('file_capture_run_or_manifest_changed')
+        providers=self._manifest.get('capture_providers')
+        if providers is not None and (not isinstance(providers,list) or not providers
+                or len(providers)!=len(set(providers)) or not set(providers)<=_SUPPORTED_CAPTURE_PROVIDERS):
+            raise ValueError('file_capture_explicit_provider_scope_required')
         for path,sha in self._manifest['code_pins'].items():
             if digest(self._read(Path(path)))!=sha:
                 raise ValueError('file_capture_code_changed')
@@ -127,7 +139,7 @@ class FileCaptureArchive:
         if self.read_only or (self.path.parent/'capture-seal.json').exists():
             raise ValueError('file_capture_read_only')
         if (not isinstance(raw,bytes) or len(raw)>32*1024**2
-                or provider not in {'Finnhub','KIS','Kiwoom'}
+                or provider not in self._manifest.get('capture_providers',_DEFAULT_CAPTURE_PROVIDERS)
                 or receipt.get('run_id')!=run_id or receipt.get('provider')!=provider
                 or receipt.get('raw_sha256')!=digest(raw)
                 or receipt.get('raw_birth')!='CURRENT_HTTP' or receipt.get('status')!=200

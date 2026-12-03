@@ -142,6 +142,9 @@ def _pending_label(status, row, omission_labels):
 
 
 def _value_line(row, review):
+    if (method := row.get('economic_method')) and method.get('candidate'):
+        from app.services.valuation_method_owner import presentation_lines
+        return presentation_lines(method, compact=True)[0]
     if candidate := review.get('candidate'):
         from app.services.new_buyer_v2_contract import price_method
         from app.services.price_structure_v3_renderer_service import _price_display

@@ -53,13 +53,14 @@ class UnavailablePriceValuationView(CurrentValuationView):
         return self
 
 
-def derive(*, ticker, run_id, security, price, projection, price_state, native_input):
+def derive(*, ticker, run_id, security, price, projection, price_state, native_input,
+           denominator_source_inputs=None, issuer_bridge=None):
     state = require_runtime(price_state)
     if (price.get('contract') != 'current-price-context-v2' or price.get('current_price') is not None
             or price.get('price_state') != state.model_dump(mode='json')):
         raise ValueError('unavailable_price_context_binding')
-    # No denominator, action, or share arithmetic is consumed after this failed
-    # price prerequisite. The typed price owner, not static dataflow, owns denial.
+    # Current multiples remain unavailable; exact filing denominators can retain
+    # their independent period-labelled arithmetic without inventing a price.
     metrics = tuple(UnavailablePriceMultiple(metric=m, status='UNAVAILABLE',
         source_method='price_prerequisite_short_circuit', denial_reason='CURRENT_PRICE_UNAVAILABLE',
         input_hashes=(state.receipt_sha256,), price_state_ref=state.receipt_sha256,
@@ -81,12 +82,47 @@ def derive(*, ticker, run_id, security, price, projection, price_state, native_i
         # Acquisition-denied or legacy native inputs cannot be represented as a
         # price-arithmetic denial. They need their own native source owner.
         raise ValueError('unavailable_price_native_source_owner_required')
+    independent = independent_denominators(ticker=ticker, run_id=run_id, security=security, price=price,
+        projection=projection, target_session=state.target_session, inputs=denominator_source_inputs,
+        issuer_bridge=issuer_bridge)
     return UnavailablePriceValuationView(ticker=ticker, security_id=security['canonical_security_id'],
         run_id=run_id, currency=price['currency'], price_session=state.target_session,
         price_basis='UNAVAILABLE_COMPLETED_CLOSE', price_context_sha256=digest(price),
         security_sha256=digest(security), financial_projection_sha256=digest(projection),
         owner_output_sha256=digest([state.model_dump(mode='json'), [m.model_dump(mode='json') for m in metrics]]),
-        metrics=metrics, price_state=state, provider_reference_context=reference)
+        metrics=metrics, price_state=state, provider_reference_context=reference,
+        independent_filing_denominators=independent)
+
+
+def independent_denominators(*, ticker, run_id, security, price, projection, target_session, inputs,
+                            issuer_bridge=None):
+    if inputs is None:
+        return None
+    from app.services.fresh_valuation_capability import denominator_scope
+    from app.services.filing_per_share import official_methods
+    from app.services.security_valuation_basis import candidate_inventory, unresolved_basis
+    scope = denominator_scope(projection, security=security, issuer_bridge=issuer_bridge, source_inputs=inputs)
+    metadata = dict(price, current_price=None, as_of_date=str(target_session), price_basis='UNAVAILABLE_COMPLETED_CLOSE')
+    methods = official_methods(inputs, scope.get('raw_source_projection'), security, metadata,
+                               issuer_bridge=issuer_bridge)
+    if not methods or not any(row['qualified'] for row in methods.values()):
+        return None
+    scope['source_cutoff'] = inputs['plan']['cutoff']
+    for metric, row in methods.items():
+        if row.get('quote_basis_comparable') or row.get('simple_multiple') is not None:
+            raise ValueError('independent_denominator_must_not_create_price_comparison')
+        scope['metrics'][metric] = dict(status='QUALIFIED_FILING_DENOMINATOR' if row['qualified'] else 'UNAVAILABLE',
+            owned_denominator_refs=row['occurrence_ids'], quote_basis_comparable=False,
+            official_calculation_sha256=digest(row), denial_reasons=row['reasons'])
+    scope['receipt_sha256'] = digest({k:v for k,v in scope.items() if k != 'receipt_sha256'})
+    inventory = candidate_inventory(scope.get('raw_source_projection'), methods=methods)
+    basis = unresolved_basis(ticker=ticker, run_id=run_id, security=security, price=metadata,
+        inventory=inventory, issuer_bridge=issuer_bridge, methods=methods)
+    value = dict(contract='independent-filing-denominator-owner-v1', ticker=ticker, run_id=run_id,
+        security_sha256=digest(security), source_price_context_sha256=digest(price),
+        financial_projection_sha256=digest(projection), scope=scope, inventory=inventory,
+        basis=basis.model_dump(mode='json'), methods=methods, current_multiple_authority=False)
+    return dict(value, receipt_sha256=digest(value))
 
 
 def parse_view(value):

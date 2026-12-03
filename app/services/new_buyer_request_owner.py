@@ -94,7 +94,7 @@ def economic_price_diagnostics(official, model_input, blocked=()):
 
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
-                  step2_quality=False, compact_wire=False):
+                  step2_quality=False, compact_wire=False, personal_holder_context=None):
     if not enabled:
         return None
     before = digest([v1_request,coverage,census,legacy_records,confidence])
@@ -269,6 +269,17 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                 subject['official_price_diagnostics'], model_input, blocked)
             model_input['prompt_version'] += '-price-methods'
             model_input['schema_version'] += '-price-methods'
+    if 'valuation_method_owner' in subject:
+        from app.services.valuation_method_owner import attach_semantic
+        attach_semantic(model_input, subject['valuation_method_owner'])
+    if personal_holder_context is not None:
+        from app.services.exact_research_holder_review import validate_context
+        validate_context(personal_holder_context)
+        if personal_holder_context['ticker'] != model_input['ticker']:
+            raise ValueError('personal_holder_b2_subject_changed')
+        model_input['personal_holder_context'] = deepcopy(personal_holder_context)
+        model_input['prompt_version'] += '-personal-holder-v1'
+        model_input['schema_version'] += '-personal-holder-v1'
     branches = contract.capabilities(model_input)
     model_input.update(allowed_stances=sorted({r['stance'] for r in branches}),
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),
@@ -354,6 +365,13 @@ def semantic_input(request):
 
 def provider_payload(request, *, expected_request_sha256):
     from scripts.kis_eps_wire_calibration import verified
+    model_input = semantic_input(request)
+    if 'valuation_method_owner' in model_input:
+        from app.services.valuation_method_owner import verify_semantic
+        verify_semantic(model_input)
+    if 'personal_holder_context' in model_input:
+        from app.services.exact_research_holder_review import validate_context
+        validate_context(model_input['personal_holder_context'])
     if is_compact(request):
         verified(request, compact.CONTRACT)
         model_input = semantic_input(request)

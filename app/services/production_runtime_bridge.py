@@ -226,11 +226,23 @@ class ProductionRuntimeBridgeV1:
         child = getattr(self, 'child', None)
         if child is not None:
             cohort = child.plan.cohort
+            private_context = None
+            private_holder = getattr(self, 'exact_research_holder', None)
+            if private_holder is not None:
+                from app.services.exact_research_holder_review import build_context
+                approved_scope = self.exact_research_scope
+                if (child.include_summary or len(cohort.subjects) != 1
+                        or approved_scope['ticker'] != cohort.subjects[0].ticker):
+                    raise ValueError('personal_holder_requires_exact_approved_scope')
+                private_context = build_context(*private_holder, ticker=approved_scope['ticker'],
+                    completed_session=approved_scope['execution_window']['completed_session'],
+                    analysis_as_of=approved_scope['analysis_as_of'])
             session = ProductionMonitoringSession(directory/'canonical', market=child.market,
                 generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
                 source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
                 compact_model_input=child.plan.batch_local_dependencies and (
                     child.include_summary or getattr(self, 'exact_research_compact', False)),
+                economic_method_scenarios=True, personal_holder_context=private_context,
                 **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}),
                 **({'core_recovery_enabled':True} if child.plan.core_timeout_retry_mode else {}))
             return session, collection

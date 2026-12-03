@@ -25,6 +25,10 @@ from app.services.vnext_execution_profile import SOL_HIGH_V1
 SHA = r"^[a-f0-9]{64}$"
 # Reviewed ac4fae74's unchanged V2 schema and validation behavior. Read only.
 _LEGACY_VALIDATOR_SHA256 = '13ad4d005c57d7a21f2973d08b7b0abb1acd92e74ba07401c30650506ee040eb'
+# Verified 9d3afb05 compact request-owner, V2, wire, compact-output and input
+# projector files; the retained KR6/US14 authorizations carry this exact pin.
+_LEGACY_COMPACT_VALIDATOR_SHA256 = 'e2b313bd2357cf1ed5952ca588939f3c1845614a4f0276cbd21a9a25463d5cab'
+_EXTENDED_B2_CONTEXT_KEYS = frozenset({'personal_holder_context', 'valuation_method_catalog', 'valuation_method_owner'})
 
 
 def file_sha(module):
@@ -100,6 +104,15 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
         from app.services import model_input_projection
 
         validators.extend((file_sha(compact), file_sha(model_input_projection)))
+    if 'valuation_method_owner' in current or 'valuation_method_catalog' in current:
+        from app.services import valuation_method_owner, valuation_method_scenarios, valuation_history_windows
+
+        validators.extend(file_sha(module) for module in (
+            valuation_method_owner, valuation_method_scenarios, valuation_history_windows))
+    if 'personal_holder_context' in current:
+        from app.services import exact_research_holder_review
+
+        validators.append(file_sha(exact_research_holder_review))
     return cls(
         generation_id=generation_id, source_generation_id=source_generation_id,
         ticker=current["ticker"], security_id=current["security_id"],
@@ -114,6 +127,8 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
 def verify_authorization(request, authorization, *, generation_id, source_envelope_sha256,
                          owner_sha256, core_sha256, pass_a_sha256, pass_b_sha256, source_generation_id=None,
                          archived=False):
+    if type(archived) is not bool:
+        raise ValueError('production_b2_archive_mode_invalid')
     if type(authorization) not in (ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2):
         raise ValueError('production_b2_authorization_type')
     expected = authorize_b2(request, generation_id=generation_id,
@@ -121,8 +136,12 @@ def verify_authorization(request, authorization, *, generation_id, source_envelo
         core_sha256=core_sha256, pass_a_sha256=pass_a_sha256, pass_b_sha256=pass_b_sha256,
         retries=authorization.transport_form_retries, source_generation_id=source_generation_id,
         execution_profile=SOL_HIGH_V1 if type(authorization) is ProductionB2ExecutionAuthorizationV2 else None)
-    if archived and not canonical.is_compact(request) and authorization.validator_sha256 == _LEGACY_VALIDATOR_SHA256:
-        expected = expected.model_copy(update={'validator_sha256': _LEGACY_VALIDATOR_SHA256})
+    legacy_pin = _LEGACY_COMPACT_VALIDATOR_SHA256 if canonical.is_compact(request) else _LEGACY_VALIDATOR_SHA256
+    if (archived and authorization.validator_sha256 == legacy_pin
+            and not _EXTENDED_B2_CONTEXT_KEYS.intersection(canonical.semantic_input(request))):
+        # Only the reviewed code pin is compatible. The current provider/schema
+        # reconstruction and every other authorization field must still match.
+        expected = expected.model_copy(update={'validator_sha256': legacy_pin})
     if expected != authorization:
         raise ValueError("production_b2_detached_authorization_drift")
 
@@ -201,7 +220,7 @@ def _read_wire_output(raw, schema, request):
 
 async def _execute_b2(request, authorization, *, current_binding, transport, directory, deferred_retry, bounded_saved,
                       isolate_output):
-    verify_authorization(request, authorization, **current_binding)
+    verify_authorization(request, authorization, **current_binding, archived=bounded_saved)
     frozen = deepcopy(request)
     payload = canonical.provider_payload(frozen, expected_request_sha256=authorization.request_sha256)
     from app.services.research_artifact_budget import artifact_role
@@ -225,7 +244,7 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
         attempts = []
         ordinals = range(1, authorization.transport_form_retries + 2)
     for ordinal in ordinals:
-        verify_authorization(frozen, authorization, **current_binding)
+        verify_authorization(frozen, authorization, **current_binding, archived=bounded_saved)
         if request != frozen:
             raise ValueError("production_b2_request_mutation")
         row = {"ordinal": ordinal, "request_sha256": authorization.request_sha256,
@@ -406,7 +425,7 @@ def _accepted_b2(authorization, expanded, attempts, *, wire=None, proof=None):
     return result
 
 
-def verify_accepted_artifact(directory, result, expected_authorization):
+def verify_accepted_artifact(directory, result, expected_authorization, *, archived=False):
     """Read canonical stored request, original raw and versioned accepted proof."""
     from app.services.research_artifact_budget import plain_path
 
@@ -432,7 +451,7 @@ def verify_accepted_artifact(directory, result, expected_authorization):
         auth = parse_authorization(auth_record, execution_profile=profile)
         scope = auth.model_dump(include={'generation_id', 'source_generation_id', 'source_envelope_sha256',
                                         'owner_sha256', 'core_sha256', 'pass_a_sha256', 'pass_b_sha256'})
-        verify_authorization(request, auth, **scope)
+        verify_authorization(request, auth, **scope, archived=archived)
         binding = dict(ordinal=attempt['ordinal'], generation_id=auth.generation_id, request_sha256=auth.request_sha256,
                        authorization_sha256=digest(auth_record))
         if (auth.model_dump(mode='json') != auth_record or result['authorization_sha256'] != binding['authorization_sha256']

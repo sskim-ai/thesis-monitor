@@ -80,6 +80,94 @@ def official_identity(scope, profile):
     return security, receipt
 
 
+def _routing_pin(pin, cutoff):
+    captured = datetime.fromisoformat(pin['captured_at'])
+    if captured.utcoffset() is None or captured > cutoff:
+        raise ValueError('exact_research_shared_routing_after_cutoff')
+    return _raw(pin)
+
+
+def _retained_submissions(root, cik, cutoff):
+    """Read the provider owner's current retained pair, then freeze exact bytes.
+
+    The shared root is operator configured.  A request supplies neither paths
+    nor CIK.  The official ticker catalog resolves CIK and the original receipt
+    must prove the exact SEC request, successful status, body and capture time.
+    A new retained issuer therefore needs no per-ticker engine-policy edit.
+    """
+    root = Path(root)
+    if (not root.is_absolute() or not root.is_dir()
+            or any(p.is_symlink() for p in (root, *root.parents))
+            or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022):
+        raise ValueError('exact_research_shared_sec_root_unqualified')
+    body, proof = root/('CIK'+cik+'.json'), root/('CIK'+cik+'.receipt.json')
+    for path in (body, proof):
+        if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid()
+                or path.stat().st_nlink != 1 or path.stat().st_mode & 0o022
+                or not 0 < path.stat().st_size <= 32 * 1024**2):
+            raise ValueError('exact_research_retained_submissions_pair_missing')
+    raw, receipt_raw = body.read_bytes(), proof.read_bytes()
+    receipt = json.loads(receipt_raw)
+    captured = datetime.fromisoformat(receipt['captured_at'])
+    request = receipt['request']
+    if (receipt.get('provider') != 'sec_edgar' or receipt.get('status') != 200
+            or request != {'method':'GET', 'url':f'https://data.sec.gov/submissions/CIK{cik}.json'}
+            or receipt.get('raw_sha256') != sha256_bytes(raw)
+            or captured.utcoffset() is None or captured > cutoff):
+        raise ValueError('exact_research_retained_submissions_provenance_mismatch')
+    return dict(path=str(body), sha256=sha256_bytes(raw), captured_at=captured.isoformat(),
+                original_receipt=dict(path=str(proof), sha256=sha256_bytes(receipt_raw)))
+
+
+def shared_identity_route(scope, policy):
+    """Resolve an unseen ticker from common official maps, without request authority."""
+    catalog = policy.get('identity_routing')
+    if not isinstance(catalog, dict) or catalog.get('contract') != 'tm-shared-identity-routing-v1':
+        raise ExactResearchSourceRefusal('EXACT_RESEARCH_SHARED_IDENTITY_ROUTING_MISSING')
+    if scope.market == 'kr':
+        from app.providers.opendart_corp_codes import _parse_corp_code_zip
+
+        source = catalog['kr']
+        corp_pin, listing_pin = source['dart_corp_code_map'], source['listing_catalog']
+        issuers = [row for row in _parse_corp_code_zip(_routing_pin(corp_pin, scope.analysis_as_of))
+                   if row.stock_code == scope.ticker]
+        listing = json.loads(_routing_pin(listing_pin, scope.analysis_as_of))
+        if listing.get('contract') != 'official-security-routing-catalog-v1':
+            raise ValueError('exact_research_shared_listing_contract')
+        rows = [row for row in listing['securities'] if row.get('ticker') == scope.ticker
+                and row.get('exchange') == scope.exchange and row.get('country') == 'KR']
+        if len(issuers) != 1 or len(rows) != 1:
+            raise ValueError('exact_research_shared_listing_ambiguous_or_missing')
+        row = rows[0]
+        if (row['corp_code'] != issuers[0].corp_code
+                or row.get('identity_quality') not in {'verified', 'full'}
+                or row.get('identity_provider') not in {'official_exchange_identity', 'opendart', 'kiwoom'}
+                or not row.get('security_type') or not row.get('canonical_security_id')
+                or not row.get('original_receipt_sha256')
+                or not re.fullmatch(r'[a-f0-9]{64}', row['original_receipt_sha256'])):
+            raise ValueError('exact_research_shared_listing_basis_unqualified')
+        return dict(dart_corp_code_map=corp_pin,
+            listing_identity={key:row[key] for key in (
+                'corp_code','exchange','canonical_security_id','security_type','share_class') if key in row},
+            routing_provenance=dict(listing_sha256=listing_pin['sha256'],
+                original_receipt_sha256=row['original_receipt_sha256']))
+    source = catalog['us']
+    pin = source['ticker_exchange_map']
+    listing = json.loads(_routing_pin(pin, scope.analysis_as_of))
+    fields = listing['fields']
+    if len(fields) != len(set(fields)) or not {'cik','ticker','exchange'} <= set(fields):
+        raise ValueError('exact_research_sec_ticker_map_fields')
+    rows = [dict(zip(fields, row, strict=True)) for row in listing['data']]
+    rows = [row for row in rows if row['ticker'] == scope.ticker and str(row['exchange']).upper() == scope.exchange]
+    if len(rows) != 1 or not re.fullmatch(r'\d{1,10}', str(rows[0]['cik'])):
+        raise ValueError('exact_research_sec_ticker_map_ambiguous_or_missing')
+    cik = str(rows[0]['cik']).zfill(10)
+    submissions = _retained_submissions(source['submissions_root'], cik, scope.analysis_as_of)
+    return dict(cik=cik, sec_submissions=submissions, canonical_security_id=scope.exchange+':'+scope.ticker,
+                routing_provenance=dict(ticker_map_sha256=pin['sha256'],
+                    submissions_receipt_sha256=submissions['original_receipt']['sha256']))
+
+
 def _kr_discovery(scope, route, api_key):
     from app.providers.opendart_corp_codes import _parse_corp_code_zip
     pin = route['dart_corp_code_map']
@@ -154,15 +242,27 @@ async def discover_identity(scope, policy, *, approval, directory, settings, inn
     from app.services.public_capture_storage import FileCaptureArchive
     from app.services.vnext_public_capture import PublicTransport, public_descriptor
 
-    route = policy.get('identity_discovery', {}).get(scope.ticker)
-    if not scope.identity_discovery or route is None:
+    if not scope.identity_discovery:
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_OFFICIAL_IDENTITY_MISSING')
+    route = policy.get('identity_discovery', {}).get(scope.ticker)
+    if route is None:
+        try:
+            route = shared_identity_route(scope, policy)
+        except ExactResearchSourceRefusal:
+            raise
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            raise ExactResearchSourceRefusal('EXACT_RESEARCH_SHARED_IDENTITY_ROUTING_UNQUALIFIED') from error
     provider, label = ('opendart','OpenDART') if scope.market == 'kr' else ('sec_edgar','SEC')
     if scope.provider_caps.get(provider, 0) < 2:
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_IDENTITY_PROVIDER_BUDGET_REQUIRED')
     decision = registration._approval(approval)
     if decision.user_message_sha256 != scope.approval_plan_sha256 or decision.subjects != (scope.ticker,):
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_IDENTITY_APPROVAL_MISMATCH')
+    durable_json(Path(directory)/'identity-route.json', dict(
+        contract='tm-exact-private-identity-route-v1', request_id=scope.request_id,
+        request_sha256=scope.request_sha256, approval_plan_sha256=scope.approval_plan_sha256,
+        ticker=scope.ticker, market=scope.market, exchange=scope.exchange,
+        analysis_as_of=scope.analysis_as_of.isoformat(), route=route, route_sha256=digest(route)), exclusive=True)
     try:
         url, params, headers, parse = (_kr_discovery(scope, route, settings.opendart_api_key) if scope.market == 'kr'
                                      else _us_discovery(scope, route, settings.sec_user_agent))
@@ -176,7 +276,8 @@ async def discover_identity(scope, policy, *, approval, directory, settings, inn
     implementation = Path(__file__).resolve()
     store = FileCaptureArchive(Path(directory)/'identity', run_id=run, started_at=now.isoformat(),
         securities=[{'ticker':scope.ticker, 'research_request_sha256':scope.request_sha256}],
-        code_pins={str(implementation):sha256_bytes(implementation.read_bytes())}, enabled=True)
+        code_pins={str(implementation):sha256_bytes(implementation.read_bytes())}, enabled=True,
+        capture_providers=(label,))
     wire = httpx.Request('GET', url, params=params, headers=headers)
     request = {k:v for k,v in public_descriptor(wire).items() if k != 'page'}
     adapter = PublicTransport(store, run, secrets=(params.get('crtfc_key'),), inner=inner, interval=0,
@@ -393,10 +494,16 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
         durable_json(root/'exact-research-admission.json', admission, exclusive=True)
         if runtime_code_identity() != initial_code:
             raise ExactResearchSourceRefusal('EXACT_RESEARCH_SOURCE_CODE_CHANGED', official.get('identity_http'))
+        from app.services.exact_research_window import source_window
+        window = source_window(scope.ends_at, market)
+        durable_json(Path(directory)/'execution-window.json', window, exclusive=True)
+        if window['source_budget_seconds'] <= 0:
+            raise ExactResearchSourceRefusal('EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT',
+                source_accounting(ledger)['provider_http'])
         try:
             child, proof = await CanonicalProductionSourceBackend.prepare_exact_research(research_owner=owner,
                 settings=settings, run_ledger=ledger, root=root, frozen=frozen, compiler=compiler, credentials=credentials,
-                policy=source_rules, deadline=time.monotonic() + min(1800 if market == 'us' else 600, remaining), kis_plan=kis,
+                policy=source_rules, deadline=time.monotonic() + window['source_budget_seconds'], kis_plan=kis,
                 execution_generation=execution, mixed_limitations=market == 'us', transport=collector, native_settings=settings,
                 retained_sec=retained_sec or None)
         except (ValueError, TimeoutError) as error:

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
 from pathlib import Path
+import re
 from typing import Literal
 from xml.etree import ElementTree
 
@@ -71,7 +72,19 @@ class NewsRead(ContractModel):
         if (self.provider != PROVIDERS[self.market].name or target.ticker != self.subject
                 or self.provider_owner != PROVIDERS[self.market].__module__ + "." + PROVIDERS[self.market].__name__):
             raise ValueError("news_subject_provider_mismatch")
-        if not target.id or not target.canonical_security_id or not target.canonical_company_id:
+        # A database row number is not an issuer identity. Exact research owns
+        # an independently verified official listing before planning news, but
+        # deliberately has no production SecurityMaster row. This predicate
+        # admits its data shape only; Source admission and registration remain
+        # separate capabilities and are checked by their existing owners.
+        detached_official = (target.id is None and target.country == self.market.upper()
+            and target.identity_quality in {'verified','full'}
+            and target.identity_provider in {'opendart','kiwoom','official_exchange_identity','sec_official_identity'}
+            and target.security_type and target.exchange
+            and re.fullmatch(r'\d{8}' if self.market=='kr' else r'\d{10}',
+                (target.corp_code if self.market=='kr' else target.cik) or '') is not None)
+        if ((not target.id and not detached_official)
+                or not target.canonical_security_id or not target.canonical_company_id):
             raise ValueError("news_canonical_identity_required")
         aliases = NewsQueryService().aliases(target)
         if tuple(aliases) != self.aliases:

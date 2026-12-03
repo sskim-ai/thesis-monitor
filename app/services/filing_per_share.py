@@ -536,6 +536,8 @@ def _kr_regular_basis(row, price, series):
 
 
 def _quote_basis(row, price, series):
+    if price.get('current_price') is None:
+        return 'CURRENT_PRICE_UNAVAILABLE'
     if price.get('price_basis') not in ('close','regular_close','adjusted_close'):
         return 'UNRECOGNIZED_TRADED_PRICE_BASIS'
     if row['currency']!=price['currency']:

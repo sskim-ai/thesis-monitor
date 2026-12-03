@@ -25,7 +25,7 @@ _AUDIT_FIELDS = frozenset({
     'validated_source_metadata_sha256', 'valuation_view_sha256',
 })
 _AUDIT_OBJECTS = {'A': ('source_evidence_binding',), 'B': ('source_evidence_binding',),
-                  'B2': ('authority_digests',), 'CORE': (), 'MARKET': ()}
+                  'B2': ('authority_digests', 'valuation_method_owner'), 'CORE': (), 'MARKET': ()}
 _ENTRY_USES = {'ENTRY', 'PRICE_ENTRY_CONTEXT'}
 _CORE_USES = {'BUSINESS_CONTEXT', 'CONFIDENCE', 'EARNINGS_QUALITY_CONTEXT',
               'EXPECTATIONS_CONTEXT', 'HOLDER_STANCE', 'OVERALL_DIRECTION'}

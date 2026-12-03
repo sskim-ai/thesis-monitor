@@ -31,7 +31,8 @@ def context(tmp_path, inputs, monkeypatch):
             'validator_sha256', 'request_sha256', 'authority_sha256')})
     request = dict(provider_request=dict(input=dict(authority_digests={'context':digest(entry)})))
 
-    def verify(item, authorization, **actual_binding):
+    def verify(item, authorization, *, archived=False, **actual_binding):
+        assert type(archived) is bool
         assert item == request and authorization == auth and actual_binding == binding
 
     # Isolate archive storage from the wire policy; production uses verify_authorization.

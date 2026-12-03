@@ -95,7 +95,21 @@ class ProductionMonitoringSession:
     def __init__(self, root, *, market, generation_id, source, source_generation_id=None,
                  authority_native_v2=False, native_owner_parent=None, native_parent_scope=None,
                  manual_native_v1=False, manual_source_owner=None, frozen_cohort=None, cohort_source_owner=None,
-                 batch_local_dependencies=False, compact_model_input=False, core_recovery_enabled=False):
+                 batch_local_dependencies=False, compact_model_input=False, core_recovery_enabled=False,
+                 economic_method_scenarios=False, personal_holder_context=None):
+        if type(economic_method_scenarios) is not bool:
+            raise ValueError('explicit_economic_method_scenario_policy_required')
+        self.economic_method_scenarios = economic_method_scenarios
+        self.valuation_method_bundles = {}
+        self.personal_holder_context = deepcopy(personal_holder_context)
+        self._personal_holder_context_sha256 = (digest(self.personal_holder_context)
+                                               if self.personal_holder_context is not None else None)
+        if self.personal_holder_context is not None:
+            from app.services.exact_research_holder_review import validate_context
+            validate_context(self.personal_holder_context)
+            if (frozen_cohort is None or len(frozen_cohort.subjects) != 1
+                    or self.personal_holder_context['ticker'] != frozen_cohort.subjects[0].ticker):
+                raise ValueError('personal_holder_requires_exact_frozen_subject')
         if batch_local_dependencies and frozen_cohort is None:
             raise ValueError('partial_batch_requires_frozen_cohort')
         self.batch_local_dependencies = batch_local_dependencies
@@ -216,6 +230,10 @@ class ProductionMonitoringSession:
                         and read.task is asyncio.current_task()) else None
 
     def _verify_native_source(self):
+        private = getattr(self, 'personal_holder_context', None)
+        if ((digest(private) if private is not None else None)
+                != getattr(self, '_personal_holder_context_sha256', None)):
+            raise ValueError('personal_holder_session_context_drift')
         if self._active_local_read() is not None:
             return
         if self._frozen_cohort is not None:
@@ -559,6 +577,7 @@ class ProductionMonitoringSession:
             accepted=self.brows[ticker], core=self.cores[ticker], pass_a=self.arows[ticker],
             source_generation_id=self.source_gen, valuation_view=self.fresh_stocks[ticker]['valuation_view'],
             forward_view=self.source.get('forward_views', {}).get(ticker) if self.market=='kr' else None,
+            valuation_method_bundle=self.valuation_method_bundles.get(ticker),
             technical_flow_context=kr_flow_model_context(self.fresh_stocks[ticker],
                 ticker=ticker, market=self.market, security_id=self.bctx[ticker]['valuation_context']['security_id'],
                 source_context=self.bctx[ticker]))
@@ -572,4 +591,5 @@ class ProductionMonitoringSession:
         coverage, census = self.source["coverage"], self.source["census"]
         return b2.build_request(enabled=True, v1_request=first, coverage=coverage, census=census,
             coverage_sha=coverage["receipt_sha256"], census_sha=census["receipt_sha256"], legacy_records=legacy,
-            step2_quality=True, compact_wire=getattr(self, 'compact_model_input', False))
+            step2_quality=True, compact_wire=getattr(self, 'compact_model_input', False),
+            personal_holder_context=self.personal_holder_context)

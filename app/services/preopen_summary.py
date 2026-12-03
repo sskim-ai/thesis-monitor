@@ -183,6 +183,9 @@ def _stock_lines(stocks, labels, *, current):
         ):
             reason = None
         economic_scenario = _economic_scenario(review)
+        if (method := row.get('economic_method')) and method.get('candidate'):
+            from app.services.valuation_method_owner import presentation_lines
+            economic_scenario = presentation_lines(method, compact=True)[0]
         price_change = _OPENING_PRICE_CHANGES.get(result.price.status) if result else None
         price_signal = ([price_change or result.action, item.price_line]
                         if result and (price_change or result.review in {'CONFIRMED', 'CONFIRMED_CONDITIONAL'})

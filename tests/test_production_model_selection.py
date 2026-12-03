@@ -107,3 +107,45 @@ def test_changed_catalog_pin_and_missing_metadata_fall_back(tmp_path):
     absent = resolve_model_selection('regular-us', BINDING, now=NOW,
         configuration=ModelSelectionConfiguration(policy='FOLLOW_RECOMMENDED_AT_RUN_START'))
     assert absent.fallback_reason == 'MODEL_CATALOG_UNAVAILABLE'
+
+
+@pytest.mark.parametrize('source,reason', [
+    ('APP_SERVER_MODEL_LIST', 'RECOMMENDED_MODEL_DEFAULT_UNOBSERVED'),
+    ('CLI_DEBUG_MODELS', 'ACCOUNT_RECOMMENDATION_UNCONFIRMED'),
+])
+def test_priority_without_default_is_observation_only(tmp_path, source, reason):
+    models = [_model('gpt-6.2-sol'), _model('gpt-6.2-astra'), _model(SOL_HIGH_V1.model)]
+    for priority, row in zip((1, 2, 5), models, strict=True):
+        row.pop('isDefault')
+        row['priority'] = priority
+    selection = resolve_model_selection('regular-us', BINDING, now=NOW,
+        configuration=_configuration(tmp_path, models=models, source=source))
+    assert selection.catalog_observed_order == ('gpt-6.2-sol', 'gpt-6.2-astra', SOL_HIGH_V1.model)
+    assert selection.catalog_explicit_priorities == {row['model']: row['priority'] for row in models}
+    assert selection.catalog_high_supported == selection.catalog_observed_order
+    assert selection.catalog_default_flag_present is False
+    assert selection.catalog_candidate is None
+    assert selection.fallback_reason == reason
+    assert selection.effective_requested_model == SOL_HIGH_V1.model
+    assert selection.reasoning_effort == 'high'
+    assert selection.provider_resolved_model == 'UNOBSERVED'
+
+
+def test_explicit_default_is_not_overridden_by_priority_or_position(tmp_path):
+    leading = dict(_model('gpt-6.2-sol'), isDefault=False, priority=1)
+    qualified = dict(_model(SOL_HIGH_V1.model), priority=5)
+    selection = resolve_model_selection('regular-us', BINDING, now=NOW,
+        configuration=_configuration(tmp_path, models=[leading, qualified]))
+    assert selection.catalog_candidate == SOL_HIGH_V1.model
+    assert selection.catalog_observed_order[0] != selection.catalog_candidate
+    assert selection.fallback_reason is None
+
+
+def test_partial_default_flags_do_not_prove_unique_default(tmp_path):
+    unknown = _model('gpt-6.2-sol')
+    unknown.pop('isDefault')
+    selection = resolve_model_selection('regular-us', BINDING, now=NOW,
+        configuration=_configuration(tmp_path, models=[unknown, _model()]))
+    assert selection.catalog_candidate is None
+    assert selection.fallback_reason == 'RECOMMENDED_MODEL_DEFAULT_SCOPE_INCOMPLETE'
+    assert selection.effective_requested_model == SOL_HIGH_V1.model

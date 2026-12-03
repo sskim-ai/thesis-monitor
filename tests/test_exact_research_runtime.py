@@ -34,8 +34,11 @@ def transport(market='us', ticker='XACT', *, with_holder=False):
         identity_discovery=False, max_model_attempts=10, kiwoom_lane_start_sequence=None)
     stock = projection = None
     if with_holder:
-        stock = dict(handoff=dict(source=dict(bar_as_of_label='2026-11-13')))
-        context = dict(version='TM_RESEARCH_CONTEXT_V1', instrument=dict(ticker=ticker,market=market.upper(),exchange=exchange),
+        currency = 'KRW' if market == 'kr' else 'USD'
+        stock = dict(handoff=dict(source=dict(bar_as_of_label='2026-11-13'),
+            instrument=dict(symbol=ticker,market=market.upper(),exchange=exchange,currency=currency),
+            evidence=[dict(evidence_id='historical-evidence',text='Synthetic dated price-structure observation')]))
+        context = dict(version='TM_RESEARCH_CONTEXT_V1', instrument=dict(ticker=ticker,market=market.upper(),exchange=exchange,currency=currency),
             analysis_as_of=cutoff, stock=dict(receipt_reference='fixture.json',handoff_sha256=digest(stock['handoff']),
                 evidence_ids=['historical-evidence']), user_inputs={'available_cash': {'status':'UNKNOWN'}},
             independent_analysis={'summary':'synthetic independent analysis'},
@@ -144,31 +147,36 @@ def test_existing_lease_survives_common_parent_descriptor_close(tmp_path, monkey
     assert exact_research_spawn_options() == {}
 
 
-@pytest.mark.parametrize(('holder','economic','review','risks','action'), [
-    ('REVIEW','AVOID','AVOID',['risk'], 'REDUCE'), ('HOLD','ATTRACTIVE','REVIEW_NOW',[], 'ADD'),
-    ('HOLD','ATTRACTIVE','CONDITIONAL',[], 'HOLD'),
-])
-def test_final_holder_projection_uses_canonical_conditions_with_unknown_cash_quantity(
-        monkeypatch, holder, economic, review, risks, action):
+@pytest.mark.parametrize('action', ['HOLD','ADD','REDUCE','REVIEW'])
+def test_final_holder_projection_preserves_actual_model_choice_with_unknown_cash_quantity(monkeypatch, action):
     from app.services import monitoring_summary
-    common = dict(holder=holder, economic=economic, action_class=review, technical='ACCEPTED', action='공통 판단',
+    from app.services.exact_research_holder_review import build_context
+    from tests.test_exact_research_holder_review import reviewed_output
+    common = dict(holder='REVIEW', economic='ATTRACTIVE', action_class='REVIEW_NOW', technical='ACCEPTED', action='공통 판단',
                   preopen=dict(close_session='2026-11-16'))
     monkeypatch.setattr(monitoring_summary, 'accepted_stock_summary', lambda *a: common)
     frame = transport(with_holder=True)
     projection = frame['holder_context']
+    private_input = build_context(projection,frame['stock_reference'],ticker='XACT',
+        completed_session='2026-11-16',analysis_as_of=frame['request_scope']['analysis_as_of'])
+    adjudicated = reviewed_output(private_input,action)
     plan = SimpleNamespace(base=SimpleNamespace(accepted_calibration=SimpleNamespace(
         decision={'holder_reason':'수락한 보유 검토 근거'})),
-        b2_result={'output':{'new_buyer_shadow':{'active_risk_refs':risks}}},
-                           acceptance_sha256='d'*64)
+        b2_result={'output':{'new_buyer_shadow':{'active_risk_refs':['risk'],'personal_holder_review':adjudicated}}},
+        b2_request={'provider_request':{'input':{'personal_holder_context':private_input}}}, acceptance_sha256='d'*64)
     args = dict(packet=SimpleNamespace(ticker='XACT'),plan=plan,entry_context={},company_text_sha256='e'*64)
-    first = project_holder(projection,frame['stock_reference']['handoff']['source'],**args)
+    first = project_holder(projection,frame['stock_reference'],**args)
     changed = deepcopy(projection)
     changed['context']['user_inputs']['average_cost']={'status':'EXAMPLE','value':'10000'}
     changed['sha256']=digest(changed['context'])
-    second = project_holder(changed,frame['stock_reference']['handoff']['source'],**args)
-    assert first['review']['state'] == second['current']['action'] == action
+    with pytest.raises(ValueError,match='request_projection_changed'):
+        project_holder(changed,frame['stock_reference'],**args)
+    assert first['review']['state'] == first['current']['action'] == action
     assert first['current']['actual_execution'] != 'CONDITIONAL_ON_SUPPLIED_ASSUMPTIONS'
     assert first['chart']['disposition'] == 'HISTORICAL_REFERENCE_ONLY'
-    assert first['company_text_sha256'] == second['company_text_sha256']
-    assert first['canonical_b2_sha256'] == second['canonical_b2_sha256']
-    assert first['context_sha256'] != second['context_sha256']
+    assert first['company_text_sha256'] == 'e'*64
+    assert first['adjudication']['output'] == adjudicated
+    assert first['adjudication']['review_sha256'] == digest(adjudicated)
+    del plan.b2_result['output']['new_buyer_shadow']['personal_holder_review']
+    with pytest.raises(ValueError,match='model_adjudication_missing'):
+        project_holder(projection,frame['stock_reference'],**args)

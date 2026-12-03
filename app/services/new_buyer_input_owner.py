@@ -470,7 +470,7 @@ def technical_structure_context(context, selected, scenario):
 
 
 def build_request(*, settings, context, accepted, core, pass_a, source_generation_id,
-                  valuation_view=None, forward_view=None, technical_flow_context=None):
+                  valuation_view=None, forward_view=None, technical_flow_context=None, valuation_method_bundle=None):
     if not settings.newbuyer_qualified_valuation_shadow:
         return None
     before = digest([context, accepted, core, pass_a])
@@ -518,6 +518,11 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
                        context=digest(context)))
     if 'native_technical_context' in context:
         subject['native_technical_context'] = deepcopy(context['native_technical_context'])
+    if valuation_method_bundle is not None:
+        from app.services.valuation_method_owner import bind_request_context, verify_bundle
+        valuation_method_bundle = bind_request_context(valuation_method_bundle, context, valuation_view)
+        verify_bundle(valuation_method_bundle, authority=subject['frozen_authority'])
+        subject['valuation_method_owner'] = deepcopy(valuation_method_bundle)
     if technical_flow_context is not None:
         if (technical_flow_context['ticker'] != ticker
                 or technical_flow_context['security_id'] != subject['security_id']

@@ -209,6 +209,9 @@ def _first_failure(exc, stage):
         failure.update(code=exc.receipt['code'], artifact_scan=dict(exc.receipt))
     if type(exc) is ModelPromptSizeExceeded:
         failure.update(code='RESEARCH_MODEL_PROMPT_LIMIT_EXCEEDED', model_input=dict(exc.receipt))
+    from app.services.exact_research_window import ExactResearchModelWindowInsufficient
+    if type(exc) is ExactResearchModelWindowInsufficient:
+        failure['code'] = 'EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT'
     return failure
 
 

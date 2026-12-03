@@ -230,7 +230,7 @@ def saved_b2_transport(*, binding, runtime_root, market, opening_session, invoca
         if (type(auth) is not ProductionB2ExecutionAuthorizationV2
                 or auth.generation_id != first.generation_id or auth.source_generation_id != first.source_generation_id):
             raise ValueError('saved_b2_base_generation_drift')
-        verify_authorization(request, auth, **current)
+        verify_authorization(request, auth, **current, archived=True)
         payload = provider_payload(request, expected_request_sha256=auth.request_sha256)
         targets.append(SavedB2Target(ticker=auth.ticker, security_id=auth.security_id,
             payload_sha256=digest(payload), authorization_sha256=digest(auth.model_dump(mode='json')),
@@ -400,6 +400,9 @@ class OfficialProductionModelTransport:
             from app.services.research_no_send_run import core_recovery_has_time, current_stage_timer
             if (timer := current_stage_timer()) is not None:
                 timer.check()
+            if getattr(self, 'exact_research_model_window', False):
+                from app.services.exact_research_window import require_model_window
+                require_model_window(timer)
             if dynamic and 'core_recovery' in slot_scope and not core_recovery_has_time():
                 raise CoreRecoveryDeadlineBeforeDispatch('core_recovery_completion_reserve_required')
             attempt = dict(attempt_id=path.name, ordinal=ordinal, prompt_sha256=sha256_bytes(prompt),

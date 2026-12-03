@@ -227,6 +227,11 @@ explain that limit without inventing a basis or repeating backend availability n
 Separate the current price judgment, any adopted historical scenario and the condition that
 would change the economic action. Keep Holder and technical timing independent.
 '''
+    if 'valuation_method_owner' in model_input:
+        from app.services.valuation_method_owner import B2_PROMPT
+        prompt += '\n' + B2_PROMPT
+    if 'personal_holder_context' in model_input:
+        prompt += '\n' + model_input['personal_holder_context']['instructions']
     if 'native_technical_context' not in model_input:
         return prompt
     prompt = ('Judge NewBuyer fundamental/valuation attractiveness and, separately, the supplied native technical evidence.'
@@ -478,6 +483,15 @@ def output_schema(model_input):
             fields['economic_price_review'] = v1.obj(review)
         if 'native_technical_context' in model_input:
             fields['technical_assessment'] = technical_assessment_schema(model_input)
+        if 'valuation_method_owner' in model_input:
+            from app.services.valuation_method_owner import verify_semantic
+            from app.services.valuation_method_scenarios import selection_schema
+            verify_semantic(model_input)
+            fields['method_scenario_review'] = selection_schema(model_input['valuation_method_catalog'])
+        if 'personal_holder_context' in model_input:
+            from app.services.exact_research_holder_review import schema, validate_context
+            validate_context(model_input['personal_holder_context'])
+            fields['personal_holder_review'] = schema(model_input['personal_holder_context'])
         branches.append(v1.obj(fields))
     return dict(anyOf=branches)
 
@@ -545,6 +559,18 @@ def validate_output(output, model_input):
             technical_reason(technical['reason'], refs)
         except ValueError:
             errors.append('NATIVE_TECHNICAL_REASON_UNBOUND')
+    if 'valuation_method_owner' in model_input:
+        from app.services.valuation_method_owner import accept_selection
+        try:
+            accept_selection(output['method_scenario_review'], model_input)
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append('VALUATION_METHOD_SELECTION_REJECTED:' + str(exc))
+    if 'personal_holder_context' in model_input:
+        from app.services.exact_research_holder_review import validate_output as validate_holder
+        try:
+            validate_holder(output['personal_holder_review'], model_input['personal_holder_context'])
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append('PERSONAL_HOLDER_REVIEW_REJECTED:' + str(exc))
     return dict(status='FAIL' if errors else 'PASS',errors=errors,
         model_judgment_observed=False,economic_correctness_proven=False,
         new_source_facts=False,scope='NEWBUYER_V2_OFFLINE_SHADOW_ONLY')
@@ -564,4 +590,7 @@ def presentation_plan(output, model_input):
         plan['technical_assessment'] = deepcopy(output['technical_assessment'])
     if 'economic_price_review' in output:
         plan['economic_price_review'] = deepcopy(output['economic_price_review'])
+    if 'method_scenario_review' in output:
+        from app.services.valuation_method_owner import projection
+        plan['valuation_method'] = projection(model_input, output)
     return plan

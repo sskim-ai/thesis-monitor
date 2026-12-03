@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import asdict
 from datetime import datetime
 import json
+from pathlib import Path
 import socket
 import sqlite3
 
@@ -26,8 +27,8 @@ from tests.test_exact_research_runtime import transport
 from tests.test_official_codex_shadow_transport import invocation
 
 
-@pytest.mark.parametrize(('market','personalized'), [('kr',True),('us',False)])
-def test_exact_owner_routes_to_common_model_validate_render(tmp_path, monkeypatch, market, personalized):
+@pytest.mark.parametrize(('market','action'), [('kr','HOLD'),('kr','REDUCE'),('us','ADD'),('us',None)])
+def test_exact_owner_routes_to_common_model_validate_render(tmp_path, monkeypatch, market, action):
     from app.services import research_artifact_budget as artifacts
     from tests import exact_research_fixture
     from tests.test_exact_research_source import CAPS
@@ -44,12 +45,47 @@ def test_exact_owner_routes_to_common_model_validate_render(tmp_path, monkeypatc
         return artifacts.os.statvfs_result(fields)
     monkeypatch.setattr(artifacts.os,'statvfs',fixture_free_space)
     ticker = 'XACT' if market == 'us' else '123456'
+    personalized=action is not None
     frame = transport(market, ticker, with_holder=personalized)
     scope = frame['request_scope']
+    envelope=None
+    if personalized and market=='us':
+        # Original Stock receipt and normalized envelope were produced by the
+        # MCP's actual accept_handoff / bound_common_holder_context boundaries.
+        fixture=json.loads((Path(__file__).parent/'fixtures/exact_research_full_stock_context.json').read_bytes())
+        ticker=fixture['holder_context']['context']['instrument']['ticker']
+        scope['ticker']=ticker
+        frame['stock_reference']=fixture['stock_receipt']
+        frame['holder_context']=fixture['holder_context']
+        frame['holder_context']['context']['analysis_as_of']=scope['analysis_as_of']
+        frame['holder_context']['sha256']=digest(frame['holder_context']['context'])
+        envelope=dict(payload=frame['holder_context']['context'],sha256=frame['holder_context']['sha256'])
+        scope.update(stock_receipt_sha256=digest(frame['stock_reference']),context_sha256=envelope['sha256'])
+    elif personalized and action=='REDUCE':
+        frame['holder_context']['context']['independent_analysis']['summary']=(
+            'synthetic independent analysis: recent weakness and concentration favor a reduction review')
+        frame['holder_context']['sha256']=digest(frame['holder_context']['context'])
+        scope['context_sha256']=frame['holder_context']['sha256']
     at = datetime.fromisoformat(scope['analysis_as_of'])
     scope.update(run_id='MODEL_TEST_'+market.upper(), provider_caps=CAPS, max_http=sum(CAPS.values()),
                  kiwoom_lane_start_sequence=0)
     scope['execution_window']['completed_session'] = registration.completed_clock(market, at)['target']
+    if personalized:
+        from app.services.exact_research_holder_review import build_context
+        from tests.test_exact_research_holder_review import reviewed_output
+        from tests import production_entrypoint_wire_fixture as fixture_wire
+        private=build_context(frame['holder_context'],frame['stock_reference'],ticker=ticker,
+            completed_session=scope['execution_window']['completed_session'],analysis_as_of=scope['analysis_as_of'])
+        original=fixture_wire.raw_schema_response
+        def synthesize(schema):
+            if set(schema.get('properties',{}))=={'review','rationale','counterevidence',
+                    'stock_evidence_reviews','future_scenario_reviews'}:
+                return reviewed_output(private,action)
+            return original(schema)
+        monkeypatch.setattr(fixture_wire,'raw_schema_response',synthesize)
+    durable_json(tmp_path/'COMMON_TRANSPORT.json',frame,exclusive=True)
+    if envelope is not None:
+        durable_json(tmp_path/'ORIGINAL_HOLDER_ENVELOPE.json',envelope,exclusive=True)
 
     async def source(**kwargs):
         assert 'holder_context' not in kwargs['transport'] and 'stock_reference' not in kwargs['transport']
@@ -93,10 +129,18 @@ def test_exact_owner_routes_to_common_model_validate_render(tmp_path, monkeypatc
     assert not result['terminal']['normal_messages_sent']
     assert 'personal_holder' not in messages[0]
     for path in (tmp_path/'common'/'runtime').glob('**/approved-input/prompt.txt'):
-        assert 'synthetic independent analysis' not in path.read_text()
+        authorization=json.loads((path.parent.parent/'production-authorization.json').read_bytes())
+        assert ('synthetic independent analysis' in path.read_text()) == (personalized and authorization['stage']=='B2')
     if personalized:
         finding = result['holder']['finding']
         assert result['holder']['disposition'] == 'CONSUMED' and finding == messages[1]['personal_holder']
         assert finding['company_text_sha256'] == messages[1]['content_sha256']
+        assert finding['current']['action']==action
+        assert finding['review']['state']==action
+        assert finding['adjudication']['output']==reviewed_output(private,action)
+        assert finding['adjudication']['request_context_sha256']==digest(private)
+        if private['projection']['context']['future_scenarios']:
+            assert '미래 가정 1:' in finding['text']
+            assert '미체결·체결 전 조건 실패 시 추가 거래는 없습니다.' in finding['text']
     else:
         assert result['holder'] is None and 'personal_holder' not in messages[1]
