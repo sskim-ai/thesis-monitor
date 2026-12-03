@@ -268,9 +268,14 @@ def _check_details(payload, summary, dates, *, snapshot):
                          "symbol_price_window_scope_invalid")
                 locator += f"/{item.data['offset']}"
             elif kind == "summary":
-                _require(set(item.data) == {"schema", "instrument", "generated_at", "provider", "currency",
-                                            "volume_unit", "trading_value_unit", "code_decision", "limitations",
-                                            "latest", "history", "supply_demand"}, "symbol_summary_scope_invalid")
+                fields = {"schema", "instrument", "generated_at", "provider", "currency", "volume_unit",
+                          "trading_value_unit", "code_decision", "limitations", "latest", "history", "supply_demand"}
+                accounting = {"request_id", "broker_HTTP_request_count"}
+                _require(set(item.data) in (fields, fields | accounting), "symbol_summary_scope_invalid")
+                if accounting <= item.data.keys():
+                    request_id, calls = item.data["request_id"], item.data["broker_HTTP_request_count"]
+                    _require(isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", request_id)
+                             and type(calls) is int and calls >= 0, "symbol_summary_accounting_invalid")
             else:
                 _require(set(item.data) == {kind}, "symbol_detail_scope_invalid")
             _require(tf in PERIODS and item.evidence_id == locator and ref == summary.source_reference
