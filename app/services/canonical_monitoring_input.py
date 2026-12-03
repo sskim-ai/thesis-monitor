@@ -165,13 +165,16 @@ def a_input(view, cat, sub, chain, authority, *, business_assessment=None):
         from app.services.unified_snapshot_contract import digest
         exclusions = {}
         compatible = pass_a_filing_context(view, final, exclusions=exclusions,
-                                           prohibited_refs=set(authority['pass_a_visibility_exclusions']))
+                                           prohibited_refs=set(authority['pass_a_visibility_exclusions']),
+                                           assessment=business_assessment)
         if compatible:
             final['filing_context_only'] = compatible
         if business_assessment:
             scoped = pass_a_business_assessment(final, business_assessment, exclusions=exclusions)
             if any(scoped.values()) or compatible:
                 final['business_assessment'] = scoped
+            gate['receipt']['business_context_coverage'] = _pass_a_assessment_coverage(
+                business_assessment, scoped, exclusions)
         if exclusions:
             gate['receipt']['business_context_exclusions'] = exclusions
         if compatible or 'business_assessment' in final:
@@ -199,7 +202,24 @@ def pass_a_business_assessment(final, assessment, *, exclusions=None):
     return result
 
 
-def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=()):
+def _pass_a_assessment_coverage(assessment, scoped, exclusions):
+    result = {}
+    for kind, expected in assessment.items():
+        rows = []
+        for row in expected:
+            key = row.get('facet') or row['observation_id']
+            visible = row in scoped[kind]
+            entry = dict(key=key, source_refs=list(row['evidence_refs']),
+                         status='TRANSFERRED' if visible else 'EXCLUDED')
+            if not visible:
+                entry['exclusion'] = exclusions[key]
+            rows.append(entry)
+        result[kind] = dict(expected=len(expected), transferred=len(scoped[kind]),
+                            excluded=len(expected) - len(scoped[kind]), rows=rows)
+    return result
+
+
+def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=(), assessment=None):
     from scripts.m12cq_two_pass_contract import pass_a_leakage_scan
 
     # A filing observation can explain the archetype without becoming a supporting claim.
@@ -221,7 +241,9 @@ def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=()):
         filings = _pass_a_sec_context(view, stock, owner, parents, filings, exclusions)
     else:
         filings = [row for row in filings if row['observation']['source_document_id'] in documents]
-    for row in (*filings, *_pass_a_cash_flow(view, parents)):
+    referenced = {ref for rows in (assessment or {}).values() for row in rows for ref in row['evidence_refs']}
+    balances = _pass_a_dart_balance_context(view, stock, owner, parents, referenced, exclusions)
+    for row in (*filings, *_pass_a_cash_flow(view, parents), *balances):
         if row['ref_id'] in prohibited_refs:
             exclusions[row['ref_id']] = 'A_EXPLICIT_SOURCE_EXCLUSION'
         elif pass_a_leakage_scan([row])['status'] == 'PASS':
@@ -229,6 +251,94 @@ def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=()):
         else:
             exclusions[row['ref_id']] = 'A_PRICE_OR_TECHNICAL_CONTENT'
     return available
+
+
+def _pass_a_dart_balance_context(view, stock, owner, parents, referenced, exclusions):
+    """Bind referenced DART balance-sheet rows to the eligible current CFS source."""
+    from app.services.kr_financial_lineage_service import opendart_field_lineage
+    from app.services.unified_snapshot_contract import digest
+
+    if not referenced or view.get('market') != 'kr' or owner.get('owner_type') != 'direct_opendart':
+        return []
+    rows = [row for row in stock.get('reported_absolute_context_fields', ())
+            if row.get('normalized_hash') in referenced
+            and (row.get('period_kind') == 'instant' or (row.get('original_lineage') or {}).get('sj_div') == 'BS')]
+    if not rows:
+        return []
+    packet = view['packet']
+    projection = view.get('projection') or {}
+    issuer, ticker = owner.get('issuer_identity'), view['ticker']
+    security = (view.get('valuation_view') or {}).get('security_id')
+    window = packet.get('source_time_domains', {}).get('business_window') or {}
+    # The producer's bound packet is the capture/availability owner. The selected
+    # current projection identifies the exact CFS bytes from which the row came.
+    if (owner.get('bridge_receipt') or owner.get('monitored_security') != ticker or stock.get('ticker') != ticker
+            or not isinstance(issuer, str) or len(issuer) != 8 or not issuer.isascii() or not issuer.isdecimal()
+            or not security or owner.get('selected_projection_sha256') != digest(projection)
+            or view.get('packet_sha256') != digest(packet)):
+        exclusions.update((row['normalized_hash'], 'DART_CONTEXT_PACKET_OR_OWNER_UNVERIFIED') for row in rows)
+        return []
+
+    keys = ('source_document_id', 'period_end', 'currency', 'statement_basis')
+    admitted_periods = {(p.get('source_receipt'), p.get('period_end'), p.get('currency'), p.get('statement_basis'))
+                        for p in parents if p.get('issuer_id') == f'DART:{issuer}' and p.get('source_ticker') == ticker
+                        and p.get('statement_basis') == 'consolidated'}
+    provenance_keys = (*keys, 'filing_date', 'canonical_company_id', 'raw_artifact_sha256')
+    originals = {tuple(row.get(key) for key in provenance_keys)
+                 for row in projection.get('fields', ())
+                 if row.get('source_provider') == 'opendart' and row.get('provider_issuer_id') == issuer
+                 and row.get('ticker') == ticker and row.get('canonical_security_id') == security
+                 and row.get('current_prior_role') == 'current' and row.get('formal_state') == 'FORMAL'
+                 and row.get('context_eligible') is True and not row.get('quality_errors')
+                 and tuple(row.get(key) for key in keys) in admitted_periods}
+    verified = {}
+    for row in rows:
+        ref = row['normalized_hash']
+        dates = _pass_a_filing_dates(row, row.get('period_end'), window)
+        raw_hash = row.get('raw_artifact_sha256')
+        if ref != digest({key: value for key, value in row.items() if key != 'normalized_hash'}):
+            reason = 'DART_CONTEXT_OBSERVATION_HASH_MISMATCH'
+        elif (row.get('source_provider') != 'opendart' or row.get('provider_issuer_id') != issuer
+                or row.get('ticker') != ticker or row.get('canonical_security_id') != security):
+            reason = 'DART_CONTEXT_ISSUER_OR_SECURITY_MISMATCH'
+        elif not dates:
+            reason = 'DART_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
+        elif (row.get('currency') != 'KRW' or row.get('unit') != row['currency'] or row.get('unit_scale') != 1):
+            reason = 'DART_CONTEXT_CURRENCY_OR_UNIT_MISMATCH'
+        elif (not raw_hash or len(raw_hash) != 64 or not row.get('canonical_company_id')
+                or tuple(row.get(key) for key in provenance_keys) not in originals):
+            reason = 'DART_CONTEXT_PARENT_OR_RAW_SOURCE_UNBOUND'
+        elif (row.get('context_eligible') is not True or row.get('quality_errors')
+                or row.get('source_use') != 'ABSOLUTE_CONTEXT_ELIGIBLE' or row.get('direction_eligible') is not False
+                or row.get('current_prior_role') != 'current'
+                or row.get('formal_state') != 'FORMAL' or row.get('period_kind') != 'instant'
+                or row.get('period_role') != 'point_in_time' or row.get('period_start') != row.get('period_end')
+                or row.get('consolidation_explicitly_proven') is not True):
+            reason = 'DART_CONTEXT_BALANCE_SHEET_SCOPE_UNQUALIFIED'
+        else:
+            occurrence = row.get('exact_source_occurrence') or {}
+            if (occurrence.get('corp_code') != issuer or occurrence.get('rcept_no') != row['source_document_id']
+                    or occurrence.get('reprt_code') != row.get('source_document_type')
+                    or occurrence.get('fs_div') not in (None, '', 'CFS') or occurrence.get('sj_div') != 'BS'
+                    or occurrence.get('account_id') != row.get('semantic')):
+                exclusions[ref] = 'DART_CONTEXT_ORIGINAL_OCCURRENCE_MISMATCH'
+                continue
+            lineage = opendart_field_lineage(occurrence, logical_field=row.get('metric'),
+                report_code=row['source_document_type'], source_column='thstrm_amount', selected=True,
+                requested_fs_div='CFS')
+            if (lineage != row.get('original_lineage') or lineage['lineage_verified'] is not True
+                    or lineage['source_row_identity'] != row.get('occurrence_id')
+                    or lineage['amount'] != row.get('value') or lineage['amount_period_end'] != row['period_end']):
+                exclusions[ref] = 'DART_CONTEXT_ORIGINAL_LINEAGE_MISMATCH'
+                continue
+            verified[ref] = dates
+            continue
+        exclusions[ref] = reason
+
+    return [dict(projected, observation=dict(projected['observation'], **verified[row['normalized_hash']],
+                 provider_issuer_id=issuer, raw_artifact_sha256=row['raw_artifact_sha256'],
+                 occurrence_id=row['occurrence_id'], valuation_or_recurring_profit_eligible=False))
+            for row, projected in _absolute_context_rows(view, stock, admits=lambda row: row['normalized_hash'] in verified)]
 
 
 def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
@@ -268,7 +378,7 @@ def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
         accession = source['source_document_id']
         end = source.get('report_end') or source.get('period_end')
         matches = [(currency, basis) for doc, period, currency, basis in bindings if doc == accession and period == end]
-        dates = _pass_a_sec_dates(source, end, window)
+        dates = _pass_a_filing_dates(source, end, window)
         if not dates:
             exclusions[row['ref_id']] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
             continue
@@ -301,7 +411,7 @@ def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
             exclusions[ref] = 'SEC_CONTEXT_ISSUER_MISMATCH'
         elif row.get('currency') != 'USD' or row.get('unit') != expected_unit:
             exclusions[ref] = 'SEC_CONTEXT_CURRENCY_OR_UNIT_MISMATCH'
-        elif not _pass_a_sec_dates(row, row.get('period_end'), window):
+        elif not _pass_a_filing_dates(row, row.get('period_end'), window):
             exclusions[ref] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
         elif (row.get('direction_eligible') is not False or not (
                 row.get('current_prior_role') == 'current' and key in bindings
@@ -313,13 +423,13 @@ def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
 
     if not graph:
         for source, row in _absolute_context_rows(view, stock, admits=admit_absolute):
-            dates = _pass_a_sec_dates(source, source['period_end'], window)
+            dates = _pass_a_filing_dates(source, source['period_end'], window)
             result.append(dict(row, observation=dict(row['observation'], **dates,
                 provider_issuer_id=issuer, valuation_or_recurring_profit_eligible=False)))
     return result
 
 
-def _pass_a_sec_dates(source, period_end, window):
+def _pass_a_filing_dates(source, period_end, window):
     # The frozen owner verified receipt availability when assembling this stock.
     try:
         query = datetime.fromisoformat(window['source_query_cutoff'])
