@@ -1,0 +1,230 @@
+"""Combine the current operating Watchlist with accepted research and the historical shortlist."""
+
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from pathlib import Path
+import json
+import sqlite3
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import NullPool
+from sqlmodel import Session, create_engine, select
+
+from app.models.security import SecurityMaster
+from app.services.dated_research_model import _timestamp
+from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
+from app.services.monitoring_registration_preview import _saved_registration_identity
+from app.services.readonly_schema_startup import SchemaStartupDenied, readonly_connection
+from app.services.security_identity_service import identity_source_tier, TIER_A_AUTHORITATIVE
+from app.services.stock_chart_saved_research import read_pinned
+from app.services.watchlist_service import list_watchlist_items
+from app.utils.tickers import normalize_ticker
+
+
+SHORTLIST = Path(__file__).with_name("monitoring_inventory_shortlist.json")
+RESEARCH_ERRORS = (OSError, ValueError, KeyError, TypeError, LookupError, AttributeError)
+_OPERATING_READ = ContextVar("inventory_operating_read", default=None)
+
+
+def inventory_connection_allowed(uri):
+    return uri is not None and uri == _OPERATING_READ.get()
+
+
+def read_operating_inventory(database, candidate_tickers):
+    """Use the existing Watchlist listing inside a single SQLite read-only snapshot."""
+    url = f"sqlite:///{database}"
+
+    def connect():
+        expected = database.as_uri() + "?mode=ro"
+        token = _OPERATING_READ.set(expected)
+        try:
+            return readonly_connection(url, read_tables={"watchlistitem", "securitymaster"})
+        finally:
+            _OPERATING_READ.reset(token)
+
+    engine = create_engine("sqlite://", creator=connect, poolclass=NullPool)
+    try:
+        with Session(engine, autoflush=False) as session:
+            session.connection().exec_driver_sql("BEGIN")
+            watchlist = list_watchlist_items(session)
+            tickers = set(candidate_tickers) | {row.ticker for row in watchlist}
+            identity = session.exec(select(
+                SecurityMaster.ticker, SecurityMaster.exchange, SecurityMaster.country, SecurityMaster.company_name,
+                SecurityMaster.identity_provider, SecurityMaster.identity_quality, SecurityMaster.canonical_security_id,
+            ).where(SecurityMaster.ticker.in_(tickers))).all()
+            return watchlist, {normalize_ticker(row.ticker): row for row in identity}
+    finally:
+        engine.dispose()
+
+
+def _exchange(value):
+    return " ".join(str(value or "").upper().replace("_", " ").split()) or None
+
+
+def _market(exchange):
+    if exchange in KR_EXCHANGES:
+        return "KR"
+    if exchange in US_EXCHANGES:
+        return "US"
+    return None
+
+
+def _official_identity(row, exchange, market):
+    return (row is not None and _exchange(row.exchange) == exchange and row.country == market
+            and row.identity_quality in {"verified", "full"}
+            and identity_source_tier(row.identity_provider, row.identity_quality) == TIER_A_AUTHORITATIVE
+            and bool(row.canonical_security_id and row.company_name.strip()))
+
+
+def _accepted_research(catalog):
+    results = {}
+    invalid = 0
+    for ticker, generations in (catalog or {}).get("research", {}).items():
+        ordered = []
+        for reference, entry in generations.items():
+            try:
+                model = read_pinned(entry["accepted"])
+                ordered.append((_timestamp(model["as_of"]), reference, model["as_of"]))
+            except RESEARCH_ERRORS:
+                invalid += 1
+        for _, reference, as_of in sorted(ordered, reverse=True):
+            try:
+                entry = generations[reference]
+                market = read_pinned(entry["input"])["research_view"]["market"].upper()
+                identity, _ = _saved_registration_identity(catalog, ticker, reference, market)
+            except RESEARCH_ERRORS:
+                invalid += 1
+                continue
+            results[ticker] = dict(
+                market=market, exchange=identity["exchange"], company_name=identity["company_name"],
+                research_reference=reference, analysis_as_of=as_of, research_status="RESEARCH_RESULT_READY",
+            )
+            break
+    return results, invalid
+
+
+def _operating_row(item, identity):
+    row_exchange = _exchange(item.exchange)
+    official_exchange = _exchange(identity.exchange) if identity is not None else None
+    exchange = official_exchange if row_exchange in (None, "KRX") and official_exchange else row_exchange
+    country = identity.country if identity is not None else None
+    market = _market(exchange) or (country if country in {"KR", "US"} else None)
+    verified = _official_identity(identity, exchange, market)
+    state = item.onboarding_state
+    if item.active and item.production_eligible and item.monitoring_requested and state == "ACTIVE":
+        category, next_step = "ACTIVE", "ALREADY_ACTIVE"
+    elif item.monitoring_requested and state in {"PENDING_ONBOARDING", "READY", "ONBOARDING_FAILED"}:
+        category = "PENDING"
+        next_step = "REVIEW_ONBOARDING_FAILURE" if state == "ONBOARDING_FAILED" else "ONBOARDING_IN_PROGRESS"
+    else:
+        category = "INACTIVE" if state in {"PAUSED", "INACTIVE"} or not item.monitoring_requested else "OPERATING_OTHER"
+        next_step = "REVIEW_EXISTING_REGISTRATION"
+    status = state if state != "ACTIVE" or category == "ACTIVE" else "ACTIVE_FLAGS_CONFLICT"
+    return dict(
+        market=market, ticker=normalize_ticker(item.ticker), exchange=exchange, category=category,
+        company_name=identity.company_name if verified else item.company_name,
+        operating_status=status, onboarding_state=state, active=item.active, production_eligible=item.production_eligible,
+        monitoring_requested=item.monitoring_requested, identity_status="OFFICIAL_SECURITY_MASTER" if verified else "OPERATING_WATCHLIST",
+        registration_next_step=next_step, candidate_origin=[], registration_approved=False,
+        research_status="NOT_VERIFIED", research_reference=None, analysis_as_of=None,
+    )
+
+
+def _candidate(ticker, research, historical, identity, operating_ready):
+    seed = research or historical
+    market = seed["market"]
+    exchange = _exchange(seed.get("exchange"))
+    if exchange is None and identity is not None and identity.country == market:
+        exchange = _exchange(identity.exchange)
+    verified = _official_identity(identity, exchange, market)
+    if research:
+        category = "RESEARCH_ACCEPTED_NOT_ACTIVE" if operating_ready else "RESEARCH_REGISTRATION_UNKNOWN"
+        next_step = "NEEDS_THESIS_AND_TRIGGERS" if verified else "NEEDS_IDENTITY"
+    else:
+        category, next_step = "WATCH_CANDIDATE", "NEEDS_RESEARCH"
+    return dict(
+        market=market, ticker=ticker, exchange=exchange, category=category,
+        company_name=identity.company_name if verified else seed.get("company_name"),
+        identity_status="OFFICIAL_SECURITY_MASTER" if verified else "ARCHIVED_OFFICIAL_PROFILE" if research else "UNVERIFIED",
+        operating_status="NOT_REGISTERED" if operating_ready else "UNKNOWN",
+        research_status=research["research_status"] if research else "NOT_VERIFIED",
+        research_reference=research["research_reference"] if research else None,
+        analysis_as_of=research["analysis_as_of"] if research else None,
+        candidate_origin=(["ACCEPTED_RESEARCH_CATALOG"] if research else []) + ([historical["origin"]] if historical else []),
+        registration_approved=False,
+        registration_next_step=next_step if operating_ready else "OPERATING_DB_UNAVAILABLE",
+    )
+
+
+def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=100):
+    now = datetime.now(timezone.utc).isoformat
+    sources = {}
+    historical = {}
+    try:
+        record = json.loads(SHORTLIST.read_bytes())
+        historical = {item["ticker"]: item for item in record["items"]}
+        sources["historical_shortlist"] = dict(status="READY", observed_at=now(), as_of=record["as_of"],
+                                               origin=record["origin"], entries=len(historical))
+    except RESEARCH_ERRORS:
+        sources["historical_shortlist"] = dict(status="UNAVAILABLE", observed_at=now())
+    research, invalid = _accepted_research(catalog)
+    sources["accepted_research_catalog"] = dict(
+        status="UNAVAILABLE" if catalog is None else "PARTIAL" if invalid else "READY",
+        observed_at=now(), listings=len(research), rejected_entries=invalid,
+    )
+    candidates = set(research) | set(historical)
+    operating = {}
+    identities = {}
+    try:
+        if database is None:
+            raise SchemaStartupDenied("inventory_database_not_configured")
+        watchlist, identities = read_operating_inventory(database, candidates)
+        operating = {normalize_ticker(item.ticker): _operating_row(item, identities.get(normalize_ticker(item.ticker)))
+                     for item in watchlist}
+        sources["operating_db"] = dict(status="READY", observed_at=now(), access="READ_ONLY")
+    except (SchemaStartupDenied, SQLAlchemyError, sqlite3.Error, OSError, ValueError):
+        sources["operating_db"] = dict(status="OPERATING_DB_UNAVAILABLE", observed_at=now(), access="READ_ONLY")
+    operating_ready = sources["operating_db"]["status"] == "READY"
+
+    entries = list(operating.values())
+    for ticker in sorted(candidates):
+        accepted, interest = research.get(ticker), historical.get(ticker)
+        if ticker in operating:
+            item = operating[ticker]
+            if accepted and item["market"] == accepted["market"] and item["exchange"] in (None, "KRX", accepted["exchange"]):
+                item.update({k: accepted[k] for k in ("research_status", "research_reference", "analysis_as_of")})
+                item["candidate_origin"].append("ACCEPTED_RESEARCH_CATALOG")
+            if interest and item["market"] == interest["market"]:
+                item["candidate_origin"].append(interest["origin"])
+        else:
+            if accepted and interest and accepted["market"] != interest["market"]:
+                interest = None
+            entries.append(_candidate(ticker, accepted, interest, identities.get(ticker), operating_ready))
+
+    by_market = [item for item in entries if market == "ALL" or item["market"] == market]
+    categories = {
+        "ACTIVE": {"ACTIVE"}, "PENDING": {"PENDING"},
+        "RESEARCH_READY": {"RESEARCH_ACCEPTED_NOT_ACTIVE", "RESEARCH_REGISTRATION_UNKNOWN"},
+        "WATCH_CANDIDATES": {"WATCH_CANDIDATE"},
+    }
+    matched = by_market if view == "ALL" else [item for item in by_market if item["category"] in categories[view]]
+    counts = dict(
+        operating_active=sum(item["category"] == "ACTIVE" for item in by_market) if operating_ready else None,
+        operating_pending=sum(item["category"] == "PENDING" for item in by_market) if operating_ready else None,
+        operating_inactive=sum(item["category"] == "INACTIVE" for item in by_market) if operating_ready else None,
+        operating_other=sum(item["category"] == "OPERATING_OTHER" for item in by_market) if operating_ready else None,
+        research_accepted=sum(item["research_status"] == "RESEARCH_RESULT_READY" for item in by_market),
+        research_accepted_not_active=sum(item["category"] == "RESEARCH_ACCEPTED_NOT_ACTIVE" for item in by_market)
+        if operating_ready else None,
+        watch_candidates=sum(item["category"] == "WATCH_CANDIDATE" for item in by_market),
+        matching=len(matched), returned=min(len(matched), limit),
+    )
+    status = "READY" if all(source["status"] == "READY" for source in sources.values()) else "PARTIAL"
+    if not operating_ready and not matched:
+        status = "OPERATING_DB_UNAVAILABLE"
+    return dict(
+        status=status, queried_at=now(), sources=sources, market=market, view=view, limit=limit,
+        counts=counts, items=matched[:limit], NO_SEND=True,
+        scope_note="The shortlist is historical. Any exact new ticker may be submitted for research preparation. "
+                   "Accepted research is one prerequisite for registration approval.",
+    )
