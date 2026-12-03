@@ -87,8 +87,16 @@ def issue(*, approval, scope, security, official_receipt, source_generation, pol
     received = datetime.fromisoformat(official_receipt['received_at'])
     identity = security.model_dump(mode='json')
     identity_http = official_receipt.get('identity_http', {})
-    if identity_http and (not scope.identity_discovery or identity_http != (
-            {'opendart': 1} if scope.market == 'kr' else {'sec_edgar': 1})):
+    submissions_receipt = official_receipt.get('submissions_discovery_receipt_sha256')
+    identity_counts = {'opendart': 1} if scope.market == 'kr' else {'sec_edgar': 1}
+    if submissions_receipt is not None:
+        if (scope.market != 'us' or not isinstance(submissions_receipt, str)
+                or not re.fullmatch(SHA, submissions_receipt) or scope.provider_caps.get('sec_edgar', 0) < 3
+                or identity_http != {'sec_edgar': 2}):
+            raise ValueError('exact_research_identity_http_not_approved')
+        identity_counts = {'sec_edgar': 2}
+    if identity_http and (not scope.identity_discovery or identity_http != identity_counts
+                         or any(type(value) is not int for value in identity_http.values())):
         raise ValueError('exact_research_identity_http_not_approved')
     if not (security.ticker == scope.ticker and security.exchange == scope.exchange
             and security.country == scope.market.upper() and security.canonical_security_id
