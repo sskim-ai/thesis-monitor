@@ -14,6 +14,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
 
 from app.services.monitoring_inventory import inventory_connection_allowed, monitoring_inventory
+from app.services.dated_research_model import digest, encoded
 from app.services.research_artifact_budget import plain_path
 from app.services.monitoring_registration_preview import preview_registration, request_registration
 from app.services.on_demand_research import prepare_research_request
@@ -23,6 +24,7 @@ from app.services.stock_chart_handoff import (
     MAX_BYTES, accept_handoff, decode_stock_chart_export, load_handoff_receipt,
 )
 from app.services.research_jobs import REQUEST_ID, ResearchJobs
+from app.services.research_personal_context import CONTEXT_ERRORS, CONTEXT_MAX_BYTES, CONTEXT_VERSION
 
 ACCEPT = "accept_stock_chart_technical"
 RESEARCH = "get_stock_chart_research_input"
@@ -125,6 +127,21 @@ def _job_tool(name, description, *, properties, required, statuses, read_only, d
               "missing": {"type":"array","items":{"type":"string","maxLength":100},"maxItems":32}}
     if name == REQUEST_JOB:
         result["approval_plan"] = {"type":"object"}
+    if name in {REQUEST_JOB, JOB_STATUS}:
+        result.update(
+            analysis_as_of=TICKER_PREVIEW_TOOL.input_schema["properties"]["analysis_as_of"],
+            phase={"enum": statuses}, model_executed={"type": "boolean"},
+            research_context={
+                "type": "object", "additionalProperties": False,
+                "required": ["version", "sha256", "stock_receipt_reference", "state"],
+                "properties": {
+                    "version": {"const": CONTEXT_VERSION},
+                    "sha256": {"type": "string", "pattern": r"^[a-f0-9]{64}$"},
+                    "stock_receipt_reference": TICKER_PREVIEW_TOOL.input_schema["properties"]["receipt_reference"],
+                    "state": {"enum": ["STORED", "BOUND", "CONSUMED"]},
+                },
+            },
+        )
     if name == MONITOR_CHANGE:
         result.update(executed={"const":False}, action=properties["action"])
     tool.output_schema = {"type":"object", "oneOf": [
@@ -137,10 +154,13 @@ def _job_tool(name, description, *, properties, required, statuses, read_only, d
 
 JOB_TOOLS = [
     _job_tool(REQUEST_JOB, "Plan an exact dated company research request or read its existing accepted result. "
+              "Optional TM_RESEARCH_CONTEXT_V1 carries private holder and independent technical notes with a stored Stock receipt. "
+              "Reuse the request ID, analysis cutoff and context when continuing. "
               "Execution requires separately verified local approval. NO_SEND.",
               properties={**JOB_SUBJECT, "intent":{"enum":["PLAN","EXECUTE_APPROVED"],"default":"PLAN"},
                           "analysis_as_of":TICKER_PREVIEW_TOOL.input_schema["properties"]["analysis_as_of"],
                           "stock_receipt_reference":TICKER_PREVIEW_TOOL.input_schema["properties"]["receipt_reference"],
+                          "context_json":{"type": "string", "minLength": 1, "maxLength": CONTEXT_MAX_BYTES},
                           "reuse_existing":{"type":"boolean"}, "request_fresh":{"type":"boolean"}},
               required=list(JOB_SUBJECT),statuses=["READY","APPROVAL_REQUIRED","QUEUED","RUNNING","FAILED",
                         "MISSING_SOURCE","UNSUPPORTED","REQUEST_CONFLICT","UNAVAILABLE"],read_only=False),
@@ -202,6 +222,7 @@ def _research(directory, arguments, archive, archive_sha):
     chart = result["external_technical_reference"]
     return {
         "receipt_reference": receipt,
+        "handoff_sha256": digest(encoded(record["handoff"])),
         "state": result["state"],
         "technical_context_status": RESEARCH_ONLY,
         "ticker": result["ticker"],
@@ -242,11 +263,15 @@ def _ticker_research(directory, arguments, catalog, archive, archive_sha):
     selected = result["saved_research"]
     accepted = None
     if selected:
-        original = selected["original_model"]
         accepted = dict(research_reference=selected["research_reference"], acceptance_status="ACCEPTED",
-                        analysis_as_of=selected["analysis_as_of"], citation_count=len(original["citations"]),
-                        overall=original["overall"]["state"], newbuyer=original["newbuyer"]["state"],
-                        holder_virtual=original["holder_virtual"]["state"], valuation=original["valuation"]["state"])
+                        analysis_as_of=selected["analysis_as_of"])
+        if "canonical_research" in selected:
+            accepted.update(result_contract=selected["result_contract"], phase=selected["stored_model"]["stage"])
+        else:
+            original = selected["original_model"]
+            accepted.update(citation_count=len(original["citations"]), overall=original["overall"]["state"],
+                            newbuyer=original["newbuyer"]["state"], holder_virtual=original["holder_virtual"]["state"],
+                            valuation=original["valuation"]["state"])
     entries = catalog["research"].get(result["ticker"], {})
     references = [
         {"research_reference": ref, "acceptance_status": "CATALOGED_AS_ACCEPTED"}
@@ -340,12 +365,14 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
             if params.name == REGISTRATION_PREVIEW:
                 return _reply(preview_registration(current_catalog(), arguments))
             if params.name == ACCEPT:
-                payload = decode_stock_chart_export(arguments["export_json"].encode("utf-8"))
-                accepted = accept_handoff(payload, artifact_dir=directory)
+                export = arguments["export_json"]
+                payload = decode_stock_chart_export(export.encode("utf-8"))
+                accepted = accept_handoff(payload, artifact_dir=directory, export_json=export)
                 return _reply({
                     "accepted": True,
                     "intake_status": accepted["status"],
                     "receipt_reference": accepted["artifact"],
+                    "handoff_sha256": digest(encoded(payload)),
                     "identity_status": accepted["identity"]["status"],
                     "technical_context_status": RESEARCH_ONLY,
                     "monitoring_registration": "UNCHANGED",
@@ -356,7 +383,8 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
             return _error("RESEARCH_ARTIFACT_NOT_FOUND")
         except (ValueError, RecursionError) as exc:
             code = str(exc)
-            known = code in SAFE_ERRORS or params.name == PREPARE_TICKER and code in TICKER_INPUT_ERRORS
+            known = (code in SAFE_ERRORS or code in CONTEXT_ERRORS
+                     or params.name == PREPARE_TICKER and code in TICKER_INPUT_ERRORS)
             return _error(code if known else "RESEARCH_INPUT_REJECTED")
         except (OSError, KeyError, BadZipFile):
             return _error("RESEARCH_ARTIFACT_UNAVAILABLE")

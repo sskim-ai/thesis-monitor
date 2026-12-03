@@ -1,4 +1,4 @@
-"""One dated research generation using the existing source and BLIND/ADJ runners."""
+"""Compile dated research requests and preserve historical result readback."""
 import argparse
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -8,11 +8,13 @@ from pathlib import Path
 import re
 
 from app.services.bounded_financial_acquisition import DART, DOMESTIC, FOREIGN
+from app.services.common_research_policy import COMMON_ENGINE, COMMON_STAGES, common_profile
 from app.services.dated_research_model import (
-    CompanySubjectNotInArchive, digest, encoded, load_bound_view, render_no_send, stock_chart_reference,
+    CompanySubjectNotInArchive, build_prompt, digest, encoded, load_bound_view, render_no_send, stock_chart_reference,
 )
 from app.services.on_demand_research import _cutoff, _venue, prepare_research_request
 from app.services.research_artifact_budget import plain_path
+from app.services.research_holder_context import bound_holder_context
 from app.services.stock_chart_handoff import load_handoff_receipt
 from app.services.stock_chart_saved_research import read_pinned, saved_ticker_research
 from app.services.unified_run_artifacts import durable_bytes, durable_json
@@ -38,12 +40,22 @@ def _window(request, market, cutoff):
     return dict(starts_at=start.isoformat(), ends_at=end.isoformat(), completed_session=str(session))
 
 
-def _require_open_window(plan):
+def _common_dispatch_start(plan):
+    cutoff = _cutoff(plan["analysis_as_of"])
+    if plan.get("identity_discovery") is True:
+        return max(_cutoff(plan["execution_window"]["starts_at"]), cutoff - timedelta(seconds=30))
+    return cutoff
+
+
+def _require_open_window(plan, *, dispatch=False):
     window = plan["execution_window"]
     if window is None:
         raise ValueError("explicit_execution_window_required")
     now = datetime.now(timezone.utc)
-    if plan.get("citation_recovery"):
+    if plan.get("engine_version") == COMMON_ENGINE and dispatch:
+        if not _common_dispatch_start(plan) <= now < _cutoff(window["ends_at"]):
+            raise ValueError("approved_common_research_window_closed")
+    elif plan.get("citation_recovery"):
         if not _cutoff(window["starts_at"]) <= now <= _cutoff(window["ends_at"]) - timedelta(seconds=PROFILE.timeout_seconds):
             raise ValueError("approved_recovery_window_closed")
     elif not _cutoff(window["starts_at"]) <= now < _cutoff(plan["analysis_as_of"]):
@@ -62,6 +74,33 @@ def compile_plan(request, *, output=None):
     generation = request["run_id"]
     if not REFERENCE.fullmatch(generation):
         raise ValueError("invalid_research_generation")
+    if request.get("engine_version") == COMMON_ENGINE:
+        profile = common_profile(request["common_research"], market)
+        window = _window(request, market, as_of)
+        if profile is None or window is None or not request.get("request_id") or any(request.get(key) for key in (
+            "citation_recovery", "live_stock_receipt_dir", "live_sources", "official_identity", "model_binary",
+            "original_financial", "company_archive", "research_reference",
+        )):
+            raise ValueError("exact_common_research_scope_required")
+        from app.services.research_holder_context import bound_common_holder_context
+
+        stock = _stock(request)
+        context = bound_common_holder_context(request, stock)
+        return dict(
+            engine_version=COMMON_ENGINE, ticker=ticker, market=market, exchange=exchange, run_id=generation,
+            analysis_as_of=as_of.isoformat(), execution_window=window, completed_session=window["completed_session"],
+            output_root=str(plain_path(Path(output).absolute())) if output is not None else None,
+            request_sha256=digest(encoded(request)), stock_receipt_sha256=request.get("stock_receipt_sha256"),
+            research_context_sha256=context["sha256"] if context else None,
+            live_sources=["market", "financials", "business", "valuation", "ohlcv"],
+            maximum_provider_physical_http=profile["maximum_provider_physical_http"],
+            stock_mcp_latest=0, approval_requires_official_identity=False,
+            identity_discovery=profile["identity_discovery"], model_stages=list(COMMON_STAGES[1:6]),
+            model_profile=dict(model="gpt-6.1-sol", reasoning_effort="high", timeout_seconds=600,
+                               maximum_prompt_bytes=512 * 1024, owner="COMMON_ENGINE"),
+            model_internal_usage="EXACT_LOCAL_COST_APPROVAL", maximum_model_attempts=profile["maximum_model_attempts"],
+            NO_SEND=True,
+        )
     slots = request.get("live_sources", [])
     if not isinstance(slots, list) or any(slot not in SOURCE_SLOTS for slot in slots) or len(slots) != len(set(slots)):
         raise ValueError("unsupported_or_duplicate_live_source")
@@ -116,6 +155,11 @@ def compile_plan(request, *, output=None):
             or needs_stock or any(request.get(key) for key in ("research_reference","company_archive",
                 "original_financial","official_identity","retained_dart_issuer_map"))):
         raise ValueError("citation_recovery_requires_preserved_sources_only")
+    context = None
+    if request.get("research_personal_context") is not None:
+        if recovery is not None or needs_stock or request.get("research_reference"):
+            raise ValueError("personal_context_requires_original_research_and_stored_receipt")
+        context = bound_holder_context(request, _stock(request))
     plan = dict(ticker=ticker, market=market, exchange=exchange, analysis_as_of=as_of.isoformat(), run_id=generation,
                 output_root=str(plain_path(Path(output).absolute())) if output is not None else None,
                 request_sha256=digest(encoded(request)), live_sources=slots, financial_reader_max=financial,
@@ -130,6 +174,8 @@ def compile_plan(request, *, output=None):
     if recovery is not None:
         plan.update(citation_recovery=recovery, recovery_adjudication=request["recovery_adjudication"],
                     model_stages=["ADJUDICATION"])
+    if context is not None:
+        plan["research_context_sha256"] = context["sha256"]
     return plan
 
 
@@ -230,11 +276,12 @@ def approval_digest(plan, approved_plan_sha, accept_internal_cost, *, model_requ
     return approved_plan_sha
 
 
-def _prepare(view, binding, stock, as_of):
+def _prepare(view, binding, stock, as_of, *, personal_context=None):
     binding = dict(binding, separate_newbuyer_fundamental_and_entry=True)
     if stock is not None:
         binding = dict(binding, stock_reference_role="RESEARCH_REFERENCE_ONLY")
-    return prepare_bound_input(view, binding, receipt=stock, as_of=as_of if stock else None)
+    args = {} if personal_context is None else dict(personal_context=personal_context)
+    return prepare_bound_input(view, binding, receipt=stock, as_of=as_of if stock else None, **args)
 
 
 def _publish(root, request, prepared, run):
@@ -255,6 +302,17 @@ def _publish(root, request, prepared, run):
                        stock_receipt_sha256=digest(encoded(prepared.receipt)) if prepared.receipt else None)
     if recovery:
         bound_input["citation_recovery"] = recovery
+    if prepared.personal_context is not None:
+        blind = json.loads(plain_path(root / "model/BLIND/accepted.json").read_bytes())
+        prompt, schema, _ = build_prompt(prepared.view, prepared.binding, stage="ADJUDICATION", prior=blind,
+                                        stock_chart_receipt=prepared.receipt, analysis_as_of=prepared.as_of,
+                                        personal_context=prepared.personal_context)
+        hashes = dict(prompt_sha256=digest(prompt), schema_sha256=digest(encoded(schema)))
+        if any(run["stages"][-1].get(key) != value for key, value in hashes.items()):
+            raise ValueError("personal_adjudication_artifact_binding_changed")
+        bound_input.update(research_context=request["research_personal_context"],
+                           holder_context=prepared.personal_context,
+                           holder_adjudication=dict(accepted_blind=blind, **hashes))
     durable_json(source, bound_input, exclusive=True)
     stock = None
     if prepared.receipt is not None:
@@ -279,6 +337,13 @@ def execute(request, *, output, approved_plan_sha=None, accept_internal_cost=Fal
     result = dict(ticker=request["ticker"], mode="PREVIEW_ONLY", plan=plan, plan_sha256=plan_sha, NO_SEND=True,
                   financial_http=0, model_invocations=0, monitoring_registration="NOT_EXECUTED")
     approval_digest(plan, approved_plan_sha, accept_internal_cost, model_required=not sources_only)
+    if plan.get("engine_version") == COMMON_ENGINE:
+        from scripts.common_research_execution import execute_common_research
+
+        if sources_only or stock_handoff is not None or recovery_jobs is not None:
+            raise ValueError("exact_common_research_worker_dispatch_required")
+        return execute_common_research(request, plan=plan, result=result, output=output,
+                                       approved_plan_sha=approved_plan_sha, lane_start_sequence=lane_start_sequence)
     if stock_handoff is not None:
         if not approved_plan_sha or not plan["stock_mcp_latest"]:
             raise ValueError("live_stock_handoff_not_in_approved_plan")
@@ -326,7 +391,8 @@ def execute(request, *, output, approved_plan_sha=None, accept_internal_cost=Fal
                         source_blocker="OFFICIAL_IDENTITY_REQUIRED" if plan["live_sources"] and not request.get("official_identity")
                         else None)
         view, binding = material
-        prepared = _prepare(view, binding, stock, request["analysis_as_of"])
+        personal = bound_holder_context(request, stock)
+        prepared = _prepare(view, binding, stock, request["analysis_as_of"], personal_context=personal)
         return dict(result, status="MODEL_NOT_RUN", input_sha256=binding["research_view_sha256"],
                     prompt_sha256=digest(prepared.prompt), source_as_of=view["as_of"])
 
@@ -346,6 +412,8 @@ def execute(request, *, output, approved_plan_sha=None, accept_internal_cost=Fal
         return dict(prior, status="READBACK", previous_status=prior["status"],
                     previous_financial_http=prior["financial_http"], previous_model_invocations=prior["model_invocations"],
                     financial_http=0, model_invocations=0)
+    if not plan.get("citation_recovery"):
+        raise ValueError("new_research_requires_the_common_worker")
     if plan["live_sources"] and not request.get("official_identity") and not plan["identity_collection_in_this_run"]:
         return dict(result, status="APPROVAL_REQUIRED", source_blocker="OFFICIAL_IDENTITY_REQUIRED")
     if plan["live_sources"]:
@@ -429,7 +497,10 @@ def _finish_model(request, plan, root, material, stock, binary, result, model_ru
     else:
         result["failure_step"] = "INPUT"
         view, binding = material
-        prepared = _prepare(view, binding, stock, request["analysis_as_of"])
+        personal = bound_holder_context(request, stock)
+        if personal is not None and personal["sha256"] != plan["research_context_sha256"]:
+            raise ValueError("personal_holder_approved_context_changed")
+        prepared = _prepare(view, binding, stock, request["analysis_as_of"], personal_context=personal)
         result["failure_step"] = "MODEL"
         recovery = {"effective_blind":effective_blind} if effective_blind else {}
         run = (model_runner or run_stages)(prepared, destination=root / "model", binary=binary, **recovery)
@@ -438,7 +509,8 @@ def _finish_model(request, plan, root, material, stock, binary, result, model_ru
         if run["model_accepted"]:
             result["failure_step"] = "CATALOG"
             result.update(status="ACCEPTED_RESEARCH", catalog=_publish(root, request, prepared, run))
-            message = render_no_send(json.loads((root / "model/ADJUDICATION/accepted.json").read_bytes()))
+            final = json.loads((root / "model/ADJUDICATION/accepted.json").read_bytes())
+            message = render_no_send(final, **({} if personal is None else dict(personal_context=personal)))
             durable_bytes(root / "NO-SEND.md", message.encode(), exclusive=True)
         else:
             result.update(status="PARTIAL_MODEL_REJECTED")
@@ -497,6 +569,9 @@ def main():
         parser.error("explicit execution and exact pinned plan must be supplied together")
     os.umask(0o077)
     request = json.loads(plain_path(args.request).read_bytes())
+    if args.execute_approved and (args.prepare_approved_identity or args.resume_approved_model
+            or args.collect_approved_sources_only or args.stock_receipt or args.lane_start_sequence is not None):
+        parser.error("new research uses the local approval queue and common worker")
     if bool(args.stock_receipt) != bool(args.stock_receipt_sha256):
         parser.error("Stock receipt reference and SHA are paired")
     run_args = dict(output=args.output, approved_plan_sha=args.approval_plan_sha256,

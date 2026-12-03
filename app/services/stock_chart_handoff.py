@@ -17,7 +17,7 @@ from app.services.research_artifact_budget import plain_path
 from app.services.security_identity_service import (
     TIER_A_AUTHORITATIVE, TIER_B_DETERMINISTIC_REFERENCE, identity_source_tier,
 )
-from app.services.unified_run_artifacts import durable_json, load_json
+from app.services.unified_run_artifacts import durable_json, load_json, sha256_bytes
 from app.services.unified_snapshot_contract import encoded
 
 VERSION = "SS_TO_TM_TECHNICAL_V1"
@@ -405,9 +405,30 @@ def _receipt_name(handoff):
     return f"{instrument.market}_{instrument.symbol}_{source.bar_as_of_label}_{source_id}.json"
 
 
-def accept_handoff(payload, *, artifact_dir, lookup=None):
+def _preserve_export_text(export_json, *, artifact_dir, filename, handoff):
+    # The original wire text and its hash are kept beside the unchanged V1 receipt.
+    path = plain_path(Path(artifact_dir) / '.wire' / filename)
+    captured = {'export_json': export_json, 'sha256': sha256_bytes(export_json.encode('utf-8'))}
+    try:
+        durable_json(path, captured, exclusive=True)
+    except FileExistsError:
+        pass
+    info = path.stat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_BYTES * 6 + 256,
+             'invalid_stock_chart_export_file')
+    prior = load_json(path)
+    _require(isinstance(prior, dict) and set(prior) == {'export_json', 'sha256'}
+             and isinstance(prior['export_json'], str), 'invalid_stock_chart_export_storage')
+    raw = prior['export_json'].encode('utf-8')
+    _require(sha256_bytes(raw) == prior['sha256'], 'stock_chart_export_hash_drift')
+    _exact(decode_stock_chart_export(raw), handoff, 'stock_chart_export_receipt_mismatch')
+
+
+def accept_handoff(payload, *, artifact_dir, lookup=None, export_json=None):
     """Validate and preserve once in a caller-owned isolated research directory."""
     _require(len(encoded(payload)) <= MAX_BYTES, "stock_chart_handoff_too_large")
+    if export_json is not None:
+        _exact(decode_stock_chart_export(export_json.encode('utf-8')), payload, 'stock_chart_export_receipt_mismatch')
     handoff = _validate(payload)
     identity = _resolve_identity(handoff.instrument, lookup)
     filename = _receipt_name(handoff)
@@ -422,6 +443,8 @@ def accept_handoff(payload, *, artifact_dir, lookup=None):
     _exact(stored["handoff"], payload, "stock_chart_handoff_conflict")
     if lookup is not None and stored["identity"]["status"] == "RESOLVED":
         _require(stored["identity"] == identity, "security_master_receipt_conflict")
+    if export_json is not None:
+        _preserve_export_text(export_json, artifact_dir=artifact_dir, filename=filename, handoff=stored['handoff'])
     return {"status": outcome, "artifact": filename, "identity": stored["identity"],
             "persistence": "ISOLATED_ARTIFACT", "readback": "MATCHED"}
 

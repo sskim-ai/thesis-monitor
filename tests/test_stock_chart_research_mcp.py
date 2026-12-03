@@ -18,6 +18,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from app.stock_chart_research_mcp import ACCEPT, RESEARCH, create_server
 from app.services.stock_chart_handoff import MAX_BYTES
 from app.services.unified_snapshot_contract import encoded
+from test_stock_chart_handoff import payload
 
 CUTOFF = "2026-11-15T03:00:00+09:00"
 SOURCE_SHA = "48d02ad11afbc9b3072a04e822e31d285ae49d59dfa2264b06029cad9dfc1f63"
@@ -60,6 +61,7 @@ def test_stdio_actual_catalog_snapshot_roundtrip_and_independent_readback(tmp_pa
                 "accepted": True, "intake_status": "STORED",
                 "receipt_reference": "KR_086450_2026-11-11_nov11-evening.json",
                 "identity_status": "IDENTITY_PENDING",
+                "handoff_sha256": hashlib.sha256(encoded(original)).hexdigest(),
                 "technical_context_status": "RESEARCH_REFERENCE_ONLY",
                 "monitoring_registration": "UNCHANGED", "model_executed": False, "NO_SEND": True,
             }
@@ -78,12 +80,15 @@ def test_stdio_actual_catalog_snapshot_roundtrip_and_independent_readback(tmp_pa
         "identity_status": "IDENTITY_PENDING",
         "technical_evidence_ids": [row["evidence_id"] for row in original["evidence"]],
         "stock_code_decision": {"grade": "B", "setup": "PULLBACK"},
+        "handoff_sha256": hashlib.sha256(encoded(original)).hexdigest(),
         "decision": None, "Strict_NATIVE_STAGE_READY": False, "monitoring_registration": "UNCHANGED",
         "NO_SEND": True, "model_executed": False,
     }
     assert len(research["technical_evidence_ids"]) == 4
     receipt_path = tmp_path / intake["receipt_reference"]
-    assert list(tmp_path.iterdir()) == [receipt_path]
+    assert set(tmp_path.iterdir()) == {receipt_path, tmp_path / '.wire'}
+    wire = json.loads((tmp_path / '.wire' / receipt_path.name).read_bytes())
+    assert wire['export_json'].encode() == source and wire['sha256'] == SOURCE_SHA
     before = receipt_path.read_bytes()
     permission_mode = receipt_path.stat().st_mode & 0o777
     assert permission_mode == 0o600
@@ -114,6 +119,27 @@ print(json.dumps(load_handoff_receipt(sys.argv[1], artifact_dir=Path(sys.argv[2]
         "independent_readback": "MATCHED", "original_handoff_canonical_equal": True,
     }
     print("TM05_LOCAL_EVIDENCE=" + json.dumps(evidence, ensure_ascii=False, sort_keys=True))
+
+
+def test_stdio_preserves_synthetic_wire_wrapper_and_canonical_reference(tmp_path, payload):
+    export = json.dumps({'status': 'OK', 'handoff': payload}, indent=2) + '\n'
+
+    async def receive():
+        async with _session(tmp_path) as (session, _):
+            first = await session.call_tool(ACCEPT, {'export_json': export})
+            again = await session.call_tool(ACCEPT, {'export_json': json.dumps(payload)})
+            assert not first.is_error and not again.is_error
+            assert first.structured_content['intake_status'] == 'STORED'
+            assert again.structured_content['intake_status'] == 'ALREADY_STORED'
+            assert again.structured_content['receipt_reference'] == first.structured_content['receipt_reference']
+            return first.structured_content
+
+    accepted = asyncio.run(receive())
+    path = tmp_path / accepted['receipt_reference']
+    assert json.loads(path.read_bytes())['handoff'] == payload
+    assert accepted['handoff_sha256'] == hashlib.sha256(encoded(payload)).hexdigest()
+    sidecar = json.loads((tmp_path / '.wire' / path.name).read_bytes())
+    assert sidecar == {'export_json': export, 'sha256': hashlib.sha256(export.encode()).hexdigest()}
 
 
 def test_stdio_rejects_malformed_overlimit_and_unsafe_reference(tmp_path):

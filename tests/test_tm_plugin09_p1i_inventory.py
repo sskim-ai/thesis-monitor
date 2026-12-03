@@ -81,7 +81,7 @@ class InventoryTests(unittest.TestCase):
                           production_eligible=False,onboarding_state="PENDING_ONBOARDING"),
             WatchlistItem(ticker="543210",company_name="Inactive",active=False,production_eligible=False,
                           monitoring_requested=False,onboarding_state="INACTIVE"),
-            WatchlistItem(ticker="NOFLAG",company_name="Flags conflict",exchange="NYSE",production_eligible=False),
+            WatchlistItem(ticker="NOFLAG",company_name="Flags conflict",exchange="NYSE",active=False),
         ]
         official = SimpleNamespace(exchange="NASDAQ",country="US",company_name="Official US listing",
                        identity_quality="verified",identity_provider="official_exchange_identity",canonical_security_id="NASDAQ:987654")
@@ -147,6 +147,16 @@ class InventoryTests(unittest.TestCase):
         listing = server.get_request_handler("tools/list").handler
         actual = [tool.model_dump(mode="json",by_alias=True,exclude_none=True)
                   for tool in asyncio.run(listing(None,None)).tools]
+        for current, previous in zip(actual[:8], TOOLS, strict=True):
+            if current["name"] == "request_ticker_research":
+                self.assertIn("TM_RESEARCH_CONTEXT_V1", current["description"])
+                current["description"] = previous["description"]
+                self.assertEqual(current["inputSchema"]["properties"].pop("context_json")["type"], "string")
+            if current["name"] in {"request_ticker_research", "get_research_job_status"}:
+                properties = current["outputSchema"]["oneOf"][0]["properties"]
+                for field in ("analysis_as_of", "phase", "model_executed", "research_context"):
+                    self.assertIn(field, properties)
+                    del properties[field]
         self.assertEqual(actual[:8],TOOLS)
         tool, = actual[8:]
         self.assertEqual(tool["name"],INVENTORY)

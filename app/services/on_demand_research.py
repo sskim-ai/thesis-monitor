@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from app.schemas.thesis import MonitoringItemCreate
+from app.services import canonical_research_publication as canonical
 from app.services.dated_research_model import (
     CompanySubjectNotInArchive, build_prompt, digest, encoded, load_bound_view,
     render_no_send, stock_chart_reference,
@@ -12,7 +13,7 @@ from app.services.dated_research_model import (
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
 from app.services.monitoring_registration_preview import detached_registration_preview, preview_registration
 from app.services.stock_chart_handoff import load_handoff_receipt
-from app.services.stock_chart_saved_research import lookup_research, read_pinned, saved_ticker_research
+from app.services.stock_chart_saved_research import load_saved_research, lookup_research, read_pinned, saved_ticker_research
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 from app.utils.tickers import normalize_ticker
 
@@ -140,6 +141,42 @@ def _execution_plan(market, sources, identity, accepted, prepared, mode):
                 model_input_ready=prepared, provider_budget_proven=False, actual_model_invocations=0)
 
 
+def _prepare_saved_canonical(*, entry, source, ticker, market, exchange, cutoff, purpose, mode,
+                             security_id, issuer_id, reference, stock):
+    scope = source["request_scope"]
+    if (scope["ticker"], scope["market"], scope["exchange"], scope["run_id"]) != (ticker, market, exchange, reference):
+        raise ValueError("research_subject_mismatch")
+    published_at = _cutoff(scope["analysis_as_of"])
+    if published_at > cutoff:
+        raise ValueError("saved_generation_after_requested_cutoff")
+    _, result, saved_stock = load_saved_research(entry, ticker)
+    if stock is not None and saved_stock != stock:
+        raise ValueError("stock_receipt_does_not_bind_to_saved_generation")
+    identity = canonical.registration_identity(source, result)
+    issuer = identity.get("corp_code") or identity.get("cik")
+    canonical_issuer = ("DART:" if market == "kr" else "CIK:") + issuer
+    if ((security_id and security_id != identity["canonical_security_id"])
+            or (issuer_id and issuer_id not in {issuer, canonical_issuer})):
+        raise ValueError("research_security_or_issuer_mismatch")
+    saved = canonical.public_readback(entry, source, result, saved_stock)
+    preview = mode == 'PREVIEW_ONLY'
+    freshness = 'AVAILABLE' if published_at == cutoff else 'SOURCE_STALE'
+    identity_state = dict(status='AVAILABLE', issuer_ids=[issuer], canonical_security_ids=[identity['canonical_security_id']],
+                          issuer_status='BOUND_TO_DATED_EVIDENCE', venue_verified=True,
+                          venue_basis='CANONICAL_EXACT_RESEARCH_ADMISSION', exchange=exchange)
+    sources = _observed_sources(None, saved['stock'], saved_stock, freshness)
+    for axis in ('financials', 'business', 'valuation', 'ohlcv', 'thesis_sr'):
+        sources[axis]['status'] = 'SEE_SEALED_CANONICAL_RESULT'
+    plan = _execution_plan(market, sources, identity_state, True, False, mode)
+    return dict(status='RESEARCH_RESULT_READY' if preview else 'APPROVAL_REQUIRED', ticker=ticker,
+                market=market, exchange=exchange, analysis_as_of=cutoff.isoformat(),
+                company_evidence_as_of=saved['captured_through'], purpose=purpose, mode=mode,
+                source_status=freshness, source_blocker=None, identity=identity_state, sources=sources,
+                model_input=None, saved_research=saved, no_send_message=None, execution_plan=plan,
+                technical_use=dict(_TECHNICAL_USE), current_price_qualified=False, official_completed_close=None,
+                target_price=None, monitoring_registration='NOT_EXECUTED', NO_SEND=True)
+
+
 def prepare_research_request(*, ticker, market, exchange, analysis_as_of, purpose='ON_DEMAND_RESEARCH',
                              mode='PREVIEW_ONLY', issuer_id=None, security_id=None, catalog=None,
                              research_reference=None, company_archive=None, stock_receipt=None,
@@ -175,6 +212,11 @@ def prepare_research_request(*, ticker, market, exchange, analysis_as_of, purpos
     blocked = None
     if entry:
         sealed = read_pinned(entry['input'])
+        if sealed.get('contract') == canonical.CONTRACT:
+            return _prepare_saved_canonical(entry=entry, source=sealed, ticker=ticker, market=market,
+                                            exchange=exchange, cutoff=cutoff, purpose=purpose, mode=mode,
+                                            security_id=security_id, issuer_id=issuer_id,
+                                            reference=research_reference, stock=record)
         view = sealed['research_view']
         if _cutoff(sealed['output_schema']['properties']['as_of']['const']) > cutoff:
             raise ValueError('saved_generation_after_requested_cutoff')
@@ -225,11 +267,15 @@ def prepare_research_request(*, ticker, market, exchange, analysis_as_of, purpos
         status = 'MISSING_SOURCE'
     else:
         status = 'IDENTITY_PENDING' if identity_state['status']=='IDENTITY_PENDING' and not blocked else 'MISSING_SOURCE'
+    message = None
+    if saved:
+        holder = saved.get('holder_research')
+        message = render_no_send(saved['original_model'], personal_context=holder) if holder else render_no_send(saved['original_model'])
     return dict(status=status, ticker=ticker, market=market, exchange=exchange, analysis_as_of=cutoff.isoformat(),
                 company_evidence_as_of=(view.get('company_evidence_as_of') or view['as_of']) if view else None,
                 purpose=purpose, mode=mode, source_status=freshness, source_blocker=blocked,
                 identity=identity_state, sources=sources, model_input=model_input,
-                saved_research=saved, no_send_message=render_no_send(saved['original_model']) if saved else None,
+                saved_research=saved, no_send_message=message,
                 execution_plan=plan, technical_use=dict(_TECHNICAL_USE), current_price_qualified=False,
                 official_completed_close=None, target_price=None, monitoring_registration='NOT_EXECUTED', NO_SEND=True)
 

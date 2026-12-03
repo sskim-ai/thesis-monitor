@@ -6,6 +6,7 @@ from app.models.company import Company
 from app.models.security import SecurityMaster
 from app.models.thesis import InvestmentThesis
 from app.models.watchlist import WatchlistItem
+from app.services import canonical_research_publication as canonical
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES, market_scope_for_security
 from app.services.onboarding_readiness_service import canonical_registration_eligibility
 from app.services.security_identity_service import IDENTITY_CONFLICT, resolve_security_identity
@@ -121,6 +122,12 @@ def _saved_registration_identity(catalog, ticker, reference, market):
     if entry is None:
         raise LookupError("ACCEPTED_RESEARCH_REFERENCE")
     source, model, _ = load_saved_research(entry, ticker)
+    if source.get("contract") == canonical.CONTRACT:
+        scope = source["request_scope"]
+        if scope["market"].upper() != market or scope["run_id"] != reference:
+            raise ValueError("RESEARCH_SCOPE_MISMATCH")
+        identity = canonical.registration_identity(source, model)
+        return identity, {key: entry[key]["sha256"] for key in ("input", "accepted")}
     view = source["research_view"]
     if view["market"].upper() != market:
         raise ValueError("RESEARCH_MARKET_MISMATCH")
@@ -222,7 +229,7 @@ def registration_plan(catalog, selection):
         return _registration_response(selection, "BLOCKED", ["REGISTRATION_IDENTITY_CONFLICT"]), None
     item = records.get("item")
     if records.get("duplicate_check") and item is not None:
-        status = "ALREADY_ACTIVE" if item.active and item.onboarding_state == "ACTIVE" else "ALREADY_REGISTERED"
+        status = "ALREADY_ACTIVE" if item.monitoring_member else "ALREADY_REGISTERED"
         return _registration_response(selection, status), None
     plan = dict(selection=selection, archived_identity=identity, research_pins=pins, NO_SEND=True)
     return _registration_response(selection, "APPROVAL_REQUIRED",

@@ -129,7 +129,11 @@ class RecoveryTest(unittest.TestCase):
     def start_worker(self, sha, *, publisher=worker.publish_result, invalid=False):
         with patch("sys.stdin",LocalTTY()), patch("sys.stdout",LocalTTY()), \
                 patch("builtins.input",return_value=f"APPROVE {sha} {MODEL_COST_CONFIRMATION}"):
-            return worker.run_one(self.jobs,MOCK_CHILD,executor=self.mocked_model(invalid=invalid),publisher=publisher)
+            self.assertEqual(worker.approve_for_queue(self.jobs, MOCK_CHILD)["status"], "QUEUED")
+        fixture_lease = self.folder / "schedule.lock"
+        fixture_lease.touch(mode=0o600)
+        return worker.drain_queue_once(self.jobs, shared_lease=worker.SharedResearchLease(fixture_lease),
+                                       executor=self.mocked_model(invalid=invalid), publisher=publisher)
 
     def unchanged(self):
         self.assertEqual(self.before,{p:digest(p.read_bytes()) for p in self.before})

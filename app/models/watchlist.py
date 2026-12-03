@@ -4,6 +4,10 @@ from sqlalchemy import Column, Text
 from sqlmodel import Field, SQLModel
 
 
+# Enrollment, before a session cutoff and source readiness are evaluated.
+MONITORING_MEMBERSHIP = (("active", True), ("monitoring_requested", True), ("onboarding_state", "ACTIVE"))
+
+
 class WatchlistItem(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     ticker: str = Field(index=True, unique=True)
@@ -42,3 +46,7 @@ class WatchlistItem(SQLModel, table=True):
     latest_valuation_context: str | None = None
     latest_earnings_estimate_impact: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @property
+    def monitoring_member(self) -> bool:
+        return all(getattr(self, field) == value for field, value in MONITORING_MEMBERSHIP)

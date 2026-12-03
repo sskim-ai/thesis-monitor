@@ -14,9 +14,10 @@ from app.models.security import SecurityMaster
 from app.services.dated_research_model import _timestamp
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
 from app.services.monitoring_registration_preview import _saved_registration_identity
+from app.services.onboarding_readiness_service import OnboardingRequirement
 from app.services.readonly_schema_startup import SchemaStartupDenied, readonly_connection
 from app.services.security_identity_service import identity_source_tier, TIER_A_AUTHORITATIVE
-from app.services.stock_chart_saved_research import read_pinned
+from app.services.stock_chart_saved_research import read_pinned, saved_research_as_of, saved_research_market
 from app.services.watchlist_service import list_watchlist_items
 from app.utils.tickers import normalize_ticker
 
@@ -24,6 +25,7 @@ from app.utils.tickers import normalize_ticker
 SHORTLIST = Path(__file__).with_name("monitoring_inventory_shortlist.json")
 RESEARCH_ERRORS = (OSError, ValueError, KeyError, TypeError, LookupError, AttributeError)
 _OPERATING_READ = ContextVar("inventory_operating_read", default=None)
+_ONBOARDING_REQUIREMENTS = frozenset(requirement.value for requirement in OnboardingRequirement)
 
 
 def inventory_connection_allowed(uri):
@@ -84,13 +86,14 @@ def _accepted_research(catalog):
         for reference, entry in generations.items():
             try:
                 model = read_pinned(entry["accepted"])
-                ordered.append((_timestamp(model["as_of"]), reference, model["as_of"]))
+                as_of = saved_research_as_of(model)
+                ordered.append((_timestamp(as_of), reference, as_of))
             except RESEARCH_ERRORS:
                 invalid += 1
         for _, reference, as_of in sorted(ordered, reverse=True):
             try:
                 entry = generations[reference]
-                market = read_pinned(entry["input"])["research_view"]["market"].upper()
+                market = saved_research_market(read_pinned(entry["input"])).upper()
                 identity, _ = _saved_registration_identity(catalog, ticker, reference, market)
             except RESEARCH_ERRORS:
                 invalid += 1
@@ -103,6 +106,19 @@ def _accepted_research(catalog):
     return results, invalid
 
 
+def _production_readiness(item):
+    try:
+        readiness = json.loads(item.onboarding_readiness)
+    except (TypeError, ValueError):
+        readiness = None
+    blockers = readiness.get("blocking_requirements") if isinstance(readiness, dict) else None
+    return dict(
+        status="ELIGIBLE" if item.production_eligible else "NOT_ELIGIBLE",
+        blocking_requirements=[reason for reason in blockers if isinstance(reason, str)
+                               and reason in _ONBOARDING_REQUIREMENTS] if isinstance(blockers, list) else [],
+    )
+
+
 def _operating_row(item, identity):
     row_exchange = _exchange(item.exchange)
     official_exchange = _exchange(identity.exchange) if identity is not None else None
@@ -111,7 +127,7 @@ def _operating_row(item, identity):
     market = _market(exchange) or (country if country in {"KR", "US"} else None)
     verified = _official_identity(identity, exchange, market)
     state = item.onboarding_state
-    if item.active and item.production_eligible and item.monitoring_requested and state == "ACTIVE":
+    if item.monitoring_member:
         category, next_step = "ACTIVE", "ALREADY_ACTIVE"
     elif item.monitoring_requested and state in {"PENDING_ONBOARDING", "READY", "ONBOARDING_FAILED"}:
         category = "PENDING"
@@ -124,6 +140,7 @@ def _operating_row(item, identity):
         market=market, ticker=normalize_ticker(item.ticker), exchange=exchange, category=category,
         company_name=identity.company_name if verified else item.company_name,
         operating_status=status, onboarding_state=state, active=item.active, production_eligible=item.production_eligible,
+        production_readiness=_production_readiness(item),
         monitoring_requested=item.monitoring_requested, identity_status="OFFICIAL_SECURITY_MASTER" if verified else "OPERATING_WATCHLIST",
         registration_next_step=next_step, candidate_origin=[], registration_approved=False,
         research_status="NOT_VERIFIED", research_reference=None, analysis_as_of=None,
@@ -208,8 +225,12 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
         "WATCH_CANDIDATES": {"WATCH_CANDIDATE"},
     }
     matched = by_market if view == "ALL" else [item for item in by_market if item["category"] in categories[view]]
+    active = [item for item in by_market if item["category"] == "ACTIVE"]
+    active_production_eligible = sum(bool(item["production_eligible"]) for item in active)
     counts = dict(
-        operating_active=sum(item["category"] == "ACTIVE" for item in by_market) if operating_ready else None,
+        operating_active=len(active) if operating_ready else None,
+        operating_active_production_eligible=active_production_eligible if operating_ready else None,
+        operating_active_not_production_eligible=(len(active) - active_production_eligible) if operating_ready else None,
         operating_pending=sum(item["category"] == "PENDING" for item in by_market) if operating_ready else None,
         operating_inactive=sum(item["category"] == "INACTIVE" for item in by_market) if operating_ready else None,
         operating_other=sum(item["category"] == "OPERATING_OTHER" for item in by_market) if operating_ready else None,
@@ -225,6 +246,7 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
     return dict(
         status=status, queried_at=now(), sources=sources, market=market, view=view, limit=limit,
         counts=counts, items=matched[:limit], NO_SEND=True,
-        scope_note="The shortlist is historical. Any exact new ticker may be submitted for research preparation. "
+        scope_note="Active membership and recorded production eligibility are reported separately. "
+                   "The shortlist is historical. Any exact new ticker may be submitted for research preparation. "
                    "Accepted research is one prerequisite for registration approval.",
     )

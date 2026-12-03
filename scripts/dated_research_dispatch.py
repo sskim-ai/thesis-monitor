@@ -34,6 +34,7 @@ class PreparedResearch:
     prompt: bytes
     schema: dict
     catalog: dict
+    personal_context: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class EffectiveBlind:
     lineage: dict
 
 
-def prepare_bound_input(view, binding, *, receipt=None, as_of=None):
+def prepare_bound_input(view, binding, *, receipt=None, as_of=None, personal_context=None):
     if (view["NO_SEND"] is not True or view["STRICT_NATIVE_STAGE_READY"] is not False
             or view["ECONOMIC_REASONING_INPUT_READY"] is not True
             or binding["research_view_sha256"] != digest(encoded(view))):
@@ -55,7 +56,8 @@ def prepare_bound_input(view, binding, *, receipt=None, as_of=None):
     else:
         args = dict(stock_chart_receipt=receipt, analysis_as_of=as_of)
     prompt, schema, catalog = build_prompt(view, binding, stage="BLIND", **args)
-    return PreparedResearch(view, binding, receipt, schema["properties"]["as_of"]["const"], prompt, schema, catalog)
+    return PreparedResearch(view, binding, receipt, schema["properties"]["as_of"]["const"], prompt, schema, catalog,
+                            personal_context)
 
 
 def prepare_input(source, *, source_sha256, prompt_sha256, receipt_dir, receipt_name, ticker, as_of):
@@ -105,6 +107,8 @@ def public_usage(events):
 
 
 def invoke_native(directory, binary, prompt, schema, receipt):
+    from scripts.research_execution_request import research_shared_lease_fds
+
     receipt["launcher_state"] = check_launcher_state()
     input_dir = directory / "input"
     input_dir.mkdir(mode=0o700)
@@ -118,7 +122,8 @@ def invoke_native(directory, binary, prompt, schema, receipt):
     events_path = directory / "events.jsonl"
     with events_path.open("xb") as stdout, (directory / "stderr.txt").open("xb") as stderr:
         proc = subprocess.Popen(argv, cwd=input_dir, env=env, stdin=subprocess.PIPE,
-                                stdout=stdout, stderr=stderr, start_new_session=True)
+                                stdout=stdout, stderr=stderr, start_new_session=True,
+                                pass_fds=research_shared_lease_fds())
         receipt["wrapper_invocations"] = 1
         with proc:
             try:
@@ -173,18 +178,23 @@ def run_stages(prepared, *, destination, binary, invoke=invoke_native, effective
         began = time.monotonic()
         try:
             prompt, schema, catalog = prepared.prompt, prepared.schema, prepared.catalog
+            context = prepared.personal_context if stage == "ADJUDICATION" else None
             if prior is not None:
                 args = (dict(stock_chart_receipt=prepared.receipt, analysis_as_of=prepared.as_of)
                         if prepared.receipt is not None else {})
+                if context is not None:
+                    args["personal_context"] = context
                 prompt, schema, catalog = build_prompt(prepared.view, binding, stage=stage, prior=prior,
                                                        **args)
             receipt.update(prompt_sha256=digest(prompt), schema_sha256=digest(encoded(schema)))
             raw = invoke(directory, binary, prompt, schema, receipt)
             receipt.update(response_sha256=digest(raw), response_bytes=len(raw))
-            prior = validate_output(raw, view=prepared.view, binding=binding,
-                                    stage=stage, catalog=catalog)
+            context_args = {} if context is None else dict(personal_context=context, prior=prior)
+            prior = validate_output(raw, view=prepared.view, binding=binding, stage=stage,
+                                    catalog=catalog, **context_args)
             durable_json(directory / "accepted.json", prior, exclusive=True)
-            durable_bytes(directory / "NO-SEND.md", render_no_send(prior).encode(), exclusive=True)
+            message = render_no_send(prior, **({} if context is None else dict(personal_context=context)))
+            durable_bytes(directory / "NO-SEND.md", message.encode(), exclusive=True)
             receipt.update(accepted=True, acceptance_status="ORIGINAL_SCHEMA_AND_CITATIONS_PASS")
         except ValidationError as exc:
             first = exc.errors(include_input=False, include_context=False, include_url=False)[0]

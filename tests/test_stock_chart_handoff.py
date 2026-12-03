@@ -1,5 +1,7 @@
 from copy import deepcopy
 from datetime import date
+from hashlib import sha256
+import json
 
 import pytest
 from sqlalchemy import event
@@ -79,6 +81,21 @@ def test_research_readback_retry_and_different_dates(tmp_path, payload):
                                                evidence_ids=[different["evidence"][0]["evidence_id"]])
     with pytest.raises(ValueError, match="stock_chart_handoff_conflict"):
         accept_handoff(different, artifact_dir=tmp_path)
+
+
+def test_wire_export_is_preserved_once_separately_from_existing_receipt(tmp_path, payload):
+    earlier = accept_handoff(payload, artifact_dir=tmp_path)
+    filename = earlier['artifact']
+    canonical = (tmp_path / filename).read_bytes()
+    export = json.dumps({'status': 'OK', 'handoff': payload}, indent=2) + '\n'
+    assert accept_handoff(payload, artifact_dir=tmp_path, export_json=export)['status'] == 'ALREADY_STORED'
+    wire = tmp_path / '.wire' / filename
+    sealed = wire.read_bytes()
+    assert load_json(wire) == {'export_json': export, 'sha256': sha256(export.encode()).hexdigest()}
+    accept_handoff(payload, artifact_dir=tmp_path, export_json=json.dumps(payload))
+    assert wire.read_bytes() == sealed and (tmp_path / filename).read_bytes() == canonical
+    with pytest.raises(ValueError, match='stock_chart_export_receipt_mismatch'):
+        accept_handoff(payload, artifact_dir=tmp_path, export_json='{}')
 
 
 @pytest.mark.parametrize("section,updates,error", [

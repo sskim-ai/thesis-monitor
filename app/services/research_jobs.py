@@ -8,8 +8,10 @@ import re
 import stat
 
 from app.services.dated_research_model import digest, encoded, stock_chart_reference
+from app.services.common_research_policy import COMMON_ENGINE, common_profile
 from app.services.on_demand_research import _cutoff, _venue, prepare_research_request
 from app.services.research_artifact_budget import plain_path
+from app.services.research_personal_context import bind_personal_context, parse_personal_context, private_context_envelope
 from app.services.stock_chart_handoff import load_handoff_receipt
 from app.services.stock_chart_saved_research import load_saved_research, read_pinned, saved_ticker_research
 from app.services.unified_run_artifacts import durable_json
@@ -59,6 +61,62 @@ def _response(selection, state, **fields):
 
 def _scope_is_equal(first, second):
     return all(first[key] == second[key] for key in SUBJECT)
+
+
+def _same_research_request(record, selection):
+    saved = record["selection"]
+    if saved == selection:
+        return True
+    requested = selection["analysis_as_of"]
+    if dict(saved, analysis_as_of=requested) != selection:
+        return False
+    if requested is None:
+        return True
+    effective = (saved.get("analysis_as_of") or record.get("analysis_as_of")
+                 or (record.get("execution") or {}).get("analysis_as_of")
+                 or (record["public"].get("approval_plan") or {}).get("analysis_as_of"))
+    if not effective:
+        return False
+    try:
+        return _cutoff(requested) == _cutoff(effective)
+    except (TypeError, ValueError):
+        return False
+
+
+def _check_stored_context(record):
+    personal = record.get("personal_context")
+    pinned = record["selection"].get("personal_context_sha256")
+    execution = record.get("execution")
+    if personal is None and pinned is None:
+        if execution and "research_personal_context" in execution:
+            raise ValueError("research_context_binding_changed")
+        return
+    if not isinstance(personal, dict) or personal.get("sha256") != pinned:
+        raise ValueError("research_context_binding_changed")
+    if parse_personal_context(personal.get("raw_json")) != personal:
+        raise ValueError("research_context_binding_changed")
+    if ((record.get("analysis_as_of"), record["selection"].get("stock_receipt_reference")) !=
+        (personal["payload"]["analysis_as_of"], personal["payload"]["stock"]["receipt_reference"]) or
+        execution and execution.get("research_personal_context") != private_context_envelope(personal)):
+        raise ValueError("research_context_binding_changed")
+
+
+def _public_status(record, result, published_context=None):
+    public = {k: v for k, v in result.items() if k not in {"admitted_plan_sha256", "queue_approval"}}
+    if cutoff := record.get("analysis_as_of"):
+        public["analysis_as_of"] = cutoff
+    public["phase"] = result["status"]
+    if result["status"] == "READY":
+        public["model_executed"] = record.get("execution") is not None
+    elif result["status"] in {"APPROVAL_REQUIRED", "QUEUED", "MISSING_SOURCE", "UNSUPPORTED"}:
+        public["model_executed"] = False
+    if personal := record.get("personal_context"):
+        public["research_context"] = {
+            "sha256": personal["sha256"], "version": personal["payload"]["version"],
+            "stock_receipt_reference": record["selection"]["stock_receipt_reference"],
+            "state": "CONSUMED" if published_context else record["personal_context_state"],
+        }
+    return public
 
 
 @lru_cache(maxsize=2)
@@ -125,7 +183,9 @@ class ResearchJobs:
     def request_record(self, request_id):
         if not re.fullmatch(REQUEST_ID, request_id):
             raise ValueError("invalid_research_request_id")
-        return json.loads(private_file(self.requests / (request_id + ".json")))
+        record = json.loads(private_file(self.requests / (request_id + ".json")))
+        _check_stored_context(record)
+        return record
 
     def read_state(self, record):
         selection = record["selection"]
@@ -153,42 +213,75 @@ class ResearchJobs:
         if "monitoring_registration" in record:
             return _response(subject, "NOT_FOUND")
         result = self.read_state(record)
+        published_context = None
         if result["status"] == "READY":
             reference = result["research_reference"]
             catalog, _ = self.catalog_snapshot()
-            if saved_ticker_research(catalog, ticker=subject["ticker"], research_reference=reference)["status"] != "RESEARCH_RESULT_READY":
-                return _response(subject, "UNAVAILABLE", research_reference=reference, missing=["SEALED_RESEARCH_RESULT"])
-        if record["execution"] and result["status"] in {"APPROVAL_REQUIRED","QUEUED","RUNNING"}:
-            point = ("analysis_as_of" if result["status"] == "APPROVAL_REQUIRED"
-                     and not record["execution"].get("citation_recovery") else "ends_at")
+            saved_result = saved_ticker_research(catalog, ticker=subject["ticker"], research_reference=reference)
+            if saved_result["status"] != "RESEARCH_RESULT_READY":
+                return _public_status(record, _response(subject, "UNAVAILABLE", research_reference=reference,
+                                                        missing=["SEALED_RESEARCH_RESULT"]))
+            if personal := record.get("personal_context"):
+                published_context = saved_result.get("research_context") or {}
+                if (published_context.get("sha256") != personal["sha256"]
+                        or published_context.get("state") != "CONSUMED"):
+                    return _public_status(record, _response(subject, "UNAVAILABLE", research_reference=reference,
+                                                            missing=["SEALED_RESEARCH_CONTEXT"]))
+        if record["execution"] and result["status"] in {"APPROVAL_REQUIRED", "QUEUED", "RUNNING"}:
             execution = record["execution"]
-            end = execution["analysis_as_of"] if point=="analysis_as_of" else execution["execution_window"][point]
+            end = (execution["execution_window"]["ends_at"]
+                   if result["status"] == "RUNNING" or execution.get("citation_recovery")
+                   or (result["status"] == "QUEUED" and execution.get("engine_version") == COMMON_ENGINE)
+                   else execution["analysis_as_of"])
             if datetime.now(timezone.utc) >= _cutoff(end):
-                return _response(subject, "FAILED", research_reference=result["research_reference"], missing=["EXECUTION_WINDOW_EXPIRED"])
-        return {k: v for k, v in result.items() if k != "admitted_plan_sha256"}
+                if result["status"] == "RUNNING" and execution.get("engine_version") == COMMON_ENGINE:
+                    return _public_status(record, _response(subject, "RUNNING",
+                        research_reference=result["research_reference"], missing=["EXECUTION_OUTCOME_UNVERIFIED"]))
+                return _public_status(record, _response(subject, "FAILED", research_reference=result["research_reference"],
+                                                        missing=["EXECUTION_WINDOW_EXPIRED"]))
+        return _public_status(record, result, published_context)
 
     def request(self, args):
         selection = _selection(args)
         fixed = {**selection, **{k: args.get(k) for k in REUSED_SELECTION}}
         fixed.update(reuse_existing=args.get("reuse_existing", True), request_fresh=args.get("request_fresh", False))
+        personal = None
+        if "context_json" in args:
+            personal = parse_personal_context(args["context_json"])
+            fixed.update(analysis_as_of=fixed["analysis_as_of"] or personal["payload"]["analysis_as_of"],
+                         personal_context_sha256=personal["sha256"])
         # Intent selects the remote interaction. It never changes or authorizes the frozen research request.
         try:
             previous = self.request_record(selection["request_id"])
         except FileNotFoundError:
             previous = None
         if previous is None:
-            candidate = self._plan(fixed)
+            if personal:
+                content = personal["payload"]
+                ref = fixed["stock_receipt_reference"]
+                if not ref:
+                    raise ValueError("research_context_receipt_required")
+                if ref != content["stock"]["receipt_reference"]:
+                    raise ValueError("research_context_receipt_mismatch")
+                if any(content["instrument"][k] != selection[k] for k in ("ticker", "market", "exchange")) or (
+                    _cutoff(fixed["analysis_as_of"]) != _cutoff(content["analysis_as_of"])
+                ):
+                    raise ValueError("research_context_scope_mismatch")
+                fixed["analysis_as_of"] = content["analysis_as_of"]
+                candidate = self._plan(fixed, personal_context=personal)
+            else:
+                candidate = self._plan(fixed)
             path = self.requests / (selection["request_id"] + ".json")
             try:
                 durable_json(path, candidate, exclusive=True)
             except FileExistsError:
                 pass
             previous = self.request_record(selection["request_id"])
-        if previous["selection"] != fixed:
+        if not _same_research_request(previous, fixed):
             return _response(selection, "REQUEST_CONFLICT")
         return self.status(selection)
 
-    def _plan(self, selection):
+    def _plan(self, selection, *, personal_context=None):
         from app.services.vnext_public_capture import target_session
         from scripts.on_demand_research_execution import compile_plan
 
@@ -201,7 +294,10 @@ class ResearchJobs:
         if preview["ticker"] != subject["ticker"]:
             raise ValueError("exact_research_symbol_required")
         catalog, _ = self.catalog_snapshot()
-        record = dict(selection=selection, execution=None, policy_sha256=digest(encoded(self.policy)))
+        record = dict(selection=selection, analysis_as_of=subject["analysis_as_of"], execution=None,
+                      policy_sha256=digest(encoded(self.policy)))
+        if personal_context:
+            record.update(personal_context=personal_context, personal_context_state="STORED")
         ref = selection["stock_receipt_reference"]
         stock = None
         if ref:
@@ -214,62 +310,43 @@ class ResearchJobs:
             chart = stock_chart_reference(stock, **{k: subject[k] for k in ("ticker","market","analysis_as_of")})
             if _venue(chart["instrument"].get("exchange")) not in {"", subject["exchange"], "KRX" if subject["market"]=="kr" else ""}:
                 raise ValueError("stock_exchange_mismatch")
-        if selection["reuse_existing"] and not selection["request_fresh"]:
+            if personal_context:
+                bind_personal_context(private_context_envelope(personal_context), stock, receipt_reference=ref, **subject)
+                record["personal_context_state"] = "BOUND"
+        if not personal_context and selection["reuse_existing"] and not selection["request_fresh"]:
             existing = self._reusable(catalog, subject, stock)
             if existing:
                 return dict(record, public=_response(selection, "READY", research_reference=existing, missing=[],
-                                                     approval_plan=dict(maximum_provider_physical_http={}, model_stages=[])))
+                                                     approval_plan=dict(maximum_provider_physical_http={}, model_stages=[],
+                                                                        analysis_as_of=subject["analysis_as_of"])))
         if cutoff <= now or cutoff > now + timedelta(hours=1):
             return dict(record, public=_response(selection, "MISSING_SOURCE",missing=["EXECUTION_WINDOW_REQUIRED"]))
-        if self.archive:
-            preview = prepare_research_request(**subject, company_archive=self.archive)
-        session, _ = target_session(subject["market"], cutoff)
         reference = "MODEL_JOB_" + digest(encoded(selection))[:20].upper()
-        request = dict(subject, run_id=reference, execution_window=dict(starts_at=now.isoformat(),
+        config = self.policy.get("common_research")
+        profile = common_profile(config, subject["market"]) if config is not None else None
+        if profile is None:
+            return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
+                                                 missing=["COMMON_RESEARCH_SOURCE_POLICY"]))
+        session, _ = target_session(subject["market"], cutoff)
+        request = dict(subject, run_id=reference, request_id=selection["request_id"], engine_version=COMMON_ENGINE,
+                       common_research=config, execution_window=dict(starts_at=now.isoformat(),
                        ends_at=(cutoff + timedelta(minutes=25)).isoformat(), completed_session=str(session)))
         if stock:
             request.update(stock_receipt=ref, stock_receipt_dir=str(self.receipt_dir),
                            stock_receipt_sha256=digest(encoded(stock)))
-        # The existing original archive is used as a whole only if it already has eligible model inputs.
-        preserved = preview["model_input"] is not None
-        if preserved:
-            request["company_archive"] = self.archive
-        elif subject["market"]=="kr":
-            request.update(live_sources=["financials","business","valuation","ohlcv"],business_from_selected_filing=True)
-            issuer_map=self.policy.get("retained_dart_issuer_map")
-            if issuer_map and _cutoff(issuer_map["captured_at"])<=cutoff:
-                issuer=_issuer_index(issuer_map["path"],issuer_map["sha256"]).get(subject["ticker"],[])
-                if len(issuer)==1:
-                    request.update(retained_dart_issuer_map=issuer_map, expected_issuer=issuer[0])
-        else:
-            request["live_sources"]=["financials","valuation","ohlcv"]
-        if model := self.policy.get("model_binary"):
-            request["model_binary"] = model
+        if personal_context:
+            request["research_personal_context"] = private_context_envelope(personal_context)
         plan = compile_plan(request, output=self.runs)
         caps = plan["maximum_provider_physical_http"]
-        limits = dict(maximum_provider_physical_http=caps, shared_kiwoom=caps.get("Kiwoom",0),
+        limits = dict(maximum_provider_physical_http=caps, shared_kiwoom=caps.get("kiwoom", caps.get("Kiwoom", 0)),
                       stock_latest_mcp=0, stock_latest_separate_approval=True, model_stages=plan["model_stages"],
-                      model_profile=plan["model_profile"], model_internal_usage=plan["model_internal_usage"],retry=0,
+                      model_profile=plan["model_profile"], model_internal_usage=plan["model_internal_usage"],
+                      maximum_model_attempts=plan["maximum_model_attempts"], engine_version=COMMON_ENGINE,
+                      official_identity_required=True, identity_discovery=plan["identity_discovery"],
                       completed_session=str(session),analysis_as_of=plan["analysis_as_of"],
                       plan_sha256=digest(encoded(plan)))
-        missing = [name.upper() for name in plan["live_sources"]]
-        if preserved:
-            missing = [name.upper() for name in ("financials","business","valuation","ohlcv","thesis_sr")
-                       if preview["sources"][name]["status"] == "MISSING_SOURCE"]
-        if plan["identity_collection_in_this_run"] or plan["approval_requires_official_identity"]:
-            missing.insert(0,"OFFICIAL_LISTING_PROFILE")
-        if not stock:
-            missing.append("OPTIONAL_STOCK_REFERENCE")
-        status = "APPROVAL_REQUIRED"
-        if subject["market"]=="us" and not preserved:
-            status="UNSUPPORTED"
-            missing.extend(["US_OFFICIAL_IDENTITY_AND_SEC_ARCHIVE"])
-        elif plan["approval_requires_official_identity"] or not model:
-            status="MISSING_SOURCE"
-            if not model:
-                missing.append("EXISTING_MODEL_CLI")
-        return dict(record, execution=request if status=="APPROVAL_REQUIRED" else None,
-                    public=_response(selection,status,research_reference=reference,missing=missing,approval_plan=limits))
+        return dict(record, execution=request, public=_response(selection, "APPROVAL_REQUIRED",
+                    research_reference=reference, missing=[], approval_plan=limits))
 
     @staticmethod
     def _reusable(catalog, subject, stock):
@@ -278,6 +355,18 @@ class ResearchJobs:
             try:
                 source, model, handoff = load_saved_research(entry, subject["ticker"])
             except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if source.get("research_context"):
+                continue
+            if source.get("contract") == COMMON_ENGINE:
+                scope = source["request_scope"]
+                date = _cutoff(scope["analysis_as_of"])
+                requested = _cutoff(subject["analysis_as_of"])
+                captured = _cutoff(model["source_proof"]["time_domains"]["business_availability_cutoff"])
+                if (all(scope[key] == subject[key] for key in ("ticker", "market", "exchange"))
+                        and (date == requested or date < requested and captured <= requested)
+                        and (stock is None or stock == handoff)):
+                    candidates.append((date, ref))
                 continue
             view = source["research_view"]
             exact = f"{subject['exchange']}:{subject['ticker']}"

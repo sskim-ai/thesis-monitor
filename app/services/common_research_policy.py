@@ -1,0 +1,53 @@
+"""Local pins for the exact research bridge. The public request grants no authority."""
+from pathlib import Path
+import re
+
+
+COMMON_ENGINE = "TM_CANONICAL_EXACT_RESEARCH_V1"
+COMMON_STAGES = ("SOURCE", "MARKET", "CORE", "A", "B", "B2", "VALIDATE", "RENDER")
+
+
+def _absolute(value):
+    if not isinstance(value, str) or not Path(value).is_absolute() or ".." in Path(value).parts:
+        raise ValueError("common_research_absolute_pin_required")
+    return Path(value)
+
+
+def _digest(value, width):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{" + str(width) + r"}", value):
+        raise ValueError("common_research_release_pin_required")
+
+
+def _file(pin):
+    if not isinstance(pin, dict) or set(pin) != {"path", "sha256"}:
+        raise ValueError("common_research_file_pin_required")
+    _digest(pin["sha256"], 64)
+    return _absolute(pin["path"])
+
+
+def common_profile(config, market):
+    if not isinstance(config, dict) or set(config) != {"root", "python", "entry", "engine_policy", "commit", "tree", "markets"}:
+        raise ValueError("common_research_worker_policy_required")
+    root = _absolute(config["root"])
+    _file(config["python"])
+    if not _file(config["entry"]).is_relative_to(root):
+        raise ValueError("common_research_entry_outside_checkout")
+    _file(config["engine_policy"])
+    _digest(config["commit"], 40)
+    _digest(config["tree"], 40)
+    profile = config["markets"].get(market)
+    if profile is None:
+        return None
+    if set(profile) != {"maximum_provider_physical_http", "maximum_model_attempts", "identity_discovery"}:
+        raise ValueError("common_research_market_policy_required")
+    providers = profile["maximum_provider_physical_http"]
+    if (not isinstance(providers, dict) or not providers or any(
+        not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 _-]{0,39}", key)
+        or type(count) is not int or count <= 0 for key, count in providers.items()
+    )):
+        raise ValueError("common_research_provider_caps_required")
+    if (type(profile["identity_discovery"]) is not bool
+        or type(profile["maximum_model_attempts"]) is not int
+        or profile["maximum_model_attempts"] != 10):
+        raise ValueError("common_research_model_or_identity_caps_required")
+    return profile

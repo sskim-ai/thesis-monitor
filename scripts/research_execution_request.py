@@ -1,15 +1,43 @@
 """Host-local, operator-approved entry to the existing bounded research runner."""
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 from pathlib import Path
 import sys
 
+from app.services.common_research_policy import COMMON_ENGINE
 from app.services.dated_research_model import digest, encoded
 from app.services.on_demand_research import _observed_sources, prepare_research_request
 from app.services.research_artifact_budget import plain_path
 from scripts.on_demand_research_execution import _preserved, _require_open_window, compile_plan, execute
 
 MODEL_COST_CONFIRMATION = "ACCEPT_UNOBSERVABLE_CLI_ATTEMPTS_AND_CREDITS"
+_SHARED_LEASE_FD = ContextVar("research_shared_schedule_lease_fd", default=None)
+_APPROVED_DISPATCH = ContextVar("local_research_approved_dispatch", default=None)
+
+
+@contextmanager
+def owned_research_shared_lease(file):
+    token = _SHARED_LEASE_FD.set(file)
+    try:
+        yield
+    finally:
+        _SHARED_LEASE_FD.reset(token)
+
+
+def research_shared_lease_fds():
+    file = _SHARED_LEASE_FD.get()
+    return () if file is None else (file,)
+
+
+def research_dispatch_is_bound(approval, output):
+    return bool(research_shared_lease_fds()) and _APPROVED_DISPATCH.get() == (
+        approval, str(plain_path(Path(output).absolute())))
+
+
+def requires_kiwoom_sequence(provider_caps):
+    return bool({"Kiwoom", "kiwoom", "ohlcv_analyst"}.intersection(provider_caps))
 
 
 def preview(request, *, output):
@@ -19,6 +47,13 @@ def preview(request, *, output):
                     approved_provider_caps={},run_reference=plan["run_id"],financial_http=0,model_invocations=0,NO_SEND=True)
     response = execute(request, output=output)
     if response["status"] == "READBACK":
+        return response
+    plan = response["plan"]
+    if plan.get("engine_version") == COMMON_ENGINE:
+        response.update(approved_provider_caps=plan["maximum_provider_physical_http"],
+                        run_reference=plan["run_id"])
+        if blocker := execution_blocker(plan):
+            response["execution_blocker"] = blocker
         return response
     if response["status"] == "MODEL_NOT_RUN":
         response["status"] = "APPROVAL_REQUIRED"
@@ -41,12 +76,12 @@ def preview(request, *, output):
 
 
 def execution_blocker(plan):
+    if plan.get("engine_version") != COMMON_ENGINE and not plan.get("citation_recovery"):
+        return "canonical_research_plan_required"
     if plan["stock_mcp_latest"]:
         return "approved_stock_handoff_must_be_completed_separately"
     if plan["approval_requires_official_identity"]:
         return "approved_official_identity_required_before_execution"
-    if plan["market"] == "us" and "financials" in plan["live_sources"]:
-        return "existing_offline_capture_archive_does_not_support_sec_financials"
     return None
 
 
@@ -61,20 +96,38 @@ def confirm_operator_scope(approval, details, *, qualification=None):
         raise ValueError("exact_operator_plan_approval_required")
 
 
-def approved_run(request, *, output, on_approved=None, executor=execute):
-    plan = compile_plan(request, output=output)
-    if request.get("research_reference"):
-        return execute(request, output=output)
+def confirm_research_plan(request, *, output, plan):
+    """Apply the original exact local approval to the already compiled request."""
     if blocker := execution_blocker(plan):
         raise ValueError(blocker)
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("host_operator_terminal_required")
     _require_open_window(plan)
     approval = digest(encoded(plan))
-    confirm_operator_scope(approval, preview(request, output=output), qualification=MODEL_COST_CONFIRMATION)
+    details = preview(request, output=output)
+    if details.get("plan_sha256") != approval:
+        raise ValueError("research_job_plan_pin_changed")
+    confirm_operator_scope(approval, details, qualification=MODEL_COST_CONFIRMATION)
     _require_open_window(plan)
+    return approval
+
+
+def dispatch_approved_plan(request, *, output, plan, approval, on_dispatch, executor=execute):
+    """Recheck the existing dispatch boundary after trusted local approval."""
+    if not research_shared_lease_fds():
+        raise ValueError("existing_shared_schedule_lease_required")
+    if (plan['request_sha256'] != digest(encoded(request)) or digest(encoded(plan)) != approval
+            or plan['output_root'] != str(plain_path(Path(output).absolute()))):
+        raise ValueError("research_job_plan_pin_changed")
+    if blocker := execution_blocker(plan):
+        raise ValueError(blocker)
+    _require_open_window(plan, dispatch=True)
+    if plan.get("engine_version") == COMMON_ENGINE and executor is execute:
+        from scripts.common_research_execution import _verify_release
+
+        _verify_release(request["common_research"])
     sequence = None
-    if "Kiwoom" in plan["maximum_provider_physical_http"]:
+    if requires_kiwoom_sequence(plan["maximum_provider_physical_http"]):
         from app.services.kiwoom_global_lane import configured_lane
 
         lane = configured_lane()
@@ -82,12 +135,19 @@ def approved_run(request, *, output, on_approved=None, executor=execute):
             raise ValueError("existing_shared_kiwoom_lane_required")
         sequence = lane._state()["sequence"]
     plain_path(Path(plan["output_root"])).mkdir(mode=0o700, parents=True, exist_ok=True)
-    if on_approved:
-        on_approved(approval)
-    print(encoded(dict(status="APPROVED_RUN_REQUESTED", run_reference=plan["run_id"],
-                       output_root=plan["output_root"], NO_SEND=True)).decode(), flush=True)
-    return executor(request, output=output, approved_plan_sha=approval, accept_internal_cost=True,
-                    lane_start_sequence=sequence)
+    on_dispatch(approval)
+    token = _APPROVED_DISPATCH.set((approval, plan["output_root"]))
+    try:
+        return executor(request, output=output, approved_plan_sha=approval, accept_internal_cost=True,
+                        lane_start_sequence=sequence)
+    finally:
+        _APPROVED_DISPATCH.reset(token)
+
+
+def approved_run(request, *, output):
+    if request.get("research_reference"):
+        return execute(request, output=output)
+    raise ValueError("local_research_worker_queue_required")
 
 
 def main():
