@@ -115,6 +115,39 @@ def test_exact_official_identity_wrong_currency_is_not_admitted(monkeypatch):
         admission('kr', '123456', proof_updates={'currency': 'USD'})
 
 
+@pytest.mark.parametrize('independent', [True, False])
+def test_selected_child_message_contract_keeps_summary_only_for_monitoring(tmp_path, monkeypatch, independent):
+    from types import SimpleNamespace
+    from app.services import canonical_source_composition, canonical_source_inputs, model_execution_plan
+    from app.services import scoped_monitoring_research, selected_source_preparation
+    from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY
+    from app.services.research_no_send_run import MarketResearchChild
+
+    ticker, seed, owner, cohort = 'XACT', object(), object(), object()
+    model = SimpleNamespace(cohort=SimpleNamespace(market_subjects={'us': (ticker,)}))
+    item = {'fresh_financial_binding': dict(financial_inputs={}, technical_inputs={'local_seed': seed})}
+    monkeypatch.setattr(canonical_source_inputs, 'build_source_replay_inputs',
+                        lambda *a, **k: {'stock_inputs': {ticker: item}})
+    monkeypatch.setattr(canonical_source_composition, 'compose_source_owners', lambda **k: {})
+    monkeypatch.setattr(selected_source_preparation, 'coverage_and_forward',
+                        lambda **k: ({'contexts': {}, 'coverage': {}, 'census': {}}, {}))
+    route = 'prepare_exact_research_source' if independent else 'prepare_scoped_research_source'
+    called = []
+    def prepare(**kw):
+        called.append(kw)
+        return {}, owner, cohort
+    monkeypatch.setattr(scoped_monitoring_research, route, prepare)
+    monkeypatch.setattr(model_execution_plan, 'compile_model_plan', lambda *a, **k: model)
+    monkeypatch.setattr(MarketResearchChild, 'verify', lambda self: None)
+    child, _ = selected_source_preparation.prepare_child(root=tmp_path, outcome={}, policy=None,
+        frozen=dict(selected_market='us', generation_id='fixture',
+                    execution_purpose=exact.PURPOSE if independent else registration.SCOPE),
+        registration_owner=owner, enabled=True)
+    assert called[0]['research_owner' if independent else 'registration_owner'] is owner
+    assert child.include_summary is not independent
+    assert child.summary_presentation_version == (None if independent else REGULAR_ACTION_SUMMARY)
+
+
 def test_preapproved_identity_rate_limit_consumes_one_slot_and_returns_typed_refusal(tmp_path):
     import asyncio
     from io import BytesIO
