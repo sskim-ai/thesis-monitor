@@ -49,8 +49,8 @@ class MarketResearchChild:
     def verify(self):
         self.plan.validate()
         if self.summary_presentation_version is not None:
-            from app.services.monitoring_summary import COMPACT_SUMMARY
-            if not self.include_summary or self.summary_presentation_version != COMPACT_SUMMARY:
+            from app.services.monitoring_summary import SUMMARY_PRESENTATIONS
+            if not self.include_summary or self.summary_presentation_version not in SUMMARY_PRESENTATIONS:
                 raise ValueError('unknown_summary_presentation_version')
         if self.plan.topology != 'CANONICAL_PRODUCTION' or len(self.plan.cohort.market_subjects) != 1:
             raise ValueError('research_single_market_canonical_child_required')

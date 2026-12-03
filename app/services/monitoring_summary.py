@@ -11,6 +11,7 @@ from app.services.model_timeout_retry import (
     B2_FORMAT_OMISSION_BY_CLASSIFICATION, B2_OUTPUT_OMISSION_STATUSES, B2_SEMANTIC_REJECTED,
 )
 from app.services.night_futures import night_comparison_label
+from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY
 from app.services.unified_snapshot_contract import digest
 
 
@@ -28,6 +29,7 @@ RECOVERY_OMISSION_LABELS = {
 }
 OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | B2_OUTPUT_OMISSION_STATUSES | RECOVERY_OMISSION_LABELS.keys()
 COMPACT_SUMMARY = 'compact-summary-v2'
+SUMMARY_PRESENTATIONS = {COMPACT_SUMMARY, REGULAR_ACTION_SUMMARY}
 _UNSPECIFIED = object()
 
 
@@ -36,7 +38,7 @@ def summary_presentation(message):
     if 'presentation_version' not in binding:
         return None
     version = binding['presentation_version']
-    if version != COMPACT_SUMMARY:
+    if version not in SUMMARY_PRESENTATIONS:
         raise ValueError('unknown_summary_presentation_version')
     return version
 
@@ -522,7 +524,7 @@ def _render_compact(market, completed, cutoff, rows, completed_night=(), night_m
 
 
 def summary_message(*, market,generation,subjects,messages,omitted,completed,cutoff,market_message=None,
-                    presentation_version=None):
+                    presentation_version=None, regular_context=None):
     expected = set(subjects)
     if len(expected)!=len(subjects) or set(omitted)-expected:
         raise ValueError('summary_subject_scope')
@@ -554,7 +556,19 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             plan_sha256=market_message['plan_sha256'], observations=night)
         if night_missing:
             binding['completed_kr_night_parent']['missing'] = night_missing
-    if presentation_version == COMPACT_SUMMARY:
+    if presentation_version == REGULAR_ACTION_SUMMARY:
+        from app.services.regular_summary_presentation import render_regular_summary, verify_regular_context
+
+        verify_regular_context(regular_context, market=market, generation=generation, subjects=subjects, rows=rows)
+        if (not market_message or market_message['message_id'] != 'MARKET_' + market.upper()
+                or market_message['generation_id'] != generation):
+            raise ValueError('regular_summary_market_binding_drift')
+        binding.update(presentation_version=presentation_version, regular_context=regular_context,
+                       regular_market_plan_sha256=market_message['plan_sha256'])
+        text = render_regular_summary(market=market, completed=completed, cutoff=cutoff, rows=rows,
+            context=regular_context, market_message=market_message,
+            omission_labels=B2_OUTPUT_OMISSION_LABELS | RECOVERY_OMISSION_LABELS)
+    elif presentation_version == COMPACT_SUMMARY:
         binding['presentation_version'] = presentation_version
         text = _render_compact(market, completed, cutoff, rows, night, night_missing)
     elif presentation_version is None:
@@ -583,6 +597,6 @@ def verify_summary_message(*, messages,market,subjects,omitted,expected_cutoff=N
     expected=summary_message(market=market,generation=actual['generation_id'],subjects=subjects,
         messages=[m for m in messages if m['message_id'] in subjects],omitted=omitted,
         completed=binding['completed'],cutoff=binding['cutoff'],market_message=messages[0],
-        presentation_version=version)
+        presentation_version=version, regular_context=binding.get('regular_context'))
     if any(actual.get(k)!=v for k,v in expected.items()):
         raise ValueError('summary_message_content_drift')

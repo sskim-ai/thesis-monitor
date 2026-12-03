@@ -79,7 +79,7 @@ def _quality_b2(root, path, request, rows):
 
 
 def _quality_summary(root):
-    from app.services.monitoring_summary import COMPACT_SUMMARY
+    from app.services.monitoring_summary import SUMMARY_PRESENTATIONS
     from app.services.unified_snapshot_contract import digest
 
     path = _quality_file(root, 'terminal.json')
@@ -90,7 +90,7 @@ def _quality_summary(root):
     version = child.get('summary_presentation_version')
     if version is None or not terminal.get('messages'):
         return None
-    if version != COMPACT_SUMMARY:
+    if version not in SUMMARY_PRESENTATIONS:
         raise ValueError('Packaged Summary presentation version is unsupported')
     messages = terminal['messages']
     matches = [i for i, row in enumerate(messages) if row['message_id'] == 'SUMMARY_' + child['market'].upper()]

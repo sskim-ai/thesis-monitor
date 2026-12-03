@@ -319,7 +319,8 @@ def effective_view(market, base, supplements):
         market_message = originals['MARKET_' + market.upper()]
         summary = summary_message(market=market, generation=base.generation_id, subjects=base.subjects,
             messages=details, omitted=omitted, completed=base.session.isoformat(), cutoff=cutoff,
-            market_message=market_message, presentation_version=summary_presentation(prior))
+            market_message=market_message, presentation_version=summary_presentation(prior),
+            regular_context=prior['summary_binding'].get('regular_context'))
         summary.update(NO_SEND=True, telegram_parts=telegram_message_parts(summary))
         if 'snapshot_sha256' in prior:
             summary['snapshot_sha256'] = prior['snapshot_sha256']

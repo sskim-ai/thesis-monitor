@@ -96,10 +96,10 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
         allow_partial_evidence=frozen.get('available_evidence_policy')=='FIELD_LOCAL_DATED_USE_V1',
         execution_generation=execution_generation,mixed_limitations=mixed_limitations)
     try:
-        from app.services.monitoring_summary import COMPACT_SUMMARY
+        from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY
         child=MarketResearchChild(compile_model_plan(cohort,topology='CANONICAL_PRODUCTION',
             batch_local_dependencies=batch_local_dependencies,core_timeout_retry_mode=core_timeout_retry_mode),owner,
-            include_summary=True, summary_presentation_version=COMPACT_SUMMARY)
+            include_summary=True, summary_presentation_version=REGULAR_ACTION_SUMMARY)
         child.verify()
     except Exception:
         owner.close();raise

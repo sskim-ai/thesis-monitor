@@ -477,12 +477,22 @@ class ProductionRuntimeBridgeV1:
                 **({'include_summary':True} if include_summary else {}))
             for t in subjects if t not in omitted]
         if include_summary:
-            from app.services.monitoring_summary import summary_message, telegram_message_parts
+            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY, summary_message, telegram_message_parts
             completed = session.projected[session.market]['packet']['market_context']['session']['latest_completed_regular_session_date']
+            presentation = child_binding.get('summary_presentation_version')
+            regular_context = None
+            if presentation == REGULAR_ACTION_SUMMARY:
+                from app.services.preopen_roster import roster_projection
+                from app.services.regular_summary_presentation import project_regular_summary
+
+                roster = roster_projection(request['snapshot'], request['snapshot_sha256'])
+                regular_context = project_regular_summary(market=session.market, generation=session.gen,
+                    subjects=subjects, roster=roster, market_decision=session.markets[session.market],
+                    cores=session.cores, decisions=session.brows, b2_rows=b2_rows)
             summary = summary_message(market=session.market, generation=session.gen,
                 subjects=subjects, messages=messages[1:], omitted=omitted,
                 completed=completed, cutoff=child_binding['cutoff'], market_message=messages[0],
-                presentation_version=child_binding.get('summary_presentation_version'))
+                presentation_version=presentation, regular_context=regular_context)
             messages.insert(1,summary)
             for message in messages:
                 message['telegram_parts'] = telegram_message_parts(message)
