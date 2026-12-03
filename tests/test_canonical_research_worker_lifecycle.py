@@ -18,10 +18,16 @@ from test_research_worker_queue import _grant, queue_clock, request_fixture  # n
 
 
 @pytest.mark.parametrize("personalized", [False, True])
+@pytest.mark.parametrize("standing", [False, True], ids=["legacy", "standing"])
 def test_public_request_recovers_sealed_common_result_without_second_dispatch(
-    tmp_path, request_fixture, queue_clock, research_case, monkeypatch, personalized
+    tmp_path, request_fixture, queue_clock, research_case, monkeypatch, personalized, standing
 ):
     jobs, _, _, lease = request_fixture
+    if standing:
+        jobs.policy["common_research"]["markets"]["us"] = {
+            "providers": ["kiwoom", "sec_edgar"], "identity_discovery": True}
+        jobs.policy["protected_calendar"] = [
+            {"timezone": "UTC", "weekdays": [(queue_clock.value.weekday()+2) % 7], "hour": 16, "minute": 0}]
     _, original = research_case
     receipt_dir = tmp_path / "input"
     jobs.receipt_dir = receipt_dir
@@ -29,7 +35,8 @@ def test_public_request_recovers_sealed_common_result_without_second_dispatch(
     with ZipFile(archive, "w") as empty:
         empty.writestr("MANIFEST.json", '{"files":{}}')
     server = create_server(receipt_dir, archive=archive, archive_sha=digest(archive.read_bytes()),
-                           research_catalog=jobs.base, enable_ticker_research=True, jobs=jobs)
+                           research_catalog=jobs.base, enable_ticker_research=True, jobs=jobs,
+                           authenticated_research_ingress=standing)
     handler = server.get_request_handler("tools/call").handler
 
     def invoke(name, arguments):
@@ -42,8 +49,10 @@ def test_public_request_recovers_sealed_common_result_without_second_dispatch(
     args = dict(subject, analysis_as_of=context["analysis_as_of"], stock_receipt_reference=original["stock_receipt"])
     if personalized:
         args["context_json"] = json.dumps(context)
+    if standing:
+        args["intent"] = "EXECUTE_RESEARCH"
     planned = invoke("request_ticker_research", args)
-    assert planned["status"] == "APPROVAL_REQUIRED"
+    assert planned["status"] == ("QUEUED" if standing else "APPROVAL_REQUIRED")
     assert planned["approval_plan"]["engine_version"] == COMMON_ENGINE
     assert planned["approval_plan"]["model_stages"] == list(COMMON_STAGES[1:6])
     assert invoke("request_ticker_research", dict(args, intent="EXECUTE_APPROVED")) == planned
@@ -52,10 +61,16 @@ def test_public_request_recovers_sealed_common_result_without_second_dispatch(
 
     request = jobs.request_record(subject["request_id"])["execution"]
     queue_clock.value = datetime.fromisoformat(request["execution_window"]["starts_at"]) + timedelta(seconds=1)
-    _grant(monkeypatch, planned["approval_plan"]["plan_sha256"])
-    queued = research_job_worker.approve_for_queue(jobs, subject["request_id"])
-    assert queued["status"] == "QUEUED"
-    queue_clock.value = queue_clock.cutoff
+    if standing:
+        def deny_manual(*_args, **_kwargs):
+            pytest.fail("standing ingress must not invoke local approval")
+        monkeypatch.setattr(research_job_worker, "confirm_research_plan", deny_manual)
+        queue_clock.value = queue_clock.cutoff - timedelta(seconds=10)
+    else:
+        _grant(monkeypatch, planned["approval_plan"]["plan_sha256"])
+        queued = research_job_worker.approve_for_queue(jobs, subject["request_id"])
+        assert queued["status"] == "QUEUED"
+        queue_clock.value = queue_clock.cutoff
     dispatched = []
 
     class InterruptedAfterChildCompletion(BaseException):
@@ -65,6 +80,8 @@ def test_public_request_recovers_sealed_common_result_without_second_dispatch(
         assert lease_fd >= 0
         assert transport["request_scope"]["request_id"] == subject["request_id"]
         assert transport["request_scope"]["kiwoom_lane_start_sequence"] == 37
+        if standing:
+            assert transport["request_scope"]["max_http"] is None
         if personalized:
             assert transport["holder_context"]["sha256"] == planned["research_context"]["sha256"]
         else:

@@ -156,8 +156,9 @@ JOB_TOOLS = [
     _job_tool(REQUEST_JOB, "Plan an exact dated company research request or read its existing accepted result. "
               "Optional TM_RESEARCH_CONTEXT_V1 carries private holder and independent technical notes with a stored Stock receipt. "
               "Reuse the request ID, analysis cutoff and context when continuing. "
-              "Execution requires separately verified local approval. NO_SEND.",
-              properties={**JOB_SUBJECT, "intent":{"enum":["PLAN","EXECUTE_APPROVED"],"default":"PLAN"},
+              "Use EXECUTE_RESEARCH with a new request ID only for an explicit user request to run research. "
+              "It requires configured authenticated ingress; PLAN cannot grant execution. NO_SEND.",
+              properties={**JOB_SUBJECT, "intent":{"enum":["PLAN","EXECUTE_APPROVED","EXECUTE_RESEARCH"],"default":"PLAN"},
                           "analysis_as_of":TICKER_PREVIEW_TOOL.input_schema["properties"]["analysis_as_of"],
                           "stock_receipt_reference":TICKER_PREVIEW_TOOL.input_schema["properties"]["receipt_reference"],
                           "context_json":{"type": "string", "minLength": 1, "maxLength": CONTEXT_MAX_BYTES},
@@ -300,7 +301,8 @@ def _ticker_research(directory, arguments, catalog, archive, archive_sha):
 
 def create_server(directory: Path, *, archive: Path | None = None, archive_sha: str | None = None,
                   research_catalog: dict | None = None, enable_ticker_research: bool = False,
-                  jobs: ResearchJobs | None = None, inventory_database: Path | None = None):
+                  jobs: ResearchJobs | None = None, inventory_database: Path | None = None,
+                  authenticated_research_ingress: bool = False):
     if not directory.is_absolute():
         raise ValueError("absolute_private_research_directory_required")
     directory = plain_path(directory)
@@ -352,6 +354,8 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
             if params.name == SAVED_RESEARCH:
                 return _reply(saved_ticker_research(current_catalog(), **arguments))
             if params.name == REQUEST_JOB:
+                if authenticated_research_ingress:
+                    return _reply(await asyncio.to_thread(jobs.request, arguments, authenticated_ingress=True))
                 return _reply(await asyncio.to_thread(jobs.request, arguments))
             if params.name == JOB_STATUS:
                 state = jobs.status(arguments)
@@ -424,6 +428,8 @@ def main():
     parser.add_argument("--job-root", type=Path)
     parser.add_argument("--job-policy", type=Path)
     parser.add_argument("--job-policy-sha256")
+    parser.add_argument("--authenticated-research-ingress", action="store_true",
+                        help="Enable only behind the approved account-bound transport")
     parser.add_argument("--inventory-database", type=Path)
     args = parser.parse_args()
     if args.inventory_database is not None and not args.inventory_database.is_absolute():
@@ -451,6 +457,7 @@ def main():
             args.artifact_dir, archive=args.company_archive, archive_sha=args.company_archive_sha256,
             research_catalog=catalog, enable_ticker_research=args.enable_ticker_research_preview, jobs=jobs,
             inventory_database=args.inventory_database,
+            authenticated_research_ingress=args.authenticated_research_ingress,
         )
     except (ValueError, OSError, TypeError):
         parser.exit(2, "LOCAL_MCP_RESEARCH_CONFIGURATION_INVALID\n")

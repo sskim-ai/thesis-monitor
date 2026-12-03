@@ -41,9 +41,12 @@ def _window(request, market, cutoff):
 
 
 def _common_dispatch_start(plan):
+    from app.services.common_research_policy import STANDING_IDENTITY_SECONDS, STANDING_RESEARCH
+
     cutoff = _cutoff(plan["analysis_as_of"])
     if plan.get("identity_discovery") is True:
-        return max(_cutoff(plan["execution_window"]["starts_at"]), cutoff - timedelta(seconds=30))
+        lead = STANDING_IDENTITY_SECONDS if plan.get("model_internal_usage") == STANDING_RESEARCH else 30
+        return max(_cutoff(plan["execution_window"]["starts_at"]), cutoff - timedelta(seconds=lead))
     return cutoff
 
 
@@ -101,7 +104,8 @@ def compile_plan(request, *, output=None):
                                owner="COMMON_ENGINE"),
             execution_window_budget=execution_window_budget(
                 window, market=market, maximum_model_attempts=profile['maximum_model_attempts']),
-            model_internal_usage="EXACT_LOCAL_COST_APPROVAL", maximum_model_attempts=profile["maximum_model_attempts"],
+            model_internal_usage=profile.get("authority", "EXACT_LOCAL_COST_APPROVAL"),
+            maximum_model_attempts=profile["maximum_model_attempts"],
             NO_SEND=True,
         )
     slots = request.get("live_sources", [])

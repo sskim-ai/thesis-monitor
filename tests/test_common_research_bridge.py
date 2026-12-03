@@ -62,6 +62,50 @@ def test_no_common_policy_has_no_new_legacy_plan(job_factory):
     assert jobs.request_record(subject["request_id"])["execution"] is None
 
 
+def test_standing_ingress_freezes_existing_queue_record_without_market_caps(job_factory):
+    from app.services.common_research_policy import STANDING_RESEARCH
+    from scripts.research_job_worker import _queued_jobs
+
+    jobs = job_factory()
+    jobs.policy["common_research"]["markets"]["us"] = {
+        "providers": ["kiwoom", "sec_edgar"], "identity_discovery": True}
+    jobs.policy["protected_calendar"] = [
+        {"timezone": "Asia/Seoul", "weekdays": [0], "hour": 16, "minute": 0}]
+    subject = dict(ticker="ZZXQ", market="US", exchange="NYSE", request_id="no-backfill")
+    assert jobs.request(subject, authenticated_ingress=True)["missing"] == ["AUTHENTICATED_RESEARCH_INGRESS_REQUIRED"]
+    assert jobs.request(dict(subject, intent="EXECUTE_RESEARCH"), authenticated_ingress=True)["status"] == "MISSING_SOURCE"
+    assert jobs.request(dict(subject, request_id="untrusted", intent="EXECUTE_RESEARCH"))["status"] == "MISSING_SOURCE"
+    assert _queued_jobs(jobs) == []
+
+    fresh = dict(subject, request_id="standing-research", intent="EXECUTE_RESEARCH")
+    queued = jobs.request(fresh, authenticated_ingress=True)
+    assert queued["status"] == "QUEUED" and queued["NO_SEND"] is True
+    assert jobs.request(fresh, authenticated_ingress=True) == queued
+    record = jobs.request_record(fresh["request_id"])
+    assert [(item[2], item[4]["queue_approval"]["authority"]) for item in _queued_jobs(jobs)] == [
+        (fresh["request_id"], STANDING_RESEARCH)]
+    assert not list(jobs.states.iterdir())
+    plan = compile_plan(record["execution"], output=jobs.runs)
+    scope = common_transport(record["execution"], plan, digest(encoded(plan)), 2)["request_scope"]
+    assert scope["max_http"] is None
+    assert scope["provider_caps"] == {"kiwoom": None, "sec_edgar": None}
+    assert scope["max_model_attempts"] == 2 * len(plan["model_stages"])
+
+
+def test_standing_deadline_preserves_local_schedule_across_dst():
+    from app.services.common_research_policy import standing_deadline
+
+    calendar = {"protected_calendar": [
+        {"timezone": "America/New_York", "weekdays": [1], "hour": 8, "minute": 30}]}
+    first = datetime(2026, 7, 7, 10, 30, tzinfo=timezone.utc)
+    assert standing_deadline(calendar, starts=first, cutoff=first + timedelta(seconds=90),
+                             market="us", maximum_model_attempts=10).hour == 12
+    later = first + timedelta(hours=1)
+    with pytest.raises(ValueError, match="protected_window_insufficient"):
+        standing_deadline(calendar, starts=later, cutoff=later + timedelta(seconds=90),
+                          market="us", maximum_model_attempts=10)
+
+
 def test_closed_common_partial_reconciles_once_and_never_publishes(job_factory):
     jobs = job_factory()
     subject = dict(ticker="ZZXQ", market="US", exchange="NYSE", request_id="missing-source")

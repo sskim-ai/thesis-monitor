@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from app.services.common_research_policy import COMMON_ENGINE, COMMON_STAGES
+from app.services.common_research_policy import COMMON_ENGINE, COMMON_STAGES, valid_provider_scope
 from app.services.dated_research_model import _timestamp, digest, encoded, stock_chart_reference
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
 from app.services.research_artifact_budget import plain_path
@@ -44,8 +44,7 @@ def _check_scope(scope, ticker):
     window = scope["execution_window"]
     caps = scope["provider_caps"]
     if (not _timestamp(window["starts_at"]) <= cutoff < _timestamp(window["ends_at"])
-            or not caps or any(type(cap) is not int or cap <= 0 for cap in caps.values())
-            or type(scope["max_http"]) is not int or scope["max_http"] != sum(caps.values())
+            or not valid_provider_scope(caps, scope["max_http"])
             or type(scope["max_model_attempts"]) is not int or scope["max_model_attempts"] <= 0
             or type(scope["identity_discovery"]) is not bool):
         raise ValueError("canonical_research_scope_mismatch")

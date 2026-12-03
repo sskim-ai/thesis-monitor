@@ -14,7 +14,7 @@ import sys
 from threading import Event
 from tempfile import mkdtemp
 
-from app.services.common_research_policy import COMMON_ENGINE
+from app.services.common_research_policy import COMMON_ENGINE, QUEUE_APPROVAL, STANDING_RESEARCH, standing_deadline
 from app.services.dated_research_model import build_prompt, digest, encoded, validate_output
 from app.services.on_demand_research import _cutoff
 from app.services.research_artifact_budget import plain_path
@@ -29,7 +29,6 @@ from scripts.research_execution_request import (
 )
 from scripts.stage_research_publication import stage_publication
 
-QUEUE_APPROVAL = "research-local-queue-approval-v1"
 UNVERIFIED_OUTCOME = "EXECUTION_OUTCOME_UNVERIFIED"
 DISPATCH_RECEIPT = "ACTIVE_RESEARCH_DISPATCH.json"
 RECONCILIATION_REQUIRED = "EXECUTION_RECONCILIATION_REQUIRED"
@@ -286,12 +285,20 @@ def _queued_jobs(jobs):
         return [(False, first, request_id, record, state)]
 
     candidates = []
-    for path in jobs.states.glob("*.json"):
-        if not re.fullmatch(REQUEST_ID, path.stem):
+    paths = {path.stem: path for path in jobs.states.glob("*.json")}
+    for path in jobs.requests.glob("*.json"):
+        paths.setdefault(path.stem, None)
+    for request_id, path in paths.items():
+        if not re.fullmatch(REQUEST_ID, request_id):
             continue
-        request_id = path.stem
         try:
-            raw_state = json.loads(private_file(path))
+            if path is None:
+                record = jobs.request_record(request_id)
+                if record.get("ingress_authority") != STANDING_RESEARCH:
+                    continue
+                raw_state = jobs.read_state(record)
+            else:
+                raw_state = json.loads(private_file(path))
             if not isinstance(raw_state["status"], str):
                 raise ValueError("invalid_research_state")
             recovering = _needs_reconciliation(raw_state)
@@ -384,6 +391,10 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
             raise ValueError("research_job_queue_approval_changed")
         if not recovering and state["queue_approval"].get("request_sha256") != plan["request_sha256"]:
             raise ValueError("research_job_queue_approval_changed")
+        standing = plan.get("model_internal_usage") == STANDING_RESEARCH
+        if not recovering and standing != (record.get("ingress_authority") == STANDING_RESEARCH
+                and state["queue_approval"].get("authority") == STANDING_RESEARCH):
+            raise ValueError("research_job_queue_approval_changed")
     except (ValueError, KeyError):
         if recovering:
             return _record_unverified_outcome(jobs, record, state)
@@ -399,6 +410,8 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
         now = datetime.now(timezone.utc)
         cutoff = _cutoff(request["analysis_as_of"])
         late = _cutoff(request["execution_window"]["ends_at"]) if canonical or request.get("citation_recovery") else cutoff
+        if standing:
+            late = cutoff
         if now >= late:
             return jobs.state(record, "FAILED", admitted_plan_sha256=scope, missing=["EXECUTION_WINDOW_EXPIRED"])
         if canonical and now < _common_dispatch_start(plan):
@@ -411,6 +424,10 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
             return _reconcile_started(jobs, record, state, plan, scope, publisher)
         try:
             _protect_schedules(jobs, request)
+            if standing and _cutoff(request["execution_window"]["ends_at"]) > standing_deadline(
+                    jobs.policy, starts=datetime.now(timezone.utc), cutoff=_cutoff(request["analysis_as_of"]),
+                    market=request["market"], maximum_model_attempts=plan["maximum_model_attempts"]):
+                return None
         except ValueError:
             return None
 

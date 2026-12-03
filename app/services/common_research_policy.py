@@ -1,11 +1,16 @@
 """Local pins for the exact research bridge. The public request grants no authority."""
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
+from zoneinfo import ZoneInfo
 
 
 COMMON_ENGINE = "TM_CANONICAL_EXACT_RESEARCH_V1"
 COMMON_STAGES = ("SOURCE", "MARKET", "CORE", "A", "B", "B2", "VALIDATE", "RENDER")
+STANDING_RESEARCH = "AUTHENTICATED_MCP_RESEARCH"
+STANDING_IDENTITY_SECONDS = 90
+QUEUE_APPROVAL = "research-local-queue-approval-v1"
+_IDENTITY_PROVIDERS = {"kr": "opendart", "us": "sec_edgar"}
 
 
 def execution_window_budget(window, *, market, maximum_model_attempts):
@@ -23,6 +28,42 @@ def execution_window_budget(window, *, market, maximum_model_attempts):
         maximum_bound_excluding_source_seconds=maximum_model_attempts*worker+finalization,
         completion_guaranteed=False, automatic_window_extension=False,
         exhaustion_behavior='PARTIAL_WITHOUT_OUT_OF_WINDOW_DISPATCH')
+
+
+def standing_deadline(policy, *, starts, cutoff, market, maximum_model_attempts):
+    """Keep a fresh request inside the available gap in current routine operation."""
+    calendars = policy.get("protected_calendar")
+    if not isinstance(calendars, list) or not calendars:
+        raise ValueError("standing_research_protected_calendar_required")
+    bound = execution_window_budget(
+        {"starts_at": starts.isoformat(), "ends_at": cutoff.isoformat()},
+        market=market, maximum_model_attempts=maximum_model_attempts)
+    end = cutoff + timedelta(seconds=bound["source_ceiling_seconds"]
+                            + bound["maximum_bound_excluding_source_seconds"])
+    for row in calendars:
+        zone = ZoneInfo(row["timezone"])
+        local = starts.astimezone(zone)
+        days = row["weekdays"]
+        if (not days or any(type(day) is not int or not 0 <= day <= 6 for day in days)
+                or type(row["hour"]) is not int or type(row["minute"]) is not int):
+            raise ValueError("standing_research_protected_calendar_invalid")
+        for offset in range(8):
+            on = local + timedelta(days=offset)
+            if on.weekday() in days:
+                trigger = on.replace(hour=row["hour"], minute=row["minute"], second=0, microsecond=0)
+                if trigger >= local:
+                    end = min(end, trigger.astimezone(starts.tzinfo))
+                    break
+    for row in policy.get("protected_windows", []):
+        begin, finish = (datetime.fromisoformat(row[key]) for key in ("starts_at", "ends_at"))
+        if begin <= starts < finish:
+            end = starts
+        elif starts < begin:
+            end = min(end, begin)
+    minimum = bound["source_ceiling_seconds"] + bound["first_attempt_bound_excluding_source_seconds"]
+    if end < cutoff + timedelta(seconds=minimum):
+        raise ValueError("standing_research_protected_window_insufficient")
+    return end
 
 
 def _absolute(value):
@@ -56,6 +97,17 @@ def common_profile(config, market):
     profile = config["markets"].get(market)
     if profile is None:
         return None
+    if set(profile) == {"providers", "identity_discovery"}:
+        providers = profile["providers"]
+        if (not isinstance(providers, list) or not providers
+                or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name)
+                       for name in providers)
+                or providers != sorted(set(providers))
+                or _IDENTITY_PROVIDERS[market] not in providers or profile["identity_discovery"] is not True):
+            raise ValueError("common_research_provider_policy_required")
+        return dict(maximum_provider_physical_http=dict.fromkeys(providers),
+                    maximum_model_attempts=2 * len(COMMON_STAGES[1:6]),
+                    identity_discovery=True, authority=STANDING_RESEARCH)
     if set(profile) != {"maximum_provider_physical_http", "maximum_model_attempts", "identity_discovery"}:
         raise ValueError("common_research_market_policy_required")
     providers = profile["maximum_provider_physical_http"]
@@ -69,3 +121,12 @@ def common_profile(config, market):
         or profile["maximum_model_attempts"] != 10):
         raise ValueError("common_research_model_or_identity_caps_required")
     return profile
+
+
+def valid_provider_scope(providers, maximum):
+    if not isinstance(providers, dict) or not providers:
+        return False
+    if maximum is None:
+        return all(value is None for value in providers.values())
+    return (type(maximum) is int and all(type(value) is int and value > 0 for value in providers.values())
+            and maximum == sum(providers.values()))

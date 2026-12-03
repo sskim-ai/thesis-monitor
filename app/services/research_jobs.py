@@ -8,7 +8,9 @@ import re
 import stat
 
 from app.services.dated_research_model import digest, encoded, stock_chart_reference
-from app.services.common_research_policy import COMMON_ENGINE, common_profile
+from app.services.common_research_policy import (
+    COMMON_ENGINE, QUEUE_APPROVAL, STANDING_IDENTITY_SECONDS, STANDING_RESEARCH, common_profile, standing_deadline,
+)
 from app.services.on_demand_research import _cutoff, _venue, prepare_research_request
 from app.services.research_artifact_budget import plain_path
 from app.services.research_personal_context import bind_personal_context, parse_personal_context, private_context_envelope
@@ -192,7 +194,7 @@ class ResearchJobs:
         try:
             state = json.loads(private_file(self.states / (selection["request_id"] + ".json")))
         except FileNotFoundError:
-            return record["public"]
+            return record.get("initial_queue_state", record["public"])
         if not _scope_is_equal(selection, state) or state.get("research_reference") != record["public"].get("research_reference"):
             raise ValueError("research_state_scope_changed")
         return state
@@ -241,8 +243,9 @@ class ResearchJobs:
                                                         missing=["EXECUTION_WINDOW_EXPIRED"]))
         return _public_status(record, result, published_context)
 
-    def request(self, args):
+    def request(self, args, *, authenticated_ingress=False):
         selection = _selection(args)
+        execute_research = authenticated_ingress and args.get("intent") == "EXECUTE_RESEARCH"
         fixed = {**selection, **{k: args.get(k) for k in REUSED_SELECTION}}
         fixed.update(reuse_existing=args.get("reuse_existing", True), request_fresh=args.get("request_fresh", False))
         personal = None
@@ -268,9 +271,9 @@ class ResearchJobs:
                 ):
                     raise ValueError("research_context_scope_mismatch")
                 fixed["analysis_as_of"] = content["analysis_as_of"]
-                candidate = self._plan(fixed, personal_context=personal)
+                candidate = self._plan(fixed, personal_context=personal, authenticated_ingress=execute_research)
             else:
-                candidate = self._plan(fixed)
+                candidate = self._plan(fixed, authenticated_ingress=execute_research)
             path = self.requests / (selection["request_id"] + ".json")
             try:
                 durable_json(path, candidate, exclusive=True)
@@ -281,13 +284,17 @@ class ResearchJobs:
             return _response(selection, "REQUEST_CONFLICT")
         return self.status(selection)
 
-    def _plan(self, selection, *, personal_context=None):
+    def _plan(self, selection, *, personal_context=None, authenticated_ingress=False):
         from app.services.vnext_public_capture import target_session
         from scripts.on_demand_research_execution import compile_plan
 
         now = datetime.now(timezone.utc)
-        # Freeze one hour for pending local consent. The explicit caller cutoff, when supplied, stays exact.
-        cutoff = _cutoff(selection["analysis_as_of"]) if selection["analysis_as_of"] else now + timedelta(hours=1)
+        config = self.policy.get("common_research")
+        profile = common_profile(config, selection["market"].lower()) if config is not None else None
+        standing = profile is not None and profile.get("authority") == STANDING_RESEARCH
+        # An explicit cutoff, including one in private holder context, always stays exact.
+        lead = timedelta(seconds=STANDING_IDENTITY_SECONDS) if standing else timedelta(hours=1)
+        cutoff = _cutoff(selection["analysis_as_of"]) if selection["analysis_as_of"] else now + lead
         subject = {k: selection[k] for k in SUBJECT[:3]}
         subject.update(market=selection["market"].lower(), analysis_as_of=cutoff.isoformat())
         preview = prepare_research_request(**subject)
@@ -322,15 +329,26 @@ class ResearchJobs:
         if cutoff <= now or cutoff > now + timedelta(hours=1):
             return dict(record, public=_response(selection, "MISSING_SOURCE",missing=["EXECUTION_WINDOW_REQUIRED"]))
         reference = "MODEL_JOB_" + digest(encoded(selection))[:20].upper()
-        config = self.policy.get("common_research")
-        profile = common_profile(config, subject["market"]) if config is not None else None
         if profile is None:
             return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
                                                  missing=["COMMON_RESEARCH_SOURCE_POLICY"]))
         session, _ = target_session(subject["market"], cutoff)
+        end = cutoff + timedelta(minutes=25)
+        if standing:
+            if not authenticated_ingress:
+                return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
+                    missing=["AUTHENTICATED_RESEARCH_INGRESS_REQUIRED"]))
+            try:
+                end = standing_deadline(self.policy, starts=now, cutoff=cutoff, market=subject["market"],
+                                        maximum_model_attempts=profile["maximum_model_attempts"])
+            except ValueError as error:
+                if str(error) != "standing_research_protected_window_insufficient":
+                    raise
+                return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
+                    missing=["PROTECTED_OPERATING_WINDOW_CONFLICT"]))
         request = dict(subject, run_id=reference, request_id=selection["request_id"], engine_version=COMMON_ENGINE,
                        common_research=config, execution_window=dict(starts_at=now.isoformat(),
-                       ends_at=(cutoff + timedelta(minutes=25)).isoformat(), completed_session=str(session)))
+                       ends_at=end.isoformat(), completed_session=str(session)))
         if stock:
             request.update(stock_receipt=ref, stock_receipt_dir=str(self.receipt_dir),
                            stock_receipt_sha256=digest(encoded(stock)))
@@ -346,6 +364,13 @@ class ResearchJobs:
                       official_identity_required=True, identity_discovery=plan["identity_discovery"],
                       completed_session=str(session),analysis_as_of=plan["analysis_as_of"],
                       plan_sha256=digest(encoded(plan)))
+        if standing:
+            public = _response(selection, "QUEUED", research_reference=reference, missing=[], approval_plan=limits)
+            queue = dict(public, admitted_plan_sha256=limits["plan_sha256"], queue_approval=dict(
+                contract=QUEUE_APPROVAL, request_sha256=plan["request_sha256"], admitted_at=now.isoformat(),
+                authority=STANDING_RESEARCH))
+            return dict(record, execution=request, public=public, initial_queue_state=queue,
+                        ingress_authority=STANDING_RESEARCH)
         return dict(record, execution=request, public=_response(selection, "APPROVAL_REQUIRED",
                     research_reference=reference, missing=[], approval_plan=limits))
 

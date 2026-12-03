@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from app.services.common_research_policy import COMMON_ENGINE
+from app.services.common_research_policy import COMMON_ENGINE, STANDING_RESEARCH, valid_provider_scope
 from app.services.dated_research_model import digest, encoded
 from app.services.research_artifact_budget import plain_path
 from app.services.research_holder_context import bound_common_holder_context
@@ -62,7 +62,10 @@ def common_transport(request, plan, plan_sha, lane_sequence):
     if (holder["sha256"] if holder else None) != plan["research_context_sha256"]:
         raise ValueError("common_research_context_pin_changed")
     scope = {key: request[key] for key in ("request_id", "run_id", "ticker", "market", "exchange", "analysis_as_of")}
-    scope.update(execution_window=plan["execution_window"], provider_caps=providers, max_http=sum(providers.values()),
+    maximum = None if plan["model_internal_usage"] == STANDING_RESEARCH else sum(providers.values())
+    if not valid_provider_scope(providers, maximum):
+        raise ValueError("common_research_provider_policy_required")
+    scope.update(execution_window=plan["execution_window"], provider_caps=providers, max_http=maximum,
                  stock_receipt_sha256=stock_sha, context_sha256=plan["research_context_sha256"],
                  identity_discovery=plan["identity_discovery"], max_model_attempts=plan["maximum_model_attempts"],
                  kiwoom_lane_start_sequence=lane_sequence)
@@ -107,9 +110,11 @@ def _materialize_result(request, plan, root, transport):
     counts = accounting["providers"]
     financial_http, models = accounting["financial_http"], accounting["model_invocations"]
     if (type(financial_http) is not int or type(models) is not int or not isinstance(counts, dict)
-            or any(type(value) is not int or not 0 <= value <= scope["provider_caps"].get(provider, 0)
+            or any(type(value) is not int or value < 0 or provider not in scope["provider_caps"]
+                   or scope["max_http"] is not None and value > scope["provider_caps"][provider]
                    for provider, value in counts.items())
-            or financial_http != sum(counts.values()) or not 0 <= financial_http <= scope["max_http"]
+            or financial_http != sum(counts.values())
+            or scope["max_http"] is not None and financial_http > scope["max_http"]
             or not 0 <= models <= scope["max_model_attempts"]):
         raise ValueError("common_research_accepted_accounting_changed")
     result = dict(ticker=request["ticker"], status=status, engine_version=COMMON_ENGINE,
