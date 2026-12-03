@@ -1,6 +1,6 @@
 """Run and publish local operator-approved research through the existing worker."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import fcntl
 from functools import partial
@@ -324,7 +324,7 @@ def _queued_jobs(jobs):
             if not recovering and (raw_state.get("status") != "QUEUED" or admission.get("contract") != QUEUE_APPROVAL):
                 continue
             record = jobs.request_record(request_id)
-            if (not record.get("execution") or "monitoring_registration" in record
+            if (not (record.get("execution") or _waiting_for_cutoff(record, raw_state)) or "monitoring_registration" in record
                     or raw_state != jobs.read_state(record)):
                 raise ValueError("queued_research_scope_changed")
             admitted_at = first if recovering else _cutoff(admission["admitted_at"])
@@ -384,7 +384,34 @@ def _reconcile_started(jobs, record, state, plan, scope, publisher):
     return disposition
 
 
-def _advance_queued(jobs, record, state, recovering, shared_lease, executor, publisher):
+def _waiting_for_cutoff(record, state):
+    return (not record.get("execution") and bool(record.get("deferred_at"))
+            and record.get("ingress_authority") == STANDING_RESEARCH
+            and not record["selection"].get("analysis_as_of") and state["status"] == "QUEUED"
+            and state == record.get("initial_queue_state")
+            and state["queue_approval"]["authority"] == STANDING_RESEARCH)
+
+
+def _advance_queued(jobs, record, state, recovering, shared_lease, executor, publisher, *, lease_held=False):
+    if not recovering and _waiting_for_cutoff(record, state):
+        if record["policy_sha256"] != digest(encoded(jobs.policy)):
+            return jobs.state(record, "FAILED", missing=["QUEUED_RESEARCH_POLICY_CHANGED"])
+        with shared_lease.acquire() as acquired:
+            if not acquired:
+                return None
+            try:
+                frozen = jobs._plan(record["selection"], personal_context=record.get("personal_context"),
+                                    authenticated_ingress=True, freeze_latest=True,
+                                    admitted_at=record["deferred_at"])
+            except (KeyError, ValueError, OSError):
+                return jobs.state(record, "FAILED", missing=["RESEARCH_PLAN_FREEZE_FAILED"])
+            if frozen["public"]["missing"] == ["PROTECTED_OPERATING_WINDOW_CONFLICT"]:
+                return None
+            if not frozen["execution"] or frozen["public"]["research_reference"] != state["research_reference"]:
+                return jobs.state(record, "FAILED", missing=frozen["public"].get("missing") or ["RESEARCH_PLAN_FREEZE_FAILED"])
+            durable_json(jobs.requests / (record["selection"]["request_id"] + ".json"), frozen)
+            return _advance_queued(jobs, frozen, frozen["initial_queue_state"], False, shared_lease, executor,
+                                   publisher, lease_held=True)
     try:
         plan, scope = _pinned_plan(jobs, record)
         if state.get("admitted_plan_sha256") != scope:
@@ -417,7 +444,7 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
         if canonical and now < _common_dispatch_start(plan):
             return None
 
-    with shared_lease.acquire() as acquired:
+    with (nullcontext(True) if lease_held else shared_lease.acquire()) as acquired:
         if not acquired:
             return _WAIT_TO_RECONCILE if recovering else None
         if recovering:

@@ -163,7 +163,7 @@ JOB_TOOLS = [
                           "stock_receipt_reference":TICKER_PREVIEW_TOOL.input_schema["properties"]["receipt_reference"],
                           "context_json":{"type": "string", "minLength": 1, "maxLength": CONTEXT_MAX_BYTES},
                           "reuse_existing":{"type":"boolean"}, "request_fresh":{"type":"boolean"}},
-              required=list(JOB_SUBJECT),statuses=["READY","APPROVAL_REQUIRED","QUEUED","RUNNING","FAILED",
+              required=list(JOB_SUBJECT),statuses=["READY","PLANNED","APPROVAL_REQUIRED","QUEUED","RUNNING","FAILED",
                         "MISSING_SOURCE","UNSUPPORTED","REQUEST_CONFLICT","UNAVAILABLE"],read_only=False),
     _job_tool(JOB_STATUS, "Read the current state of one exact research request. NO_SEND.",
               properties=JOB_SUBJECT, required=list(JOB_SUBJECT),

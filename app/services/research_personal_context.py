@@ -171,25 +171,26 @@ class FutureScenario(Closed):
 
 class PersonalContext(Closed):
     version: Literal["TM_RESEARCH_CONTEXT_V1"]
-    analysis_as_of: Timestamp
+    analysis_as_of: Timestamp | None = None
     instrument: Instrument
-    stock: Stock
+    stock: Stock | None = None
     user_inputs: UserInputs
-    independent_analysis: Analysis
+    independent_analysis: Analysis | None = None
     current_choices: Annotated[list[CurrentChoice], Field(max_length=24)]
     future_scenarios: Annotated[list[FutureScenario], Field(max_length=24)]
 
     @model_validator(mode="after")
     def check_citations_and_times(self):
         analysis = self.independent_analysis
-        sections = (*analysis.positive_evidence, *analysis.counter_evidence, *self.current_choices, *self.future_scenarios)
-        admitted = set(self.stock.evidence_ids)
+        notes = (*analysis.positive_evidence, *analysis.counter_evidence) if analysis else ()
+        sections = (*notes, *self.current_choices, *self.future_scenarios)
+        admitted = set(self.stock.evidence_ids) if self.stock else set()
         if any(set(section.evidence_ids) - admitted for section in sections):
             raise ValueError("research_context_unpinned_citation")
-        as_of = datetime.fromisoformat(self.analysis_as_of)
+        as_of = datetime.fromisoformat(self.analysis_as_of) if self.analysis_as_of else None
         for name in UserInputs.model_fields:
             field = getattr(self.user_inputs, name)
-            if field and field.provided_at and datetime.fromisoformat(field.provided_at) > as_of:
+            if as_of and field and field.provided_at and datetime.fromisoformat(field.provided_at) > as_of:
                 raise ValueError("research_context_position_after_cutoff")
         return self
 
@@ -204,6 +205,8 @@ def _unique_pairs(pairs):
 def _normalize(payload):
     try:
         normalized = PersonalContext.model_validate(payload).model_dump(exclude_unset=True)
+        for name in ("analysis_as_of", "stock", "independent_analysis"):
+            normalized.setdefault(name, None)
         canonical = encoded(normalized)
     except (ValidationError, UnicodeError, TypeError, ValueError, RecursionError):
         raise ValueError("invalid_research_context") from None
@@ -236,12 +239,23 @@ def bind_personal_context(envelope, receipt, *, ticker, market, exchange, analys
         raise ValueError("research_context_binding_changed")
     payload = envelope["payload"]
     context_instrument = payload["instrument"]
-    if ((context_instrument["ticker"], context_instrument["market"], context_instrument["exchange"], payload["analysis_as_of"])
-            != (ticker.upper(), market.upper(), _venue(exchange), _instant(analysis_as_of))):
+    cutoff = _instant(analysis_as_of)
+    if ((context_instrument["ticker"], context_instrument["market"], context_instrument["exchange"])
+            != (ticker.upper(), market.upper(), _venue(exchange))
+            or payload["analysis_as_of"] not in (None, cutoff)
+            or context_instrument["currency"] != ("KRW" if market.upper() == "KR" else "USD")
+            or any(entry and entry.get("provided_at") and _instant(entry["provided_at"]) > cutoff
+                   for entry in payload["user_inputs"].values())):
         raise ValueError("research_context_scope_mismatch")
+    stock = payload["stock"]
+    if stock is None:
+        if receipt is not None or receipt_reference is not None:
+            raise ValueError("research_context_receipt_mismatch")
+        return
+    if receipt is None:
+        raise ValueError("research_context_receipt_required")
     handoff = receipt["handoff"]
     instrument = handoff["instrument"]
-    stock = payload["stock"]
     exchanges = {"", context_instrument["exchange"]}
     if market.upper() == "KR":
         exchanges.add("KRX")

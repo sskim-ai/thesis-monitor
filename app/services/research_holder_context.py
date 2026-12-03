@@ -157,7 +157,7 @@ def _bound_envelope(request, receipt):
     envelope = request.get('research_personal_context')
     if envelope is None:
         return None
-    if receipt is None:
+    if receipt is None and envelope["payload"].get("stock") is not None:
         raise ValueError('personal_holder_requires_original_stock_receipt')
     from app.services.research_personal_context import bind_personal_context
 

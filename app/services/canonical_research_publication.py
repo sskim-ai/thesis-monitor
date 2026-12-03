@@ -64,13 +64,13 @@ def _check_holder(source, accepted, handoff, stock_name):
     if actual != projection or finding is None or finding["disposition"] != "CONSUMED":
         raise ValueError("canonical_research_holder_context_not_consumed")
     holder, projection_sha = finding["finding"], digest(encoded(actual))
-    chart, stock = holder["chart"], actual["context"]["stock"]
+    chart, stock = holder["chart"], actual["context"]["stock"] or {}
     if (finding["context_sha256"] != actual["sha256"] or finding["projection_sha256"] != projection_sha
             or holder["context_sha256"] != actual["sha256"] or holder["projection_sha256"] != projection_sha
             or holder["contract"] != "tm-common-private-holder-v1" or holder["state"] != "CONSUMED"
             or holder["ticker"] != request["ticker"] or not _check_hash(holder["canonical_b2_sha256"])
-            or chart["receipt_reference"] != stock["receipt_reference"] or chart["handoff_sha256"] != stock["handoff_sha256"]
-            or chart["review_evidence_ids"] != stock["evidence_ids"]
+            or chart["receipt_reference"] != stock.get("receipt_reference") or chart["handoff_sha256"] != stock.get("handoff_sha256")
+            or chart["review_evidence_ids"] != stock.get("evidence_ids", [])
             or chart["independent_view"] != actual["context"]["independent_analysis"]
             or holder["calculations"] != actual["calculations"] or holder["current"]["action"] != holder["review"]["state"]
             or validate_common_holder(holder["review"], actual) != holder["review"]):

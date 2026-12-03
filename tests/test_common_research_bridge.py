@@ -72,12 +72,13 @@ def test_standing_ingress_freezes_existing_queue_record_without_market_caps(job_
     jobs.policy["protected_calendar"] = [
         {"timezone": "Asia/Seoul", "weekdays": [0], "hour": 16, "minute": 0}]
     subject = dict(ticker="ZZXQ", market="US", exchange="NYSE", request_id="no-backfill")
-    assert jobs.request(subject, authenticated_ingress=True)["missing"] == ["AUTHENTICATED_RESEARCH_INGRESS_REQUIRED"]
+    assert jobs.request(subject, authenticated_ingress=True)["status"] == "PLANNED"
+    assert jobs.request(dict(subject, intent="EXECUTE_RESEARCH"))["status"] == "MISSING_SOURCE"
     assert jobs.request(dict(subject, intent="EXECUTE_RESEARCH"), authenticated_ingress=True)["status"] == "MISSING_SOURCE"
-    assert jobs.request(dict(subject, request_id="untrusted", intent="EXECUTE_RESEARCH"))["status"] == "MISSING_SOURCE"
     assert _queued_jobs(jobs) == []
 
-    fresh = dict(subject, request_id="standing-research", intent="EXECUTE_RESEARCH")
+    fresh = dict(subject, request_id="standing-research", intent="EXECUTE_RESEARCH",
+                 analysis_as_of=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
     queued = jobs.request(fresh, authenticated_ingress=True)
     assert queued["status"] == "QUEUED" and queued["NO_SEND"] is True
     assert jobs.request(fresh, authenticated_ingress=True) == queued

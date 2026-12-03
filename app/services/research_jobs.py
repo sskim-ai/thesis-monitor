@@ -97,8 +97,9 @@ def _check_stored_context(record):
         raise ValueError("research_context_binding_changed")
     if parse_personal_context(personal.get("raw_json")) != personal:
         raise ValueError("research_context_binding_changed")
-    if ((record.get("analysis_as_of"), record["selection"].get("stock_receipt_reference")) !=
-        (personal["payload"]["analysis_as_of"], personal["payload"]["stock"]["receipt_reference"]) or
+    context = personal["payload"]
+    if ((context["analysis_as_of"] is not None and record.get("analysis_as_of") != context["analysis_as_of"])
+        or record["selection"].get("stock_receipt_reference") != (context["stock"] or {}).get("receipt_reference") or
         execution and execution.get("research_personal_context") != private_context_envelope(personal)):
         raise ValueError("research_context_binding_changed")
 
@@ -110,7 +111,7 @@ def _public_status(record, result, published_context=None):
     public["phase"] = result["status"]
     if result["status"] == "READY":
         public["model_executed"] = record.get("execution") is not None
-    elif result["status"] in {"APPROVAL_REQUIRED", "QUEUED", "MISSING_SOURCE", "UNSUPPORTED"}:
+    elif result["status"] in {"APPROVAL_REQUIRED", "PLANNED", "QUEUED", "MISSING_SOURCE", "UNSUPPORTED"}:
         public["model_executed"] = False
     if personal := record.get("personal_context"):
         public["research_context"] = {
@@ -259,21 +260,30 @@ class ResearchJobs:
         except FileNotFoundError:
             previous = None
         if previous is None:
+            config = self.policy.get("common_research")
+            profile = common_profile(config, selection["market"].lower()) if config is not None else None
+            query_only = (profile is not None and profile.get("authority") == STANDING_RESEARCH
+                          and args.get("intent", "PLAN") == "PLAN")
             if personal:
                 content = personal["payload"]
                 ref = fixed["stock_receipt_reference"]
-                if not ref:
+                if not ref and content["stock"] is not None:
                     raise ValueError("research_context_receipt_required")
-                if ref != content["stock"]["receipt_reference"]:
+                if ref != (content["stock"] or {}).get("receipt_reference"):
                     raise ValueError("research_context_receipt_mismatch")
                 if any(content["instrument"][k] != selection[k] for k in ("ticker", "market", "exchange")) or (
-                    _cutoff(fixed["analysis_as_of"]) != _cutoff(content["analysis_as_of"])
+                    content["analysis_as_of"] is not None
+                    and _cutoff(fixed["analysis_as_of"]) != _cutoff(content["analysis_as_of"])
                 ):
                     raise ValueError("research_context_scope_mismatch")
-                fixed["analysis_as_of"] = content["analysis_as_of"]
-                candidate = self._plan(fixed, personal_context=personal, authenticated_ingress=execute_research)
+                if content["analysis_as_of"] is not None:
+                    fixed["analysis_as_of"] = content["analysis_as_of"]
+                candidate = self._plan(fixed, personal_context=personal, authenticated_ingress=execute_research,
+                                       query_only=query_only)
             else:
-                candidate = self._plan(fixed, authenticated_ingress=execute_research)
+                candidate = self._plan(fixed, authenticated_ingress=execute_research, query_only=query_only)
+            if query_only:
+                return _public_status(candidate, candidate["public"])
             path = self.requests / (selection["request_id"] + ".json")
             try:
                 durable_json(path, candidate, exclusive=True)
@@ -284,7 +294,8 @@ class ResearchJobs:
             return _response(selection, "REQUEST_CONFLICT")
         return self.status(selection)
 
-    def _plan(self, selection, *, personal_context=None, authenticated_ingress=False):
+    def _plan(self, selection, *, personal_context=None, authenticated_ingress=False, query_only=False,
+              freeze_latest=False, admitted_at=None):
         from app.services.vnext_public_capture import target_session
         from scripts.on_demand_research_execution import compile_plan
 
@@ -317,24 +328,31 @@ class ResearchJobs:
             chart = stock_chart_reference(stock, **{k: subject[k] for k in ("ticker","market","analysis_as_of")})
             if _venue(chart["instrument"].get("exchange")) not in {"", subject["exchange"], "KRX" if subject["market"]=="kr" else ""}:
                 raise ValueError("stock_exchange_mismatch")
-            if personal_context:
-                bind_personal_context(private_context_envelope(personal_context), stock, receipt_reference=ref, **subject)
-                record["personal_context_state"] = "BOUND"
-        if not personal_context and selection["reuse_existing"] and not selection["request_fresh"]:
+        if personal_context:
+            bind_personal_context(private_context_envelope(personal_context), stock, receipt_reference=ref, **subject)
+            record["personal_context_state"] = "BOUND"
+        latest_standing = standing and not selection["analysis_as_of"]
+        if not personal_context and not latest_standing and selection["reuse_existing"] and not selection["request_fresh"]:
             existing = self._reusable(catalog, subject, stock)
             if existing:
                 return dict(record, public=_response(selection, "READY", research_reference=existing, missing=[],
                                                      approval_plan=dict(maximum_provider_physical_http={}, model_stages=[],
                                                                         analysis_as_of=subject["analysis_as_of"])))
-        if cutoff <= now or cutoff > now + timedelta(hours=1):
+        if not query_only and (cutoff <= now or cutoff > now + timedelta(hours=1)):
             return dict(record, public=_response(selection, "MISSING_SOURCE",missing=["EXECUTION_WINDOW_REQUIRED"]))
         reference = "MODEL_JOB_" + digest(encoded(selection))[:20].upper()
         if profile is None:
             return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
                                                  missing=["COMMON_RESEARCH_SOURCE_POLICY"]))
+        if latest_standing and authenticated_ingress and not freeze_latest:
+            public = _response(selection, "QUEUED", research_reference=reference, missing=[])
+            admitted_at = now.isoformat()
+            return dict(record, public=public, analysis_as_of=None, ingress_authority=STANDING_RESEARCH,
+                        deferred_at=admitted_at, initial_queue_state=dict(public, queue_approval=dict(
+                            contract=QUEUE_APPROVAL, admitted_at=admitted_at, authority=STANDING_RESEARCH)))
         session, _ = target_session(subject["market"], cutoff)
         end = cutoff + timedelta(minutes=25)
-        if standing:
+        if standing and not query_only:
             if not authenticated_ingress:
                 return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
                     missing=["AUTHENTICATED_RESEARCH_INGRESS_REQUIRED"]))
@@ -346,8 +364,9 @@ class ResearchJobs:
                     raise
                 return dict(record, public=_response(selection, "MISSING_SOURCE", research_reference=reference,
                     missing=["PROTECTED_OPERATING_WINDOW_CONFLICT"]))
+        preview_start = min(now, cutoff - timedelta(seconds=1)) if query_only else now
         request = dict(subject, run_id=reference, request_id=selection["request_id"], engine_version=COMMON_ENGINE,
-                       common_research=config, execution_window=dict(starts_at=now.isoformat(),
+                       common_research=config, execution_window=dict(starts_at=preview_start.isoformat(),
                        ends_at=end.isoformat(), completed_session=str(session)))
         if stock:
             request.update(stock_receipt=ref, stock_receipt_dir=str(self.receipt_dir),
@@ -364,13 +383,16 @@ class ResearchJobs:
                       official_identity_required=True, identity_discovery=plan["identity_discovery"],
                       completed_session=str(session),analysis_as_of=plan["analysis_as_of"],
                       plan_sha256=digest(encoded(plan)))
+        if query_only:
+            return dict(record, public=_response(selection, "PLANNED", research_reference=reference,
+                                                missing=[], approval_plan=limits))
         if standing:
             public = _response(selection, "QUEUED", research_reference=reference, missing=[], approval_plan=limits)
             queue = dict(public, admitted_plan_sha256=limits["plan_sha256"], queue_approval=dict(
-                contract=QUEUE_APPROVAL, request_sha256=plan["request_sha256"], admitted_at=now.isoformat(),
+                contract=QUEUE_APPROVAL, request_sha256=plan["request_sha256"], admitted_at=admitted_at or now.isoformat(),
                 authority=STANDING_RESEARCH))
             return dict(record, execution=request, public=public, initial_queue_state=queue,
-                        ingress_authority=STANDING_RESEARCH)
+                        ingress_authority=STANDING_RESEARCH, **({"deferred_at": admitted_at} if admitted_at else {}))
         return dict(record, execution=request, public=_response(selection, "APPROVAL_REQUIRED",
                     research_reference=reference, missing=[], approval_plan=limits))
 
