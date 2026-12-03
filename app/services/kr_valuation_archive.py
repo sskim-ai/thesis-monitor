@@ -207,6 +207,17 @@ def valid_week_coverage(coverage):
             and 0 <= valid <= target and valid*5 >= target*4)
 
 
+def completed_calendar_weeks(calendar, start, assessment):
+    """Keep entire completed trading weeks, including shortened holiday weeks."""
+    if start > assessment:
+        return []
+    weekend = assessment + timedelta(days=(6 - assessment.weekday()))
+    weeks = defaultdict(list)
+    for session in calendar.sessions_in_range(start, weekend):
+        weeks[session.isocalendar()[:2]].append(session.date())
+    return [group for group in weeks.values() if group[-1] <= assessment]
+
+
 def _summarize(metric, method, ticker, rows, assessment, archive_sha256):
     from app.models.financial import HistoricalValuationObservation
     from app.services.historical_valuation_service import _statistics
@@ -291,11 +302,7 @@ def reconstruct_archive(*, identity, listed_from, assessment_session, dataset_fr
     calendar_start = min([start,weekend] + [date.fromisoformat(f['period_end']) for f in filings])
     calendar_end = max(weekend, frozen.astimezone(_KST).date())
     _, cal = _calendar_for_range('KR',start=calendar_start,end=calendar_end)
-    weeks = defaultdict(list)
-    if start <= assessment:
-        for day in cal.sessions_in_range(start,weekend):
-            weeks[day.isocalendar()[:2]].append(day.date())
-    complete = [group for group in weeks.values() if group[-1] <= assessment]
+    complete = completed_calendar_weeks(cal, start, assessment)
 
     versions = {}
     for filing in filings:
