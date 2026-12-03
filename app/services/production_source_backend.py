@@ -194,6 +194,8 @@ class CanonicalProductionSourceBackend:
             policy=policy, registration_owner=registration_owner, kis_plan=kis_plan, enabled=True,
             execution_generation=execution_generation, mixed_limitations=mixed_limitations,
             batch_local_dependencies=run_ledger.identity.get('b2_retry_policy')=='ALL_MODEL_STAGE_ONE_RETRY_V1',
+            **(dict(core_timeout_retry_mode=run_ledger.identity['core_timeout_retry_mode'])
+               if run_ledger.identity.get('core_timeout_retry_mode') else {}),
             on_cancel=lambda result: result[0].owner.close())
         try:
             child.verify()

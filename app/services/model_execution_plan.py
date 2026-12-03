@@ -9,6 +9,7 @@ from app.services.unified_snapshot_contract import digest, encoded
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 
 CONTRACT = 'dynamic-cohort-model-execution-plan-v1'
+CORE_SINGLETON_RETRY = 'SPLIT_SINGLETON_V1'
 
 
 def _sha(value):
@@ -151,6 +152,13 @@ class PlannedModelSlot:
     cohort_sha256: str
     execution_profile: str
     dependencies: tuple[str, ...]
+    retry_of_slot: str | None = None
+
+    def to_dict(self):
+        row = asdict(self)
+        if self.retry_of_slot is None:
+            del row['retry_of_slot']
+        return row
 
 
 @dataclass(frozen=True)
@@ -160,12 +168,17 @@ class ModelExecutionPlan:
     slots: tuple[PlannedModelSlot, ...]
     execution_profile: str = SOL_HIGH_V1.contract
     batch_local_dependencies: bool = False
+    core_timeout_retry_mode: str | None = None
+    core_recovery_slots: tuple[PlannedModelSlot, ...] = ()
 
     def to_dict(self):
         result = dict(contract=CONTRACT, cohort=self.cohort.to_dict(), topology=self.topology,
-                    execution_profile=self.execution_profile, slots=json.loads(encoded([asdict(s) for s in self.slots])))
+                    execution_profile=self.execution_profile, slots=json.loads(encoded([s.to_dict() for s in self.slots])))
         if self.batch_local_dependencies:
             result['batch_local_dependencies'] = True
+        if self.core_timeout_retry_mode is not None or self.core_recovery_slots:
+            result.update(core_timeout_retry_mode=self.core_timeout_retry_mode,
+                core_recovery_slots=json.loads(encoded([s.to_dict() for s in self.core_recovery_slots])))
         return result
 
     @property
@@ -174,15 +187,19 @@ class ModelExecutionPlan:
 
     def validate(self):
         expected = compile_model_plan(self.cohort, topology=self.topology,
-            batch_local_dependencies=self.batch_local_dependencies)
+            batch_local_dependencies=self.batch_local_dependencies, core_timeout_retry_mode=self.core_timeout_retry_mode)
         if expected.to_dict() != self.to_dict():
             raise ValueError('model_stage_plan_drift_or_missing_slot')
 
     def slot(self, slot_id):
-        rows = [s for s in self.slots if s.slot_id == slot_id]
+        rows = [s for s in self.all_slots if s.slot_id == slot_id]
         if len(rows) != 1:
             raise ValueError('model_plan_slot_unknown_or_duplicate')
         return rows[0]
+
+    @property
+    def all_slots(self):
+        return self.slots + self.core_recovery_slots
 
     @classmethod
     def from_dict(cls, value):
@@ -192,17 +209,21 @@ class ModelExecutionPlan:
         if 'limitation_subjects' in raw:
             raw['limitation_subjects'] = tuple(raw['limitation_subjects'])
         result = compile_model_plan(FrozenCohort(**raw), topology=value['topology'],
-            batch_local_dependencies=value.get('batch_local_dependencies',False))
+            batch_local_dependencies=value.get('batch_local_dependencies',False),
+            core_timeout_retry_mode=value.get('core_timeout_retry_mode'))
         if result.to_dict() != value:
             raise ValueError('model_stage_plan_drift_or_missing_slot')
         return result
 
 
-def compile_model_plan(cohort, *, topology, batch_local_dependencies=False):
+def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core_timeout_retry_mode=None):
     if type(batch_local_dependencies) is not bool or (batch_local_dependencies and topology!='CANONICAL_PRODUCTION'):
         raise ValueError('batch_local_dependency_scope')
     if type(cohort) is not FrozenCohort or topology not in ('CANONICAL_PRODUCTION', 'SPLIT_RESEARCH'):
         raise ValueError('explicit_frozen_cohort_and_topology_required')
+    if core_timeout_retry_mode is not None and (core_timeout_retry_mode != CORE_SINGLETON_RETRY
+            or not batch_local_dependencies or len(cohort.market_subjects) != 1):
+        raise ValueError('core_singleton_retry_requires_single_market_batch_local_plan')
     from app.services.canonical_monitoring_helpers import _batch_topology
     if cohort.limitation_subjects and topology != 'CANONICAL_PRODUCTION':
         raise ValueError('mixed_limitation_canonical_topology_required')
@@ -243,7 +264,18 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False):
                     batch = next(r['batch'] for r in batches if r['market']==market and ticker in r['subjects'])
                     deps = (by_batch[batch],)
                 add(market,'B2',None,(ticker,),deps)
-    result = ModelExecutionPlan(cohort, topology, tuple(slots),batch_local_dependencies=batch_local_dependencies)
+    recovery = []
+    if core_timeout_retry_mode is not None:
+        parents = [s for s in slots if s.stage == 'CORE']
+        for parent in parents:
+            for subject, security_id in zip(parent.subjects, parent.security_ids, strict=True):
+                row = dict(market=parent.market, stage='CORE', batch_id=len(parents) + len(recovery) + 1, subjects=(subject,),
+                    security_ids=(security_id,), source_generation=parent.source_generation,
+                    cohort_sha256=parent.cohort_sha256, execution_profile=parent.execution_profile,
+                    dependencies=parent.dependencies, retry_of_slot=parent.slot_id)
+                recovery.append(PlannedModelSlot(slot_id=digest(row), **row))
+    result = ModelExecutionPlan(cohort, topology, tuple(slots), batch_local_dependencies=batch_local_dependencies,
+        core_timeout_retry_mode=core_timeout_retry_mode, core_recovery_slots=tuple(recovery))
     b_batches = sum(bool(set(b['subjects']) - limits) for b in batches)
     if (topology == 'CANONICAL_PRODUCTION'
             and len(slots) != len(cohort.market_subjects) + 2*len(batches) + b_batches + len(cohort.subjects) - len(limits)):
@@ -284,16 +316,32 @@ def verify_mixed_render(plan, messages, limitation_receipts, *, omitted=(), incl
 def validate_slot_scope(plan, scope):
     plan.validate()
     slot = plan.slot(scope['slot_id'])
+    subjects = list(slot.subjects)
+    dependencies = set(slot.dependencies)
+    if plan.core_timeout_retry_mode and slot.stage in ('A', 'B'):
+        subjects = [t for t in slot.subjects if t in scope['subjects']]
+        if not subjects:
+            raise ValueError('model_worker_empty_recovered_subset')
+    if plan.core_timeout_retry_mode and slot.stage == 'A':
+        children = {s.subjects[0]: s.slot_id for s in plan.core_recovery_slots
+                    if s.retry_of_slot in slot.dependencies}
+        if set(scope['dependency_outputs']) != dependencies:
+            dependencies = {children[t] for t in subjects}
     expected = dict(plan_sha256=plan.sha256, cohort_sha256=plan.cohort.sha256,
         slot_id=slot.slot_id, market=slot.market, stage=slot.stage, batch_id=slot.batch_id,
-        subjects=list(slot.subjects), security_ids=list(slot.security_ids),
+        subjects=subjects, security_ids=[security for t, security in zip(slot.subjects, slot.security_ids, strict=True)
+                                       if t in subjects],
         source_generation=slot.source_generation, execution_profile=slot.execution_profile,
         payload_sha256=_sha(scope['payload_sha256']), build_receipt_sha256=_sha(scope['build_receipt_sha256']),
         dependency_outputs=scope['dependency_outputs'])
     if slot.stage == 'B2' and plan.batch_local_dependencies and 'original_authorization_sha256' in scope:
         expected['original_authorization_sha256'] = _sha(scope['original_authorization_sha256'])
+    if slot.retry_of_slot is not None:
+        from app.services.model_timeout_retry import validate_core_recovery_lineage
+        expected['core_recovery'] = validate_core_recovery_lineage(scope['core_recovery'],
+            parent=slot.retry_of_slot, subject=slot.subjects[0])
     if (scope != expected or not isinstance(scope['dependency_outputs'], dict)
-            or set(scope['dependency_outputs']) != set(slot.dependencies)):
+            or set(scope['dependency_outputs']) != dependencies):
         raise ValueError('model_worker_slot_scope_drift')
     for value in scope['dependency_outputs'].values():
         _sha(value)

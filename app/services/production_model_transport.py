@@ -31,6 +31,10 @@ WORKER_GROUP_CLEANUP_SECONDS = 1.0
 WORKER_GROUP_UNCONFIRMED = 'WORKER_GROUP_CLEANUP_UNCONFIRMED'
 
 
+class CoreRecoveryDeadlineBeforeDispatch(RuntimeError):
+    """The worker was never started and no physical attempt was consumed."""
+
+
 @dataclass(frozen=True)
 class ProductionWirePolicy:
     timeout_seconds: int = 600
@@ -347,6 +351,8 @@ class OfficialProductionModelTransport:
             slot_scope = self.call_budget.resolve_scope(panel, stage, payload_sha256, slot_scope)
             if not isinstance(slot_scope, dict):
                 raise ValueError('frozen_model_slot_scope_required')
+            if retry and stage == 'CORE' and getattr(self.call_budget, 'split_core', False):
+                raise ValueError('production_core_retry_requires_frozen_singleton_slot')
         identity = (stage, slot_scope['slot_id']) if dynamic else (stage, payload_sha256)
         ordinal = self.counts.get(identity, 0) + 1
         retry_cap = getattr(self.call_budget,'timeout_retry_cap',0)
@@ -391,9 +397,11 @@ class OfficialProductionModelTransport:
                 if not isinstance(slot_scope, dict) or slot_scope.get('market') != self.cycle[0]:
                     raise ValueError('model_slot_market_cycle_drift')
                 contract = CONTRACT_V3
-            from app.services.research_no_send_run import current_stage_timer
+            from app.services.research_no_send_run import core_recovery_has_time, current_stage_timer
             if (timer := current_stage_timer()) is not None:
                 timer.check()
+            if dynamic and 'core_recovery' in slot_scope and not core_recovery_has_time():
+                raise CoreRecoveryDeadlineBeforeDispatch('core_recovery_completion_reserve_required')
             attempt = dict(attempt_id=path.name, ordinal=ordinal, prompt_sha256=sha256_bytes(prompt),
                 schema_sha256=sha256_bytes(schema)) if retry_enabled else None
             extra = dict(attempt=attempt) if attempt is not None else {}

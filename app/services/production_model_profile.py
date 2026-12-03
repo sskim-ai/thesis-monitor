@@ -1,4 +1,5 @@
 """Opt-in model policy and finite call accounting, not source or Stage authority."""
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -127,7 +128,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             min(len(self.b2_retry_policy['b2_slots']),
                 approved_max_invocations-self.b2_retry_policy['base_slots'])
             if self.b2_retry_policy else timeout_retry_cap)
-        self.exhausted, self.timeouts, self.attempts = set(), {}, {}
+        self.exhausted, self.timeouts, self.attempts, self.core_completed = set(), {}, {}, {}
         self.semantic_rejected, self.format_rejected = {}, {}
         self.physical_calls = self.retry_used = 0
         self.active_attempts = {}
@@ -183,6 +184,13 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.exhausted, self.timeouts, self.attempts, self.physical_calls, self.retry_used = (
                 state[k] for k in ('exhausted','timeouts','attempts','physical_calls','retry_used'))
             self.semantic_rejected, self.format_rejected = state['semantic_rejected'], state['format_rejected']
+            self.core_completed = state.get('core_completed', {})
+
+    @property
+    def split_core(self):
+        from app.services.model_timeout_retry import split_core_retry
+
+        return split_core_retry(self.b2_retry_policy)
 
     def stop(self, *, global_stop=True):
         self.stopped = True
@@ -209,31 +217,53 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             raise ValueError('model_plan_changed_after_approval')
         self.plan.validate()
 
-    def bind_stage(self, stage, request):
-        """One payload binding after original upstream acceptances, never at compile time."""
-        from app.services.unified_snapshot_contract import digest
-        self._verify_plan()
+    def request_slot(self, stage, request):
         batch = request['batch']
         if stage == 'MARKET':
             if batch != 1:
                 raise ValueError('model_market_batch_invalid')
             batch = None
-        matches = [s for s in self.slots if (s.market, s.stage, s.batch_id, s.subjects) ==
-                   (request['market'], stage, batch, tuple(request['subjects']))]
+        subjects = tuple(request['subjects'])
+        candidates = self.plan.all_slots if self.split_core else self.slots
+        matches = [s for s in candidates if (s.market, s.stage, s.batch_id) == (request['market'], stage, batch)
+                   and (s.subjects == subjects or self.split_core and stage in ('A', 'B')
+                        and subjects and tuple(t for t in s.subjects if t in subjects) == subjects)]
         if len(matches) != 1:
             raise ValueError('model_request_scope_outside_frozen_plan')
-        slot = matches[0]
-        if (slot.slot_id in self.bound or set(slot.dependencies) - set(self.accepted)
+        return matches[0]
+
+    def bind_stage(self, stage, request):
+        """One payload binding after original upstream acceptances, never at compile time."""
+        self._verify_plan()
+        slot = self.request_slot(stage, request)
+        if (slot.slot_id in self.bound
                 or request['source_generation_id'] != self.plan.cohort.source_generation
                 or request['execution_generation_id'] != self.plan.cohort.run_id
                 or digest(request['payload']) != request['payload_sha256']):
             raise ValueError('model_payload_binding_or_upstream_acceptance_gap')
+        subjects = list(slot.subjects)
+        if self.split_core:
+            from app.services.model_timeout_retry import authorized_scope
+
+            subjects, dependencies = authorized_scope(self.b2_retry_policy, slot.slot_id,
+                self.accepted, self.bound, self.core_completed)
+            if subjects != list(request['subjects']):
+                raise ValueError('model_core_recovery_consumer_subset_drift')
+        else:
+            if set(slot.dependencies) - self.accepted.keys():
+                raise ValueError('model_payload_binding_or_upstream_acceptance_gap')
+            dependencies = {key: self.accepted[key] for key in slot.dependencies}
         scope = dict(plan_sha256=self.plan.sha256, cohort_sha256=self.plan.cohort.sha256,
             slot_id=slot.slot_id, market=slot.market, stage=slot.stage, batch_id=slot.batch_id,
-            subjects=list(slot.subjects), security_ids=list(slot.security_ids),
+            subjects=subjects, security_ids=[identity for ticker,identity in zip(slot.subjects, slot.security_ids, strict=True)
+                                            if ticker in subjects],
             source_generation=slot.source_generation, execution_profile=slot.execution_profile,
             payload_sha256=request['payload_sha256'], build_receipt_sha256=digest(request),
-            dependency_outputs={key: self.accepted[key] for key in slot.dependencies})
+            dependency_outputs=dependencies)
+        if slot.retry_of_slot is not None:
+            from app.services.model_timeout_retry import core_recovery_lineage
+
+            scope['core_recovery'] = core_recovery_lineage(self.b2_retry_policy, slot.slot_id, self.bound, self.timeouts)
         if stage == 'B2' and self.plan.batch_local_dependencies and 'original_authorization_sha256' in request:
             from app.services.model_execution_plan import _sha
             scope['original_authorization_sha256'] = _sha(request['original_authorization_sha256'])
@@ -296,6 +326,10 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         except Exception:
             self.stop()
             raise
+        if self.split_core and self.bound[slot_id]['stage'] == 'CORE':
+            # The recovered subject consumes its own single physical invocation.
+            # Exhaustion and the parent completion record are closed together afterwards.
+            return self.plan.slot(slot_id).retry_of_slot is None
         fresh = self.run_ledger.identity.get('fresh_timeout_retry_market')
         from app.services.model_timeout_retry import market_timeout_retry_cap, stock_slot_retry
         stock_retry = stock_slot_retry(self.b2_retry_policy, slot_id)
@@ -325,6 +359,26 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 self.stop()
                 raise
         return False
+
+    def can_consume_core_recovery(self):
+        from app.services.model_timeout_retry import dependency_skips
+
+        self._verify_plan()
+        skipped = dependency_skips(self.b2_retry_policy, self.exhausted, self.core_completed)
+        required = {s.slot_id for s in self.slots} - self.used - self.inherited.keys() - skipped
+        return self.maximum - self.physical_calls > len(required)
+
+    def close_core_recovery(self, parent_slot, skipped):
+        self._verify_plan()
+        if not self.split_core or self.journal is None or self.run_ledger is None:
+            raise ValueError('frozen_core_recovery_budget_required')
+        self._journal_state('CORE_RECOVERY_CLOSED', slot_id=parent_slot, skipped=skipped)
+        try:
+            self.run_ledger.model_core_recovery_closed(self.bound[parent_slot]['market'], parent_slot, skipped)
+        except Exception:
+            self.stop()
+            raise
+        return deepcopy(self.core_completed[parent_slot])
 
     def inherit_market(self, *, session, item, snapshot):
         from app.services.accepted_market_replay import verify_market_replay
@@ -361,7 +415,8 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         else:
             self.accepted[slot_id] = output_sha256
         if self.run_ledger is not None:
-            self.run_ledger.result(self.run_intents[slot_id], ok=True)
+            self.run_ledger.result(self.run_intents[slot_id], ok=True,
+                **({'model_output_sha256': output_sha256} if self.split_core else {}))
 
     def record_semantic_rejection(self, slot_id, evidence):
         self.record_b2_rejection(slot_id, evidence, format_failure=False)
@@ -387,9 +442,10 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
 
     def state(self):
         self._journal_state('OPEN')
+        initial_used = self.used - (self.b2_retry_policy or {}).get('core_recovery_slots', {}).keys()
         result = dict(approved_max_invocations=self.maximum, planned_slots=len(self.slots),
                       consumed=len(self.used), remaining=self.maximum-len(self.used),
-                      inherited=len(self.inherited), remaining_planned_slots=len(self.slots)-len(self.used)-len(self.inherited),
+                      inherited=len(self.inherited), remaining_planned_slots=len(self.slots)-len(initial_used)-len(self.inherited),
                       plan_sha256=self.plan.sha256 if self.plan is not None else None)
         if self.retry_enabled:
             result.update(physical_attempts=self.physical_calls, remaining=self.maximum-self.physical_calls,
@@ -403,9 +459,18 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             result['b2_retry_policy'] = self.b2_retry_policy
             from app.services.model_timeout_retry import stage_tail_retry, dependency_skips
             if stage_tail_retry(self.b2_retry_policy):
-                skipped = dependency_skips(self.b2_retry_policy,self.exhausted)
+                skipped = dependency_skips(self.b2_retry_policy,self.exhausted,self.core_completed)
                 result['dependency_skipped_slots'] = sorted(skipped)
                 result['remaining_planned_slots'] -= len(skipped)
+                if self.split_core:
+                    from app.services.model_timeout_retry import timeout_omissions
+
+                    omitted = timeout_omissions(self.plan, self.exhausted, self.bound, self.attempts,
+                        core_completed=self.core_completed)
+                    result.update(core_recovery_planned=len(self.plan.core_recovery_slots),
+                        core_recovery_attempted=len(self.used)-len(initial_used),
+                        core_completed=self.core_completed,
+                        unissued=len(omitted)+len(self.semantic_rejected)+len(self.format_rejected))
         return result
 
 

@@ -22,7 +22,11 @@ B2_OUTPUT_OMISSION_LABELS = {
     B2_FORMAT_OMISSION_BY_CLASSIFICATION['PROVIDER_SCHEMA_FAILURE']: 'B2 응답 전송 스키마 불일치',
     B2_SEMANTIC_REJECTED: 'B2 응답 의미 검증 거절',
 }
-OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | B2_OUTPUT_OMISSION_STATUSES
+RECOVERY_OMISSION_LABELS = {
+    'NOT_ATTEMPTED_DEADLINE': 'CORE 단독 복구 미시도 (마감)',
+    'NOT_ATTEMPTED_BUDGET': 'CORE 단독 복구 미시도 (호출 예산)',
+}
+OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | B2_OUTPUT_OMISSION_STATUSES | RECOVERY_OMISSION_LABELS.keys()
 COMPACT_SUMMARY = 'compact-summary-v2'
 _UNSPECIFIED = object()
 
@@ -347,6 +351,8 @@ def _render(market, completed, cutoff, rows, completed_night=(), night_missing=(
                     label = status.split('_',1)[0]+' 타임아웃·분석 미완료'
                 elif status in B2_OUTPUT_OMISSION_LABELS:
                     label = B2_OUTPUT_OMISSION_LABELS[status]+'·분석 미완료'
+                elif status in RECOVERY_OMISSION_LABELS:
+                    label = RECOVERY_OMISSION_LABELS[status]
                 else:
                     label = '판단 자료 부족(OBSERVE) · '+row.get('price','미확보')
                 lines.append(row['ticker']+' — '+label)
@@ -498,7 +504,7 @@ def _render_compact(market, completed, cutoff, rows, completed_night=(), night_m
                 if status in TIMEOUT_OMISSION_STATUSES:
                     label = status.split('_', 1)[0] + ' 타임아웃·분석 미완료'
                 else:
-                    label = B2_OUTPUT_OMISSION_LABELS.get(status) or (
+                    label = B2_OUTPUT_OMISSION_LABELS.get(status) or RECOVERY_OMISSION_LABELS.get(status) or (
                         '판단 자료 부족(OBSERVE) · 보유 미확인 · ' + row.get('price', '가격 미확보'))
                 lines.append(f"{row['ticker']} — {label}")
                 continue

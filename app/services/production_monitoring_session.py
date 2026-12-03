@@ -95,11 +95,15 @@ class ProductionMonitoringSession:
     def __init__(self, root, *, market, generation_id, source, source_generation_id=None,
                  authority_native_v2=False, native_owner_parent=None, native_parent_scope=None,
                  manual_native_v1=False, manual_source_owner=None, frozen_cohort=None, cohort_source_owner=None,
-                 batch_local_dependencies=False, compact_model_input=False):
+                 batch_local_dependencies=False, compact_model_input=False, core_recovery_enabled=False):
         if batch_local_dependencies and frozen_cohort is None:
             raise ValueError('partial_batch_requires_frozen_cohort')
         self.batch_local_dependencies = batch_local_dependencies
         self.compact_model_input = compact_model_input
+        if core_recovery_enabled and not batch_local_dependencies:
+            raise ValueError('core_recovery_requires_batch_local_dependencies')
+        self.core_recovery_enabled = core_recovery_enabled
+        self._core_recovery_specs = {}
         self.unissued = {}
         self._failed_batches = set()
         if frozen_cohort is not None:
@@ -297,7 +301,11 @@ class ProductionMonitoringSession:
         rows = [row for row in domain.owner._batch_topology(cohort=self._frozen_cohort) if row["market"] == self.market]
         if sorted(t for row in rows for t in row["subjects"]) != sorted(self.cohort_subjects()):
             raise ValueError("production_canonical_batch_topology_drift")
-        if self.batch_local_dependencies:
+        if self.core_recovery_enabled:
+            for row in rows:
+                row['subjects'] = [t for t in row['subjects'] if t not in self.unissued]
+            rows = [row for row in rows if row['subjects']]
+        elif self.batch_local_dependencies:
             rows = [r for r in rows if not set(r['subjects'])&set(self.unissued)]
         return deepcopy(rows)
 
@@ -312,6 +320,49 @@ class ProductionMonitoringSession:
             raise ValueError('production_partial_batch_scope')
         self._failed_batches.add(key)
         self.unissued.update(deepcopy(omissions))
+
+    def build_core_recovery(self, parent, *, child_batch_id, ticker):
+        """Rebuild one planned subject through the same Core capture as its parent."""
+        key = ('CORE', parent['batch'])
+        if (not self.core_recovery_enabled or parent not in self.captured.get('CORE', ())
+                or key in self._accepted_batches | self._failed_batches
+                or parent['batch'] in self._core_recovery_specs or ticker not in parent['subjects']
+                or type(child_batch_id) is not int
+                or child_batch_id <= max(row['batch'] for row in self.batch_topology())
+                or child_batch_id in self._core_recovery_specs
+                or any(related == (parent['batch'], ticker) for related in self._core_recovery_specs.values())):
+            raise ValueError('production_core_recovery_capture_scope')
+        self._core_recovery_specs[child_batch_id] = (parent['batch'], ticker)
+        request = self._capture_core(dict(market=self.market, batch=child_batch_id, subjects=[ticker]))
+        self.captured['CORE'].append(deepcopy(request))
+        return request
+
+    def mark_core_recovery(self, parent, rows):
+        from app.services.model_timeout_retry import CORE_RECOVERY_NOT_ATTEMPTED
+
+        parent_key = ('CORE', parent['batch'])
+        if (not self.core_recovery_enabled or parent not in self.captured.get('CORE', ())
+                or parent_key in self._accepted_batches | self._failed_batches
+                or set(rows) != set(parent['subjects']) or set(rows) & set(self.unissued)):
+            raise ValueError('production_core_recovery_parent_scope')
+        children = {ticker: batch for batch, (original, ticker) in self._core_recovery_specs.items()
+                    if original == parent['batch']}
+        settled = set()
+        for ticker, row in rows.items():
+            child_key = ('CORE', children.get(ticker))
+            status = row['status']
+            if status == 'ACCEPTED' and child_key in self._accepted_batches:
+                continue
+            if status in CORE_RECOVERY_NOT_ATTEMPTED and child_key not in self._accepted_batches:
+                if child_key[-1] is not None:
+                    settled.add(child_key)
+                continue
+            if status == 'CORE_UNISSUED_TIMEOUT' and child_key[-1] is not None and child_key not in self._accepted_batches:
+                settled.add(child_key)
+                continue
+            raise ValueError('production_core_recovery_child_scope')
+        self._failed_batches.update({parent_key, *settled})
+        self.unissued.update(deepcopy({ticker: row for ticker, row in rows.items() if row['status'] != 'ACCEPTED'}))
 
     def cohort_subjects(self):
         return UNIVERSE[self.market] if self._frozen_cohort is None else self._frozen_cohort.market_subjects.get(self.market, ())
@@ -386,6 +437,9 @@ class ProductionMonitoringSession:
         batches = self.decision_batch_topology if stage_name == "pass-b" else self.batch_topology
         expected = [] if stage_name == "market" else next(
             (s["subjects"] for s in batches() if s["batch"] == spec["batch"]), None)
+        if stage_name == 'core' and spec['batch'] in self._core_recovery_specs:
+            _, ticker = self._core_recovery_specs[spec['batch']]
+            expected = [ticker]
         if spec["market"] != self.market or spec["subjects"] != expected:
             raise ValueError("production_request_subject_scope")
         if stage_name in {"core", "pass-a"}:
@@ -442,23 +496,23 @@ class ProductionMonitoringSession:
             rows = [self.capture("market", dict(market=self.market, batch=1, subjects=[]), ctx,
                 domain.market_owner.market_schema(ctx), domain.market_owner.prompt_for(ctx))]
         elif stage == "CORE":
-            rows = []
-            for spec in self.batch_topology():
-                contexts, regular = {}, {}
-                for ticker in spec["subjects"]:
-                    if ticker in self.limitation_subjects:
-                        contexts[ticker] = self.limit_context(ticker)
-                        continue
-                    self.chain(ticker)
-                    contexts[ticker] = regular[ticker] = {
-                        **self.prepared[ticker]["core_input"], "authority": self.chains[ticker]["authority"]}
-                schema = domain.add_limits(domain.c.schemas.core_schema(regular), self.prepared, spec["subjects"])
-                rows.append(self.capture("core", spec, contexts, schema,
-                    domain.c.schemas.CORE_PROMPT + "\n" + domain.c.LIMIT_PROMPT))
+            rows = [self._capture_core(spec) for spec in self.batch_topology()]
         else:
             rows = self.before_a() if stage == "A" else self.before_b()
         self.captured[stage] = deepcopy(rows)
         return rows
+
+    def _capture_core(self, spec):
+        contexts, regular = {}, {}
+        for ticker in spec['subjects']:
+            if ticker in self.limitation_subjects:
+                contexts[ticker] = self.limit_context(ticker)
+                continue
+            self.chain(ticker)
+            contexts[ticker] = regular[ticker] = {
+                **self.prepared[ticker]['core_input'], 'authority': self.chains[ticker]['authority']}
+        schema = domain.add_limits(domain.c.schemas.core_schema(regular), self.prepared, spec['subjects'])
+        return self.capture('core', spec, contexts, schema, domain.c.schemas.CORE_PROMPT + '\n' + domain.c.LIMIT_PROMPT)
 
     def invoke(self, stage, spec, request):
         expected_stage, expected_spec, expected_request, output, destination = self._pending_output

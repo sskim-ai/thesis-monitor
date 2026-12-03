@@ -138,6 +138,7 @@ class LocalScheduleConfiguration(ContractModel):
     kr_market_timeout_retry: bool = Field(default=False, strict=True)
     market_b2_timeout_retry: bool = Field(default=False, strict=True)
     all_stage_timeout_retry: bool = Field(default=False, strict=True)
+    core_timeout_retry_mode: Literal['SPLIT_SINGLETON_V1'] | None = None
     preopen_b2_completion_enabled: bool = Field(default=False, strict=True)
     us_night_policy: UsNightPolicy = 'ORIGINAL_CURRENT_PROBE_ONLY'
     one_shot: LocalUsOneShot | None = None
@@ -148,6 +149,8 @@ class LocalScheduleConfiguration(ContractModel):
             raise ValueError('local_schedule_us_optional_settings_scope')
         if self.one_shot is not None and not self.one_shot.tag.startswith(self.market + '-'):
             raise ValueError('local_one_shot_configuration_tag_mismatch')
+        if self.core_timeout_retry_mode and not self.all_stage_timeout_retry:
+            raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
         return self
 
     @model_serializer(mode='wrap')
@@ -161,6 +164,8 @@ class LocalScheduleConfiguration(ContractModel):
             value.pop('preopen_b2_completion_enabled', None)
         if not self.all_stage_timeout_retry:
             value.pop('all_stage_timeout_retry', None)
+        if self.core_timeout_retry_mode is None:
+            value.pop('core_timeout_retry_mode', None)
         return value
 
 
@@ -324,7 +329,10 @@ def _local_model_cap(config, one_shot_tag, *, subjects=None):
                 or one_shot_tag in US_FULL_20261121_SLOTS
                 or one_shot_tag in (KR_RECOVERY_20261123_TAG, KR_C42_20261123_TAG)):
             raise ValueError('local_schedule_all_stage_retry_conflict')
-        return None if subjects is None else roster_model_ceiling(subjects)
+        mode = getattr(config, 'core_timeout_retry_mode', None)
+        if mode and one_shot_tag is not None:
+            raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
+        return None if subjects is None else roster_model_ceiling(subjects, core_timeout_retry_mode=mode)
     if config.market_b2_timeout_retry:
         if diagnostic or config.kr_market_timeout_retry or (
                 config.market == 'us' and one_shot_tag in US_FULL_20261121_SLOTS):
@@ -373,6 +381,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     consumer_policy = SelectedConsumerPolicy(us_night=getattr(config, 'us_night_policy', 'ORIGINAL_CURRENT_PROBE_ONLY'))
     sr5 = bool(one_shot_tag and one_shot_tag.startswith('us5-'))
     all_stage_retry = getattr(config, 'all_stage_timeout_retry', False)
+    core_retry = getattr(config, 'core_timeout_retry_mode', None)
     subjects = (tuple(registered_subjects) if all_stage_retry else
         SR5_SUBJECTS if sr5 else US2_SUBJECTS if diagnostic else UNIVERSE[market])
     caps = (SR5_CAPS if sr5 else US2_CAPS if diagnostic else LOCAL_CAPS[market]
@@ -420,6 +429,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         journal_path=str(runtime/'invocation-ledger'/execution/'events.jsonl'),
         artifact_roots={str(path):role for path, role in artifacts.roots.items()},
         max_models=max_models,market_timeout_retry_cap=market_retry_cap,b2_retry_policy=retry_policy,
+        **(dict(core_timeout_retry_mode=core_retry) if core_retry else {}),
         before_registration_and_financial_HTTP=True), exclusive=True)
     source_config = ProductionSourceConfiguration.model_validate_json(config.source_configuration.read())
     binding = _local_model_binding(config)
@@ -473,6 +483,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             max_models=max_models, staged_markets=True,
             timeout_retry_cap=market_retry_cap, timeout_retry_market=market if combined_retry or all_stage_retry else 'kr' if kr_market_retry else 'us',
             b2_retry_policy=retry_policy, wallclock_seconds_max=16200,
+            **(dict(core_timeout_retry_mode=core_retry) if core_retry else {}),
             database_identity=dict(path=str(target), device=device, inode=inode),
             capture_max_private_export_bytes=64*1024**2,
             runtime_cap=dict(endpoints=endpoints, market_subjects={'us':[*MARKET_SYMBOLS,*(('000660',) if not diagnostic or 'SKHY' in subjects else ())], 'kr':[]},
@@ -713,7 +724,11 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
             b2_retry_policy=(ALL_MODEL_STAGE_ONE_RETRY_V1 if getattr(config,'all_stage_timeout_retry',False)
                 else B2_SR5_DIAGNOSTIC_V1 if sr5 else B2_US2_DIAGNOSTIC_V1 if diagnostic
                 else B2_PER_TICKER_ONE_RETRY_V1 if market == 'us' or config.market_b2_timeout_retry else None),
-            **(dict(roster_subject_count=len(registered_subjects), model_cap_basis='CURRENT_ROSTER_UPPER_BOUND_THEN_TWICE_ACTUAL_PLAN')
+            **(dict(core_timeout_retry_mode=config.core_timeout_retry_mode)
+               if getattr(config,'core_timeout_retry_mode',None) else {}),
+            **(dict(roster_subject_count=len(registered_subjects), model_cap_basis=(
+                    'CURRENT_ROSTER_UPPER_BOUND_THEN_FROZEN_CORE_SINGLETON_PLAN'
+                    if getattr(config,'core_timeout_retry_mode',None) else 'CURRENT_ROSTER_UPPER_BOUND_THEN_TWICE_ACTUAL_PLAN'))
                if registered_subjects is not None else {}),
             normal_messages_sent=False,
             **(dict(us_night_policy=config.us_night_policy)
@@ -849,7 +864,10 @@ async def run_registered(settings, *, source, model=None, mode='SOURCE_ONLY', cl
         model_options = dict(model)
         if model_options.get('b2_retry_policy') == ALL_MODEL_STAGE_ONE_RETRY_V1:
             # Source limitations can remove B/B2 slots; never dispatch against the roster forecast.
-            model_options['approved_max_invocations'] = 2 * len(child.plan.slots)
+            from app.services.model_timeout_retry import b2_retry_binding
+
+            model_options['approved_max_invocations'] = b2_retry_binding(
+                child.plan, ALL_MODEL_STAGE_ONE_RETRY_V1)['maximum']
         model_options.setdefault('approved_plan_sha256', child.plan.sha256)
         adapter = load_adapter(settings, child=child, clock=clock, **model_options)
         source['run_ledger'].bind_model_plan(child)

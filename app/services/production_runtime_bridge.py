@@ -142,6 +142,8 @@ class ProductionRuntimeBridgeV1:
             transport_failure = None
             path = directory / ('attempt-'+str(index))
             receipt = dict(request_sha256=digest(payload), classification='INTENT', ordinal=index)
+            if (lineage := scope.get('slot_scope', {}).get('core_recovery')) is not None:
+                receipt['core_recovery'] = lineage
             durable_json(path/'intent.json', receipt, exclusive=True)
             try:
                 from app.services.research_no_send_run import current_stage_timer
@@ -162,6 +164,8 @@ class ProductionRuntimeBridgeV1:
                 for key in ('cli_returncode','worker_returncode'):
                     if hasattr(exc,key):
                         receipt[key]=getattr(exc,key)
+                if getattr(exc, 'confirmed_timeout', None) is not None and getattr(budget, 'split_core', False) and stage == 'CORE':
+                    receipt['confirmed_timeout'] = exc.confirmed_timeout
             else:
                 if not isinstance(raw, bytes):
                     raise TypeError('production_raw_response_required')
@@ -226,7 +230,8 @@ class ProductionRuntimeBridgeV1:
                 generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
                 source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
                 compact_model_input=child.plan.batch_local_dependencies and child.include_summary,
-                **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}))
+                **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}),
+                **({'core_recovery_enabled':True} if child.plan.core_timeout_retry_mode else {}))
             return session, collection
         source = collection.packet['monitoring_input']
         native_args = {}
@@ -234,6 +239,8 @@ class ProductionRuntimeBridgeV1:
         if budget is not None and budget.plan is not None:
             native_args.update(frozen_cohort=budget.plan.cohort,
                               cohort_source_owner=self.model.cohort_source_owner)
+            if budget.plan.core_timeout_retry_mode:
+                native_args.update(batch_local_dependencies=True, core_recovery_enabled=True)
         if self._native_owner_parents:
             parent = self._native_owner_parents.get(request['run_id'])
             if parent is None:
@@ -265,8 +272,11 @@ class ProductionRuntimeBridgeV1:
             if getattr(session,'batch_local_dependencies',False):
                 from app.services.model_timeout_retry import timeout_omissions
                 budget = self.model.call_budget
-                omitted = {t:r for t,r in timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts).items()
-                           if r['status']==stage+'_UNISSUED_TIMEOUT'}
+                if getattr(budget, 'split_core', False) and stage == 'CORE':
+                    self._restore_core_recovery(session, upstream, captured, budget)
+                    continue
+                omitted = {t:r for t,r in timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts,
+                           core_completed=getattr(budget,'core_completed',None)).items() if r['status']==stage+'_UNISSUED_TIMEOUT'}
                 if upstream.get('unissued',{})!=omitted:
                     raise ValueError('production_upstream_timeout_binding')
                 by_batch = {row['batch']:row for row in rows}
@@ -274,12 +284,7 @@ class ProductionRuntimeBridgeV1:
                     raise ValueError('production_upstream_batch_duplicate')
                 failures = []
                 for item in captured:
-                    matches = [s for s in budget.slots if s.stage==stage
-                               and s.batch_id==(None if stage=='MARKET' else item['batch'])
-                               and s.subjects==tuple(item['subjects'])]
-                    if len(matches)!=1:
-                        raise ValueError('production_upstream_slot_scope')
-                    sid = matches[0].slot_id
+                    sid = self._stage_slot(budget, stage, item).slot_id
                     if sid in budget.exhausted:
                         failures.append((item,{t:omitted[t] for t in item['subjects']}))
                         continue
@@ -303,6 +308,130 @@ class ProductionRuntimeBridgeV1:
                     raise ValueError('production_upstream_payload_drift')
                 session.accept(stage, item, row['output'])
 
+    @staticmethod
+    def _stage_slot(budget, stage, item):
+        if getattr(budget, 'split_core', False):
+            return budget.request_slot(stage, item)
+        matches = [slot for slot in budget.slots if slot.stage == stage
+                   and slot.batch_id == (None if stage == 'MARKET' else item['batch'])
+                   and slot.subjects == tuple(item['subjects'])]
+        if len(matches) != 1:
+            raise ValueError('production_stage_tail_slot_scope')
+        return matches[0]
+
+    def _restore_core_recovery(self, session, upstream, parents, budget):
+        from app.services.model_timeout_retry import CORE_RECOVERY_NOT_ATTEMPTED, timeout_omissions
+        from app.services.research_artifact_budget import artifact_role
+
+        omitted = {ticker: row for ticker, row in timeout_omissions(budget.plan, budget.exhausted, budget.bound,
+            budget.attempts, core_completed=budget.core_completed).items()
+            if row['status'] in {*CORE_RECOVERY_NOT_ATTEMPTED, 'CORE_UNISSUED_TIMEOUT'}}
+        rows = {row['batch']: row for row in upstream['rows']}
+        if (len(rows) != len(upstream['rows']) or upstream.get('core_completed', {}) != budget.core_completed
+                or upstream.get('unissued', {}) != omitted):
+            raise ValueError('production_core_restored_closure_drift')
+
+        def restore(item, slot):
+            row = rows.pop(item['batch'])
+            if (row['subjects'] != list(item['subjects']) or row['payload_sha256'] != digest(item['payload'])
+                    or row.get('wire_projection_sha256') != item.get('wire_projection_sha256')
+                    or row['raw_sha256'] != budget.accepted[slot.slot_id]):
+                raise ValueError('production_core_recovery_restored_wire_drift')
+            session.accept('CORE', item, row['output'])
+
+        failed = []
+        for parent in parents:
+            slot = self._stage_slot(budget, 'CORE', parent)
+            if slot.slot_id in budget.core_completed:
+                failed.append((parent, slot))
+            else:
+                restore(parent, slot)
+        for parent, slot in failed:
+            completion = budget.core_completed[slot.slot_id]
+            children = [child for child in budget.plan.core_recovery_slots if child.retry_of_slot == slot.slot_id]
+            for child in children:
+                ticker, = child.subjects
+                if completion[ticker]['status'] in CORE_RECOVERY_NOT_ATTEMPTED:
+                    continue
+                with artifact_role('scratch'):
+                    item = session.build_core_recovery(parent, child_batch_id=child.batch_id, ticker=ticker)
+                if completion[ticker]['status'] == 'ACCEPTED':
+                    restore(item, child)
+                elif budget.bound[child.slot_id]['payload_sha256'] != digest(item['payload']):
+                    raise ValueError('production_core_recovery_restored_failed_wire_drift')
+            session.mark_core_recovery(parent, completion)
+        if rows:
+            raise ValueError('production_core_recovery_restored_extra_rows')
+
+    async def _run_core_recovery(self, session, parents, budget, directory):
+        from app.services.production_model_transport import CoreRecoveryDeadlineBeforeDispatch
+        from app.services.research_artifact_budget import artifact_role
+        from app.services.research_no_send_run import core_recovery_has_time
+
+        rows, parents_to_recover, recovery = [], [], {}
+
+        def proved_timeout(error, slot):
+            proof = getattr(error, 'confirmed_timeout', None)
+            return (proof is not None and getattr(error, 'slot_id', None) == slot.slot_id
+                    and budget.timeouts.get(slot.slot_id) == [proof])
+
+        async def invoke(item):
+            return await self._invoke(session, 'CORE', item, directory / f"model-{item['batch']}")
+
+        for parent in parents:
+            slot = self._stage_slot(budget, 'CORE', parent)
+            try:
+                rows.append(await invoke(parent))
+            except ModelTransportError as exc:
+                if not proved_timeout(exc, slot) or getattr(exc, 'deferred_retry_pending', False) is not True:
+                    raise
+                parents_to_recover.append((slot, parent))
+        for slot, parent in parents_to_recover:
+            skipped, subjects = {}, {}
+            children = [child for child in budget.plan.core_recovery_slots if child.retry_of_slot == slot.slot_id]
+            for child in children:
+                ticker, = child.subjects
+                if not budget.can_consume_core_recovery():
+                    skipped[child.slot_id] = 'NOT_ATTEMPTED_BUDGET'
+                    continue
+                if not core_recovery_has_time():
+                    skipped[child.slot_id] = 'NOT_ATTEMPTED_DEADLINE'
+                    continue
+                with artifact_role('scratch'):
+                    item = session.build_core_recovery(parent, child_batch_id=child.batch_id, ticker=ticker)
+                if not core_recovery_has_time():
+                    skipped[child.slot_id] = 'NOT_ATTEMPTED_DEADLINE'
+                    continue
+                try:
+                    rows.append(await invoke(item))
+                except CoreRecoveryDeadlineBeforeDispatch:
+                    skipped[child.slot_id] = 'NOT_ATTEMPTED_DEADLINE'
+                    continue
+                except ModelTransportError as exc:
+                    if not proved_timeout(exc, child) or getattr(exc, 'deferred_retry_pending', True):
+                        raise
+                attempt, = budget.attempts[child.slot_id]
+                bound = budget.bound[child.slot_id]
+                subjects[ticker] = dict(child_invocation_id=attempt['attempt_id'],
+                    child_prompt_sha256=attempt['prompt_sha256'], child_schema_sha256=attempt['schema_sha256'],
+                    child_payload_sha256=bound['payload_sha256'], parent=bound['core_recovery'],
+                    source_generation=bound['source_generation'], cohort_sha256=bound['cohort_sha256'],
+                    market_output_sha256=bound['dependency_outputs'],
+                    model_profile=bound['execution_profile'])
+                receipt_path = directory / f"model-{child.batch_id}" / 'attempt-1' / 'receipt.json'
+                observation = json.loads(receipt_path.read_bytes()).get('execution_observation') or {}
+                subjects[ticker].update(cleanup=observation.get('worker_group_cleanup_status'),
+                    elapsed_seconds=observation.get('elapsed_seconds'), remote_completion_and_billing='UNOBSERVED')
+            completion = budget.close_core_recovery(slot.slot_id, skipped)
+            session.mark_core_recovery(parent, completion)
+            recovery[slot.slot_id] = dict(parent_status='TIMED_OUT_REPLACED_BY_CHILDREN',
+                parent_timeout=budget.timeouts[slot.slot_id][0], plan_sha256=budget.plan.sha256,
+                subjects={ticker: dict(row, **subjects.get(ticker, {})) for ticker, row in completion.items()})
+        if recovery:
+            durable_json(directory/'core-recovery.json', dict(contract='core-singleton-recovery-v1',
+                generation_id=session.gen, parents=recovery), exclusive=True)
+        return rows
+
     def _render_market(self, session):
         return market_message(session)
 
@@ -323,7 +452,8 @@ class ProductionRuntimeBridgeV1:
         if tail:
             verify_tail_coverage(b2, budget.plan, exhausted=budget.exhausted, bound=budget.bound,
                 attempts=budget.attempts, semantic_rejected=getattr(budget, 'semantic_rejected', {}),
-                format_rejected=getattr(budget, 'format_rejected', {}))
+                format_rejected=getattr(budget, 'format_rejected', {}),
+                core_completed=getattr(budget, 'core_completed', None))
             if {t:r for t,r in omitted.items()
                     if r['status'] not in {'B2_UNISSUED_TIMEOUT', *B2_OUTPUT_OMISSION_STATUSES}} != session.unissued:
                 raise ValueError('production_stage_tail_restored_omission_drift')
@@ -445,7 +575,8 @@ class ProductionRuntimeBridgeV1:
             from app.services.model_timeout_retry import verify_tail_coverage
             verify_tail_coverage(request['inputs']['B2']['output'], budget.plan, exhausted=budget.exhausted,
                 bound=budget.bound, attempts=budget.attempts, semantic_rejected=getattr(budget, 'semantic_rejected', {}),
-                format_rejected=getattr(budget, 'format_rejected', {}))
+                format_rejected=getattr(budget, 'format_rejected', {}),
+                core_completed=getattr(budget, 'core_completed', None))
         verify_mixed_render(budget.plan, messages, receipts, omitted=binding['omissions'], include_summary=True)
         result = dict(messages=deepcopy(messages), generation_id=binding['generation_id'], finality_claim='NOT_CLAIMED')
         if 'limitation_receipts' in validated:
@@ -486,23 +617,23 @@ class ProductionRuntimeBridgeV1:
                 items = session.build(stage)
             unissued = {}
             if tail and stage!='MARKET':
-                scheduled = []
-                for item in items:
-                    matches = [s for s in budget.slots if s.stage==stage and s.batch_id==item['batch']
-                               and s.subjects==tuple(item['subjects'])]
-                    if len(matches)!=1:
-                        raise ValueError('production_stage_tail_slot_scope')
-                    scheduled.append((matches[0].slot_id,item))
-                async def issue(item,retry):
-                    return await self._invoke(session,stage,item,directory/('model-'+str(item['batch'])),
-                        deferred_retry=retry)
-                accepted = await execute_stage_tail(scheduled,issue,budget=budget)
-                rows = [accepted[s] for s,_ in scheduled if s in accepted]
-                unissued = {t:r for t,r in timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts).items()
-                            if r['status']==stage+'_UNISSUED_TIMEOUT'}
-                for slot,item in scheduled:
-                    if slot in budget.exhausted:
-                        session.mark_batch_timeout(stage,item,{t:unissued[t] for t in item['subjects']})
+                if stage == 'CORE' and getattr(budget, 'split_core', False):
+                    rows = await self._run_core_recovery(session, items, budget, directory)
+                    unissued = deepcopy(session.unissued)
+                else:
+                    scheduled = [(self._stage_slot(budget, stage, item).slot_id, item) for item in items]
+
+                    async def issue(item,retry):
+                        return await self._invoke(session,stage,item,directory/('model-'+str(item['batch'])),
+                            deferred_retry=retry)
+
+                    accepted = await execute_stage_tail(scheduled,issue,budget=budget)
+                    rows = [accepted[s] for s,_ in scheduled if s in accepted]
+                    unissued = {t:r for t,r in timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts,
+                        core_completed=getattr(budget,'core_completed',None)).items() if r['status']==stage+'_UNISSUED_TIMEOUT'}
+                    for slot,item in scheduled:
+                        if slot in budget.exhausted:
+                            session.mark_batch_timeout(stage,item,{t:unissued[t] for t in item['subjects']})
             else:
                 for item in items:
                     if stage == 'MARKET' and getattr(budget, 'market_origin', None) is not None:
@@ -510,6 +641,14 @@ class ProductionRuntimeBridgeV1:
                     else:
                         rows.append(await self._invoke(session, stage, item, directory/('model-'+str(item['batch']))))
             output = dict(rows=rows, generation_id=session.gen)
+            if stage == 'CORE' and getattr(budget, 'core_completed', None):
+                output['core_completed'] = deepcopy(budget.core_completed)
+            if stage in ('A', 'B') and getattr(budget, 'core_completed', None):
+                consumers = [dict(slot_id=slot_id, actual_subjects=scope['subjects'],
+                                  dependency_outputs=scope['dependency_outputs'])
+                             for slot_id, scope in budget.bound.items() if scope['stage'] == stage]
+                durable_json(directory/'core-recovery-consumers.json', dict(stage=stage, consumers=consumers,
+                    plan_sha256=budget.plan.sha256), exclusive=True)
             if unissued:
                 output['unissued'] = unissued
         elif stage == 'B2':
@@ -580,7 +719,8 @@ class ProductionRuntimeBridgeV1:
                     raise ValueError('production_stage_tail_b2_scope')
                 accepted = await execute_stage_tail(scheduled,issue,budget=budget,allow_b2_output_rejection=True)
                 rows = {t:accepted[s] for s,t in scheduled if s in accepted}
-                unissued = timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts)
+                unissued = timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts,
+                    core_completed=getattr(budget,'core_completed',None))
                 if {t:r for t,r in unissued.items() if r['status']!='B2_UNISSUED_TIMEOUT'}!=upstream_omitted:
                     raise ValueError('production_stage_tail_upstream_omission_drift')
                 rejected = b2_output_omissions(budget.plan, budget.semantic_rejected, budget.format_rejected,

@@ -185,6 +185,16 @@ def current_stage_timer():
     return _stage_timer.get()
 
 
+def core_recovery_has_time():
+    """Reserve the single worker and the existing finalization phase budgets."""
+    timer = current_stage_timer()
+    if timer is None or timer.phase != 'local' or timer.deadline['stage'] != 'CORE':
+        return False
+    finalization = FINALIZATION_LOCAL_SECONDS * len(FINALIZATION_STAGES)
+    required = timer.deadline['per_call_seconds'] + timer.deadline['overhead_seconds'] + finalization
+    return timer.campaign_end - timer.loop.time() >= required
+
+
 def _first_failure(exc, stage):
     failure = dict(type=type(exc).__name__[:80], code='RESEARCH_STAGE_FAILED', stage=stage,
         at=datetime.now(timezone.utc).isoformat())
@@ -376,9 +386,11 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                         retry_cap = getattr(bridge.model.call_budget,'timeout_retry_cap',0)
                         retry_market = getattr(bridge.model.call_budget,'retry_market','us')
                         per_ticker = getattr(bridge.model.call_budget,'b2_retry_policy',None)
-                        from app.services.model_timeout_retry import all_stage_retry
+                        from app.services.model_timeout_retry import all_stage_retry, split_core_retry
                         if all_stage_retry(per_ticker) and bound['planned_calls']:
-                            bound['all_stage_timeout_retry_cap'] = bound['planned_calls']
+                            bound['all_stage_timeout_retry_cap'] = (
+                                len(per_ticker['core_recovery_slots']) if stage == 'CORE' and split_core_retry(per_ticker)
+                                else bound['planned_calls'])
                         if retry_cap and bound['planned_calls'] and retry_market!='kr' and not per_ticker:
                             bound['campaign_timeout_retry_cap'] = retry_cap
                         if getattr(bridge.model.call_budget,'b2_retry_policy',None) and stage == 'B2':
@@ -437,7 +449,11 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             )
             from app.services.monitoring_summary import TIMEOUT_OMISSION_STATUSES
             tail = stage_tail_retry(getattr(calls,'b2_retry_policy',None))
-            skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted)
+            core_completed = getattr(calls, 'core_completed', {})
+            skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted,core_completed)
+            required_slots = {slot.slot_id for slot in bridge.child.plan.slots}
+            if bridge.child.plan.core_timeout_retry_mode:
+                required_slots.update(slot.slot_id for slot in bridge.child.plan.core_recovery_slots if slot.slot_id in calls.used)
             timeout_slots = {row['slot_id'] for row in omitted.values() if row['status'] in TIMEOUT_OMISSION_STATUSES}
             semantic_slots = {row['slot_id'] for row in omitted.values() if row['status'] == B2_SEMANTIC_REJECTED}
             format_slots = {row['slot_id'] for row in omitted.values()
@@ -446,8 +462,9 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     or (rejected and not tail) or exhausted & rejected or semantic_rejected & format_rejected
                     or sorted(m['message_id'] for m in messages) != sorted(set(bridge.child_binding['message_ids'])-set(omitted))
                     or digest(messages) != outputs['VALIDATE']['output']['content_sha256']
-                    or exhausted != timeout_slots or semantic_rejected != semantic_slots or format_rejected != format_slots
-                    or accepted != {s.slot_id for s in bridge.child.plan.slots}-failed-skipped
+                    or exhausted - core_completed.keys() != timeout_slots
+                    or semantic_rejected != semantic_slots or format_rejected != format_slots
+                    or accepted != required_slots-failed-skipped
                     or set(calls.used)&skipped
                     or calls.used & inherited or accepted != (calls.used-failed) | inherited
                     or any(m.get('NO_SEND') is not True or not m.get('text') for m in messages)):
