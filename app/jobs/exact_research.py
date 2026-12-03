@@ -292,9 +292,21 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
         terminal = await run_prepared_research(adapter, root=directory/RUNTIME_RUNS, enabled=True,
                                                split_model_timing=True)
         state = ledger.state()
-        if (getattr(adapter.model, '_worker_group_stop', False) or state['pending']
+        if (getattr(adapter.model, '_worker_group_stop', False)
                 or (state['runtime'] or {}).get('pending') or runtime_code_identity() != begin_code):
             raise ValueError('EXECUTION_OUTCOME_UNVERIFIED')
+        if state['pending']:
+            from app.services.exact_research_settled_failure import prove_local_b2_failure
+            try:
+                settled = prove_local_b2_failure(directory, terminal, scope)
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise ValueError('EXECUTION_OUTCOME_UNVERIFIED') from exc
+            if settled['accounting'] != _accounting(ledger):
+                raise ValueError('EXECUTION_OUTCOME_UNVERIFIED')
+            result.update(status='PARTIAL', missing=['EXACT_RESEARCH_LOCAL_B2_VALIDATOR_FAILED'],
+                          accounting=settled['accounting'], settled_local_failure=settled)
+            durable_json(directory/'RESULT.json', result, exclusive=True)
+            return result
         if terminal['status'] in (TERMINAL, PARTIAL):
             ledger.rendered_market(child, terminal)
             stages, rendered, terminal_file = _proofs(directory, terminal)
