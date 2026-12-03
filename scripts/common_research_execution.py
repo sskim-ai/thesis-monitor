@@ -129,7 +129,7 @@ def _materialize_result(request, plan, root, transport):
 
         if models < len(plan["model_stages"]):
             raise ValueError("common_research_accepted_accounting_changed")
-        validate_stage_artifacts(accepted, root / "common")
+        validate_stage_artifacts(accepted, root / "common", require_holder_adjudication=True)
         source = dict(contract=COMMON_ENGINE, request_scope=scope, approved_plan_sha256=transport["approval_plan_sha256"],
                       request_sha256=transport["request_sha256"], configuration_sha256=transport["configuration_sha256"],
                       stock_receipt_sha256=scope["stock_receipt_sha256"], research_context=request.get("research_personal_context"),

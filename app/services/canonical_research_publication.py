@@ -20,6 +20,7 @@ SCOPE_FIELDS = {"ticker", "market", "exchange", "analysis_as_of", "run_id", "req
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STAGE_PINS = {"response_sha256", "logical_request_sha256", "storage_record_sha256"}
 STAGE_ARTIFACTS = {"request_ref", "response_ref", "response_file_sha256"}
+HOLDER_ADJUDICATION = "tm-exact-holder-adjudication-v1"
 
 
 def _check_hash(value):
@@ -75,6 +76,17 @@ def _check_holder(source, accepted, handoff, stock_name):
             or holder["calculations"] != actual["calculations"] or holder["current"]["action"] != holder["review"]["state"]
             or validate_common_holder(holder["review"], actual) != holder["review"]):
         raise ValueError("canonical_research_holder_context_not_consumed")
+    if "adjudication" in holder:
+        proof = holder["adjudication"]
+        output = proof.get("output", {})
+        if (proof.get("contract") != HOLDER_ADJUDICATION
+                or not all(_check_hash(proof.get(key)) for key in (
+                    "request_context_sha256", "b2_request_sha256", "review_sha256"))
+                or proof["review_sha256"] != digest(encoded(output))
+                or output.get("review") != holder["review"]
+                or not output.get("counterevidence")
+                or holder["current"].get("reason") != "MODEL_ADJUDICATED_PRIVATE_CONTEXT"):
+            raise ValueError("canonical_research_holder_adjudication_changed")
 
 
 def _check_identity(source, proof, presented):
@@ -254,7 +266,7 @@ def _check_artifact_paths(accepted, cycle):
             raise ValueError("canonical_research_stage_path_changed")
 
 
-def validate_stage_artifacts(accepted, common_directory):
+def validate_stage_artifacts(accepted, common_directory, *, require_holder_adjudication=False):
     """Use the existing canonical storage readers at the producer/Publisher boundary."""
     from app.services.research_request_storage import load_stage_request, load_stage_response
 
@@ -291,13 +303,123 @@ def validate_stage_artifacts(accepted, common_directory):
         accepted_b2 = outputs["B2"]["output"]["rows"][ticker]["result"]
         if holder["finding"]["canonical_b2_sha256"] != digest(encoded(accepted_b2)):
             raise ValueError("canonical_research_holder_b2_binding_changed")
+        proof = holder["finding"].get("adjudication")
+        if proof is None:
+            if require_holder_adjudication:
+                raise ValueError("canonical_research_holder_model_adjudication_missing")
+            return
+        _check_holder_model_artifacts(root / cycle / "b2" / ticker,
+            holder["finding"], accepted_b2, outputs["B2"]["output"]["rows"][ticker])
+
+
+def _holder_wire_matches(semantic, wire, removed, path='/personal_holder_context'):
+    """Permit only declared custody-hash omissions, never private analytic content."""
+    custody = {
+        'acquisition_sha256', 'actual_final_view_sha256', 'authority_manifest_sha256', 'binding_sha256',
+        'blocker_census_receipt_sha256', 'canonical_fact_sha256', 'catalog_sha256', 'claim_parent_binding_sha256',
+        'context_sha256', 'core_binding_sha256', 'coverage_receipt_sha256', 'current_input_expectation_sha256',
+        'current_source_family_receipts_sha256', 'current_source_policy_sha256', 'emitted_claims_sha256',
+        'emitted_evidence_serialized_sha256', 'emitted_evidence_sha256', 'expectation_sha256',
+        'expected_final_view_sha256', 'expected_source_metadata_sha256', 'fact_sha256', 'intermediate_claims_sha256',
+        'intermediate_evidence_serialized_sha256', 'intermediate_receipt_sha256',
+        'legacy_context_backend_audit_sha256', 'model_permission_view_sha256', 'parent_authority_sha256',
+        'permission_derivation_sha256', 'policy_sha256', 'projection_sha256', 'quality_sha256',
+        'raw_source_metadata_sha256', 'selected_owner_sha256', 'source_binding_sha256', 'source_hash',
+        'source_market_sha256', 'source_metadata_sha256', 'source_session_sha256', 'source_sha256',
+        'source_use_binding_sha256', 'source_view_receipt_sha256', 'source_window_sha256',
+        'validated_source_metadata_sha256', 'valuation_view_sha256',
+    }
+    if isinstance(semantic, dict):
+        if not isinstance(wire, dict) or set(wire)-set(semantic):
+            return False
+        for key, value in semantic.items():
+            pointer=path+'/'+str(key).replace('~','~0').replace('/','~1')
+            if key not in wire:
+                if (key not in custody or not _check_hash(value)
+                        or removed.get(pointer) != 'BACKEND_CUSTODY_HASH'):
+                    return False
+            elif not _holder_wire_matches(value, wire[key], removed, pointer):
+                return False
+        return True
+    if isinstance(semantic, list):
+        return (isinstance(wire,list) and len(semantic)==len(wire)
+                and all(_holder_wire_matches(a,b,removed,path+'/'+str(i))
+                        for i,(a,b) in enumerate(zip(semantic,wire,strict=True))))
+    return type(semantic) is type(wire) and semantic==wire
+
+
+def _check_holder_model_artifacts(directory, holder, accepted_b2, row):
+    """Bind the private finding to actual B2 input and accepted raw response.
+
+    The common engine owns semantic validation. The publisher checks its original
+    request/authorization/raw custody rather than treating a rendered annotation
+    or a self-reported context use as evidence of model consumption.
+    """
+    def read(name):
+        return json.loads(plain_path(directory / name).read_bytes())
+
+    proof = holder["adjudication"]
+    request, auth = read("request.json"), read("authorization.json")
+    semantic = request.get("semantic_input", request["provider_request"]["input"])
+    private = semantic.get("personal_holder_context")
+    adjudicated = accepted_b2.get("output", {}).get("new_buyer_shadow", {}).get("personal_holder_review")
+    projection = request.get('input_projection') or {}
+    if not _holder_wire_matches(private, request['provider_request']['input'].get('personal_holder_context'),
+                                projection.get('removed_fields', {})):
+        raise ValueError('canonical_research_holder_model_wire_context_changed')
+    if 'semantic_input' in request and (projection.get('contract') != 'monitoring-model-input-projection-v1'
+            or projection.get('stage') != 'B2'
+            or projection.get('validation_context_sha256') != digest(encoded(semantic))
+            or projection.get('wire_context_sha256') != digest(encoded(request['provider_request']['input']))
+            or projection.get('payload_sha256') != digest(encoded(request['provider_request']))):
+        raise ValueError('canonical_research_holder_model_projection_changed')
+    if (private is None or adjudicated is None or proof.get("contract") != HOLDER_ADJUDICATION
+            or proof.get("b2_request_sha256") != digest(encoded(request))
+            or proof.get("request_context_sha256") != digest(encoded(private))
+            or private.get("contract") != HOLDER_ADJUDICATION
+            or private.get("context_sha256") != holder["context_sha256"]
+            or private.get("projection_sha256") != holder["projection_sha256"]
+            or digest(encoded(private["projection"])) != holder["projection_sha256"]
+            or digest(encoded(private["projection"]["context"])) != holder["context_sha256"]
+            or proof.get("output") != adjudicated or adjudicated.get("review") != holder["review"]
+            or proof.get("review_sha256") != digest(encoded(adjudicated))
+            or auth != row["authorization"]
+            or accepted_b2["authorization_sha256"] != digest(encoded(auth))
+            or auth["request_sha256"] != request["request_sha256"]
+            or accepted_b2["request_sha256"] != request["request_sha256"]
+            or request["request_sha256"] != digest(encoded(request["provider_request"]))
+            or request["receipt_sha256"] != digest(encoded({k:v for k,v in request.items() if k != "receipt_sha256"}))
+            or read("accepted.json") != accepted_b2
+            or accepted_b2["output_sha256"] != digest(encoded(accepted_b2["output"]))):
+        raise ValueError("canonical_research_holder_model_artifact_changed")
+    attempt = accepted_b2["attempts"][-1]
+    if type(attempt.get("ordinal")) is not int or attempt["ordinal"] not in (1, 2):
+        raise ValueError("canonical_research_holder_model_attempt_changed")
+    prefix = "attempt-" + str(attempt["ordinal"])
+    raw = plain_path(directory / prefix / "response.raw").read_bytes()
+    wire = json.loads(raw)
+    expected_wire = accepted_b2.get("wire_output", accepted_b2["output"])
+    if (wire != expected_wire or digest(raw) != attempt["raw_sha256"]
+            or wire.get('new_buyer_shadow', {}).get('personal_holder_review') != adjudicated
+            or read(prefix + "/receipt.json") != attempt
+            or attempt["classification"] != "ACCEPTED"
+            or attempt["request_sha256"] != auth["request_sha256"]
+            or attempt["authorization_sha256"] != digest(encoded(auth))):
+        raise ValueError("canonical_research_holder_model_raw_changed")
+    if "semantic_input" in request and request["semantic_input_sha256"] != digest(encoded(semantic)):
+        raise ValueError("canonical_research_holder_model_context_changed")
 
 
 def _holder_readback(source, accepted):
     if (projection := source["holder_context"]) is None:
         return {}
-    return dict(research_context=dict(sha256=projection["sha256"], state="CONSUMED"),
-                holder_research=dict(model=accepted["holder"]["finding"]["review"], calculations=projection["calculations"],
+    finding = accepted["holder"]["finding"]
+    adjudicated = "adjudication" in finding
+    return dict(research_context=dict(sha256=projection["sha256"],
+                                     state="CONSUMED" if adjudicated else "LEGACY_CONTEXT_ONLY"),
+                holder_research=dict(model=finding["review"] if adjudicated else None,
+                                     legacy_projection=None if adjudicated else finding["review"],
+                                     calculations=projection["calculations"],
                                      finding=accepted["holder"]["finding"],
                                      scope="USER_SUPPLIED_RESEARCH_ONLY"))
 

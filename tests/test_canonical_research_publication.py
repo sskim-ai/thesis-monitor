@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
+import json
 
 import pytest
 
@@ -32,7 +33,7 @@ def json_sha(value):
     return digest(encoded(value))
 
 
-def make_common_archive(root, transport=None, *, delay_seconds=15):
+def make_common_archive(root, transport=None, *, delay_seconds=15, model_adjudicated=False):
     scope = (transport or {}).get("request_scope", dict(ticker="ZZFIX", market="us", exchange="NASDAQ",
         analysis_as_of="2026-11-12T23:00:00+00:00", request_id="exact-fixture", run_id="MODEL_EXACT_FIXTURE",
         execution_window=dict(starts_at="2026-11-12T22:00:00+00:00", ends_at="2026-11-13T00:00:00+00:00",
@@ -80,12 +81,35 @@ def make_common_archive(root, transport=None, *, delay_seconds=15):
     projection = (transport or {}).get("holder_context")
     holder = None
     b2 = dict(fixture_stage="B2")
+    b2_authorization = None
     messages = [dict(message_id=message_id, text=f"Sealed canonical message {message_id}", NO_SEND=True)
                 for message_id in child["message_ids"]]
     if projection is not None:
         review = dict(context_sha256=projection["sha256"], state="REDUCE", statement="Exposure may need review.",
                       conditions=["Confirm available position before action."],
                       uses=[dict(item=item, state="NOT_USED", reason="Independently reviewed.") for item in CONTEXT_ITEMS])
+        if model_adjudicated:
+            private = dict(contract=publication.HOLDER_ADJUDICATION,
+                context_sha256=projection["sha256"], projection_sha256=json_sha(projection), projection=projection)
+            provider = dict(input={"personal_holder_context": private}, schema={"synthetic_fixture": True})
+            b2_request = dict(provider_request=provider, request_sha256=json_sha(provider))
+            b2_request["receipt_sha256"] = json_sha(b2_request)
+            b2_authorization = dict(request_sha256=b2_request["request_sha256"], fixture="SYNTHETIC_ONLY")
+            adjudicated = dict(review=review, rationale="Model fixture independently assessed the private inputs.",
+                counterevidence=["The holding remains hypothetical until the position is confirmed."],
+                stock_evidence_reviews=[], future_scenario_reviews=[])
+            model_output = dict(new_buyer_shadow={"personal_holder_review": adjudicated})
+            raw = encoded(model_output)
+            attempt = dict(ordinal=1, classification="ACCEPTED", raw_sha256=digest(raw),
+                request_sha256=b2_request["request_sha256"], authorization_sha256=json_sha(b2_authorization))
+            b2 = dict(output=model_output, output_sha256=json_sha(model_output),
+                request_sha256=b2_request["request_sha256"], authorization_sha256=json_sha(b2_authorization),
+                attempts=[attempt])
+            b2_dir = root / "unified-snapshot-runs" / generation / "b2" / ticker
+            for name, value in (("request.json", b2_request), ("authorization.json", b2_authorization),
+                                ("accepted.json", b2), ("attempt-1/receipt.json", attempt)):
+                seal(b2_dir / name, value)
+            (b2_dir / "attempt-1/response.raw").write_bytes(raw)
         stock_context = projection["context"]["stock"]
         messages[1].update(plan_sha256="a" * 64, content_sha256=json_sha(messages[1]["text"]))
         finding = dict(contract="tm-common-private-holder-v1", state="CONSUMED", context_sha256=projection["sha256"],
@@ -95,6 +119,11 @@ def make_common_archive(root, transport=None, *, delay_seconds=15):
                            receipt_reference=stock_context["receipt_reference"], handoff_sha256=stock_context["handoff_sha256"],
                            review_evidence_ids=stock_context["evidence_ids"], independent_view=projection["context"]["independent_analysis"]),
                        calculations=projection["calculations"])
+        if model_adjudicated:
+            finding["current"]["reason"] = "MODEL_ADJUDICATED_PRIVATE_CONTEXT"
+            finding["adjudication"] = dict(contract=publication.HOLDER_ADJUDICATION,
+                request_context_sha256=json_sha(private), b2_request_sha256=json_sha(b2_request),
+                review_sha256=json_sha(adjudicated), output=adjudicated)
         messages[1]["personal_holder"] = finding
         holder = {key: finding[key] for key in ("context_sha256", "projection_sha256")}
         holder.update(finding=finding, disposition="CONSUMED")
@@ -108,7 +137,8 @@ def make_common_archive(root, transport=None, *, delay_seconds=15):
                        snapshot=snapshot, inputs=dict(outputs), configuration_sha256=pins["configuration_sha256"])
         request_pins = save_stage_request(cycle, request)
         output = (dict(content_sha256=messages_sha, message_count=len(messages)) if stage == "VALIDATE"
-                  else dict(messages=messages) if stage == "RENDER" else dict(rows={ticker: dict(result=b2)})
+                  else dict(messages=messages) if stage == "RENDER" else dict(rows={ticker: dict(
+                      result=b2, **({"authorization": b2_authorization} if b2_authorization else {}))})
                   if stage == "B2" else dict(fixture_stage=stage))
         value = dict(runtime_contract=STAGE_CONTRACT, run_id=generation, generation_id=generation,
                      snapshot_sha256=request["snapshot_sha256"], request_sha256=json_sha(request), stage=stage,
@@ -144,6 +174,52 @@ def make_catalog(root, accepted, *, stock=None, stock_name=None, context=None, p
     entry = dict(input=seal(root / "CANONICAL_INPUT.json", source), accepted=result_pin,
                  stock=seal(root / stock_name, stock) if stock else None)
     return {"research": {scope["ticker"]: {scope["run_id"]: entry}}}
+
+
+@pytest.mark.parametrize('tamper', ['wire_omission', 'expanded_substitution'])
+def test_holder_publication_rejects_resealed_model_wire_or_raw_substitution(tmp_path, research_case, tamper):
+    stock, original=research_case
+    projection=bound_common_holder_context(original,stock)
+    scope=make_common_archive(tmp_path/'seed')['request_scope']
+    scope=dict(scope,ticker=original['ticker'],analysis_as_of=original['analysis_as_of'],
+        stock_receipt_sha256=original['stock_receipt_sha256'],context_sha256=projection['sha256'])
+    root=tmp_path/'common'
+    accepted=make_common_archive(root,dict(request_scope=scope,holder_context=projection,**PINS),model_adjudicated=True)
+    folder=root/'unified-snapshot-runs'/accepted['terminal']['child_binding']['run_id']/'b2'/scope['ticker']
+    read=lambda name: json.loads((folder/name).read_bytes())
+    request, auth, b2=read('request.json'),read('authorization.json'),read('accepted.json')
+    holder=deepcopy(accepted['holder']['finding'])
+    if tamper=='wire_omission':
+        request['semantic_input']=deepcopy(request['provider_request']['input'])
+        request['semantic_input_sha256']=json_sha(request['semantic_input'])
+        del request['provider_request']['input']['personal_holder_context']
+        request['input_projection']=dict(contract='monitoring-model-input-projection-v1',stage='B2',
+            validation_context_sha256=json_sha(request['semantic_input']),
+            wire_context_sha256=json_sha(request['provider_request']['input']),
+            payload_sha256=json_sha(request['provider_request']),
+            removed_fields={'/personal_holder_context':'BACKEND_CUSTODY_HASH'})
+        request['request_sha256']=json_sha(request['provider_request'])
+        request['receipt_sha256']=json_sha({k:v for k,v in request.items() if k!='receipt_sha256'})
+        auth['request_sha256']=request['request_sha256']
+        b2.update(request_sha256=request['request_sha256'],authorization_sha256=json_sha(auth))
+        b2['attempts'][-1].update(request_sha256=request['request_sha256'],authorization_sha256=json_sha(auth))
+        holder['adjudication']['b2_request_sha256']=json_sha(request)
+    else:
+        # A dishonest expansion retains the original raw response and its hash,
+        # but substitutes a model-owned holder judgment in the expanded result.
+        b2['wire_output']=deepcopy(b2['output'])
+        changed=b2['output']['new_buyer_shadow']['personal_holder_review']
+        changed['review']['state']='HOLD'
+        holder['review']=deepcopy(changed['review'])
+        holder['current']['action']='HOLD'
+        holder['adjudication'].update(output=deepcopy(changed),review_sha256=json_sha(changed))
+        b2['output_sha256']=json_sha(b2['output'])
+    holder['canonical_b2_sha256']=json_sha(b2)
+    for name,value in (('request.json',request),('authorization.json',auth),('accepted.json',b2),
+                       ('attempt-1/receipt.json',b2['attempts'][-1])):
+        seal(folder/name,value)
+    with pytest.raises(ValueError,match='holder_model_wire_context_changed|holder_model_raw_changed'):
+        publication._check_holder_model_artifacts(folder,holder,b2,dict(authorization=auth))
 
 
 def test_canonical_artifact_publish_and_exact_registration_preview(tmp_path):
@@ -209,8 +285,13 @@ def test_holder_consumed_readback_is_bound_to_the_same_private_receipt(tmp_path,
     catalog = make_catalog(tmp_path / "valid", accepted, **kwargs)
     args = dict(ticker=scope["ticker"], research_reference=scope["run_id"])
     result = saved_ticker_research(catalog, **args)
-    assert result["research_context"] == dict(sha256=projection["sha256"], state="CONSUMED")
-    assert result["holder_research"]["model"]["state"] == "REDUCE"
+    # Earlier render-only artifacts remain readable, but are not represented as
+    # actual model review and cannot be newly published by the current worker.
+    assert result["research_context"] == dict(sha256=projection["sha256"], state="LEGACY_CONTEXT_ONLY")
+    assert result["holder_research"]["model"] is None
+    assert result["holder_research"]["legacy_projection"]["state"] == "REDUCE"
+    with pytest.raises(ValueError, match="model_adjudication_missing"):
+        publication.validate_stage_artifacts(accepted, tmp_path / "common", require_holder_adjudication=True)
     modified_projection = deepcopy(projection)
     modified_projection["allowed_states"] = ["HOLD"]
     bad = make_catalog(tmp_path / "invalid", accepted, **(kwargs | {"projection": modified_projection}))

@@ -342,6 +342,7 @@ class ResearchJobs:
                       stock_latest_mcp=0, stock_latest_separate_approval=True, model_stages=plan["model_stages"],
                       model_profile=plan["model_profile"], model_internal_usage=plan["model_internal_usage"],
                       maximum_model_attempts=plan["maximum_model_attempts"], engine_version=COMMON_ENGINE,
+                      execution_window_budget=plan["execution_window_budget"],
                       official_identity_required=True, identity_discovery=plan["identity_discovery"],
                       completed_session=str(session),analysis_as_of=plan["analysis_as_of"],
                       plan_sha256=digest(encoded(plan)))

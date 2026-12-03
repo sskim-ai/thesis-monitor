@@ -70,7 +70,7 @@ def test_public_request_recovers_sealed_common_result_without_second_dispatch(
         else:
             assert transport["holder_context"] is None
         dispatched.append(transport)
-        make_common_archive(root, transport)
+        make_common_archive(root, transport, model_adjudicated=personalized)
         raise InterruptedAfterChildCompletion
 
     monkeypatch.setattr(common_research_execution, "_verify_release", lambda _: None)

@@ -13,6 +13,7 @@ from app.services.stock_chart_handoff import accept_handoff
 from app.services.unified_run_artifacts import durable_json
 from scripts import on_demand_research_execution
 from test_stock_chart_handoff import payload as stock_handoff_payload  # noqa: F401
+from test_common_research_bridge import job_factory  # noqa: F401
 
 
 class FixedClock(datetime):
@@ -22,28 +23,20 @@ class FixedClock(datetime):
 
 
 @pytest.fixture
-def research(tmp_path, stock_handoff_payload, monkeypatch):
+def research(tmp_path, stock_handoff_payload, monkeypatch, job_factory):
     intake = tmp_path / "intake"
     intake.mkdir(mode=0o700)
     receipt = accept_handoff(stock_handoff_payload, artifact_dir=intake)["artifact"]
-    catalog = tmp_path / "catalog.json"
-    durable_json(catalog, {"research": {}}, exclusive=True)
-    pin = dict(path=str(catalog), sha256=digest(catalog.read_bytes()))
-    jobs = research_jobs.ResearchJobs(tmp_path / "jobs", base_catalog=pin, policy={"model_binary": "fixture"},
-                                    receipt_dir=intake, archive={"fixture": True})
+    jobs = job_factory()
+    jobs.receipt_dir = intake
     calls = []
+    actual_compile = on_demand_research_execution.compile_plan
 
     def compile_offline(request, *, output):
         calls.append(deepcopy(request))
-        return dict(analysis_as_of=request["analysis_as_of"], model_stages=["BLIND", "ADJUDICATION"],
-                    maximum_provider_physical_http={}, model_profile="fixture", model_internal_usage="fixture",
-                    live_sources=[], identity_collection_in_this_run=False, approval_requires_official_identity=False)
+        return actual_compile(request, output=output)
 
     monkeypatch.setattr(research_jobs, "datetime", FixedClock)
-    monkeypatch.setattr(research_jobs, "prepare_research_request", lambda **subject: {
-        "ticker": subject["ticker"], "model_input": {"fixture": True},
-        "sources": {axis: {"status": "AVAILABLE"} for axis in ("financials", "business", "valuation", "ohlcv", "thesis_sr")},
-    })
     # Real bounded local storage and real V1 identity/binding; no acquisition, model execution or Catalog publication.
     monkeypatch.setattr(on_demand_research_execution, "compile_plan", compile_offline)
     subject = dict(ticker="ZZFIX", market="US", exchange="NASDAQ", request_id="context-request",
@@ -99,7 +92,7 @@ def test_context_canonical_retry_preserves_first_raw_and_scope(research):
         "status"] == "REQUEST_CONFLICT"
 
 
-def test_queue_status_respects_admission_cutoff_before_running_deadline(research, monkeypatch):
+def test_common_queue_status_respects_approved_window_and_keeps_uncertain_running(research, monkeypatch):
     jobs, subject, context, _, calls = research
     planned = jobs.request(subject | dict(context_json=json.dumps(context)))
     assert planned['status'] == 'APPROVAL_REQUIRED'
@@ -112,6 +105,12 @@ def test_queue_status_respects_admission_cutoff_before_running_deadline(research
             return datetime(2026, 12, 3, 8, 1, tzinfo=timezone.utc).astimezone(tz)
 
     monkeypatch.setattr(research_jobs, 'datetime', AfterAdmissionCutoff)
+    assert jobs.status(subject)['status']=='QUEUED'
+    class AfterApprovedWindow(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return datetime(2026,12,3,8,26,tzinfo=timezone.utc).astimezone(tz)
+    monkeypatch.setattr(research_jobs,'datetime',AfterApprovedWindow)
     rejected = jobs.status(subject)
     assert rejected['status'] == 'FAILED' and rejected['missing'] == ['EXECUTION_WINDOW_EXPIRED']
     assert jobs.read_state(record)['status'] == 'QUEUED'

@@ -1,10 +1,28 @@
 """Local pins for the exact research bridge. The public request grants no authority."""
 from pathlib import Path
+from datetime import datetime
 import re
 
 
 COMMON_ENGINE = "TM_CANONICAL_EXACT_RESEARCH_V1"
 COMMON_STAGES = ("SOURCE", "MARKET", "CORE", "A", "B", "B2", "VALIDATE", "RENDER")
+
+
+def execution_window_budget(window, *, market, maximum_model_attempts):
+    """Disclose bounds; a cap is not a promise that every retry fits the window."""
+    available = (datetime.fromisoformat(window['ends_at'])-datetime.fromisoformat(window['starts_at'])).total_seconds()
+    worker = 600+30
+    first = len(COMMON_STAGES[1:6])
+    finalization = 2*600
+    return dict(contract='tm-common-execution-window-budget-v1',
+        approved_window_seconds=available, model_timeout_seconds=600, model_overhead_seconds=30,
+        first_model_attempts=first, maximum_model_attempts=maximum_model_attempts,
+        source_ceiling_seconds=1800 if market == 'us' else 600,
+        source_reserves_one_model_seconds=worker, minimum_model_start_seconds=worker,
+        first_attempt_bound_excluding_source_seconds=first*worker+finalization,
+        maximum_bound_excluding_source_seconds=maximum_model_attempts*worker+finalization,
+        completion_guaranteed=False, automatic_window_extension=False,
+        exhaustion_behavior='PARTIAL_WITHOUT_OUT_OF_WINDOW_DISPATCH')
 
 
 def _absolute(value):

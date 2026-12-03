@@ -41,6 +41,13 @@ def test_common_plan_exact_scope_without_client_authority(job_factory, ticker, m
     plan_sha = digest(encoded(plan))
     assert plan_sha == planned["approval_plan"]["plan_sha256"]
     assert plan["engine_version"] == COMMON_ENGINE and plan["model_stages"] == ["MARKET", "CORE", "A", "B", "B2"]
+    timing=plan['execution_window_budget']
+    assert timing==planned['approval_plan']['execution_window_budget']
+    assert timing['first_model_attempts']==5 and timing['maximum_model_attempts']==10
+    assert timing['minimum_model_start_seconds']==630
+    assert timing['maximum_bound_excluding_source_seconds']==7500
+    assert timing['automatic_window_extension'] is False and timing['completion_guaranteed'] is False
+    assert plan['model_profile']['maximum_prompt_bytes']==640*1024
     assert plan["completed_session"] == common_transport(request, plan, plan_sha, 1)["request_scope"]["execution_window"]["completed_session"]
     assert execute(request, output=jobs.runs)["status"] == "APPROVAL_REQUIRED"
     with pytest.raises(ValueError, match="canonical_research_requires_shared_worker_dispatch"):

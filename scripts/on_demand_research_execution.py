@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from app.services.bounded_financial_acquisition import DART, DOMESTIC, FOREIGN
-from app.services.common_research_policy import COMMON_ENGINE, COMMON_STAGES, common_profile
+from app.services.common_research_policy import COMMON_ENGINE, COMMON_STAGES, common_profile, execution_window_budget
 from app.services.dated_research_model import (
     CompanySubjectNotInArchive, build_prompt, digest, encoded, load_bound_view, render_no_send, stock_chart_reference,
 )
@@ -97,7 +97,10 @@ def compile_plan(request, *, output=None):
             stock_mcp_latest=0, approval_requires_official_identity=False,
             identity_discovery=profile["identity_discovery"], model_stages=list(COMMON_STAGES[1:6]),
             model_profile=dict(model="gpt-6.1-sol", reasoning_effort="high", timeout_seconds=600,
-                               maximum_prompt_bytes=512 * 1024, owner="COMMON_ENGINE"),
+                               maximum_prompt_bytes=640 * 1024, maximum_schema_bytes=384 * 1024,
+                               owner="COMMON_ENGINE"),
+            execution_window_budget=execution_window_budget(
+                window, market=market, maximum_model_attempts=profile['maximum_model_attempts']),
             model_internal_usage="EXACT_LOCAL_COST_APPROVAL", maximum_model_attempts=profile["maximum_model_attempts"],
             NO_SEND=True,
         )
