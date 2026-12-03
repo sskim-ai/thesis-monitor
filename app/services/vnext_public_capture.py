@@ -166,6 +166,10 @@ class PublicTransport(httpx.AsyncBaseTransport):
                         self.secrets=(*self.secrets,str(payload['token']))
             else:response,raw=await physical()
             row['status']=response.status_code
+            if provider == 'OpenDART' and request.url.path == '/api/company.json' and 300 <= response.status_code < 400:
+                from app.services.secret_safe_redirect import redirect_metadata
+
+                row['redirect_metadata'] = redirect_metadata(request, response, self.secrets).model_dump(mode='json')
             if response.status_code in (401,403,429) or 300<=response.status_code<400:
                 row['stop']='HTTP_AUTH_RATE_OR_REDIRECT';self.stopped[provider]=row['stop']
             if not auth and any(s.encode() in raw for s in self.secrets):raise SystemicStop('secret_echo_denied')

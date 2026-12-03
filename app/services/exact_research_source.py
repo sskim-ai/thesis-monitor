@@ -250,6 +250,7 @@ def shared_identity_route(scope, policy, *, allow_missing_submissions=False):
 
 def _kr_discovery(scope, route, api_key):
     from app.providers.opendart_corp_codes import _parse_corp_code_zip
+    from app.services.sealed_opendart_contract import opendart_headers
     pin = route['dart_corp_code_map']
     available_at = datetime.fromisoformat(pin['captured_at'])
     if available_at.utcoffset() is None or available_at > scope.analysis_as_of:
@@ -276,7 +277,7 @@ def _kr_discovery(scope, route, api_key):
             share_class=routing.get('share_class'), identity_quality='verified',
             identity_provider='official_exchange_identity', updated_at=received)
 
-    return url, params, {}, parse
+    return url, params, opendart_headers(), parse
 
 
 def _submissions_cover(scope, raw, cik, captured_at):
