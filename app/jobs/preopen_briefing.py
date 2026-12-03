@@ -207,7 +207,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             session=window.opening_session, start=window.collection_start,
             cutoff=min(window.collection_end, generated_at))
     view = effective_view(market, base, supplements)
-    messages = render_briefing(market, window, base, sources, generated_at, effective=view)
+    messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster)
     return await freeze_opening(
         opening=opening, **delivery_scope, messages=messages,
         metadata=dict(

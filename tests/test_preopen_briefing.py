@@ -235,11 +235,56 @@ def test_official_filing_precedes_news_in_the_summary(market, at, published, exp
         filing.update(evidence_scope='FILING_DOCUMENT', document_checked=True)
     market_message, summary, detail = briefing.render_briefing(market, briefing.preopen_window(market, now),
         base, dict(market=[], events={'AAA': [*news, filing]}, coverage=[]), now)
-    assert f'{expected} · 공급계약 공시' in summary['text']
-    assert '언론 보도' not in summary['text']
+    changes = _summary_sections(summary['text'])['중요 신규 변경']
+    assert changes.index(f'{expected} · 공급계약 공시') < changes.index('보도 내용 확인 필요 · 언론 보도 1')
+    assert '외 2건' in changes and '언론 보도 2' not in changes
     assert detail['text'].index(f'{expected} · 공급계약 공시') < detail['text'].index('언론 보도 1')
     assert '보존 상세' in detail['text']
     assert ('공식 변경 · 기존 판단 적용 재검토' in market_message['text']) == (published is not None)
+
+
+def test_kr_summary_uses_bound_names_and_keeps_news_for_missing_detail():
+    now = datetime.fromisoformat('2026-12-03T07:30:00+09:00')
+    window = briefing.preopen_window('kr', now)
+
+    def security(ticker, name):
+        return dict(ticker=ticker, company_name=name, canonical_security_id=f'sec:{ticker}',
+                    canonical_company_id=f'issuer:{ticker}')
+
+    complete = dict(ticker='010120', status='COMPLETE', economic='WAIT', holder='HOLD',
+                    preopen=dict(security=security('010120', 'LS일렉트릭')))
+    omitted = dict(ticker='005930', status='B2_UNISSUED_TIMEOUT')
+    mismatched = dict(ticker='000660', status='B2_UNISSUED_TIMEOUT',
+                      preopen=dict(security=security('005930', '다른 회사')))
+    unnamed = dict(ticker='005490', status='B2_UNISSUED_TIMEOUT',
+                   preopen=dict(security=security('005490', '005490')))
+    roster = [dict(ticker='005930', preopen=dict(security=security('005930', '삼성전자')))]
+    base = SimpleNamespace(status='PARTIAL', is_current=True, cutoff=None, session=window.base_session,
+                           messages=(dict(message_id='010120', text='보존 상세'),),
+                           rows=[complete, omitted, mismatched, unnamed])
+    events = {
+        '010120': [dict(title='신규 여부 미확인 보도', official=False, incremental='UNCONFIRMED'),
+                   dict(title=' 공급계약  관련 보도 ', official=False, incremental='CONFIRMED')],
+        '005930': [dict(title=title, official=False, incremental='UNCONFIRMED')
+                   for title in ('설비투자 보도', '신규 제품 보도')],
+    }
+    sources = dict(market=[], events=events, coverage=[])
+    with_names = briefing.render_briefing('kr', window, base, sources, now, roster=roster)
+    without_roster = briefing.render_briefing('kr', window, base, sources, now)
+    assert with_names[0] == without_roster[0] and with_names[2:] == without_roster[2:]
+    assert with_names[2]['text'].endswith('보존 상세')
+    sections = _summary_sections(with_names[1]['text'])
+    changes = sections['중요 신규 변경']
+    assert 'LS일렉트릭(010120) · 보도 내용 확인 필요 · 공급계약 관련 보도' in changes
+    assert '신규 여부 미확인 보도' not in changes
+    for title in ('설비투자 보도', '신규 제품 보도'):
+        line, = [line for line in changes.splitlines() if title in line]
+        assert line.startswith('삼성전자(005930) · 보도 내용 확인 필요')
+        assert line.endswith('신규 여부 확인 필요 · 상세 미발행')
+    disposition = sections['매수 대기·회피와 보유 위험']
+    assert all(name in disposition for name in ('LS일렉트릭(010120)', '삼성전자(005930)', '000660'))
+    assert '005490' in disposition and '005490(005490)' not in disposition
+    assert '다른 회사' not in with_names[1]['text']
 
 
 def test_opening_does_not_treat_sec_metadata_as_document_findings():

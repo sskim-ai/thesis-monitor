@@ -28,7 +28,7 @@ def test_kr_uses_qualified_dated_observations_and_preserves_opposing_directions(
     window = _window(market)
     base = _base(market, window, [
         _observation('USDKRW', 1300, provider='ecos', unit='KRW'),
-    ], text='시장 환경 종합 판단 · 방향 혼재\n임의 숫자 12345는 읽지 않음')
+    ], text='시장 환경 종합 판단 · 방향 혼재\n시장 폭 판단 · 상승세 확산 확인 필요\n임의 숫자 12345는 읽지 않음')
     sources = dict(market=[
         _observation('IWM', 276.53, change_pct=0.37),
         _observation('RSP', 219.41, change_pct=0.38),
@@ -49,6 +49,9 @@ def test_kr_uses_qualified_dated_observations_and_preserves_opposing_directions(
     assert '해당 완료장 ETF 3/5 확인 · 미확보 SPY·QQQ (시간 초과 SPY·QQQ)' in text
     assert '미국 시장 전반의 방향 확인 제한' in text
     assert '본 분석 해석 참고 (2026-12-02) · 시장 환경 종합 판단 · 방향 혼재' in text
+    assert text.splitlines()[1] == '시장 폭 판단 · 상승세 확산 확인 필요 · 본 분석 기준'
+    assert text.index('시장 환경 종합 판단') < text.index('개장 후 동반 움직임 확인')
+    assert text.index('개장 후 동반 움직임 확인') < text.index('미국 완료장 ETF')
     assert '12345' not in text
 
 

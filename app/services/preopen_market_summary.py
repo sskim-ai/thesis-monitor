@@ -170,10 +170,13 @@ def _regular_interpretation(message, session, market):
         return []
     lines = message.get('text', '').splitlines()
     regime = next((line for line in lines if line.startswith('시장 환경 종합 판단 · ')), None)
+    breadth = next((line for line in lines if line.startswith('시장 폭 판단 · ')), None)
     sectors = next((line for line in lines if line.startswith('업종 주도력 · ')), None)
     # Existing qualitative lines are quotations of the dated MARKET message.
     # Their text never supplies a numeric input or a new direction / action.
     result = [f'본 분석 해석 참고 ({session}) · {regime}'] if regime and len(regime) <= 65 else []
+    if breadth and len(breadth) <= 180:
+        result.append(breadth + ' · 본 분석 기준')
     if market == 'us' and sectors and len(sectors) <= 180:
         result.append(sectors + ' · 본 분석 기준')
     elif sectors:
@@ -197,9 +200,8 @@ def _conditions(etfs, expected, korea, macro, coverage):
                         and row['series'] in missing_series]:
             timed_out = [series for series in _ETFS if series in timeouts]
             etf_scope += ' (시간 초과 ' + '·'.join(timed_out) + ')'
-        lines.append(etf_scope)
     else:
-        lines.append('해당 완료장 ETF 자료·조회 범위 미확인')
+        etf_scope = '해당 완료장 ETF 자료·조회 범위 미확인'
     if missing := [series for series in ('SPY', 'QQQ') if series not in signs]:
         lines.append(f'{"·".join(missing)}의 해당 완료장 비교값 미확보 · 미국 시장 전반의 방향 확인 제한')
     if signs and min(signs.values()) < 0 < max(signs.values()):
@@ -223,7 +225,7 @@ def _conditions(etfs, expected, korea, macro, coverage):
         and rate['change_bp'] * credit['change_bp'] < 0
     ):
         lines.append('국채 금리와 하이일드 스프레드의 직전 관측 대비 방향이 엇갈림 · 새 공표 확인')
-    return lines
+    return [*lines, etf_scope]
 
 
 def market_environment_lines(market, window, base, sources):
@@ -236,13 +238,13 @@ def market_environment_lines(market, window, base, sources):
     macro = [dated[series] for series in _MACRO if series in dated]
     expected = (window.base_session if market == 'us'
                 else preceding_exchange_session_date('XNYS', window.opening_session))
-    lines = []
+    lines = _regular_interpretation(regular, base.session, market)
+    lines.extend(_conditions(etfs, expected, korea if market == 'us' else (), macro, sources['coverage']))
     for rows, label in (
         (etfs, '미국 완료장 ETF'), (korea, '개장 전 확인한 한국 완료장' if market == 'us' else '한국 완료장'),
         (macro, '금융 여건 관측일'),
     ):
         lines.extend(_dated_lines(rows, label))
-    lines.extend(_regular_interpretation(regular, base.session, market))
     night_rows = {series: row for (series, state), row in selected.items() if state == 'COMPLETED_NIGHT'}
     missing_night = {row.get('series') for row in sources['coverage']
                      if row.get('reason') == 'ELIGIBLE_COMPLETED_NIGHT_UNAVAILABLE'}
@@ -265,5 +267,4 @@ def market_environment_lines(market, window, base, sources):
         row.get('provider') == 'futures' and row.get('status') == 'UNAVAILABLE' for row in sources['coverage']
     )):
         lines.append('장전 현재 선물 미확보')
-    lines.extend(_conditions(etfs, expected, korea if market == 'us' else (), macro, sources['coverage']))
     return lines

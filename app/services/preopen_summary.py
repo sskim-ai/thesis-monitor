@@ -48,6 +48,24 @@ _OPENING_PRICE_CHANGES = {
 }
 
 
+def opening_stock_labels(market, rows, roster):
+    if market != 'kr':
+        return {}
+    labels = {}
+    for row in (*roster, *rows):
+        ticker = row['ticker']
+        security = (row.get('preopen') or {}).get('security')
+        if (not isinstance(security, dict) or security.get('ticker') != ticker
+                or not security.get('canonical_company_id') or not security.get('canonical_security_id')):
+            continue
+        name = security.get('company_name')
+        if isinstance(name, str):
+            name = ' '.join(name.split())
+            if name and name != ticker:
+                labels[ticker] = f'{name}({ticker})'
+    return labels
+
+
 def _group_lines(label, groups):
     for reason, tickers in groups.items():
         # Keep groups readable when the watchlist grows.
@@ -110,14 +128,15 @@ def _omission(status):
     }.get(status, '본 분석 미완료 · 상세 미발행')
 
 
-def _stock_lines(stocks, *, current):
+def _stock_lines(stocks, labels, *, current):
     observation, waiting, holder_risks = [], defaultdict(list), []
     held, limited = defaultdict(list), defaultdict(list)
     for item in stocks:
         row, result = item.row, item.applicability
         ticker, status = row['ticker'], row['status']
+        subject = labels.get(ticker, ticker)
         if status != 'COMPLETE':
-            limited[_omission(status)].append(ticker)
+            limited[_omission(status)].append(subject)
             continue
         if not current:
             continue
@@ -138,17 +157,17 @@ def _stock_lines(stocks, *, current):
             label = {'REVIEW_NOW': '종가 기준 검토 가능', 'CONDITIONAL': '종가 기준 조건부 검토',
                      'AVOID': '종가 기준 신규 회피'}.get(action, '진입 조건 확인 대기')
             observation.append(' · '.join(filter(None, [
-                ticker, '경제적 매력', label, reason, *conditions, *price_signal,
+                subject, '경제적 매력', label, reason, *conditions, *price_signal,
             ])))
         elif price_signal:
-            observation.append(' · '.join(filter(None, [ticker, *price_signal])))
+            observation.append(' · '.join(filter(None, [subject, *price_signal])))
         avoidance = economic == 'AVOID' or action == 'AVOID'
         if avoidance:
             risk = ('기존 중대 위험' if projection.get('active_material_risk') else
                     '기업·가격 회피 조건 재검토')
             if thesis.get('assessment') == 'CURRENT_MATERIAL' and thesis_risk:
                 risk = thesis_risk
-            waiting['신규 회피', risk].append(ticker)
+            waiting['신규 회피', risk].append(subject)
         elif economic == 'WAIT':
             economic_reason = _ECONOMIC_LIMITS.get(review.get('archive_outcome'))
             if not economic_reason and review.get('selection_limits'):
@@ -157,12 +176,12 @@ def _stock_lines(stocks, *, current):
                     ('VALUATION_UNRESOLVED', '가치평가 근거 확인'),
                 ) if flag in review['selection_limits']), None)
             condition = ' · '.join(filter(None, [economic_reason, reason, *conditions]))
-            waiting['매수 대기', condition or '기존 기업·가격 조건 충족 확인'].append(ticker)
+            waiting['매수 대기', condition or '기존 기업·가격 조건 충족 확인'].append(subject)
         elif economic != 'ATTRACTIVE':
-            waiting['신규 판단', '구조화 매수 판단 미확인'].append(ticker)
+            waiting['신규 판단', '구조화 매수 판단 미확인'].append(subject)
         holder = row.get('holder')
         if holder == 'HOLD':
-            held['기존 보유 판단'].append(ticker)
+            held['기존 보유 판단'].append(subject)
         elif holder in {'REVIEW', 'REDUCE'}:
             label = '보유 재검토' if holder == 'REVIEW' else '보유 축소'
             risk = thesis_risk
@@ -171,13 +190,14 @@ def _stock_lines(stocks, *, current):
             if not risk:
                 risk = ('기존 중대 위험 재확인' if projection.get('active_material_risk') else
                         '기업 위험·보유 조건 재확인 (상세 참조)')
-            holder_risks.append(f'{ticker} · {label} · {risk}')
+            holder_risks.append(f'{subject} · {label} · {risk}')
     disposition = [line for (label, reason), tickers in waiting.items()
                    for line in _group_lines(label, {reason: tickers})]
     disposition.extend(holder_risks)
     disposition.extend(_group_lines('보유 유지', held))
     disposition.extend(_group_lines('제한', limited))
-    disposition.extend(item.row['ticker'] + ' · ' + item.supplement for item in stocks if item.supplement)
+    disposition.extend(labels.get(item.row['ticker'], item.row['ticker']) + ' · ' + item.supplement
+                       for item in stocks if item.supplement)
     return observation, disposition
 
 
@@ -195,7 +215,7 @@ def _coverage_line(coverage, topic, denominator):
 
 
 def render_opening_summary(market, window, base, sources, generated_at, *,
-                           stocks, changes, base_status, supplemented=0):
+                           stocks, labels, changes, base_status, supplemented=0):
     country, zone, clock_name = ('한국', SEOUL, 'KST') if market == 'kr' else ('미국', NEW_YORK, 'ET')
     total = len(stocks)
     completed = sum(stock.row['status'] in {'COMPLETE', 'LEGACY', 'UNKNOWN_LIMIT'} for stock in stocks)
@@ -212,7 +232,7 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
     else:
         heading.append('대상·미발행 수 미확인')
 
-    observations, disposition = _stock_lines(stocks, current=base.is_current)
+    observations, disposition = _stock_lines(stocks, labels, current=base.is_current)
     if not base.is_current:
         observations.append('현재 적용할 본 분석 미확보 · 현재 신규 후보 확인 보류')
     statuses = [item.applicability for item in stocks if item.applicability and not item.synthetic_price]
@@ -229,11 +249,11 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
         today.append(f'장전 합성 시세 재생 {synthetic}종목 · 종가 비교 '
                      f'{sum(item.applicability.price.close_change_pct is not None for item in stocks if item.synthetic_price)}종목')
     today.append(' · '.join(_coverage_line(sources['coverage'], topic, total) for topic in ('filings', 'news')))
-    if tickers := [item.row['ticker'] for item in stocks
+    if tickers := [labels.get(item.row['ticker'], item.row['ticker']) for item in stocks
                    if item.applicability and not item.synthetic_price
                    and item.applicability.review in {'CONFIRMED', 'CONFIRMED_CONDITIONAL'}]:
         today.extend(_group_lines('장전 확인 대상', {'개장 후 기존 진입 조건 재확인': tickers}))
-    if tickers := [item.row['ticker'] for item in stocks
+    if tickers := [labels.get(item.row['ticker'], item.row['ticker']) for item in stocks
                    if item.applicability and not item.synthetic_price
                    and item.applicability.price.status in _OPENING_PRICE_CHANGES]:
         today.extend(_group_lines('무효화·저항·구조 재확인', {'기존 완료봉 조건 대조': tickers}))

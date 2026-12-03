@@ -17,7 +17,7 @@ from app.services.preopen_applicability import (
     assess_stock, confirmed_material_event, primary_context_label, retained_primary_context, timely_material_filing,
 )
 from app.services.preopen_retained_kis import KisOpeningQuote, SYNTHETIC
-from app.services.preopen_summary import OpeningSummaryStock, render_opening_summary
+from app.services.preopen_summary import OpeningSummaryStock, opening_stock_labels, render_opening_summary
 from app.services.unified_snapshot_contract import digest
 
 
@@ -381,9 +381,9 @@ _OPENING_UPDATE_LIMIT = 4
 _STRUCTURE_CHANGES = {'STOP_REACHED', 'TARGET_REACHED', 'STRUCTURE_REVIEW'}
 
 
-def _summary_changes(events_by_stock, coverage, originals, detailed_events, cutoff, zone, zone_label):
+def _summary_changes(events_by_stock, coverage, originals, detailed_events, cutoff, zone, zone_label, labels):
     official = defaultdict(list)
-    headlines = {}
+    headlines = defaultdict(list)
 
     def review_priority(event):
         if confirmed_material_event(event, cutoff):
@@ -395,6 +395,7 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
         return 4
 
     for ticker, events in events_by_stock.items():
+        name = labels.get(ticker, ticker)
         seen = set()
         for event in sorted(events, key=review_priority):
             key = ((event.get('provider'), event['id']) if event.get('id') else
@@ -404,11 +405,11 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
             seen.add(key)
             priority = review_priority(event)
             if priority == 4:
-                headlines[ticker] = None
+                headlines[ticker].append(event)
                 continue
             in_detail = ticker in originals and event in detailed_events.get(ticker, ())
             if priority == 3 and in_detail:
-                official[priority].append(f'{ticker} · 공시 접수 · 상세 참조')
+                official[priority].append(f'{name} · 공시 접수 · 상세 참조')
                 continue
             entry = _event_line(event, cutoff, zone, zone_label, compact=True)
             if in_detail:
@@ -419,23 +420,33 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
                 entry += ' · 기존 판단 적용 재검토'
             elif priority == 1:
                 entry += ' · 공시 본문을 확인한 뒤 기존 판단의 적용 여부 재평가'
-            official[priority].append(f'{ticker} · {entry}')
+            official[priority].append(f'{name} · {entry}')
     lines = [line for priority in sorted(official) for line in dict.fromkeys(official[priority])]
-    if headlines:
-        tickers = list(headlines)
-        for start in range(0, len(tickers), 12):
-            chunk = tickers[start:start + 12]
-            lines.append('헤드라인 확인 필요 · ' + ', '.join(chunk))
+    for ticker, news in headlines.items():
+        name = labels.get(ticker, ticker)
+        published = ticker in originals
+        ranked = sorted(news, key=lambda event: (not (event.get('title') or '').strip(),
+                                                event.get('incremental') != 'CONFIRMED'))
+        for event in ranked[:1] if published else ranked:
+            title = ' '.join((event.get('title') or '').split())
+            entry = _event_line(dict(event, title=title), cutoff, zone, zone_label, compact=True)
+            if event.get('incremental') == 'UNCONFIRMED':
+                entry += ' · 신규 여부 확인 필요'
+            if not published:
+                entry += ' · 상세 미발행'
+            elif len(ranked) > 1:
+                entry += f' · 외 {len(ranked) - 1}건'
+            lines.append(f'{name} · {entry}')
     unsupported = defaultdict(set)
     for record in coverage:
         if record.get('ticker') and record.get('unsupported_filing_forms'):
             unsupported[record['ticker']].update(record['unsupported_filing_forms'])
-    lines.extend(f"{ticker} · 확인 범위 밖 SEC 공시 유형 {' / '.join(sorted(forms))}"
+    lines.extend(f"{labels.get(ticker, ticker)} · 확인 범위 밖 SEC 공시 유형 {' / '.join(sorted(forms))}"
                  for ticker, forms in unsupported.items())
     return lines
 
 
-def render_briefing(market, window, base, sources, generated_at, *, effective=None):
+def render_briefing(market, window, base, sources, generated_at, *, effective=None, roster=()):
     country = '한국' if market == 'kr' else '미국'
     zone = SEOUL if market == 'kr' else NEW_YORK
     zone_label = 'KST' if market == 'kr' else 'ET'
@@ -554,9 +565,10 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     if any(row['provider'] == 'futures' and row['status'] == 'UNAVAILABLE' for row in coverage):
         market_lines.append('장전 현재 선물 미확보')
 
-    changes = _summary_changes(sources['events'], coverage, originals, detailed_events, cutoff, zone, zone_label)
+    labels = opening_stock_labels(market, rows, roster)
+    changes = _summary_changes(sources['events'], coverage, originals, detailed_events, cutoff, zone, zone_label, labels)
     summary = render_opening_summary(market, window, base, sources, generated_at,
-        stocks=summary_stocks, changes=changes, base_status=_BASE_STATUS[base.status],
+        stocks=summary_stocks, labels=labels, changes=changes, base_status=_BASE_STATUS[base.status],
         supplemented=effective.metadata['rendered_completed'] if effective else 0)
 
     def message(message_id, sections):
