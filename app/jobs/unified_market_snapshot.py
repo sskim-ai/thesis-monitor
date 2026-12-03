@@ -21,6 +21,7 @@ from typing import Literal
 from pydantic import Field, model_serializer, model_validator
 
 from app.config import get_settings
+from app.services.production_model_selection import ModelSelectionConfiguration
 from app.services.unified_market_run import KST, RunConfiguration, UnifiedMarketRun
 from app.services.unified_run_artifacts import SECRET_KEY
 from app.services.unified_snapshot_contract import ContractModel, digest
@@ -133,6 +134,7 @@ class LocalScheduleConfiguration(ContractModel):
     shared_lease_path: str
     source_configuration: ProtocolFile
     model_binding: ProtocolFile
+    model_selection: ModelSelectionConfiguration | None = None
     endpoint_rules: ProtocolFile
     auxiliary_issuer: ProtocolFile | None = None
     kr_market_timeout_retry: bool = Field(default=False, strict=True)
@@ -166,6 +168,8 @@ class LocalScheduleConfiguration(ContractModel):
             value.pop('all_stage_timeout_retry', None)
         if self.core_timeout_retry_mode is None:
             value.pop('core_timeout_retry_mode', None)
+        if self.model_selection is None:
+            value.pop('model_selection', None)
         return value
 
 
@@ -365,6 +369,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     from app.services.production_source_configuration import ProductionSourceConfiguration
     from app.services.production_source_backend import runtime_code_identity
     from app.services.production_source_context import POLICY, credential_binding, inspect_native
+    from app.services.production_model_selection import resolve_model_selection
     from app.services.research_artifact_budget import ResearchArtifactBudget, artifact_scope
     from app.services.selected_run_lifecycle import SelectedRunLedger
     from app.services.selected_source_context import freeze_registered_child
@@ -433,6 +438,9 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         before_registration_and_financial_HTTP=True), exclusive=True)
     source_config = ProductionSourceConfiguration.model_validate_json(config.source_configuration.read())
     binding = _local_model_binding(config)
+    selection = resolve_model_selection(execution, binding, now=datetime.now(timezone.utc),
+        configuration=getattr(config, 'model_selection', None))
+    durable_json(directory/'model-selection.json', selection.model_dump(mode='json'), exclusive=True)
     os.environ['KIWOOM_GLOBAL_LANE_REQUIRED'] = '1'
     endpoints = json.loads(config.endpoint_rules.read())
     required_providers = LOCAL_PROVIDERS[market]
