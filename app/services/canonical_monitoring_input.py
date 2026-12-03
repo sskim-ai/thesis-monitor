@@ -163,30 +163,43 @@ def a_input(view, cat, sub, chain, authority, *, business_assessment=None):
     final = gate['model_context']
     if final:
         from app.services.unified_snapshot_contract import digest
-        compatible = pass_a_filing_context(view, final)
+        exclusions = {}
+        compatible = pass_a_filing_context(view, final, exclusions=exclusions,
+                                           prohibited_refs=set(authority['pass_a_visibility_exclusions']))
         if compatible:
             final['filing_context_only'] = compatible
         if business_assessment:
-            scoped = pass_a_business_assessment(final, business_assessment)
+            scoped = pass_a_business_assessment(final, business_assessment, exclusions=exclusions)
             if any(scoped.values()) or compatible:
                 final['business_assessment'] = scoped
+        if exclusions:
+            gate['receipt']['business_context_exclusions'] = exclusions
         if compatible or 'business_assessment' in final:
             gate['receipt']['final_model_view_sha256'] = digest(final)
     return gate
 
 
-def pass_a_business_assessment(final, assessment):
+def pass_a_business_assessment(final, assessment, *, exclusions=None):
     from scripts.m12cq_two_pass_contract import pass_a_leakage_scan
     eligible = {r['ref_id'] for r in final['eligible_non_price_evidence']}
     eligible &= {r['ref_id'] for r in final['source_use_projection']['source_permissions']
                  if 'PASS_A_ARCHETYPE' in set(r['allowed_uses']) - set(r.get('prohibited_uses', ()))}
-    scoped = c.policy.visible_business_assessment(
-        assessment, eligible | {r['ref_id'] for r in final.get('filing_context_only', ())})
-    return {key: [r for r in rows if pass_a_leakage_scan([r])['status'] == 'PASS']
-            for key, rows in scoped.items()}
+    visible = eligible | {r['ref_id'] for r in final.get('filing_context_only', ())}
+    scoped = c.policy.visible_business_assessment(assessment, visible)
+    result = {key: [r for r in rows if pass_a_leakage_scan([r])['status'] == 'PASS']
+              for key, rows in scoped.items()}
+    if exclusions is not None:
+        for key, rows in result.items():
+            for row in assessment[key]:
+                if row not in rows:
+                    missing = set(row['evidence_refs']) - visible
+                    exclusions[row.get('facet') or row['observation_id']] = (
+                        {ref: exclusions.get(ref, 'A_SOURCE_REF_NOT_VISIBLE') for ref in sorted(missing)}
+                        if missing else 'A_PRICE_OR_TECHNICAL_CONTENT')
+    return result
 
 
-def pass_a_filing_context(view, final):
+def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=()):
     from scripts.m12cq_two_pass_contract import pass_a_leakage_scan
 
     # A filing observation can explain the archetype without becoming a supporting claim.
@@ -198,10 +211,131 @@ def pass_a_filing_context(view, final):
         return []
     parents = [f['fields'] for f in stocks[0].get('fact_catalog', ())
                if f['fact_type'] == 'earnings_comparison' and 'canonical:' + f['fact_id'] in eligible]
+    stock = stocks[0]
     documents = {parent.get('source_receipt') for parent in parents}
-    filings = [r for r in filing_observations(view) if r['observation']['source_document_id'] in documents]
-    return [r for r in (*filings, *_pass_a_cash_flow(view, parents))
-            if pass_a_leakage_scan([r])['status'] == 'PASS']
+    owner = view.get('selected_financial_owner') or {}
+    exclusions = {} if exclusions is None else exclusions
+    available = []
+    filings = filing_observations(view)
+    if owner.get('owner_type') == 'direct_sec' and view.get('market') == 'us':
+        filings = _pass_a_sec_context(view, stock, owner, parents, filings, exclusions)
+    else:
+        filings = [row for row in filings if row['observation']['source_document_id'] in documents]
+    for row in (*filings, *_pass_a_cash_flow(view, parents)):
+        if row['ref_id'] in prohibited_refs:
+            exclusions[row['ref_id']] = 'A_EXPLICIT_SOURCE_EXCLUSION'
+        elif pass_a_leakage_scan([row])['status'] == 'PASS':
+            available.append(row)
+        else:
+            exclusions[row['ref_id']] = 'A_PRICE_OR_TECHNICAL_CONTENT'
+    return available
+
+
+def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
+    from app.services.bounded_financial_acquisition import sec_base
+    from app.services.fpi_filing_document_graph import FINANCIAL
+    from app.services.unified_snapshot_contract import digest
+
+    projection = view.get('projection') or {}
+    window = view['packet'].get('source_time_domains', {}).get('business_window') or {}
+    issuer = owner.get('issuer_identity')
+    if (not isinstance(issuer, str) or not issuer.isascii() or not issuer.isdecimal() or owner.get('bridge_receipt')
+            or owner.get('monitored_security') != view['ticker'] or stock['ticker'] != view['ticker']
+            or owner.get('selected_projection_sha256') != digest(projection)):
+        return []
+    parents = [parent for parent in parents if parent.get('issuer_id') == f'CIK:{issuer}'
+               and parent.get('source_ticker') == view['ticker']]
+    bindings = {(parent.get('source_receipt'), parent.get('period_end'),
+                 parent.get('currency'), parent.get('statement_basis')) for parent in parents}
+    comparisons = {(parent.get('source_receipt'), parent.get('prior_period_end'),
+                    parent.get('currency'), parent.get('statement_basis'), parent.get('prior_period_start'))
+                   for parent in parents}
+    native = {item['ref_id']: item['observation'] for item in stock.get('reported_filing_context', ())}
+    for ref in native.keys() - {row['ref_id'] for row in filings}:
+        exclusions[ref] = 'FILING_CONTEXT_SOURCE_NOT_VERIFIED'
+    graph = projection.get('fpi_document_graph')
+    qualified = set()
+    if graph and (graph.get('contract') == 'fpi-filing-document-graph-v1'
+            and graph.get('financial_plan_sha256') == projection.get('plan_sha256')
+            and graph.get('receipt_sha256') == digest({k: v for k, v in graph.items() if k != 'receipt_sha256'})):
+        conflicts = {row['accession'] for row in graph['conflicts']}
+        qualified = {(node['accession'], node['form'], node['document_identity'], node['raw_sha256'])
+                     for node in graph['nodes'] if node['purpose'] in FINANCIAL and node['accession'] not in conflicts}
+    report_currencies = {currency for _, _, currency, _ in bindings}
+    result = []
+    for row in filings:
+        source = native[row['ref_id']]
+        accession = source['source_document_id']
+        end = source.get('report_end') or source.get('period_end')
+        matches = [(currency, basis) for doc, period, currency, basis in bindings if doc == accession and period == end]
+        dates = _pass_a_sec_dates(source, end, window)
+        if not dates:
+            exclusions[row['ref_id']] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
+            continue
+        if graph:
+            form = source.get('document_type') or source.get('source_document_type')
+            identity = sec_base({'issuer': issuer}, {'accessionNumber': accession}) + source['document']
+            key = (accession, form, identity, source['raw_artifact_sha256'])
+            if not bindings or key not in qualified:
+                exclusions[row['ref_id']] = 'FPI_ISSUER_DOCUMENT_NOT_APPROVED'
+                continue
+            if source.get('currency') is not None and source['currency'] not in report_currencies:
+                exclusions[row['ref_id']] = 'FPI_ISSUER_CONTEXT_CURRENCY_MISMATCH'
+                continue
+        elif not matches:
+            exclusions[row['ref_id']] = 'SEC_CONTEXT_PARENT_DOCUMENT_OR_PERIOD_UNBOUND'
+            continue
+        elif source.get('currency') is not None and not any(source['currency'] == currency for currency, _ in matches):
+            exclusions[row['ref_id']] = 'SEC_CONTEXT_CURRENCY_MISMATCH'
+            continue
+        result.append(dict(row, observation=dict(row['observation'], **dates,
+            provider_issuer_id=issuer, source_provider='sec_edgar',
+            **({'issuer_scope': 'issuer_business_only', 'valuation_or_recurring_profit_eligible': False}
+               if graph else {}))))
+
+    def admit_absolute(row):
+        ref = row['normalized_hash']
+        expected_unit = 'USD/shares' if row['metric'] == 'diluted_eps' else 'USD'
+        key = (row.get('source_document_id'), row.get('period_end'), row.get('currency'), row.get('statement_basis'))
+        if (row.get('source_provider') != 'sec_edgar' or row.get('provider_issuer_id') != issuer):
+            exclusions[ref] = 'SEC_CONTEXT_ISSUER_MISMATCH'
+        elif row.get('currency') != 'USD' or row.get('unit') != expected_unit:
+            exclusions[ref] = 'SEC_CONTEXT_CURRENCY_OR_UNIT_MISMATCH'
+        elif not _pass_a_sec_dates(row, row.get('period_end'), window):
+            exclusions[ref] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
+        elif (row.get('direction_eligible') is not False or not (
+                row.get('current_prior_role') == 'current' and key in bindings
+                or row.get('current_prior_role') == 'comparative' and (*key, row.get('period_start')) in comparisons)):
+            exclusions[ref] = 'SEC_CONTEXT_PARENT_OR_SCOPE_UNBOUND'
+        else:
+            return True
+        return False
+
+    if not graph:
+        for source, row in _absolute_context_rows(view, stock, admits=admit_absolute):
+            dates = _pass_a_sec_dates(source, source['period_end'], window)
+            result.append(dict(row, observation=dict(row['observation'], **dates,
+                provider_issuer_id=issuer, valuation_or_recurring_profit_eligible=False)))
+    return result
+
+
+def _pass_a_sec_dates(source, period_end, window):
+    # The frozen owner verified receipt availability when assembling this stock.
+    try:
+        query = datetime.fromisoformat(window['source_query_cutoff'])
+        available = datetime.fromisoformat(window['business_availability_cutoff'])
+        end = date.fromisoformat(period_end)
+        start = date.fromisoformat(source.get('period_start', period_end))
+        filed = date.fromisoformat(source['filing_date'])
+        if (query.utcoffset() is not None and available.utcoffset() is not None and query <= available
+                and start <= end <= filed <= query.date()
+                and all(datetime.fromisoformat(source[key]) <= available
+                        for key in ('received_at', 'finished_at', 'selected_at') if key in source)):
+            return dict(filing_date=source['filing_date'], source_query_cutoff=window['source_query_cutoff'],
+                        business_availability_cutoff=window['business_availability_cutoff'])
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
 def _pass_a_cash_flow(view, parents):
@@ -361,6 +495,67 @@ def _verified_cash_flow(view, stock):
     return result
 
 
+def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
+    """Select the original reported observations without conferring decision authority."""
+    from app.services.new_buyer_base_contract import number
+    from app.services.unified_snapshot_contract import digest
+
+    owner = view.get('selected_financial_owner') or {}
+    projection = view.get('projection') or {}
+    if (owner.get('bridge_receipt') or not projection
+            or owner.get('selected_projection_sha256') != digest(projection)
+            or owner.get('monitored_security') != view['ticker']):
+        return []
+    result = []
+    compared_metrics = {f.get('fields', {}).get('metric') for f in stock.get('fact_catalog', ())
+                        if f.get('fact_type') == 'earnings_comparison'}
+    context_metrics = {'revenue','operating_income','net_income','owners_parent_net_income',
+        'operating_cash_flow','operating_cashflow','assets','liabilities','equity',
+        'stockholders_equity','noncontrolling_interest','cash_and_cash_equivalents',
+        'debt_including_current','interest_bearing_debt_total','inventory',
+        'ppe_capex_cash_outflow','ocf_less_ppe_capex','diluted_eps','diluted_shares',
+        'weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
+    fields = [row for row in (*projection.get('fields', ()), *stock.get('reported_absolute_context_fields', ()))
+              if row.get('ticker') == view['ticker']
+              and row.get('canonical_security_id') == (view.get('valuation_view') or {}).get('security_id')
+              and row.get('context_eligible') is True and not row.get('quality_errors')
+              and row.get('source_use') == 'ABSOLUTE_CONTEXT_ELIGIBLE'
+              and row.get('metric') in context_metrics - compared_metrics - set(reconciled_metrics)
+              and number(row.get('value')) is not None and row.get('normalized_hash')
+              and (admits is None or admits(row))]
+    by_ref = {row['normalized_hash']: row for row in fields}
+    # Preserve original current/prior pairing where supplied. A prior
+    # number without an admitted pair is not labeled comparable growth.
+    groups = {}
+    for row in fields:
+        if row.get('current_prior_role') == 'current':
+            key = (row['metric'], row.get('period_role'), row.get('statement_basis'), row.get('currency'))
+            groups.setdefault(key, []).append(row)
+    selected = set()
+    for group in groups.values():
+        latest = max(row.get('period_end') or '' for row in group)
+        candidates = [row for row in group if row.get('period_end') == latest]
+        if len({(row.get('period_start'), row['value'], row.get('semantic')) for row in candidates}) != 1:
+            continue
+        chosen = max(candidates, key=lambda row: (row.get('filing_date') or '', row['normalized_hash']))
+        selected.add(chosen['normalized_hash'])
+    for pair in projection.get('comparison_candidates', ()):
+        if pair.get('current_ref') in selected and pair.get('prior_ref') in by_ref:
+            selected.add(pair['prior_ref'])
+    for ref in sorted(selected):
+        row = by_ref[ref]
+        if ref != digest({k:v for k,v in row.items() if k != 'normalized_hash'}):
+            continue
+        keys = ('metric','value','period_start','period_end','period_role','period_kind',
+                'current_prior_role','currency','unit','statement_basis','filing_date',
+                'source_provider','source_document_id','semantic','formal_state','quality_reason_codes',
+                'reported_value_basis','valuation_or_recurring_profit_eligible')
+        result.append((row, dict(ref_id=ref, as_of=row.get('period_end'),
+            kind='REPORTED_ABSOLUTE_CONTEXT_ONLY',
+            observation={k: deepcopy(row[k]) for k in keys if k in row})))
+    return result
+
+
 def economic_context(view, context, classification, *, original_rows=None):
     """Compact existing, eligible business observations, not additional votes.
 
@@ -431,8 +626,6 @@ def economic_context(view, context, classification, *, original_rows=None):
     # original normalized_hash references only as economic context. No issuer
     # bridge may transfer a security denominator, and no denied comparison is
     # resurrected through a second source-field projection.
-    owner = view.get('selected_financial_owner') or {}
-    projection = view.get('projection') or {}
     verified = _verified_cash_flow(view, rows[0])
     observed.extend(model_row for _, model_row in verified)
     verified_cash_flow_refs = {model_row['ref_id'] for _, model_row in verified}
@@ -443,55 +636,8 @@ def economic_context(view, context, classification, *, original_rows=None):
             if len(set(refs)) == 2 and set(refs) <= verified_cash_flow_refs:
                 cash_flow_relations.append({k: v for k, v in relation.items() if k != 'observation_shas'}
                                            | dict(source_refs=list(refs)))
-    if (not owner.get('bridge_receipt') and projection
-            and owner.get('selected_projection_sha256') == digest(projection)
-            and owner.get('monitored_security') == view['ticker']):
-        compared_metrics = {f.get('fields', {}).get('metric') for f in facts.values()
-                            if f.get('fact_type') == 'earnings_comparison'}
-        context_metrics = {'revenue','operating_income','net_income','owners_parent_net_income',
-            'operating_cash_flow','operating_cashflow','assets','liabilities','equity',
-            'stockholders_equity','noncontrolling_interest','cash_and_cash_equivalents',
-            'debt_including_current','interest_bearing_debt_total','inventory',
-            'ppe_capex_cash_outflow','ocf_less_ppe_capex','diluted_eps','diluted_shares',
-            'weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
-        reconciled_metrics = {r['observation']['metric'] for r in observed if r['ref_id'] in verified_cash_flow_refs}
-        fields = [row for row in (*projection.get('fields', ()), *rows[0].get('reported_absolute_context_fields', ()))
-                  if row.get('ticker') == view['ticker']
-                  and row.get('canonical_security_id') == (view.get('valuation_view') or {}).get('security_id')
-                  and row.get('context_eligible') is True and not row.get('quality_errors')
-                  and row.get('source_use') == 'ABSOLUTE_CONTEXT_ELIGIBLE'
-                  and row.get('metric') in context_metrics - compared_metrics - reconciled_metrics
-                  and number(row.get('value')) is not None and row.get('normalized_hash')]
-        by_ref = {row['normalized_hash']: row for row in fields}
-        # Preserve original current/prior pairing where supplied. A prior
-        # number without an admitted pair is not labeled comparable growth.
-        groups = {}
-        for row in fields:
-            if row.get('current_prior_role') == 'current':
-                key = (row['metric'], row.get('period_role'), row.get('statement_basis'), row.get('currency'))
-                groups.setdefault(key, []).append(row)
-        selected = set()
-        for group in groups.values():
-            latest = max(row.get('period_end') or '' for row in group)
-            candidates = [row for row in group if row.get('period_end') == latest]
-            if len({(row.get('period_start'), row['value'], row.get('semantic')) for row in candidates}) != 1:
-                continue
-            chosen = max(candidates, key=lambda row: (row.get('filing_date') or '', row['normalized_hash']))
-            selected.add(chosen['normalized_hash'])
-        for pair in projection.get('comparison_candidates', ()):
-            if pair.get('current_ref') in selected and pair.get('prior_ref') in by_ref:
-                selected.add(pair['prior_ref'])
-        for ref in sorted(selected):
-            row = by_ref[ref]
-            if ref != digest({k:v for k,v in row.items() if k != 'normalized_hash'}):
-                continue
-            keys = ('metric','value','period_start','period_end','period_role','period_kind',
-                    'current_prior_role','currency','unit','statement_basis','filing_date',
-                    'source_provider','source_document_id','semantic','formal_state','quality_reason_codes',
-                    'reported_value_basis','valuation_or_recurring_profit_eligible')
-            observed.append(dict(ref_id=ref, as_of=row.get('period_end'),
-                kind='REPORTED_ABSOLUTE_CONTEXT_ONLY',
-                observation={k:deepcopy(row[k]) for k in keys if k in row}))
+    reconciled_metrics = {row['observation']['metric'] for _, row in verified}
+    observed.extend(row for _, row in _absolute_context_rows(view, rows[0], reconciled_metrics=reconciled_metrics))
     # A margin relationship uses two matched original periods, not a new
     # independent bullish/bearish vote. No denominator or period substitution.
     relations = cash_flow_relations

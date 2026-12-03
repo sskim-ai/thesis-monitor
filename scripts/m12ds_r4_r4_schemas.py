@@ -21,6 +21,11 @@ execution, capital intensity, financing, and per-share value where present. Miss
 are limits on the classification, not adverse observations. Keep this classification
 independent of valuation multiples, price and technical timing. Where business_assessment is
 available, use archetype_context_refs to cite the original context behind the classification.
+Treat filing_context_only as reported business context. Keep original issuer, document, currency,
+units and periods. A cumulative cash-flow observation is not a quarterly flow or comparable to
+a quarterly income amount as a direct ratio. Do not combine different reporting scopes or
+transfer issuer figures to a traded share unit. These refs do not grant recurring-profit,
+valuation denominator, tier support or trade authority.
 Keep archetype_supporting_claim_refs and valuation tier permissions separate.'''
 
 ASSESSMENT_RULE = """Where business_assessment is requested, write short Korean qualitative reasons,
