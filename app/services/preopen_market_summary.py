@@ -181,6 +181,10 @@ def _regular_interpretation(message, session, market):
         result.append(sectors + ' · 본 분석 기준')
     elif sectors:
         result.append('업종별 강·약세 내용은 본 분석 MARKET 상세 참조')
+    if market == 'us':
+        flows = next((line for line in lines if line.startswith('동일가중·소형주 가격 흐름과 실제 수급 · ')), None)
+        if flows and len(flows) <= 180:
+            result.append(flows + ' · 본 분석 기준')
     return result
 
 
@@ -256,6 +260,18 @@ def market_environment_lines(market, window, base, sources):
         else:
             continue
         lines.append(('한국 완료 야간선물' + (' (이전 완료 세션 참고)' if market == 'us' else '')) + ' · ' + text)
+    if market == 'us' and not night_rows:
+        # The verified regular MARKET has its own completed-session binding.
+        # Its rows supply dated reference text without entering opening selection.
+        for row in regular.get('completed_kr_night_summary', ()):
+            day, prior = _date(row.get('date')), _date(row.get('reference_date'))
+            if (not row.get('claim_id') or not row.get('fact_ref') or not row.get('label')
+                    or not day or day > window.opening_session or not _finite(row.get('close'))):
+                continue
+            text = f"한국 완료 야간선물 · {row['label']} {row['close']:,.2f}pt ({day} · 본 분석 보존)"
+            if row.get('reference_session') == 'NIGHT' and prior and prior < day and _finite(row.get('change_pct')):
+                text += f" · 같은 계약 직전 야간 종가 대비 {row['change_pct']:+.2f}% ({prior})"
+            lines.append(text)
     trades = [row for (_, state), row in sorted(selected.items()) if state == _CURRENT_TRADE]
     for row in trades:
         at = _instant(row['observation_timestamp']).astimezone(NEW_YORK)

@@ -287,6 +287,38 @@ def test_kr_summary_uses_bound_names_and_keeps_news_for_missing_detail():
     assert '다른 회사' not in with_names[1]['text']
 
 
+def test_summary_keeps_bound_holder_reason_and_qualified_price_constraints():
+    now = datetime.fromisoformat('2026-12-03T08:30:00-05:00')
+    window = briefing.preopen_window('us', now)
+    basis = dict(zone_low=57.23, zone_high=59.27, role_basis='ROLE_TRANSITION_UNCONFIRMED')
+    wait = dict(ticker='WAIT', status='COMPLETE', economic='WAIT', holder='HOLD', rr='2.85배',
+                preopen=dict(currency='USD', technical_state='ADVERSE',
+                             current_scenario=dict(rr=2.85, possible_barrier_basis=basis)))
+    candidate = dict(currency='USD', low=247.31, high=297.64, quote_basis_comparable=False,
+                     method_family='HISTORICAL_TRAILING_PE_QUANTILE')
+    watch = dict(ticker='WATCH', status='COMPLETE', economic='ATTRACTIVE', holder='HOLD',
+                 price_review=dict(candidate=candidate, preferred_boundary='NONE'))
+    risk = dict(ticker='RISK', status='COMPLETE', economic='AVOID', holder='REVIEW',
+                preopen=dict(active_material_risk=True))
+    risk_text = ('보존 상세\n보유자: REVIEW\n장기 수요 회복 여부를 재확인한다.\n기준가격: $12\n\n'
+                 '핵심 판단\n계약 종료로 매출과 현금흐름이 줄었다. 신규 계약은 완충 근거다.\n\n사업·실적')
+    detail = dict(message_id='RISK', text=risk_text, summary_row=risk, content_sha256=digest(risk_text))
+    base = SimpleNamespace(status='COMPLETE', is_current=True, cutoff=None, session=window.base_session,
+                           messages=(detail,), rows=[wait, watch, risk])
+    sources = dict(market=[], events={}, coverage=[])
+    _, summary, original = briefing.render_briefing('us', window, base, sources, now)
+    sections = _summary_sections(summary['text'])
+    assert '조건부 PER 가치 범위 $247.31–$297.64 · 선호가 미선택 · 현재가 비교 기준 미확정' in sections['신규 투자자 관찰']
+    assert '기술 구조 약세 · 현재 RR 2.85배 · 중간 장벽 $57.23–$59.27 역할 미확정' in sections['매수 대기·회피와 보유 위험']
+    assert '보유 재검토 · 장기 수요 회복 여부를 재확인한다.' in summary['text']
+    assert '본 분석 위험 요지 · 계약 종료로 매출과 현금흐름이 줄었다. 신규 계약은 완충 근거다.' in summary['text']
+    assert '장전 공시·뉴스 추가 관측 미확보' in sections['중요 신규 변경']
+    assert original['text'].endswith(risk_text)
+    base.messages = (dict(detail, content_sha256='invalid'),)
+    _, unbound, _ = briefing.render_briefing('us', window, base, sources, now)
+    assert '계약 종료' not in unbound['text']
+
+
 def test_opening_does_not_treat_sec_metadata_as_document_findings():
     now = datetime.fromisoformat('2026-11-30T08:31:00-05:00')
     base = SimpleNamespace(status='COMPLETE', is_current=True, cutoff=None, session=date(2026, 11, 27),

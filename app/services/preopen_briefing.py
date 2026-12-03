@@ -381,6 +381,30 @@ _OPENING_UPDATE_LIMIT = 4
 _STRUCTURE_CHANGES = {'STOP_REACHED', 'TARGET_REACHED', 'STRUCTURE_REVIEW'}
 
 
+def _bound_holder_reason(row, detail):
+    holder = row.get('holder')
+    if holder not in {'REVIEW', 'REDUCE'} or not detail or detail.get('summary_row') != row:
+        return None
+    text = detail.get('text') or ''
+    marker = f'\n보유자: {holder}\n'
+    if detail.get('content_sha256') != digest(text) or text.count(marker) != 1:
+        return None
+    # Quote the accepted Step 2 holder rationale between its fixed fields.
+    reason, end, _ = text.partition(marker)[2].partition('\n기준가격: ')
+    if end and '\n\n' not in reason and 0 < len(reason) <= 350:
+        reason = ' '.join(reason.split())
+        if ((row.get('preopen') or {}).get('active_material_risk')
+                and not (row.get('price_review') or {}).get('business')):
+            # The accepted overall judgment can retain the specific business
+            # risk and its offsets when the projected CORE explanation is absent.
+            _, heading, judgment = text.partition('\n\n핵심 판단\n')
+            paragraph, section_break, _ = judgment.partition('\n\n')
+            if heading and section_break and 0 < len(paragraph) <= 180:
+                return f"{reason} · 본 분석 위험 요지 · {' '.join(paragraph.split())}"
+        return reason
+    return None
+
+
 def _summary_changes(events_by_stock, coverage, originals, detailed_events, cutoff, zone, zone_label, labels):
     official = defaultdict(list)
     headlines = defaultdict(list)
@@ -515,7 +539,8 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
         synthetic_prices += synthetic
         supplement = _supplement_line(supplements[ticker], base, zone, zone_label) if ticker in supplements else None
         price_line = _price_line(result.price, zone, zone_label) if result.price.confirmed else None
-        summary_stocks.append(OpeningSummaryStock(row, result, price_line, synthetic, supplement))
+        holder_reason = _bound_holder_reason(row, originals.get(ticker))
+        summary_stocks.append(OpeningSummaryStock(row, result, price_line, synthetic, supplement, holder_reason))
         state = result.state
         output_omission = B2_OUTPUT_OMISSION_LABELS.get(row['status'])
         if row['status'].endswith('_UNISSUED_TIMEOUT'):

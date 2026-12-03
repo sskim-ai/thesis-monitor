@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from app.services.market_session import NEW_YORK, SEOUL
 from app.services.monitoring_summary import B2_OUTPUT_OMISSION_LABELS
 from app.services.new_buyer_base_contract import number
+from app.services.new_buyer_v2_contract import price_method
 from app.services.preopen_applicability import Applicability
 from app.services.preopen_market_summary import market_environment_lines
 from app.services.price_structure_v3_renderer_service import _price_display
@@ -18,6 +19,7 @@ class OpeningSummaryStock:
     price_line: str | None = None
     synthetic_price: bool = False
     supplement: str | None = None
+    holder_reason: str | None = None
 
 
 _ENTRY_REASONS = {
@@ -46,6 +48,8 @@ _OPENING_PRICE_CHANGES = {
     'TARGET_REACHED': '장전 가격이 기존 목표 저항 도달·상회',
     'STRUCTURE_REVIEW': '기존 지지 구조 재검토 상태',
 }
+_TIMEFRAMES = {'D': '일봉', 'W': '주봉', 'M': '월봉',
+               'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}
 
 
 def opening_stock_labels(market, rows, roster):
@@ -78,6 +82,20 @@ def _brief_reason(text):
     return text if len(text) <= 85 else text[:84].rstrip() + '… (상세 참조)'
 
 
+def _economic_scenario(review):
+    candidate = review.get('candidate')
+    if not candidate:
+        return None
+    currency = candidate['currency']
+    low, high = (_price_display(candidate[key], currency) for key in ('low', 'high'))
+    line = f'조건부 {price_method(candidate)} 가치 범위 {low}–{high}'
+    if review.get('preferred_boundary') == 'NONE':
+        line += ' · 선호가 미선택'
+    if candidate.get('quote_basis_comparable') is not True:
+        line += ' · 현재가 비교 기준 미확정'
+    return line
+
+
 def _conditions(row):
     projection = row.get('preopen') or {}
     support = projection.get('support') or {}
@@ -92,6 +110,8 @@ def _conditions(row):
         return None
 
     conditions = []
+    if projection.get('technical_state') == 'ADVERSE':
+        conditions.append('기술 구조 약세')
     blocked = row.get('entry_quality') == 'BLOCKED'
     if blocked:
         conditions.append('지지 구조 재검토')
@@ -106,13 +126,21 @@ def _conditions(row):
                 conditions.append('RR2 교집합 없음')
     stop = number(current.get('stop'))
     if currency and current.get('stop_ref') and stop is not None and stop > 0:
-        frame = {'D': '일봉', 'W': '주봉', 'M': '월봉',
-                 'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}.get(current.get('stop_timeframe'))
+        frame = _TIMEFRAMES.get(current.get('stop_timeframe'))
         conditions.append(f"무효화 {_price_display(stop, currency)}" + (f' ({frame} 완료봉)' if frame else ''))
     if not blocked:
         barrier = scenario.get('blocker_basis') or current.get('possible_barrier_basis') or {}
         if span := band(barrier.get('zone_low'), barrier.get('zone_high')):
-            conditions.append('중간 장벽 ' + span)
+            if scenario.get('overlap'):
+                frame = _TIMEFRAMES.get(barrier.get('timeframe'))
+                label = f'{frame} 저항' if frame else '중첩 저항'
+                conditions.append(f'{label} {span}')
+            else:
+                unresolved = (barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
+                              or scenario.get('reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED')
+                if unresolved and number(current.get('rr')) is not None and row.get('rr'):
+                    conditions.append(f"현재 RR {row['rr']}")
+                conditions.append(f'중간 장벽 {span}' + (' 역할 미확정' if unresolved else ''))
         elif current.get('possible_barrier') is not None or scenario.get('assumption'):
             conditions.append('중간 장벽의 역할 확인')
     return conditions
@@ -146,9 +174,15 @@ def _stock_lines(stocks, labels, *, current):
         thesis = review.get('business') or {}
         thesis_risk = (_brief_reason(thesis['reason']) if thesis.get('reason') and
                        thesis.get('assessment') in {'CURRENT_MATERIAL', 'UNRESOLVED'} else None)
-        reason = _ENTRY_REASONS.get(projection.get('entry_reason'))
+        entry_reason = projection.get('entry_reason')
+        reason = _ENTRY_REASONS.get(entry_reason)
         action = row.get('action_class')
         conditions = _conditions(row)
+        if entry_reason == 'CURRENT_PRICE_RISK_REWARD_CONDITIONAL' and any(
+            line.startswith('지지 진입 가정 RR2 ') for line in conditions
+        ):
+            reason = None
+        economic_scenario = _economic_scenario(review)
         price_change = _OPENING_PRICE_CHANGES.get(result.price.status) if result else None
         price_signal = ([price_change or result.action, item.price_line]
                         if result and (price_change or result.review in {'CONFIRMED', 'CONFIRMED_CONDITIONAL'})
@@ -157,7 +191,7 @@ def _stock_lines(stocks, labels, *, current):
             label = {'REVIEW_NOW': '종가 기준 검토 가능', 'CONDITIONAL': '종가 기준 조건부 검토',
                      'AVOID': '종가 기준 신규 회피'}.get(action, '진입 조건 확인 대기')
             observation.append(' · '.join(filter(None, [
-                subject, '경제적 매력', label, reason, *conditions, *price_signal,
+                subject, '경제적 매력', label, reason, economic_scenario, *conditions, *price_signal,
             ])))
         elif price_signal:
             observation.append(' · '.join(filter(None, [subject, *price_signal])))
@@ -173,9 +207,9 @@ def _stock_lines(stocks, labels, *, current):
             if not economic_reason and review.get('selection_limits'):
                 economic_reason = next((text for flag, text in (
                     ('BUSINESS_GATE', '기업 근거 보강'), ('CONFIDENCE_VETO', '확신 제한 근거 확인'),
-                    ('VALUATION_UNRESOLVED', '가치평가 근거 확인'),
+                    ('VALUATION_UNRESOLVED', '가치평가 미확정'),
                 ) if flag in review['selection_limits']), None)
-            condition = ' · '.join(filter(None, [economic_reason, reason, *conditions]))
+            condition = ' · '.join(filter(None, [economic_reason, reason, economic_scenario, *conditions]))
             waiting['매수 대기', condition or '기존 기업·가격 조건 충족 확인'].append(subject)
         elif economic != 'ATTRACTIVE':
             waiting['신규 판단', '구조화 매수 판단 미확인'].append(subject)
@@ -187,7 +221,9 @@ def _stock_lines(stocks, labels, *, current):
             risk = thesis_risk
             if avoidance and risk and thesis.get('assessment') == 'CURRENT_MATERIAL':
                 risk = '위 신규 회피의 사업 위험 재확인'
-            if not risk:
+            if item.holder_reason:
+                risk = item.holder_reason
+            elif not risk:
                 risk = ('기존 중대 위험 재확인' if projection.get('active_material_risk') else
                         '기업 위험·보유 조건 재확인 (상세 참조)')
             holder_risks.append(f'{subject} · {label} · {risk}')
@@ -224,6 +260,8 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
     stamp = generated_at.astimezone(zone)
     heading = [f'[{country} 장전 요약] {window.opening_session} · {stamp:%H:%M} {clock_name}',
                f'기준 완료장 {window.base_session} · 본 분석 {base_status}']
+    if base.cutoff:
+        heading.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {clock_name}')
     if total:
         scope = '현재 기준' if base.is_current else f'{base.session} 과거 참고'
         heading.append(f'{scope} · 문안 {completed}/{total} · 미발행 {omitted} · 판단 완료 {ready}')
@@ -258,11 +296,14 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
                    and item.applicability.price.status in _OPENING_PRICE_CHANGES]:
         today.extend(_group_lines('무효화·저항·구조 재확인', {'기존 완료봉 조건 대조': tickers}))
 
+    changes_fallback = ('중요 신규 변경 확인 기록 없음 · 확인 범위는 아래 참조'
+                        if any(row.get('topic') in {'filings', 'news'} for row in sources['coverage'])
+                        else '장전 공시·뉴스 추가 관측 미확보')
     sections = (
         ('시장 환경', market_environment_lines(market, window, base, sources), '적격 시장 관측 미확보'),
         ('신규 투자자 관찰', observations, '관찰할 경제적 매력·장전 가격 조건 없음 또는 미확인'),
         ('매수 대기·회피와 보유 위험', disposition, '현재 적용 가능한 구조화 판단 미확보'),
-        ('중요 신규 변경', changes, '중요 신규 변경 확인 기록 없음 · 확인 범위는 아래 참조'),
+        ('중요 신규 변경', changes, changes_fallback),
         ('오늘 할 일', today, ''),
     )
     return '\n\n'.join(['\n'.join(heading), *(
