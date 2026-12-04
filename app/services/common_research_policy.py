@@ -17,16 +17,21 @@ _IDENTITY_PROVIDERS = {"kr": "opendart", "us": "sec_edgar"}
 def execution_window_budget(window, *, market, maximum_model_attempts):
     """Disclose bounds; a cap is not a promise that every retry fits the window."""
     available = (datetime.fromisoformat(window['ends_at'])-datetime.fromisoformat(window['starts_at'])).total_seconds()
-    worker = 600+30
+    if type(maximum_model_attempts) is not int or maximum_model_attempts not in (10, 15):
+        raise ValueError('common_research_model_attempt_policy_required')
+    current = maximum_model_attempts == 15
+    model_seconds, gap = (300, 15) if current else (600, 0)
+    worker = model_seconds+30
     first = len(COMMON_STAGES[1:6])
     finalization = 2*600
-    return dict(contract='tm-common-execution-window-budget-v1',
-        approved_window_seconds=available, model_timeout_seconds=600, model_overhead_seconds=30,
+    return dict(contract=('tm-common-execution-window-budget-v2' if current else 'tm-common-execution-window-budget-v1'),
+        **(dict(model_inter_call_seconds=gap, maximum_attempts_per_context=3, outer_timeout_retries=2) if current else {}),
+        approved_window_seconds=available, model_timeout_seconds=model_seconds, model_overhead_seconds=30,
         first_model_attempts=first, maximum_model_attempts=maximum_model_attempts,
         source_ceiling_seconds=1800 if market == 'us' else 600,
         source_reserves_one_model_seconds=worker, minimum_model_start_seconds=worker,
-        first_attempt_bound_excluding_source_seconds=first*worker+finalization,
-        maximum_bound_excluding_source_seconds=maximum_model_attempts*worker+finalization,
+        first_attempt_bound_excluding_source_seconds=first*worker+(first-1)*gap+finalization,
+        maximum_bound_excluding_source_seconds=maximum_model_attempts*worker+(maximum_model_attempts-1)*gap+finalization,
         completion_guaranteed=False, automatic_window_extension=False,
         exhaustion_behavior='PARTIAL_WITHOUT_OUT_OF_WINDOW_DISPATCH')
 
@@ -79,7 +84,11 @@ def common_profile(config, market):
     profile = config["markets"].get(market)
     if profile is None:
         return None
-    if set(profile) == {"providers", "identity_discovery"}:
+    if set(profile) in ({"providers", "identity_discovery"},
+                        {"providers", "identity_discovery", "model_execution_policy"}):
+        current = profile.get("model_execution_policy") == "ALL_MODEL_STAGE_TWO_RETRY_V2"
+        if "model_execution_policy" in profile and not current:
+            raise ValueError("common_research_execution_policy_required")
         providers = profile["providers"]
         if (not isinstance(providers, list) or not providers
                 or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name)
@@ -88,7 +97,7 @@ def common_profile(config, market):
                 or _IDENTITY_PROVIDERS[market] not in providers or profile["identity_discovery"] is not True):
             raise ValueError("common_research_provider_policy_required")
         return dict(maximum_provider_physical_http=dict.fromkeys(providers),
-                    maximum_model_attempts=2 * len(COMMON_STAGES[1:6]),
+                    maximum_model_attempts=(3 if current else 2) * len(COMMON_STAGES[1:6]),
                     identity_discovery=True, authority=STANDING_RESEARCH)
     if set(profile) != {"maximum_provider_physical_http", "maximum_model_attempts", "identity_discovery"}:
         raise ValueError("common_research_market_policy_required")
@@ -100,7 +109,7 @@ def common_profile(config, market):
         raise ValueError("common_research_provider_caps_required")
     if (type(profile["identity_discovery"]) is not bool
         or type(profile["maximum_model_attempts"]) is not int
-        or profile["maximum_model_attempts"] != 10):
+        or profile["maximum_model_attempts"] not in (10, 15)):
         raise ValueError("common_research_model_or_identity_caps_required")
     return profile
 

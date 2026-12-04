@@ -99,7 +99,9 @@ def compile_plan(request, *, output=None):
             maximum_provider_physical_http=profile["maximum_provider_physical_http"],
             stock_mcp_latest=0, approval_requires_official_identity=False,
             identity_discovery=profile["identity_discovery"], model_stages=list(COMMON_STAGES[1:6]),
-            model_profile=dict(model="gpt-6.1-sol", reasoning_effort="high", timeout_seconds=600,
+            model_profile=dict(model="gpt-6.1-sol", reasoning_effort="high", timeout_seconds=300 if profile["maximum_model_attempts"] == 15 else 600,
+                               **(dict(outer_timeout_retries=2, maximum_attempts_per_context=3,
+                                       inter_call_seconds=15) if profile["maximum_model_attempts"] == 15 else {}),
                                maximum_prompt_bytes=640 * 1024, maximum_schema_bytes=384 * 1024,
                                owner="COMMON_ENGINE"),
             execution_window_budget=execution_window_budget(
