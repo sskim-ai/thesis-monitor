@@ -11,13 +11,14 @@ from app.services.model_timeout_retry import (
     market_timeout_retry_cap, b2_retry_budget_bounds, stock_slot_retry,
     stage_tail_retry, dependency_skips, initial_stage_done, earlier_stages_done,
     split_core_retry, slot_stage, verify_core_scope, core_recovery_closure,
+    retry_limit, slot_attempt_limit, timeout_seconds_for_binding,
 )
 
 
 def _empty():
     return dict(bound={}, used=set(), accepted={}, inherited={}, stopped=False,
                 attempts={}, timeouts={}, exhausted=set(), semantic_rejected={}, format_rejected={},
-                retry_used=0, physical_calls=0, core_completed={})
+                retry_used=0, physical_calls=0, core_completed={}, deferred_not_attempted={}, not_attempted={})
 
 
 def running_slots(state, policy):
@@ -33,7 +34,7 @@ def validate_semantic_rejection(evidence, attempt, *, payload_sha256=None):
               'prompt_sha256', 'schema_sha256')
     errors = evidence.get('semantic_errors') if isinstance(evidence, dict) else None
     if (not isinstance(evidence, dict) or set(evidence) != {*hashes, 'semantic_errors', 'attempt_id', 'attempts'}
-            or not attempt or type(evidence['attempts']) is not int or evidence['attempts'] not in (1, 2)
+            or not attempt or type(evidence['attempts']) is not int or evidence['attempts'] not in (1, 2, 3)
             or evidence['attempts'] != attempt['ordinal']
             or any(evidence[k] != attempt[k] for k in ('attempt_id', 'prompt_sha256', 'schema_sha256'))
             or any(not isinstance(evidence[k], str) or not re.fullmatch('[a-f0-9]{64}', evidence[k]) for k in hashes)
@@ -205,7 +206,7 @@ def _apply(state, event, value, identity):
                 state['retry_used'] += 1
         elif event == 'TIMEOUT_CONFIRMED':
             proof = value['proof']
-            validate_timeout(proof)
+            validate_timeout(proof, expected_timeout_seconds=timeout_seconds_for_binding(policy))
             attempt = state['attempts'].get(slot, ())
             existing = state['timeouts'].get(slot, [])
             if (not retry_enabled or running != {slot} or not attempt or len(existing) != len(attempt)-1
@@ -219,14 +220,19 @@ def _apply(state, event, value, identity):
             if (not retry_enabled or (running or slot not in parked
                     or not initial_stage_done(policy,state['bound'][slot]['stage'],state['used'],state['exhausted'],core_completed)
                     or any(slot_stage(policy,other)!=slot_stage(policy,slot) for other in parked)
-                    if tail else unresolved != {slot}) or len(state['attempts'].get(slot, ())) != 1
-                    or len(state['timeouts'].get(slot, ())) != 1
+                    if tail else unresolved != {slot}) or not 1 <= len(state['attempts'].get(slot, ())) < (slot_attempt_limit(policy, slot) if policy else 2)
+                    or len(state['timeouts'].get(slot, ())) != len(state['attempts'].get(slot, ()))
+                    or (tail and retry_limit(policy) == 2 and any(
+                        other != slot and slot_stage(policy, other) == slot_stage(policy, slot)
+                        and not (split_core and other in policy['slot_stages'] and slot_stage(policy, other) == 'CORE')
+                        and len(state['attempts'][other]) < len(state['attempts'][slot])
+                        for other in parked))
                     or (not (stock_retry or market_retry) if policy else state['retry_used'] >= cap)
                     or policy and state['retry_used'] >= identity['maximum']-policy['base_slots']
                     or identity.get('timeout_retry_market')=='kr' and not (market_retry or stock_retry)
                     or state['physical_calls'] >= identity['maximum']):
                 raise ValueError('model_journal_retry_unavailable')
-            _model_attempt(state, slot, value, expected=2)
+            _model_attempt(state, slot, value, expected=len(state['attempts'][slot]) + 1)
             state['retry_used'] += 1
             state['physical_calls'] += 1
         elif event == 'RETRY_EXHAUSTED':
@@ -237,8 +243,23 @@ def _apply(state, event, value, identity):
                     or identity.get('timeout_retry_market')=='kr')
                     or policy and cap
                     or not attempts or len(state['timeouts'].get(slot, ())) != len(attempts)
-                    or (len(attempts) != 2 if policy else len(attempts) == 1 and state['retry_used'] < cap)):
+                    or (len(attempts) != slot_attempt_limit(policy, slot) if policy else len(attempts) == 1 and state['retry_used'] < cap)):
                 raise ValueError('model_journal_b2_exhaustion_unproven')
+            state['exhausted'].add(slot)
+        elif event in ('RETRY_NOT_ATTEMPTED', 'SLOT_NOT_ATTEMPTED'):
+            count = len(state['attempts'].get(slot, ()))
+            reason = value['reason']
+            scope = state['bound'].get(slot, {})
+            retry = event == 'RETRY_NOT_ATTEMPTED'
+            if (not tail or retry_limit(policy) != 2 or child or running
+                    or scope.get('stage') not in ('CORE', 'A', 'B', 'B2')
+                    or reason not in ('NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET')
+                    or slot in state['exhausted'] or slot in state['accepted']
+                    or (retry and (slot not in parked or not 1 <= count < slot_attempt_limit(policy, slot)
+                                   or len(state['timeouts'].get(slot, ())) != count))
+                    or (not retry and (count or slot in state['used']))):
+                raise ValueError('model_journal_not_attempted_unproven')
+            state['deferred_not_attempted' if retry else 'not_attempted'][slot] = reason
             state['exhausted'].add(slot)
         elif event == 'CORE_RECOVERY_CLOSED':
             if (not split_core or running or slot in core_completed or slot not in parked
@@ -305,24 +326,72 @@ class SavedB2Journal:
             if json.loads(plain_path(target).read_bytes()) != value:
                 raise ValueError('saved_b2_frozen_plan_drift')
 
+    def intent_path(self, ticker, ordinal=1):
+        key = digest(ticker)
+        return self.root / (key + (f'.attempt-{ordinal}' if self.plan.maximum_attempts_per_target == 3 else '') + '.intent.json')
+
+    def _intents(self, ticker):
+        return [json.loads(path.read_bytes()) for ordinal in range(1, self.plan.maximum_attempts_per_target + 1)
+                if (path := self.intent_path(ticker, ordinal)).exists()]
+
     def reserve(self, ticker, attempt):
         from app.services.unified_run_artifacts import durable_json
         slot = self.plan.slot(ticker)
-        intent = self.root / (digest(ticker) + '.intent.json')
-        # Serialize reservation numbers even when a caller races two independent targets.
+        key = digest(ticker)
         with (self.root / 'plan.json').open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            previous = self._intents(ticker)
+            ordinal = len(previous) + 1
             sequence = 1 + len(list(self.root.glob('*.intent.json')))
-            if sequence > len(self.plan.targets):
+            if (ordinal > self.plan.maximum_attempts_per_target
+                    or sequence > len(self.plan.targets) * self.plan.maximum_attempts_per_target
+                    or (self.root / (key + '.outcome.json')).exists()):
                 raise ValueError('saved_b2_budget_exhausted')
-            durable_json(intent, dict(slot_scope=slot, attempt_id=attempt, physical_call=sequence), exclusive=True)
+            if previous:
+                self._verify_timeouts(ticker, previous)
+            value = dict(slot_scope=slot, attempt_id=attempt, physical_call=sequence)
+            if self.plan.maximum_attempts_per_target == 3:
+                value['ordinal'] = ordinal
+            durable_json(self.intent_path(ticker, ordinal), value, exclusive=True)
             return sequence
+
+    def _verify_timeouts(self, ticker, intents):
+        for ordinal, intent in enumerate(intents, 1):
+            proof = json.loads((self.root / (digest(ticker) + f'.attempt-{ordinal}.timeout.json')).read_bytes())
+            validate_timeout(proof, expected_timeout_seconds=300)
+            slot = self.plan.slot(ticker)
+            if (proof['attempt_id'] != intent['attempt_id']
+                    or proof['prompt_sha256'] != slot['prompt_sha256']
+                    or proof['schema_sha256'] != slot['schema_sha256']):
+                raise ValueError('saved_b2_prior_timeout_binding')
+
+    def confirm_timeout(self, ticker, proof):
+        from app.services.unified_run_artifacts import durable_json
+        if self.plan.maximum_attempts_per_target != 3:
+            raise ValueError('saved_b2_legacy_retry_forbidden')
+        with (self.root / 'plan.json').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            intents = self._intents(ticker)
+            if not intents or (self.root / (digest(ticker) + '.outcome.json')).exists():
+                raise ValueError('saved_b2_timeout_without_active_intent')
+            validate_timeout(proof, expected_timeout_seconds=300)
+            slot = self.plan.slot(ticker)
+            if (proof['attempt_id'] != intents[-1]['attempt_id']
+                    or proof['prompt_sha256'] != slot['prompt_sha256']
+                    or proof['schema_sha256'] != slot['schema_sha256']):
+                raise ValueError('saved_b2_timeout_binding')
+            durable_json(self.root / (digest(ticker) + f'.attempt-{len(intents)}.timeout.json'), proof, exclusive=True)
+            return len(intents) < self.plan.maximum_attempts_per_target
 
     def finish(self, ticker, status, *, result_sha256=None):
         from app.services.unified_run_artifacts import durable_json
         if status not in {'ACCEPTED','FAILED','OUTCOME_UNKNOWN'}:
             raise ValueError('saved_b2_journal_status')
         key = digest(ticker)
-        intent = json.loads((self.root / (key + '.intent.json')).read_bytes())
-        durable_json(self.root / (key + '.outcome.json'), dict(status=status,
-            intent_sha256=digest(intent), result_sha256=result_sha256), exclusive=True)
+        intents = self._intents(ticker)
+        if not intents:
+            raise ValueError('saved_b2_outcome_without_intent')
+        value = dict(status=status, intent_sha256=digest(intents[-1]), result_sha256=result_sha256)
+        if self.plan.maximum_attempts_per_target == 3:
+            value['physical_attempts'] = len(intents)
+        durable_json(self.root / (key + '.outcome.json'), value, exclusive=True)

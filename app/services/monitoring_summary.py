@@ -11,7 +11,9 @@ from app.services.model_timeout_retry import (
     B2_FORMAT_OMISSION_BY_CLASSIFICATION, B2_OUTPUT_OMISSION_STATUSES, B2_SEMANTIC_REJECTED,
 )
 from app.services.night_futures import night_comparison_label
-from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY
+from app.services.regular_summary_presentation import (
+    REGULAR_ACTION_SUMMARY as REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARIES,
+)
 from app.services.unified_snapshot_contract import digest
 
 
@@ -27,9 +29,14 @@ RECOVERY_OMISSION_LABELS = {
     'NOT_ATTEMPTED_DEADLINE': 'CORE 단독 복구 미시도 (마감)',
     'NOT_ATTEMPTED_BUDGET': 'CORE 단독 복구 미시도 (호출 예산)',
 }
+RECOVERY_OMISSION_LABELS.update({
+    f'{stage}_NOT_ATTEMPTED_{cause}': f'{stage} 미시도 ({label})'
+    for stage in ('CORE', 'A', 'B', 'B2')
+    for cause, label in (('DEADLINE', '보호 일정·실행 마감'), ('BUDGET', '실행 계획 호출 한도'))
+})
 OMISSION_STATUSES = TIMEOUT_OMISSION_STATUSES | B2_OUTPUT_OMISSION_STATUSES | RECOVERY_OMISSION_LABELS.keys()
 COMPACT_SUMMARY = 'compact-summary-v2'
-SUMMARY_PRESENTATIONS = {COMPACT_SUMMARY, REGULAR_ACTION_SUMMARY}
+SUMMARY_PRESENTATIONS = {COMPACT_SUMMARY, *REGULAR_ACTION_SUMMARIES}
 _UNSPECIFIED = object()
 
 
@@ -555,7 +562,12 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             status = omitted[ticker]['status']
             if status not in OMISSION_STATUSES:
                 raise ValueError('summary_unknown_omission')
-            rows.append(dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker])))
+            row = dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker]))
+            if presentation_version == REGULAR_ACTION_SUMMARY_V2:
+                for key in ('attempts', 'retry_not_attempted'):
+                    if key in omitted[ticker]:
+                        row[key] = omitted[ticker][key]
+            rows.append(row)
         else:
             m=by_id[ticker]
             row=m['summary_row']
@@ -574,10 +586,11 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             plan_sha256=market_message['plan_sha256'], observations=night)
         if night_missing:
             binding['completed_kr_night_parent']['missing'] = night_missing
-    if presentation_version == REGULAR_ACTION_SUMMARY:
+    if presentation_version in REGULAR_ACTION_SUMMARIES:
         from app.services.regular_summary_presentation import render_regular_summary, verify_regular_context
 
-        verify_regular_context(regular_context, market=market, generation=generation, subjects=subjects, rows=rows)
+        verify_regular_context(regular_context, market=market, generation=generation, subjects=subjects, rows=rows,
+                               presentation_version=presentation_version)
         if (not market_message or market_message['message_id'] != 'MARKET_' + market.upper()
                 or market_message['generation_id'] != generation):
             raise ValueError('regular_summary_market_binding_drift')

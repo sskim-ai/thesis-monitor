@@ -1,7 +1,7 @@
 """Complete a saved, timed-out B2 once per opening and ticker under the opening lock."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 import re
@@ -30,6 +30,7 @@ class SupplementPlan:
     frozen: dict
     contexts: dict
     statuses: dict
+    recovery: dict = field(default_factory=dict)
 
 
 def _candidate_order(opening, subjects, tickers):
@@ -67,7 +68,7 @@ def _identity(context):
                 auth_sha256=digest(auth.model_dump(mode="json")), render_context_sha256=context.descriptor_sha256)
 
 
-def prepare_supplement(opening, market, window, base, run_root):
+def prepare_supplement(opening, market, window, base, run_root, *, now=None):
     """Recover and verify optional inputs before taking model capacity; freeze M and order."""
     from app.services.stock_render_context import load_saved_render_context
 
@@ -75,6 +76,18 @@ def prepare_supplement(opening, market, window, base, run_root):
     if (not base.is_current or base.status != "PARTIAL" or not base.terminal
             or not base.terminal.get("child_binding", {}).get("include_summary")):
         return plan
+    from app.services.preopen_recovery_plan import (
+        CONTINUATION_UNAVAILABLE, NO_SAVED_REQUEST, recovery_eligibility,
+    )
+    plan.recovery = recovery_eligibility(base, window, now=now)
+    for ticker, row in plan.recovery['subjects'].items():
+        if row['earliest_missing_stage'] != 'B2':
+            plan.statuses[ticker] = CONTINUATION_UNAVAILABLE
+        elif row['original_status'] != 'B2_UNISSUED_TIMEOUT':
+            plan.statuses[ticker] = NO_SAVED_REQUEST
+    # A diagnostic does not become part of the immutable B2 authorization or
+    # consume an opening reservation. It can be refreshed after a later read.
+    durable_json(plain_path(opening/'recovery-eligibility.json'), plan.recovery)
     limited = set(base.terminal["child_binding"].get("limitation_subjects", ()))
     tickers = [t for t in base.subjects if t not in limited and base.omitted.get(t, {}).get("status") == "B2_UNISSUED_TIMEOUT"]
     if not tickers:
@@ -97,7 +110,7 @@ def prepare_supplement(opening, market, window, base, run_root):
                     or set(excluded) != set(tickers) - set(order) or set(excluded.values()) - {_INCOMPATIBLE, _UNAVAILABLE}):
                 raise ValueError("opening_plan_roster_drift")
         except (OSError, ValueError, KeyError, TypeError):
-            plan.statuses = dict.fromkeys(tickers, _INCOMPATIBLE)
+            plan.statuses.update(dict.fromkeys(tickers, _INCOMPATIBLE))
             return plan
     else:
         order = _candidate_order(opening, base.subjects, tickers)
@@ -121,7 +134,7 @@ def prepare_supplement(opening, market, window, base, run_root):
         plan.statuses.update(excluded)
     else:
         plan.frozen = dict(**envelope, invocation_run_id="preopen-"+uuid.uuid4().hex, candidates=identities,
-                           ineligible=plan.statuses.copy())
+                           ineligible={t:s for t,s in plan.statuses.items() if t in tickers})
         durable_json(path, plan.frozen, exclusive=True)
     return plan
 
@@ -256,7 +269,8 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
     from app.services.production_model_transport import saved_b2_observation, saved_b2_transport
 
     frozen = plan.frozen
-    rows = {t: dict(status=s) for t, s in plan.statuses.items()}
+    rows = {t: dict(status=s, **({"recovery": plan.recovery["subjects"][t]}
+             if t in plan.recovery.get("subjects", {}) else {})) for t, s in plan.statuses.items()}
     counters = dict(planned=len(frozen.get("candidates", [])), reserved=0, worker_dispatched=0,
                     worker_dispatch_unobserved=0, cli_started_observed=0, model_accepted=0, rendered_completed=0)
     transport = None
@@ -291,9 +305,9 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                     if opening_stop.get("original_status") in _FAILURES:
                         rows[ticker] = dict(status=opening_stop["original_status"])
                 counters["reserved"] += 1
-                counters["worker_dispatched"] += int(witness.get("worker_dispatched") is True)
-                counters["worker_dispatch_unobserved"] += int(witness.get("worker_dispatched") is None)
-                counters["cli_started_observed"] += int(witness.get("cli_started") is True)
+                counters["worker_dispatched"] += witness.get("worker_dispatched_count", int(witness.get("worker_dispatched") is True))
+                counters["worker_dispatch_unobserved"] += witness.get("worker_dispatch_unobserved_count", int(witness.get("worker_dispatched") is None))
+                counters["cli_started_observed"] += witness.get("cli_started_count", int(witness.get("cli_started") is True))
             continue
         intent = _row_intent(plan, identity)
         message = None
@@ -322,7 +336,8 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
             if blocked:
                 rows[ticker] = dict(status=blocked)
                 continue
-            if clock() + timedelta(seconds=630) > plan.window.collection_end:
+            if clock() + timedelta(seconds=ctx.authorization.timeout_seconds + 30 +
+                    (15 if ctx.authorization.timeout_seconds == 300 and transport.total else 0)) > plan.window.collection_end:
                 rows[ticker] = dict(status=_WINDOW)
                 continue
             durable_json(directory / "intent.json", intent, exclusive=True)
@@ -340,7 +355,7 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                 status, message = _finish(plan, ctx, accepted)
             # Transport initializes this slot before spawn. Absence on a returned
             # call means execute_b2 stopped at its original input preflight.
-            observation = transport.observations.get(ticker, {"worker_dispatched": False})
+            observation = local_observation(ticker) or transport.observations.get(ticker, {"worker_dispatched": False})
             if _group_confirmed(observation):
                 guard_path.unlink()
             else:
@@ -362,13 +377,14 @@ async def complete_supplement(plan, *, clock, runtime, unavailable=None, recover
                                 completed_at=result["completed_at"],
                                 observation_sha256=digest(observation) if observation else None)
         counters["reserved"] += 1
-        counters["worker_dispatched"] += int(observation.get("worker_dispatched") is True)
-        counters["worker_dispatch_unobserved"] += int(observation.get("worker_dispatched") is None)
-        counters["cli_started_observed"] += int(observation.get("cli_started") is True)
+        counters["worker_dispatched"] += observation.get("worker_dispatched_count", int(observation.get("worker_dispatched") is True))
+        counters["worker_dispatch_unobserved"] += observation.get("worker_dispatch_unobserved_count", int(observation.get("worker_dispatched") is None))
+        counters["cli_started_observed"] += observation.get("cli_started_count", int(observation.get("cli_started") is True))
         counters["model_accepted"] += int(result["accepted_sha256"] is not None)
         counters["rendered_completed"] += int(message is not None)
     statuses = {t: r["status"] for t, r in rows.items()}
     report = dict(**counters, statuses=statuses, evidence=evidence, model_calls=counters["worker_dispatched"],
+                  recovery_eligibility=plan.recovery,
                   failed=sum(s in _FAILURES for s in statuses.values()), unknown=sum(s == "OUTCOME_UNKNOWN" for s in statuses.values()),
                   deferred=sum(s != _COMPLETE and s != "OUTCOME_UNKNOWN" and s not in _FAILURES for s in statuses.values()),
                   invocation_run_id=frozen.get("invocation_run_id"),

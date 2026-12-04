@@ -43,14 +43,15 @@ class ExactResearchScope(ContractModel):
     @model_validator(mode='after')
     def exact_scope(self):
         supported = KR_EXCHANGES if self.market == 'kr' else US_EXCHANGES
-        from app.services.model_timeout_retry import roster_model_ceiling
+        from app.services.vnext_execution_profile import exact_research_profile
+        exact_research_profile(self.max_model_attempts)
         if (self.exchange not in supported or (self.market == 'kr') != self.ticker.isdigit()
                 or not self.starts_at <= self.analysis_as_of < self.ends_at
                 or self.context_sha256 is not None and self.stock_receipt_sha256 is None
                 or not self.provider_caps or any(type(v) is not int or v < 1 for v in self.provider_caps.values())
                 or self.max_http != sum(self.provider_caps.values())
                 or bool({'kiwoom', 'ohlcv_analyst'} & self.provider_caps.keys()) != (self.kiwoom_lane_start_sequence is not None)
-                or self.max_model_attempts != roster_model_ceiling([self.ticker])):
+):
             raise ValueError('exact_research_scope_incomplete')
         return self
 

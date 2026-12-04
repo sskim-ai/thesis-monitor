@@ -27,7 +27,7 @@ from app.services.unified_run_artifacts import SECRET_KEY
 from app.services.unified_snapshot_contract import ContractModel, digest
 from app.services.production_source_configuration import ProtocolFile
 from app.services.model_timeout_retry import (
-    ALL_MODEL_STAGE_ONE_RETRY_V1, B2_PER_TICKER_ONE_RETRY_V1, B2_US2_DIAGNOSTIC_V1,
+    ALL_MODEL_STAGE_ONE_RETRY_V1, ALL_MODEL_STAGE_TWO_RETRY_V2, ALL_STAGE_POLICIES, B2_PER_TICKER_ONE_RETRY_V1, B2_US2_DIAGNOSTIC_V1,
     B2_SR5_DIAGNOSTIC_V1, roster_model_ceiling,
 )
 from app.services.selected_source_plan import KIS_NIGHT_REST, UsNightPolicy, US_NIGHT_EXCLUDED, US_NIGHT_OPTIONAL
@@ -140,7 +140,8 @@ class LocalScheduleConfiguration(ContractModel):
     kr_market_timeout_retry: bool = Field(default=False, strict=True)
     market_b2_timeout_retry: bool = Field(default=False, strict=True)
     all_stage_timeout_retry: bool = Field(default=False, strict=True)
-    core_timeout_retry_mode: Literal['SPLIT_SINGLETON_V1'] | None = None
+    core_timeout_retry_mode: Literal['SPLIT_SINGLETON_V1', 'SPLIT_SINGLETON_V2'] | None = None
+    model_execution_policy: Literal['ALL_MODEL_STAGE_ONE_RETRY_V1', 'ALL_MODEL_STAGE_TWO_RETRY_V2'] = ALL_MODEL_STAGE_ONE_RETRY_V1
     preopen_b2_completion_enabled: bool = Field(default=False, strict=True)
     us_night_policy: UsNightPolicy = 'ORIGINAL_CURRENT_PROBE_ONLY'
     one_shot: LocalUsOneShot | None = None
@@ -153,11 +154,19 @@ class LocalScheduleConfiguration(ContractModel):
             raise ValueError('local_one_shot_configuration_tag_mismatch')
         if self.core_timeout_retry_mode and not self.all_stage_timeout_retry:
             raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
+        if self.model_execution_policy == ALL_MODEL_STAGE_TWO_RETRY_V2 and not self.all_stage_timeout_retry:
+            raise ValueError('local_new_execution_policy_requires_all_stage_retry')
+        expected_core = ('SPLIT_SINGLETON_V2' if self.model_execution_policy == ALL_MODEL_STAGE_TWO_RETRY_V2
+                         else 'SPLIT_SINGLETON_V1')
+        if self.core_timeout_retry_mode is not None and self.core_timeout_retry_mode != expected_core:
+            raise ValueError('local_core_retry_execution_policy_mismatch')
         return self
 
     @model_serializer(mode='wrap')
     def original_wire_unless_configured(self, handler):
         value = handler(self)
+        if self.model_execution_policy == ALL_MODEL_STAGE_ONE_RETRY_V1:
+            value.pop('model_execution_policy', None)
         if self.us_night_policy == 'ORIGINAL_CURRENT_PROBE_ONLY':
             value.pop('us_night_policy', None)
         if self.one_shot is None:
@@ -215,10 +224,14 @@ def _verify_local_code_pin(config):
     return head
 
 
+def _local_execution_profile(config):
+    from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2
+    return (SOL_HIGH_V2 if getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1)
+            == ALL_MODEL_STAGE_TWO_RETRY_V2 else SOL_HIGH_V1)
+
+
 def _local_model_binding(config):
     from app.services.codex_runtime_binding import binding_from_json, parent_environment, validate_binding
-    from app.services.vnext_execution_profile import SOL_HIGH_V1
-
     binding = json.loads(config.model_binding.read())
     bound = binding_from_json(binding)
     # Use the reviewed CLI's existing environment, not launchd's default PATH.
@@ -229,7 +242,7 @@ def _local_model_binding(config):
             os.environ[key] = reviewed[key]
         elif key == 'CODEX_HOME':
             os.environ.pop(key, None)
-    validate_binding(bound, str(bound.executable), profile=SOL_HIGH_V1)
+    validate_binding(bound, str(bound.executable), profile=_local_execution_profile(config))
     return binding
 
 
@@ -346,7 +359,8 @@ def _local_model_cap(config, one_shot_tag, *, subjects=None):
         mode = getattr(config, 'core_timeout_retry_mode', None)
         if mode and one_shot_tag is not None:
             raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
-        return None if subjects is None else roster_model_ceiling(subjects, core_timeout_retry_mode=mode)
+        return None if subjects is None else roster_model_ceiling(subjects, core_timeout_retry_mode=mode,
+            retry_policy=getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1))
     if config.market_b2_timeout_retry:
         if diagnostic or config.kr_market_timeout_retry or (
                 config.market == 'us' and one_shot_tag in US_FULL_20261121_SLOTS):
@@ -419,7 +433,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     kr_market_retry = bool(market=='kr' and config.kr_market_timeout_retry)
     if kr_market_retry and max_models < 19:
         raise ValueError('KR_MARKET_RETRY_BUDGET_APPROVAL_REQUIRED')
-    retry_policy = (ALL_MODEL_STAGE_ONE_RETRY_V1 if all_stage_retry else B2_SR5_DIAGNOSTIC_V1 if sr5
+    retry_policy = (getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1) if all_stage_retry else B2_SR5_DIAGNOSTIC_V1 if sr5
         else B2_US2_DIAGNOSTIC_V1 if diagnostic else B2_PER_TICKER_ONE_RETRY_V1 if market=='us' or combined_retry else None)
     market_retry_cap=int(kr_market_retry or combined_retry)
     master = 'local-' + market + '-' + session
@@ -734,12 +748,15 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
         durable_json(directory/'intent.json', dict(basis=LOCAL_BASIS, market=market,
             session=session.isoformat(), code_commit=head, configuration_sha256=digest(config.model_dump(mode='json')),
             consent_basis='LOCAL_USER_MANAGED_CONFIGURATION_NOT_EXTERNAL_OR_DAILY_HUMAN_SIGNATURE',
-            source_seconds=1800 if market == 'us' else 600, model_per_call_seconds=600,
+            source_seconds=1800 if market == 'us' else 600, model_per_call_seconds=_local_execution_profile(config).timeout_seconds,
+            **(dict(model_execution_policy=config.model_execution_policy, model_inter_call_seconds=15,
+                    model_maximum_attempts_per_context=3)
+               if config.model_execution_policy == ALL_MODEL_STAGE_TWO_RETRY_V2 else {}),
             **(dict(max_http=sum((SR5_CAPS if sr5 else US2_CAPS if diagnostic else LOCAL_CAPS[market]).values()))
                if one_shot_tag else dict(max_http=None, max_http_basis='PENDING_FROZEN_SOURCE_PLAN')),
             max_models=max_models,
             market_timeout_retry_cap=int(config.market_b2_timeout_retry or market=='kr' and config.kr_market_timeout_retry),
-            b2_retry_policy=(ALL_MODEL_STAGE_ONE_RETRY_V1 if getattr(config,'all_stage_timeout_retry',False)
+            b2_retry_policy=(getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1) if getattr(config,'all_stage_timeout_retry',False)
                 else B2_SR5_DIAGNOSTIC_V1 if sr5 else B2_US2_DIAGNOSTIC_V1 if diagnostic
                 else B2_PER_TICKER_ONE_RETRY_V1 if market == 'us' or config.market_b2_timeout_retry else None),
             **(dict(core_timeout_retry_mode=config.core_timeout_retry_mode)
@@ -880,12 +897,12 @@ async def run_registered(settings, *, source, model=None, mode='SOURCE_ONLY', cl
                 model_plan_sha256=child.plan.sha256, model_slots=len(child.plan.slots),
                 source_acceptance_sha256=digest(child.owner.acceptance()), normal_messages_sent=False)
         model_options = dict(model)
-        if model_options.get('b2_retry_policy') == ALL_MODEL_STAGE_ONE_RETRY_V1:
+        if model_options.get('b2_retry_policy') in ALL_STAGE_POLICIES:
             # Source limitations can remove B/B2 slots; never dispatch against the roster forecast.
             from app.services.model_timeout_retry import b2_retry_binding
 
             model_options['approved_max_invocations'] = b2_retry_binding(
-                child.plan, ALL_MODEL_STAGE_ONE_RETRY_V1)['maximum']
+                child.plan, model_options['b2_retry_policy'])['maximum']
         model_options.setdefault('approved_plan_sha256', child.plan.sha256)
         adapter = load_adapter(settings, child=child, clock=clock, **model_options)
         source['run_ledger'].bind_model_plan(child)

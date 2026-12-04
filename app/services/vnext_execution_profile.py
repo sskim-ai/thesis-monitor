@@ -17,10 +17,26 @@ class ExecutionProfile:
 
 ASTRA_XHIGH_V1 = ExecutionProfile('ASTRA_XHIGH_EXECUTION_V1','gpt-6-astra','xhigh')
 SOL_HIGH_V1 = ExecutionProfile('SOL_61_HIGH_EXECUTION_V1','gpt-6.1-sol','high')
+SOL_HIGH_V2 = ExecutionProfile('SOL_61_HIGH_EXECUTION_V2','gpt-6.1-sol','high',300,0)
 SOL_MEDIUM_V1 = ExecutionProfile('SOL_61_MEDIUM_EXECUTION_V1','gpt-6.1-sol','medium')
 
 
 def require_profile(profile):
-    if type(profile) is not ExecutionProfile or profile not in (ASTRA_XHIGH_V1,SOL_HIGH_V1,SOL_MEDIUM_V1):
+    if type(profile) is not ExecutionProfile or profile not in (ASTRA_XHIGH_V1,SOL_HIGH_V1,SOL_HIGH_V2,SOL_MEDIUM_V1):
         raise ValueError('exact_supported_execution_profile_required')
     return profile
+
+
+def profile_from_contract(contract):
+    """Resolve immutable historical or current policy; never rewrite a saved request."""
+    for profile in (ASTRA_XHIGH_V1, SOL_HIGH_V1, SOL_HIGH_V2, SOL_MEDIUM_V1):
+        if profile.contract == contract:
+            return profile
+    raise ValueError('exact_supported_execution_profile_required')
+
+
+def exact_research_profile(maximum_attempts):
+    """Single-subject five-stage plan, version-bound by its serialized call count."""
+    if type(maximum_attempts) is not int or maximum_attempts not in (10, 15):
+        raise ValueError('exact_research_model_attempt_policy_required')
+    return SOL_HIGH_V2 if maximum_attempts == 15 else SOL_HIGH_V1

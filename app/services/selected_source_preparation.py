@@ -61,7 +61,8 @@ def coverage_and_forward(*,root,frozen,whole,collection_seal_sha256,kis_plan=Non
 
 
 def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,enabled=False,execution_generation=None,
-                  mixed_limitations=False,batch_local_dependencies=False,core_timeout_retry_mode=None):
+                  mixed_limitations=False,batch_local_dependencies=False,core_timeout_retry_mode=None,
+                  execution_profile='SOL_61_HIGH_EXECUTION_V1'):
     if enabled is not True:raise ValueError('selected_source_preparation_default_off')
     from app.services.selected_source_composition import SelectedSourceRunBinding
     from app.services.canonical_source_inputs import build_source_replay_inputs
@@ -101,9 +102,15 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
         execution_generation=execution_generation,mixed_limitations=mixed_limitations)
     try:
         from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY
+        from app.services.vnext_execution_profile import SOL_HIGH_V2
+        summary_version = REGULAR_ACTION_SUMMARY
+        if execution_profile == SOL_HIGH_V2.contract:
+            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V2
+            summary_version = REGULAR_ACTION_SUMMARY_V2
         child=MarketResearchChild(compile_model_plan(cohort,topology='CANONICAL_PRODUCTION',
-            batch_local_dependencies=batch_local_dependencies,core_timeout_retry_mode=core_timeout_retry_mode),owner,
-            include_summary=True, summary_presentation_version=REGULAR_ACTION_SUMMARY)
+            batch_local_dependencies=batch_local_dependencies,core_timeout_retry_mode=core_timeout_retry_mode,
+            execution_profile=execution_profile),owner,
+            include_summary=True, summary_presentation_version=summary_version)
         child.verify()
     except Exception:
         owner.close();raise

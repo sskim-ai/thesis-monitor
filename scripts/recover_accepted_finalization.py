@@ -16,13 +16,13 @@ from app.services.new_buyer_request_owner import semantic_input
 from app.services.preopen_roster import roster_projection
 from app.services.production_b2_execution import parse_authorization, verify_accepted_artifact
 from app.services.production_message_renderer import finish_stock_message, market_message
-from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY, project_regular_summary
+from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARIES, project_regular_summary
 from app.services.research_artifact_budget import plain_path
 from app.services.research_request_storage import load_stage_request
 from app.services.stock_render_context import _stage_response, legacy_render_context
 from app.services.unified_run_artifacts import durable_bytes, durable_json, load_json
 from app.services.unified_snapshot_contract import digest
-from app.services.vnext_execution_profile import SOL_HIGH_V1
+from app.services.vnext_execution_profile import SOL_HIGH_V1, profile_from_contract
 from scripts.m12ds_r4_r4_schemas import normalize_decision
 
 CONTRACT = 'accepted-finalization-recovery-no-send-v1'
@@ -100,7 +100,8 @@ def _stock(root, request, terminal, ticker, *, private_transport=None):
     if Path(ticker).name != ticker or ticker in {'.', '..'}:
         raise ValueError('recovery_invalid_ticker_path')
     row = request['inputs']['B2']['output']['rows'][ticker]
-    auth = parse_authorization(row['authorization'], execution_profile=SOL_HIGH_V1)
+    profile = profile_from_contract(row['authorization'].get('execution_profile', SOL_HIGH_V1.contract))
+    auth = parse_authorization(row['authorization'], execution_profile=profile)
     result = row['result']
     b2_request = verify_accepted_artifact(directory, result, row['authorization'], archived=True)
     if (auth.ticker != ticker or auth.generation_id != binding['run_id']
@@ -146,7 +147,7 @@ def _summary(request, messages, subjects):
     completed = source['markets'][market]['packet']['market_context']['session']['latest_completed_regular_session_date']
     presentation = binding.get('summary_presentation_version')
     context = None
-    if presentation == REGULAR_ACTION_SUMMARY:
+    if presentation in REGULAR_ACTION_SUMMARIES:
         def rows(stage, key):
             return {t: value for batch in request['inputs'][stage]['output']['rows']
                     for t, value in batch['output'][key].items()}
@@ -155,7 +156,7 @@ def _summary(request, messages, subjects):
             roster=roster_projection(request['snapshot'], request['snapshot_sha256']),
             market_decision=market_row['output'], cores=rows('CORE', 'cores'),
             decisions={t: normalize_decision(value) for t, value in rows('B', 'decisions').items()},
-            b2_rows=request['inputs']['B2']['output']['rows'])
+            b2_rows=request['inputs']['B2']['output']['rows'], presentation_version=presentation)
     value = summary_message(market=market, generation=request['run_id'], subjects=subjects,
         messages=messages[1:], omitted={}, completed=completed, cutoff=binding['cutoff'],
         market_message=messages[0], presentation_version=presentation, regular_context=context)

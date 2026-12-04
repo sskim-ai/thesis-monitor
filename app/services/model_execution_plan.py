@@ -6,10 +6,11 @@ import re
 from zoneinfo import ZoneInfo
 
 from app.services.unified_snapshot_contract import digest, encoded
-from app.services.vnext_execution_profile import SOL_HIGH_V1
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, profile_from_contract
 
 CONTRACT = 'dynamic-cohort-model-execution-plan-v1'
 CORE_SINGLETON_RETRY = 'SPLIT_SINGLETON_V1'
+CORE_SINGLETON_RETRY_V2 = 'SPLIT_SINGLETON_V2'
 
 
 def _sha(value):
@@ -172,7 +173,7 @@ class ModelExecutionPlan:
     core_recovery_slots: tuple[PlannedModelSlot, ...] = ()
 
     def to_dict(self):
-        result = dict(contract=CONTRACT, cohort=self.cohort.to_dict(), topology=self.topology,
+        result = dict(contract=('dynamic-cohort-model-execution-plan-v2' if self.execution_profile == SOL_HIGH_V2.contract else CONTRACT), cohort=self.cohort.to_dict(), topology=self.topology,
                     execution_profile=self.execution_profile, slots=json.loads(encoded([s.to_dict() for s in self.slots])))
         if self.batch_local_dependencies:
             result['batch_local_dependencies'] = True
@@ -187,7 +188,8 @@ class ModelExecutionPlan:
 
     def validate(self):
         expected = compile_model_plan(self.cohort, topology=self.topology,
-            batch_local_dependencies=self.batch_local_dependencies, core_timeout_retry_mode=self.core_timeout_retry_mode)
+            batch_local_dependencies=self.batch_local_dependencies, core_timeout_retry_mode=self.core_timeout_retry_mode,
+            execution_profile=self.execution_profile)
         if expected.to_dict() != self.to_dict():
             raise ValueError('model_stage_plan_drift_or_missing_slot')
 
@@ -210,18 +212,24 @@ class ModelExecutionPlan:
             raw['limitation_subjects'] = tuple(raw['limitation_subjects'])
         result = compile_model_plan(FrozenCohort(**raw), topology=value['topology'],
             batch_local_dependencies=value.get('batch_local_dependencies',False),
-            core_timeout_retry_mode=value.get('core_timeout_retry_mode'))
+            core_timeout_retry_mode=value.get('core_timeout_retry_mode'),
+            execution_profile=value.get('execution_profile', SOL_HIGH_V1.contract))
         if result.to_dict() != value:
             raise ValueError('model_stage_plan_drift_or_missing_slot')
         return result
 
 
-def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core_timeout_retry_mode=None):
+def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core_timeout_retry_mode=None,
+                       execution_profile=SOL_HIGH_V1.contract):
+    profile = profile_from_contract(execution_profile)
+    if profile not in (SOL_HIGH_V1, SOL_HIGH_V2):
+        raise ValueError('model_plan_sol_high_profile_required')
     if type(batch_local_dependencies) is not bool or (batch_local_dependencies and topology!='CANONICAL_PRODUCTION'):
         raise ValueError('batch_local_dependency_scope')
     if type(cohort) is not FrozenCohort or topology not in ('CANONICAL_PRODUCTION', 'SPLIT_RESEARCH'):
         raise ValueError('explicit_frozen_cohort_and_topology_required')
-    if core_timeout_retry_mode is not None and (core_timeout_retry_mode != CORE_SINGLETON_RETRY
+    if core_timeout_retry_mode is not None and (core_timeout_retry_mode != (
+            CORE_SINGLETON_RETRY_V2 if profile == SOL_HIGH_V2 else CORE_SINGLETON_RETRY)
             or not batch_local_dependencies or len(cohort.market_subjects) != 1):
         raise ValueError('core_singleton_retry_requires_single_market_batch_local_plan')
     from app.services.canonical_monitoring_helpers import _batch_topology
@@ -233,7 +241,7 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
         securities = tuple(next(r.security_id for r in cohort.subjects if (r.market, r.ticker) == (market, t)) for t in subjects)
         row = dict(market=market, stage=stage, batch_id=batch, subjects=tuple(subjects), security_ids=securities,
                    source_generation=cohort.source_generation, cohort_sha256=cohort.sha256,
-                   execution_profile=SOL_HIGH_V1.contract, dependencies=tuple(dependencies))
+                   execution_profile=profile.contract, dependencies=tuple(dependencies))
         slot = PlannedModelSlot(slot_id=digest(row), **row)
         slots.append(slot)
         return slot.slot_id
@@ -274,7 +282,7 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
                     cohort_sha256=parent.cohort_sha256, execution_profile=parent.execution_profile,
                     dependencies=parent.dependencies, retry_of_slot=parent.slot_id)
                 recovery.append(PlannedModelSlot(slot_id=digest(row), **row))
-    result = ModelExecutionPlan(cohort, topology, tuple(slots), batch_local_dependencies=batch_local_dependencies,
+    result = ModelExecutionPlan(cohort, topology, tuple(slots), execution_profile=profile.contract, batch_local_dependencies=batch_local_dependencies,
         core_timeout_retry_mode=core_timeout_retry_mode, core_recovery_slots=tuple(recovery))
     b_batches = sum(bool(set(b['subjects']) - limits) for b in batches)
     if (topology == 'CANONICAL_PRODUCTION'

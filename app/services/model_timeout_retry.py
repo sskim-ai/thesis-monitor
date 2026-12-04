@@ -4,11 +4,13 @@ import json
 import os
 import re
 
-from app.services.model_execution_plan import CORE_SINGLETON_RETRY
+from app.services.model_execution_plan import CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2
 
 B2_PER_TICKER_ONE_RETRY_V1 = 'B2_PER_TICKER_ONE_RETRY_V1'
 ALL_MODEL_STAGE_ONE_RETRY_V1 = 'ALL_MODEL_STAGE_ONE_RETRY_V1'
-FULL_RETRY_POLICIES = (B2_PER_TICKER_ONE_RETRY_V1, ALL_MODEL_STAGE_ONE_RETRY_V1)
+ALL_MODEL_STAGE_TWO_RETRY_V2 = 'ALL_MODEL_STAGE_TWO_RETRY_V2'
+ALL_STAGE_POLICIES = (ALL_MODEL_STAGE_ONE_RETRY_V1, ALL_MODEL_STAGE_TWO_RETRY_V2)
+FULL_RETRY_POLICIES = (B2_PER_TICKER_ONE_RETRY_V1, *ALL_STAGE_POLICIES)
 B2_US2_DIAGNOSTIC_V1 = 'B2_US2_DIAGNOSTIC_V1'
 B2_SR5_DIAGNOSTIC_V1 = 'B2_SR5_DIAGNOSTIC_V1'
 B2_SEMANTIC_REJECTED = 'B2_SEMANTIC_REJECTED'
@@ -27,16 +29,37 @@ def b2_rejection_status(proof):
 
 
 def all_stage_retry(binding):
-    return binding is not None and binding['policy'] == ALL_MODEL_STAGE_ONE_RETRY_V1
+    return binding is not None and binding['policy'] in ALL_STAGE_POLICIES
 
 
 def stage_tail_retry(binding):
     """New canonical plans use the existing budget with subject-local dependencies."""
-    return isinstance(binding,dict) and binding.get('policy')==ALL_MODEL_STAGE_ONE_RETRY_V1 and 'slot_dependencies' in binding
+    return isinstance(binding,dict) and binding.get('policy') in ALL_STAGE_POLICIES and 'slot_dependencies' in binding
 
 
 def split_core_retry(binding):
-    return stage_tail_retry(binding) and binding.get('core_timeout_retry_mode') == CORE_SINGLETON_RETRY
+    return stage_tail_retry(binding) and binding.get('core_timeout_retry_mode') in (CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2)
+
+
+def retry_limit(binding):
+    """Outer retries only; each physical wire request still has retries=0."""
+    return 2 if binding and binding.get('policy') == ALL_MODEL_STAGE_TWO_RETRY_V2 else 1
+
+
+def slot_attempt_limit(binding, slot_id):
+    if split_core_retry(binding) and slot_stage(binding, slot_id) == 'CORE':
+        return retry_limit(binding) if slot_id in binding['core_recovery_slots'] else 1
+    return 1 + retry_limit(binding)
+
+
+def policy_for_plan(plan):
+    from app.services.vnext_execution_profile import SOL_HIGH_V2
+    return (ALL_MODEL_STAGE_TWO_RETRY_V2 if plan.execution_profile == SOL_HIGH_V2.contract
+            else ALL_MODEL_STAGE_ONE_RETRY_V1)
+
+
+def timeout_seconds_for_binding(binding):
+    return 300 if binding and binding.get('policy') == ALL_MODEL_STAGE_TWO_RETRY_V2 else 600
 
 
 def slot_stage(binding, slot_id):
@@ -68,7 +91,7 @@ def dependency_skips(binding, exhausted, core_completed=None):
 
 
 def initial_stage_done(binding, stage, used, exhausted, core_completed=None):
-    return {s for s,v in binding['slot_stages'].items() if v==stage} <= set(used)|dependency_skips(binding,exhausted,core_completed)
+    return {s for s,v in binding['slot_stages'].items() if v==stage} <= set(used)|set(exhausted)|dependency_skips(binding,exhausted,core_completed)
 
 
 def earlier_stages_done(binding,stage,accepted,exhausted,core_completed=None):
@@ -82,7 +105,10 @@ def validate_core_recovery_lineage(value, *, parent, subject):
 
     expected = {'policy_version', 'parent_slot', 'parent_attempt', 'subject', 'subject_attempt_ordinal',
                 'parent_prompt_sha256', 'parent_schema_sha256', 'parent_payload_sha256'}
-    if (set(value) != expected or value['policy_version'] != CORE_SINGLETON_RETRY
+    if value.get('policy_version') == CORE_SINGLETON_RETRY_V2:
+        expected.add('max_subject_attempts')
+    if (set(value) != expected or value['policy_version'] not in (CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2)
+            or ('max_subject_attempts' in value and value['max_subject_attempts'] != 3)
             or value['parent_slot'] != parent or value['subject'] != subject
             or value['subject_attempt_ordinal'] != 2
             or not re.fullmatch(r'[A-Za-z0-9_.:-]+-[a-f0-9]{32}', value['parent_attempt'])):
@@ -97,9 +123,11 @@ def core_recovery_lineage(binding, child_id, bound, timeouts):
     parent = slot['parent_slot']
     proof, = timeouts[parent]
     validate_timeout(proof)
-    value = dict(policy_version=CORE_SINGLETON_RETRY, parent_slot=parent, parent_attempt=proof['attempt_id'],
+    value = dict(policy_version=binding['core_timeout_retry_mode'], parent_slot=parent, parent_attempt=proof['attempt_id'],
         subject=slot['subject'], subject_attempt_ordinal=2, parent_prompt_sha256=proof['prompt_sha256'],
         parent_schema_sha256=proof['schema_sha256'], parent_payload_sha256=bound[parent]['payload_sha256'])
+    if binding['core_timeout_retry_mode'] == CORE_SINGLETON_RETRY_V2:
+        value['max_subject_attempts'] = 3
     return validate_core_recovery_lineage(value, parent=parent, subject=slot['subject'])
 
 
@@ -143,25 +171,37 @@ def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeout
         subject = child['subject']
         started = attempts.get(child_id, ())
         lineage = core_recovery_lineage(binding, child_id, bound, timeouts)
-        if child_id in skipped:
+        if child_id in skipped and skipped[child_id].startswith('RETRY_'):
+            reason = skipped[child_id][6:]
+            if (retry_limit(binding) != 2 or reason not in CORE_RECOVERY_NOT_ATTEMPTED
+                    or len(started) != 1 or len(timeouts.get(child_id, ())) != 1
+                    or child_id in accepted or bound[child_id].get('core_recovery') != lineage):
+                raise ValueError('core_singleton_retry_skip_unproven')
+            row = dict(status='CORE_UNISSUED_TIMEOUT', attempts=2,
+                       request_sha256=bound[child_id]['payload_sha256'], retry_not_attempted=reason)
+        elif child_id in skipped:
             if skipped[child_id] not in CORE_RECOVERY_NOT_ATTEMPTED or started:
                 raise ValueError('core_singleton_invalid_skip')
             row = dict(status=skipped[child_id], attempts=1, request_sha256=bound[parent]['payload_sha256'])
-        elif len(started) != 1 or bound[child_id].get('core_recovery') != lineage:
+        elif not 1 <= len(started) <= slot_attempt_limit(binding, child_id) or bound[child_id].get('core_recovery') != lineage:
             raise ValueError('core_singleton_unresolved_child')
-        elif child_id in accepted and not timeouts.get(child_id):
-            row = dict(status='ACCEPTED', attempts=2, output_sha256=accepted[child_id],
+        elif child_id in accepted and len(timeouts.get(child_id, ())) == len(started) - 1:
+            row = dict(status='ACCEPTED', attempts=1 + len(started), output_sha256=accepted[child_id],
                        request_sha256=bound[child_id]['payload_sha256'])
-        elif len(timeouts.get(child_id, ())) == 1 and child_id not in accepted:
-            row = dict(status='CORE_UNISSUED_TIMEOUT', attempts=2, request_sha256=bound[child_id]['payload_sha256'])
+        elif len(timeouts.get(child_id, ())) == len(started) == slot_attempt_limit(binding, child_id) and child_id not in accepted:
+            row = dict(status='CORE_UNISSUED_TIMEOUT', attempts=1 + len(started), request_sha256=bound[child_id]['payload_sha256'])
         else:
             raise ValueError('core_singleton_unresolved_child')
         resolved[subject] = dict(row, slot_id=child_id)
     return resolved
 
 
-def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None):
+def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None, deferred_not_attempted=None, not_attempted=None):
     """A failed batch is the root; never report a dependent uncalled slot as a timeout."""
+    deferred_not_attempted, not_attempted = deferred_not_attempted or {}, not_attempted or {}
+    if ((deferred_not_attempted.keys() | not_attempted.keys()) - set(exhausted)
+            or deferred_not_attempted.keys() & not_attempted.keys()):
+        raise ValueError('model_deadline_omission_scope')
     result = {ticker:row for rows in (core_completed or {}).values() for ticker,row in rows.items()
               if row['status'] != 'ACCEPTED'}
     if not set(exhausted) <= {s.slot_id for s in plan.all_slots}:
@@ -169,7 +209,14 @@ def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None):
     for slot in plan.slots:
         if slot.slot_id not in exhausted or slot.slot_id in (core_completed or {}):
             continue
-        if slot.stage not in ('CORE','A','B','B2') or len(attempts[slot.slot_id])!=2:
+        count = len(attempts.get(slot.slot_id, ()))
+        limit = 1 + retry_limit({'policy': policy_for_plan(plan)})
+        not_called = not_attempted.get(slot.slot_id)
+        paused = deferred_not_attempted.get(slot.slot_id)
+        if (slot.stage not in ('CORE','A','B','B2')
+                or (not_called and (count != 0 or not_called not in CORE_RECOVERY_NOT_ATTEMPTED))
+                or (paused and (not 1 <= count < limit or paused not in CORE_RECOVERY_NOT_ATTEMPTED))
+                or (not not_called and not paused and count != limit)):
             raise ValueError('stage_tail_timeout_exhaustion_scope')
         scope = bound[slot.slot_id]
         subjects = tuple(scope['subjects'])
@@ -179,8 +226,9 @@ def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None):
         for ticker in subjects:
             if ticker in result:
                 raise ValueError('duplicate_timeout_root_subject')
-            result[ticker] = dict(status=slot.stage+'_UNISSUED_TIMEOUT',slot_id=slot.slot_id,
-                request_sha256=scope['payload_sha256'],attempts=2)
+            result[ticker] = dict(status=slot.stage + ('_' + not_called if not_called else '_UNISSUED_TIMEOUT'),
+                slot_id=slot.slot_id, request_sha256=scope['payload_sha256'], attempts=count,
+                **({'retry_not_attempted': paused} if paused else {}))
     return result
 
 
@@ -214,7 +262,7 @@ def _b2_rejection_omissions(plan, rejected, bound, attempts, validate):
         active = attempts.get(slot_id, ())
         if (slot.stage != 'B2' or len(slot.subjects) != 1
                 or scope.get('slot_id') != slot.slot_id or scope.get('stage') != slot.stage
-                or tuple(scope.get('subjects', ())) != slot.subjects or not 1 <= len(active) <= 2):
+                or tuple(scope.get('subjects', ())) != slot.subjects or not 1 <= len(active) <= 1 + retry_limit({'policy': policy_for_plan(plan)})):
             raise ValueError('b2_semantic_omission_scope_drift')
         ticker = slot.subjects[0]
         if ticker in result or active[-1].get('ordinal') != len(active):
@@ -225,8 +273,9 @@ def _b2_rejection_omissions(plan, rejected, bound, attempts, validate):
 
 
 def verify_tail_coverage(b2, plan, *, exhausted, bound, attempts, semantic_rejected=None, format_rejected=None,
-                         core_completed=None):
-    expected = timeout_omissions(plan,exhausted,bound,attempts,core_completed=core_completed)
+                         core_completed=None, deferred_not_attempted=None, not_attempted=None):
+    expected = timeout_omissions(plan,exhausted,bound,attempts,core_completed=core_completed,
+        deferred_not_attempted=deferred_not_attempted, not_attempted=not_attempted)
     rejected = b2_output_omissions(plan, semantic_rejected or {}, format_rejected or {}, bound, attempts)
     if set(expected) & set(rejected):
         raise ValueError('stage_tail_conflicting_omission_causes')
@@ -239,20 +288,26 @@ def verify_tail_coverage(b2, plan, *, exhausted, bound, attempts, semantic_rejec
 
 def stock_slot_retry(binding, slot_id):
     if split_core_retry(binding) and slot_stage(binding, slot_id) == 'CORE':
-        return False
+        return slot_id in binding['core_recovery_slots'] and retry_limit(binding) == 2
     return bool(binding and (slot_id in binding['b2_slots'] or all_stage_retry(binding)
         and binding['slot_stages'].get(slot_id) in ('CORE', 'A', 'B', 'B2')))
 
 
-def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None):
+def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None, retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1):
     """Pre-Source upper bound; actual frozen slots can only reduce this."""
+    policy = retry_policy
     n = len(subjects)
     if n < 1:
         raise ValueError('scheduled_monitoring_empty_roster')
     batches = (n + 2) // 3
-    if core_timeout_retry_mode not in (None, CORE_SINGLETON_RETRY):
+    if core_timeout_retry_mode not in (None, CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2):
         raise ValueError('core_singleton_retry_mode_invalid')
-    return 2 * (1 + 3 * batches + n) + (n-batches if core_timeout_retry_mode else 0)
+    if policy not in ALL_STAGE_POLICIES:
+        raise ValueError('model_retry_policy_invalid')
+    retries = retry_limit({'policy': policy})
+    if (core_timeout_retry_mode == CORE_SINGLETON_RETRY_V2) != (policy == ALL_MODEL_STAGE_TWO_RETRY_V2 and core_timeout_retry_mode is not None):
+        raise ValueError('core_retry_policy_version_mismatch')
+    return (1 + retries) * (1 + 3 * batches + n) + (retries * (n-batches) if core_timeout_retry_mode else 0)
 
 
 def retry_policy_limits(policy, *, plan=None):
@@ -266,13 +321,13 @@ def retry_policy_limits(policy, *, plan=None):
                     or any(len(s.subjects)!=1 or len(s.security_ids)!=1 for s in plan.slots if s.stage=='B2')):
                 raise ValueError('model_b2_retry_single_market_plan_required')
             base = len(plan.slots)
-            reserves = base if policy == ALL_MODEL_STAGE_ONE_RETRY_V1 else sum(s.stage=='B2' for s in plan.slots)
+            reserves = retry_limit({'policy': policy}) * base if policy in ALL_STAGE_POLICIES else sum(s.stage=='B2' for s in plan.slots)
             if plan.core_timeout_retry_mode:
-                if policy != ALL_MODEL_STAGE_ONE_RETRY_V1:
+                if policy not in ALL_STAGE_POLICIES:
                     raise ValueError('core_singleton_requires_existing_all_stage_budget')
-                reserves += len(plan.core_recovery_slots) - sum(s.stage == 'CORE' for s in plan.slots)
+                reserves += retry_limit({'policy': policy}) * (len(plan.core_recovery_slots) - sum(s.stage == 'CORE' for s in plan.slots))
             return base,reserves,base+reserves
-        if policy == ALL_MODEL_STAGE_ONE_RETRY_V1:
+        if policy in ALL_STAGE_POLICIES:
             # No fixed population or call count exists for this policy.
             return 0,0,0
         # Legacy callers without a frozen plan retain the original US contract.
@@ -286,6 +341,8 @@ def retry_policy_limits(policy, *, plan=None):
 
 def b2_retry_binding(plan, policy=B2_PER_TICKER_ONE_RETRY_V1):
     plan.validate()
+    if policy in ALL_STAGE_POLICIES and policy != policy_for_plan(plan):
+        raise ValueError('model_retry_execution_profile_mismatch')
     if (plan.topology != 'CANONICAL_PRODUCTION' or len(plan.cohort.market_subjects)!=1
             or (policy not in FULL_RETRY_POLICIES and list(plan.cohort.market_subjects)!=['us'])):
         raise ValueError('model_b2_retry_original_us_plan_required')
@@ -301,7 +358,7 @@ def b2_retry_binding(plan, policy=B2_PER_TICKER_ONE_RETRY_V1):
         slot_stages={s.slot_id:s.stage for s in plan.slots},
         b2_slots={s.slot_id:s.subjects[0] for s in plan.slots if s.stage == 'B2' and len(s.subjects) == 1})
     if getattr(plan,'batch_local_dependencies',False):
-        if policy!=ALL_MODEL_STAGE_ONE_RETRY_V1:
+        if policy not in ALL_STAGE_POLICIES:
             raise ValueError('stage_tail_requires_existing_all_stage_budget')
         value['slot_dependencies'] = {s.slot_id:list(s.dependencies) for s in plan.slots}
     if plan.core_timeout_retry_mode:
@@ -318,11 +375,11 @@ def validate_b2_retry_binding(value):
     base,reserves,maximum = retry_policy_limits(policy)
     if policy in FULL_RETRY_POLICIES:
         base = len(value.get('slot_stages',{}))
-        reserves = base if policy == ALL_MODEL_STAGE_ONE_RETRY_V1 else len(value.get('b2_slots',{}))
+        reserves = retry_limit({'policy': policy}) * base if policy in ALL_STAGE_POLICIES else len(value.get('b2_slots',{}))
         if split_core_retry(value):
-            reserves += len(value['core_recovery_slots']) - list(value['slot_stages'].values()).count('CORE')
+            reserves += retry_limit(value) * (len(value['core_recovery_slots']) - list(value['slot_stages'].values()).count('CORE'))
         maximum = base + reserves
-    b2_count = list(value.get('slot_stages',{}).values()).count('B2') if policy == ALL_MODEL_STAGE_ONE_RETRY_V1 else reserves
+    b2_count = list(value.get('slot_stages',{}).values()).count('B2') if policy in ALL_STAGE_POLICIES else reserves
     required = {'policy','plan_sha256','base_slots','maximum','slot_stages','b2_slots'}
     if stage_tail_retry(value):
         required.add('slot_dependencies')
@@ -352,6 +409,8 @@ def validate_b2_retry_binding(value):
                     for s,ds in deps.items())):
             raise ValueError('stage_tail_dependency_binding_invalid')
     if split_core_retry(value):
+        if (value['core_timeout_retry_mode'] == CORE_SINGLETON_RETRY_V2) != (policy == ALL_MODEL_STAGE_TWO_RETRY_V2):
+            raise ValueError('core_retry_policy_version_mismatch')
         verify_core_binding(value)
     return value
 
@@ -376,7 +435,7 @@ def market_timeout_retry_cap(binding, *, retry_cap=0, retry_market='us'):
         if all_stage_retry(binding):
             if retry_market not in ('kr','us') or type(retry_cap) is not int or retry_cap != 0:
                 raise ValueError('model_all_stage_retry_scope_invalid')
-            return 1
+            return retry_limit(binding)
         if (retry_market not in ('kr','us') or type(retry_cap) is not int or retry_cap not in (0,1)
                 or retry_cap and binding['policy']!=B2_PER_TICKER_ONE_RETRY_V1):
             raise ValueError('model_combined_retry_scope_invalid')
@@ -404,7 +463,9 @@ def b2_retry_budget_bounds(binding, *, retry_cap=0, retry_market='us'):
 
 
 def confirmed_timeout(path, *, worker_pid, worker_returncode, receipt, prompt_sha256, schema_sha256,
-                      frozen_market=None):
+                      frozen_market=None, timeout_seconds=600):
+    if timeout_seconds not in (300, 600):
+        raise ValueError('model_timeout_duration_invalid')
     if (worker_returncode != 0 or receipt.get('status') != 'FAIL'
             or receipt.get('error_code') != 'TRANSPORT_TIMEOUT' or receipt.get('process_started') is not True
             or receipt.get('cli_returncode') != -9):
@@ -438,31 +499,42 @@ def confirmed_timeout(path, *, worker_pid, worker_returncode, receipt, prompt_sh
         if (any(f.is_symlink() or not f.is_file() or f.stat().st_size > cap for f,cap in caps)
                 or sha256_bytes((inputs/'prompt.txt').read_bytes()) != prompt_sha256
                 or sha256_bytes((inputs/'provider-wire-schema.json').read_bytes()) != schema_sha256
-                or dispatch['timeout_seconds'] != 600 or dispatch['sandbox'] != 'read-only'
+                or dispatch['timeout_seconds'] != timeout_seconds or dispatch['sandbox'] != 'read-only'
                 or dispatch['model'] != 'gpt-6.1-sol' or dispatch['effort'] != 'high'
                 or end['timed_out'] is not True or end['process_started'] is not True
                 or end['event_scan_truncated'] is not False or end['completed_turns'] != 0
                 or end['first_event'] != 'thread.started' or end['last_event'] != 'turn.started'
-                or end['cli_returncode'] != -9 or not 600 <= end['elapsed_seconds'] <= 630):
+                or end['cli_returncode'] != -9 or not timeout_seconds <= end['elapsed_seconds'] <= timeout_seconds + 30):
             return None
         proof = dict(attempt_id=path.name, prompt_sha256=prompt_sha256, schema_sha256=schema_sha256,
             event_sha256=hashlib.sha256(events).hexdigest(), elapsed_seconds=end['elapsed_seconds'],
             started_at=dispatch['dispatched_at'], ended_at=end['ended_at'], worker_group_reaped=True,
             remote_completion_and_billing='UNOBSERVED', error='TRANSPORT_TIMEOUT')
+        if timeout_seconds == 300:
+            proof.update(policy_version=ALL_MODEL_STAGE_TWO_RETRY_V2, timeout_seconds=300)
         validate_timeout(proof)
         return proof
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
 
-def validate_timeout(proof):
+def validate_timeout(proof, *, expected_timeout_seconds=None):
     from datetime import datetime
 
-    if (set(proof) != {'attempt_id','prompt_sha256','schema_sha256','event_sha256','elapsed_seconds',
-            'started_at','ended_at','worker_group_reaped','remote_completion_and_billing','error'}
+    fields = {'attempt_id','prompt_sha256','schema_sha256','event_sha256','elapsed_seconds',
+              'started_at','ended_at','worker_group_reaped','remote_completion_and_billing','error'}
+    seconds = 600
+    if 'policy_version' in proof or 'timeout_seconds' in proof:
+        fields.update({'policy_version', 'timeout_seconds'})
+        if proof.get('policy_version') != ALL_MODEL_STAGE_TWO_RETRY_V2 or proof.get('timeout_seconds') != 300:
+            raise ValueError('model_retry_timeout_policy_invalid')
+        seconds = 300
+    if expected_timeout_seconds is not None and seconds != expected_timeout_seconds:
+        raise ValueError('model_retry_timeout_policy_mismatch')
+    if (set(proof) != fields
             or not re.fullmatch(r'[A-Za-z0-9_.:-]+-[a-f0-9]{32}', proof['attempt_id'])
             or any(not re.fullmatch('[a-f0-9]{64}', proof[k]) for k in ('prompt_sha256','schema_sha256','event_sha256'))
-            or not 600 <= proof['elapsed_seconds'] <= 630 or proof['worker_group_reaped'] is not True
+            or not seconds <= proof['elapsed_seconds'] <= seconds + 30 or proof['worker_group_reaped'] is not True
             or proof['remote_completion_and_billing'] != 'UNOBSERVED' or proof['error'] != 'TRANSPORT_TIMEOUT'):
         raise ValueError('model_retry_timeout_proof_invalid')
     started, ended = (datetime.fromisoformat(proof[k]) for k in ('started_at','ended_at'))
@@ -508,8 +580,9 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
     if plan is not None and plan.batch_local_dependencies:
         verify_tail_coverage(b2,plan,exhausted=journal['exhausted'],bound=journal['bound'],attempts=journal['attempts'],
             semantic_rejected=semantic_rejected, format_rejected=format_rejected,
-            core_completed=journal.get('core_completed'))
-        skipped = dependency_skips(b2_retry_binding(plan,ALL_MODEL_STAGE_ONE_RETRY_V1),journal['exhausted'],
+            core_completed=journal.get('core_completed'),
+            deferred_not_attempted=journal.get('deferred_not_attempted'), not_attempted=journal.get('not_attempted'))
+        skipped = dependency_skips(b2_retry_binding(plan,policy_for_plan(plan)),journal['exhausted'],
                                    journal.get('core_completed'))
     else:
         if semantic_rejected or format_rejected:
@@ -528,13 +601,14 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
         if any(m.get('telegram_parts') != telegram_message_parts(m) for m in messages):
             raise ValueError('research_telegram_partition_drift')
     unavailable = journal['exhausted'] | semantic_rejected.keys() | format_rejected.keys()
+    never_called = set(journal.get('not_attempted', {}))
     required_slots = {s.slot_id for s in slots}
     if plan is not None and plan.core_timeout_retry_mode:
         required_slots.update(s.slot_id for s in plan.core_recovery_slots if s.slot_id in journal['used'])
     if (journal['stopped'] or journal['inherited']
             or set(journal['accepted']) != required_slots-unavailable-skipped
             or set(journal['used'])&skipped
-            or journal['used'] != set(journal['accepted']) | unavailable
+            or journal['used'] != (set(journal['accepted']) | unavailable) - never_called
             or sorted(m['message_id'] for m in messages) != sorted(expected_ids-set(omitted))
             or digest(messages) != accepted_content_sha256
             or any(m.get('NO_SEND') is not True or not m.get('text') for m in messages)):
@@ -623,12 +697,13 @@ def read_no_send_partition(cycle, *, plan, invocation_journal, archived=False):
         verify_accepted_artifact(folder, result, row['authorization'], archived=archived)
     if plan.batch_local_dependencies:
         for stage in ('CORE','A','B'):
-            expected_omissions = {t:r for t,r in omitted.items() if r['status']==stage+'_UNISSUED_TIMEOUT'
+            expected_omissions = {t:r for t,r in omitted.items() if (r['status']==stage+'_UNISSUED_TIMEOUT' or r['status'] in
+                                      {stage+'_NOT_ATTEMPTED_DEADLINE', stage+'_NOT_ATTEMPTED_BUDGET'})
                                   or stage == 'CORE' and r['status'] in CORE_RECOVERY_NOT_ATTEMPTED}
             if outputs[stage]['output'].get('unissued',{})!=expected_omissions:
                 raise ValueError('research_timeout_cold_upstream_omission_drift')
     for ticker, omission in omitted.items():
-        if (plan.batch_local_dependencies and omission['status'] != 'B2_UNISSUED_TIMEOUT'
+        if (plan.batch_local_dependencies and omission['status'] not in {'B2_UNISSUED_TIMEOUT', 'B2_NOT_ATTEMPTED_DEADLINE', 'B2_NOT_ATTEMPTED_BUDGET'}
                 and omission['status'] not in B2_OUTPUT_OMISSION_STATUSES):
             continue
         folder = plain_path(cycle/'b2'/ticker)

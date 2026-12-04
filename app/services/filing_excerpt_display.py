@@ -4,6 +4,10 @@ import re
 
 _DART_LABELS = re.compile(r'(?<![A-Za-z0-9])[A-Za-z]+-\d+[A-Za-z]*(?![A-Za-z0-9])'
     r'|임상\s*\d+(?:/\d+)?\s*상|제\s*\d+\s*기|(?<!\d)[1-4]\s*분기')
+# A source product-generation label is not a reported measurement. Require a
+# product noun so arbitrary financial codes never waive the numeric check.
+_PRODUCT_LABELS = re.compile(r'(?<![A-Za-z0-9])[A-Z]{2,8}\d{1,3}(?:[A-Z]{1,2})?'
+    r'(?=\s*(?:제품|판매|비중|세대|메모리|반도체|칩|공정|출하))')
 _PERIOD_LABELS = re.compile(
     r"(?<!\d)(?:(?:19|20)\d{2}|'\d{2}(?=\s*년\s*\d{1,2}\s*월))\s*년"
     r'(?:\s*\d{1,2}\s*월(?:\s*(?:\d{1,2}\s*일|말))?)?'
@@ -55,10 +59,13 @@ _OUTLOOK_RANGE_RULES = (
 )
 
 
-def ordinary_filing_quote(text, *, dart, preserve_period_labels=False, contract_stage=False):
+def ordinary_filing_quote(text, *, dart, preserve_period_labels=False, contract_stage=False,
+                          product_labels=False):
     measured = _PERIOD_LABELS.sub('', text) if preserve_period_labels else text
     if dart:
         measured = _DART_LABELS.sub('', measured)
+        if product_labels:
+            measured = _PRODUCT_LABELS.sub('', measured)
         if contract_stage:
             measured = _CONTRACT_STAGE_DATE.sub('', measured)
     return bool(text.strip()) and not any(c.isdigit() for c in measured)
@@ -85,7 +92,8 @@ def _conditional_contract_excerpt(text, *, preserve_clauses):
     return f"{terms['basis']} ({amount_label} 원문 참조)" + (f' · {clause}' if clause else '')
 
 
-def qualitative_filing_excerpt(text, *, dart, classification, preserve_contract_clauses=False):
+def qualitative_filing_excerpt(text, *, dart, classification, preserve_contract_clauses=False,
+                               preserve_approximation=False):
     """Keep an entire attributed assertion or leave the unsatisfied amount out of display."""
     if dart and classification == 'CONTRACT_TERMS':
         return _conditional_contract_excerpt(text, preserve_clauses=preserve_contract_clauses)
@@ -95,6 +103,13 @@ def qualitative_filing_excerpt(text, *, dart, classification, preserve_contract_
     if re.search(r'(?<![\d.,])0(?:\.0+)?\s*(?:%|percent\b|원)|\$0(?:\.0+)?(?![\d,.])', text, re.I):
         return None
     summary = text
+    if preserve_approximation and dart:
+        # Retain approximation/range status without inventing a point value or
+        # converting an attributed outlook into a realized measurement.
+        summary = re.sub(rf'(?<![\d.,+\-−]){_PERCENT}\s*수준(?:에서|으로)?\s*(?=(?:{_KR_CHANGE}))',
+                         '공시상 근사 폭으로 ', summary)
+        summary = re.sub(rf'(?<![\d.,+\-−]){_PERCENT}\s*(?:초반|중반|후반)\s*(?=(?:{_KR_CHANGE}))',
+                         '공시상 범위의 폭으로 ', summary)
     rules = _MEASURE_RULES + _OUTLOOK_RANGE_RULES if classification == 'MANAGEMENT_OUTLOOK_OR_ESTIMATE' else _MEASURE_RULES
     for pattern, replacement in rules:
         summary = pattern.sub(replacement, summary)
@@ -103,4 +118,5 @@ def qualitative_filing_excerpt(text, *, dart, classification, preserve_contract_
     # Dates and named DART labels remain literal. Any unexplained amount,
     # count, ratio or measurement range prevents the indirect rendition.
     summary = re.sub(r' +', ' ', summary).strip()
-    return summary if ordinary_filing_quote(summary, dart=dart, preserve_period_labels=True) else None
+    return summary if ordinary_filing_quote(summary, dart=dart, preserve_period_labels=True,
+        product_labels=preserve_approximation) else None

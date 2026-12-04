@@ -34,7 +34,8 @@ def offline(monkeypatch):
 
 
 def bound(stage, calls):
-    plan=SimpleNamespace(slots=[SimpleNamespace(stage=stage)]*calls,validate=lambda:None)
+    plan=SimpleNamespace(slots=[SimpleNamespace(stage=stage)]*calls,validate=lambda:None,
+                         execution_profile='SOL_61_HIGH_EXECUTION_V1')
     return research._split_stage_deadline(research.stage_deadline(plan,stage),600)
 
 

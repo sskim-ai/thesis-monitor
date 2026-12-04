@@ -35,9 +35,9 @@ class SelectedRunLedger:
                  exact_research_owner=None):
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
-        from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, roster_model_ceiling
-        from app.services.model_execution_plan import CORE_SINGLETON_RETRY
-        dynamic_retry = b2_retry_policy == ALL_MODEL_STAGE_ONE_RETRY_V1
+        from app.services.model_timeout_retry import ALL_STAGE_POLICIES, ALL_MODEL_STAGE_TWO_RETRY_V2, roster_model_ceiling
+        from app.services.model_execution_plan import CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2
+        dynamic_retry = b2_retry_policy in ALL_STAGE_POLICIES
         current_single_market = (dynamic_retry and staged_markets is True and not onboarding
             and timeout_retry_cap == 0 and set(children) == {timeout_retry_market}
             and timeout_retry_market in ('us','kr'))
@@ -45,7 +45,8 @@ class SelectedRunLedger:
                      and tuple(children['us']['subjects']) == UNIVERSE['us'])
         if (not master_id or not (current_single_market or not dynamic_retry and (set(children) == {'us', 'kr'} or single_us))
                 or core_timeout_retry_mode is not None and (not current_single_market
-                    or core_timeout_retry_mode != CORE_SINGLETON_RETRY)
+                    or core_timeout_retry_mode != (CORE_SINGLETON_RETRY_V2
+                        if b2_retry_policy == ALL_MODEL_STAGE_TWO_RETRY_V2 else CORE_SINGLETON_RETRY))
                 or len({c['generation'] for c in children.values()}) != len(children)
                 or any(c['generation'] == master_id for c in children.values())
                 or any(not c['subjects'] or len(set(c['subjects'])) != len(c['subjects']) for c in children.values())
@@ -117,7 +118,7 @@ class SelectedRunLedger:
                     or wallclock_seconds_max is None
                     or b2_retry_policy not in FULL_RETRY_POLICIES and max_models != retry_maximum
                     or dynamic_retry and max_models != roster_model_ceiling(children[timeout_retry_market]['subjects'],
-                        core_timeout_retry_mode=core_timeout_retry_mode)):
+                        core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy)):
                 raise ValueError('selected_b2_retry_new_us_campaign_required')
             self.identity['b2_retry_policy'] = b2_retry_policy
             if max_http or plan_http_market:
@@ -154,7 +155,7 @@ class SelectedRunLedger:
             maximum = 14
             if dynamic_retry:
                 maximum = roster_model_ceiling(children[timeout_retry_market]['subjects'],
-                    core_timeout_retry_mode=core_timeout_retry_mode)
+                    core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy)
             elif staged_markets:
                 from app.services.unified_stock_acquisition import UNIVERSE
                 if any(not set(c['subjects']) <= set(UNIVERSE[m]) for m,c in children.items()):
@@ -222,6 +223,7 @@ class SelectedRunLedger:
             state.update(active_markets=list(self.identity['children']), registrations={},
                 registration_pending=False, registration_markets=[], selected_subjects={}, rendered_markets={}, failed_markets={},
                 registration_revalidations={}, timeout_attempts={}, timed_out={}, timeout_exhausted=[],
+                deferred_not_attempted={}, not_attempted={},
                 semantic_rejected={}, format_rejected={}, retry_used=0, core_completed={}, core_scopes={},
                 model_outputs={}, research_source_admission=None, research_source_cutoff=None)
             previous, count = None, 0
@@ -524,7 +526,7 @@ class SelectedRunLedger:
                 cap = self.identity.get('timeout_retry_cap',0)
                 if cap or per_ticker:
                     from app.services.model_timeout_retry import (market_timeout_retry_cap, stock_slot_retry, all_stage_retry,
-                        stage_tail_retry, dependency_skips, initial_stage_done, earlier_stages_done, slot_stage, verify_core_scope)
+                        stage_tail_retry, dependency_skips, initial_stage_done, earlier_stages_done, slot_stage, verify_core_scope, slot_attempt_limit, retry_limit)
                     tail = stage_tail_retry(per_ticker)
                     stock_retry = stock_slot_retry(per_ticker, v['slot'])
                     retry_maximum = per_ticker['maximum'] if all_stage_retry(per_ticker) else self.identity['max_models']
@@ -543,7 +545,7 @@ class SelectedRunLedger:
                         if (v['slot'] in dependency_skips(per_ticker,s['timeout_exhausted'],s['core_completed'])
                                 or not split_core and not set(per_ticker['slot_dependencies'][v['slot']])<=accepted
                                 or not earlier_stages_done(per_ticker,v['stage'],accepted,s['timeout_exhausted'],s['core_completed'])
-                                or any(slot_stage(per_ticker,sid)!=v['stage'] or len(s['timeout_attempts'][sid])!=1
+                                or any(slot_stage(per_ticker,sid)!=v['stage'] or len(s['timeout_attempts'][sid]) > retry_limit(per_ticker)
                                        for sid in parked)
                                 or (bound and not initial_stage_done(per_ticker,v['stage'],
                                     s['timeout_attempts'],s['timeout_exhausted'],s['core_completed']))
@@ -568,8 +570,9 @@ class SelectedRunLedger:
                             or (not tail and any(key not in s['timeout_exhausted'] and old[-1] in s['timed_out']
                                 for key,old in s['timeout_attempts'].items() if key != v['slot']))
                             or key != 'MODEL:'+v['attempt']['attempt_id']
-                            or attempt['ordinal'] != len(bound)+1 or len(bound)>1
-                            or bound and (bound[0] not in s['timed_out']
+                            or attempt['ordinal'] != len(bound)+1
+                            or len(bound) >= (slot_attempt_limit(per_ticker, v['slot']) if per_ticker else 2)
+                            or bound and (any(prior not in s['timed_out'] for prior in bound)
                                 or (not (stock_retry or market_retry)
                                     if per_ticker else s['retry_used']>=cap)
                                 or per_ticker and s['retry_used']>=retry_maximum-per_ticker['base_slots']
@@ -619,7 +622,9 @@ class SelectedRunLedger:
 
             key, proof = v['key'], v['proof']
             call = s['used'].get(key,{})
-            validate_timeout(proof)
+            from app.services.model_timeout_retry import timeout_seconds_for_binding
+            policy = s['models'].get(call.get('market'), {}).get('b2_retry_binding')
+            validate_timeout(proof, expected_timeout_seconds=timeout_seconds_for_binding(policy))
             if (not (self.identity.get('timeout_retry_cap') or self.identity.get('b2_retry_policy')) or s['state']!='MODEL_BUDGETED'
                     or s['pending']!=key or call.get('kind')!='MODEL'
                     or any(call['attempt'][k]!=proof[k] for k in ('attempt_id','prompt_sha256','schema_sha256'))):
@@ -627,7 +632,7 @@ class SelectedRunLedger:
             s['timed_out'][key]=proof
             s['pending']=None
         elif event in ('MODEL_B2_TIMEOUT_EXHAUSTED','MODEL_SLOT_TIMEOUT_EXHAUSTED'):
-            from app.services.model_timeout_retry import stage_tail_retry
+            from app.services.model_timeout_retry import stage_tail_retry, slot_attempt_limit
             slot = v['slot']
             scope = s['models'].get(v['market'],{})
             calls = s['timeout_attempts'].get(slot,())
@@ -640,9 +645,38 @@ class SelectedRunLedger:
                         else scope.get('slot_stages',{}).get(slot) != 'B2')
                     or slot in s['timeout_exhausted'] or slot in s['semantic_rejected'] or slot in s['format_rejected']
                     or not calls or any(key not in s['timed_out'] for key in calls)
-                    or (len(calls)!=2 if per_ticker else len(calls)==1 and s['retry_used']<cap)):
+                    or (len(calls)!=slot_attempt_limit(per_ticker, slot) if per_ticker else len(calls)==1 and s['retry_used']<cap)):
                 raise ValueError('selected_model_b2_timeout_not_exhausted')
             s['timeout_exhausted'].append(slot)
+        elif event in ('MODEL_RETRY_NOT_ATTEMPTED', 'MODEL_SLOT_NOT_ATTEMPTED'):
+            from app.services.model_timeout_retry import (ALL_MODEL_STAGE_TWO_RETRY_V2, slot_attempt_limit,
+                split_core_retry, verify_core_scope)
+
+            slot, reason = v['slot'], v['reason']
+            scope = s['models'].get(v['market'], {})
+            policy = scope.get('b2_retry_binding')
+            attempts = s['timeout_attempts'].get(slot, [])
+            retry = event == 'MODEL_RETRY_NOT_ATTEMPTED'
+            if (not policy or policy['policy'] != ALL_MODEL_STAGE_TWO_RETRY_V2
+                    or slot not in scope.get('slot_ids', ()) or scope['slot_stages'].get(slot) == 'MARKET'
+                    or reason not in ('NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET')
+                    or s['pending'] or s['state'] != 'MODEL_BUDGETED'
+                    or slot in s['timeout_exhausted'] or slot in s['semantic_rejected'] or slot in s['format_rejected']
+                    or (retry and (not 0 < len(attempts) < slot_attempt_limit(policy, slot)
+                                   or any(key not in s['timed_out'] for key in attempts)))
+                    or (not retry and attempts)
+                    or any(key in s['completed'] for key in attempts)):
+                raise ValueError('selected_model_unattempted_closure_invalid')
+            s['timeout_exhausted'].append(slot)
+            s['deferred_not_attempted' if retry else 'not_attempted'][slot] = reason
+            if split_core_retry(policy) and not retry:
+                _, timeouts = _core_history(s)
+                original_scope = v['slot_scope']
+                if original_scope.get('slot_id') != slot or original_scope.get('market') != v['market']:
+                    raise ValueError('selected_unstarted_scope_mismatch')
+                verify_core_scope(policy, original_scope, accepted=s['model_outputs'], bound=s['core_scopes'],
+                    timeouts=timeouts, core_completed=s['core_completed'])
+                s['core_scopes'][slot] = original_scope
         elif event == 'MODEL_CORE_RECOVERY_CLOSED':
             from app.services.model_timeout_retry import core_recovery_closure, initial_stage_done, split_core_retry
 
@@ -920,6 +954,15 @@ class SelectedRunLedger:
         self._external()
         self._event('MODEL_CORE_RECOVERY_CLOSED',market=market,slot=parent_id,skipped=skipped)
 
+    def model_retry_not_attempted(self, slot, reason):
+        self._external()
+        self._event('MODEL_RETRY_NOT_ATTEMPTED', market=slot['market'], slot=slot['slot_id'], reason=reason)
+
+    def model_slot_not_attempted(self, slot, reason):
+        self._external()
+        self._event('MODEL_SLOT_NOT_ATTEMPTED', market=slot['market'], slot=slot['slot_id'], reason=reason,
+                    slot_scope=slot)
+
     def before_onboarding_model(self, *, market, ticker, stage, payload_sha256):
         self._external()
         runtime = self.state().get('runtime') or {}
@@ -1043,11 +1086,23 @@ class SelectedRunLedger:
             if child.plan.core_timeout_retry_mode:
                 attempts,_ = _core_history(state)
                 valid_omissions = output_rejected == expected_rejected and timed_out == timeout_omissions(
-                    child.plan, roots, state['core_scopes'], attempts, core_completed=state['core_completed'])
+                    child.plan, roots, state['core_scopes'], attempts, core_completed=state['core_completed'],
+                    deferred_not_attempted=state['deferred_not_attempted'], not_attempted=state['not_attempted'])
             else:
+                from app.services.model_timeout_retry import ALL_MODEL_STAGE_TWO_RETRY_V2
+                maximum_attempts = 3 if self.identity.get('b2_retry_policy') == ALL_MODEL_STAGE_TWO_RETRY_V2 else 2
+                for ticker, (slot, status) in list(expected.items()):
+                    if slot in state['not_attempted']:
+                        expected[ticker] = (slot, status.split('_')[0]+'_'+state['not_attempted'][slot])
                 valid_omissions = (output_rejected == expected_rejected
                     and {t:(row.get('slot_id'),row.get('status')) for t,row in timed_out.items()} == expected
-                    and all(row.get('attempts')==2 for row in timed_out.values()))
+                    and all(row.get('attempts') == (0 if row['slot_id'] in state['not_attempted'] else
+                        len(state['timeout_attempts'].get(row['slot_id'], ())))
+                        and (row.get('attempts') == maximum_attempts or
+                             row['slot_id'] in state['not_attempted'] or
+                             row.get('retry_not_attempted') == state['deferred_not_attempted'].get(row['slot_id'])
+                             and row['slot_id'] in state['deferred_not_attempted'])
+                        for row in timed_out.values()))
         else:
             valid_omissions = set(omissions)<=set(b2_slots) and all(
                 row.get('slot_id')==b2_slots[t] and row.get('status')=='B2_UNISSUED_TIMEOUT'

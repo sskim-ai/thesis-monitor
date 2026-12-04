@@ -12,7 +12,7 @@ from os.path import abspath
 from pathlib import Path
 
 from app.jobs.unified_market_snapshot import (
-    _local_lock, _local_model_binding, _local_model_runtime, _verify_local_code_pin, read_local_configuration,
+    _local_lock, _local_model_binding, _local_model_runtime, _local_execution_profile, _verify_local_code_pin, read_local_configuration,
 )
 from app.services.kis_night_collection import KisNightCustodyError, record_kis_night_custody_failure
 from app.services.preopen_base import read_preopen_base
@@ -75,10 +75,14 @@ async def run_preopen(
 def _supplement_runtime(config, settings, plan, clock):
     if not plan.contexts:
         return None, None
-    if (plan.window.collection_end - clock()).total_seconds() < 630:
+    required = max(ctx.authorization.timeout_seconds + 30 for ctx in plan.contexts.values())
+    if (plan.window.collection_end - clock()).total_seconds() < required:
         return None, 'INSUFFICIENT_PREPARATION_WINDOW'
     if settings is None:
         return None, 'MODEL_BINDING_UNAVAILABLE'
+    if any(ctx.authorization.execution_profile != _local_execution_profile(config).contract
+           for ctx in plan.contexts.values()):
+        return None, 'BASE_REQUEST_EXECUTION_POLICY_MISMATCH'
     try:
         binding = _local_model_binding(config)
         secrets = tuple(v.get_secret_value() if hasattr(v, 'get_secret_value') else str(v)
@@ -86,7 +90,7 @@ def _supplement_runtime(config, settings, plan, clock):
         root = _local_model_runtime(plan.frozen['invocation_run_id'], reuse_invocation=True)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return None, 'MODEL_BINDING_UNAVAILABLE'
-    return dict(binding=binding, runtime_root=root, secrets=secrets), None
+    return dict(binding=binding, runtime_root=root, spacing_root=root.parent / 'model-call-pacing', secrets=secrets), None
 
 
 def _recovery_root(plan):
@@ -142,7 +146,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             supplement_status = 'CODE_PIN_UNAVAILABLE'
         else:
             try:
-                plan = prepare_supplement(opening, market, window, base, run_roots[market])
+                plan = prepare_supplement(opening, market, window, base, run_roots[market], now=clock())
             except (OSError, ValueError):
                 supplement_status = 'BASE_RENDER_INPUT_UNAVAILABLE'
         if supplement_status:

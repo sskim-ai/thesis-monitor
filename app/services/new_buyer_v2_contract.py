@@ -11,6 +11,7 @@ PROMPT_VERSION = 'newbuyer-b2-v2-qualified-multiple-context-v2'
 SCHEMA_VERSION = 'newbuyer-b2-v2-closed-output-v1'
 BUSINESS_METHOD_PROMPT_SUFFIX = '-business-method-link-v1'
 DART_CONTRACT_CLAUSES_SUFFIX = '-dart-contract-clauses-v2'
+QUALITY_CONTEXT_PROMPT_SUFFIX = '-business-quality-v2'
 PROMPT = '''Judge only the NewBuyer fundamental/valuation attractiveness in this frozen shadow request.
 Use only the provided qualified usable valuation facts. SUPPORTIVE, NEUTRAL and
 BURDENSOME are economic MODEL_JUDGED interpretations, not source facts.
@@ -226,6 +227,15 @@ Do not normalize from a sector label. If the evidence cannot establish recurrenc
 explain that limit without inventing a basis or repeating backend availability notices.
 Separate the current price judgment, any adopted historical scenario and the condition that
 would change the economic action. Keep Holder and technical timing independent.
+'''
+    if QUALITY_CONTEXT_PROMPT_SUFFIX in model_input.get('prompt_version', ''):
+        from app.services.business_quality_guidance import BUSINESS_QUALITY_GUIDANCE
+        prompt += '\n' + BUSINESS_QUALITY_GUIDANCE + '''
+A qualified filing per-share denominator remains a reported source observation when
+current-price comparability or historical coverage is missing. Keep its filing date,
+period and common-share basis; never manufacture a current multiple from a conflicted
+quote. Cite the supplied occurrence IDs if you use the denominator in your judgment.
+A denominator display alone neither selects a value scenario nor proves cheapness.
 '''
     if 'valuation_method_owner' in model_input:
         from app.services.valuation_method_owner import B2_PROMPT

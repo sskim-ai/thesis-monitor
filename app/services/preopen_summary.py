@@ -149,8 +149,11 @@ def _conditions(row):
 def _omission(status):
     if status.endswith('_UNISSUED_TIMEOUT'):
         return f"{status.split('_', 1)[0]} · 본 분석 시간 초과 · 상세 미완료"
+    from app.services.monitoring_summary import RECOVERY_OMISSION_LABELS
+
     return {
         **B2_OUTPUT_OMISSION_LABELS,
+        **RECOVERY_OMISSION_LABELS,
         'UNKNOWN_LIMIT': '제한 근거 · 신규·보유 판단 미확정',
         'LEGACY': '과거 형식 · 구조화 판단 미확보',
     }.get(status, '본 분석 미완료 · 상세 미발행')

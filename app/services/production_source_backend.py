@@ -203,13 +203,15 @@ class CanonicalProductionSourceBackend:
         market_inputs(root, frozen, outcome, policy)
         regular_kr = (plan.market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr'
                       and root.name == 'source' and root.parent.name == 'kr-' + frozen['sessions']['kr'])
-        if regular_kr:
+        if regular_kr or exact_research and plan.market == 'kr':
             from app.services.historical_valuation_service import freeze_kr_history
-            from app.services.retained_ecos_usd_close import freeze_retained_usd_close
             securities = {ticker: (source['security']['canonical_security_id'], source['security']['corp_code'])
                           for ticker, source in frozen['candidate']['financial_plans'].items()}
             await _source_sync(freeze_kr_history, root, frozen['sessions']['kr'], plan.subjects,
-                               cutoff=frozen.get('frozen_at'), expected_securities=securities)
+                               cutoff=frozen.get('frozen_at'), expected_securities=securities,
+                               retained_root=frozen['research_kr_archive_root'] if exact_research else None)
+        if regular_kr:
+            from app.services.retained_ecos_usd_close import freeze_retained_usd_close
             await _source_sync(freeze_retained_usd_close, root, frozen)
         seal = await _source_sync(seal_collection, root,
             seal_path=root.parent/'source-seal.json', frozen=frozen, outcome=outcome)
@@ -217,7 +219,10 @@ class CanonicalProductionSourceBackend:
         child, proof = await _source_sync(prepare_child, root=root, frozen=frozen, outcome=outcome,
             policy=policy, registration_owner=registration_owner, kis_plan=kis_plan, enabled=True,
             execution_generation=execution_generation, mixed_limitations=mixed_limitations,
-            batch_local_dependencies=run_ledger.identity.get('b2_retry_policy')=='ALL_MODEL_STAGE_ONE_RETRY_V1',
+            batch_local_dependencies=run_ledger.identity.get('b2_retry_policy') in (
+                'ALL_MODEL_STAGE_ONE_RETRY_V1', 'ALL_MODEL_STAGE_TWO_RETRY_V2'),
+            execution_profile=('SOL_61_HIGH_EXECUTION_V2' if run_ledger.identity.get('b2_retry_policy')
+                == 'ALL_MODEL_STAGE_TWO_RETRY_V2' else 'SOL_61_HIGH_EXECUTION_V1'),
             **(dict(core_timeout_retry_mode=run_ledger.identity['core_timeout_retry_mode'])
                if run_ledger.identity.get('core_timeout_retry_mode') else {}),
             on_cancel=lambda result: result[0].owner.close())

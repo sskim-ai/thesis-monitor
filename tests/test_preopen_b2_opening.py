@@ -105,7 +105,7 @@ def setup(tmp_path, monkeypatch):
         if ticker in behaviors and isinstance(behaviors[ticker], ValueError):
             raise behaviors[ticker]
         auth=Auth(ticker=ticker, request_sha256=digest(ticker), prompt_sha256=digest("prompt"),
-                  schema_sha256=digest("schema"), authority_sha256=digest("authority"))
+                  schema_sha256=digest("schema"), authority_sha256=digest("authority"), timeout_seconds=600)
         return SimpleNamespace(request={"ticker":ticker}, authorization=auth, current_binding={}, descriptor_sha256=digest(ticker))
     def finish(ctx, accepted):
         return {"message_id":ctx.authorization.ticker,"text":accepted["text"],"NO_SEND":True}
@@ -164,7 +164,8 @@ def test_eligibility_input_isolation_and_reused_accepted(setup):
 def test_unusable_optional_context_cache_preserves_original_omissions(setup, tmp_path):
     (tmp_path / "render-contexts").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     rows, report = setup.complete(setup.prepare())
-    assert not setup.calls and not report["planned"] and report["deferred"] == len(setup.tickers)
+    assert not setup.calls and not report["planned"] and report["deferred"] == len(setup.tickers) + 1
+    assert rows['CORE']['status'] == 'EARLIER_STAGE_CONTINUATION_UNAVAILABLE'
     assert all(rows[t]["status"] == "BASE_RENDER_INPUT_UNAVAILABLE" for t in setup.tickers)
 
 
@@ -218,7 +219,8 @@ def test_completed_worker_raw_recovered_offline_after_admission_closed(setup, mo
     assert rows[ticker]["status"] == "RENDERED_COMPLETED" and not setup.calls
     assert report["model_calls"] == report["cli_started_observed"] == 1
     assert report["evidence"][ticker]["accepted_sha256"] == digest({"text": ticker, "status": "PASS"})
-    assert report["deferred"] == len(setup.tickers) - 1
+    assert report["deferred"] == len(setup.tickers)
+    assert rows['CORE']['status'] == 'EARLIER_STAGE_CONTINUATION_UNAVAILABLE'
 
 
 def test_timeout_semantic_failure_and_render_reject_do_not_block_peers(setup):
@@ -237,7 +239,7 @@ def test_common_failure_stops_following_and_stays_stopped_on_restart(setup,code)
     first=next(iter(p.contexts)); setup.behavior[first]=ModelTransportError(code)
     for _ in range(2):
         _, report=setup.complete(p)
-        assert report["failed"]==1 and report["deferred"]==3
+        assert report["failed"]==1 and report["deferred"]==4
     assert setup.calls==[first]
 
 
@@ -245,7 +247,7 @@ def test_common_failure_stops_following_and_stays_stopped_on_restart(setup,code)
 def test_each_ticker_must_have_full_window_at_admission(setup, spare, calls):
     setup.window.collection_end=START+timedelta(seconds=spare)
     _, report=setup.complete(setup.prepare())
-    assert report["reserved"]==report["model_calls"]==calls and report["deferred"]==4-calls
+    assert report["reserved"]==report["model_calls"]==calls and report["deferred"]==5-calls
 
 
 def test_window_rechecked_after_each_result(setup):
@@ -253,7 +255,7 @@ def test_window_rechecked_after_each_result(setup):
     first=next(iter(p.contexts))
     setup.behavior[first]=lambda: setup.now.__setitem__(0,setup.window.collection_end-timedelta(seconds=600))
     rows, report=setup.complete(p)
-    assert setup.calls==[first] and report["reserved"]==1 and report["deferred"]==3
+    assert setup.calls==[first] and report["reserved"]==1 and report["deferred"]==4
     assert all(rows[t]["status"]=="INSUFFICIENT_PREPARATION_WINDOW" for t in setup.tickers if t!=first)
 
 
@@ -263,7 +265,7 @@ def test_lease_busy_no_intents_and_prior_time_deferral_order(setup):
     p=setup.prepare()
     assert list(p.contexts)[:2]==["GAMMA","BETA"]
     _, report=setup.complete(p,unavailable="LOCK_BUSY")
-    assert not setup.calls and report["reserved"]==0 and report["deferred"]==4
+    assert not setup.calls and report["reserved"]==0 and report["deferred"]==5
 
 
 def test_changed_base_does_not_grant_another_attempt(setup):
@@ -272,7 +274,8 @@ def test_changed_base_does_not_grant_another_attempt(setup):
     setup.base.terminal["changed"]=True
     rows, report=setup.complete(setup.prepare())
     assert len(setup.calls)==4 and report["planned"]==0
-    assert set(r["status"] for r in rows.values())=={"BASE_REQUEST_CONTRACT_INCOMPATIBLE"}
+    assert {rows[t]["status"] for t in setup.tickers}=={"BASE_REQUEST_CONTRACT_INCOMPATIBLE"}
+    assert rows['CORE']['status'] == 'EARLIER_STAGE_CONTINUATION_UNAVAILABLE'
 
 
 @pytest.mark.parametrize("group_reaped", [False, None])
@@ -286,7 +289,7 @@ def test_unconfirmed_worker_stops_opening_independent_of_failed_candidate_contex
     assert rows[first]["status"] == "TRANSPORT_TIMEOUT"
     assert all(rows[t]["status"] == "WORKER_GROUP_CLEANUP_UNCONFIRMED" for t in later)
     assert report["reserved"] == report["model_calls"] == report["failed"] == 1
-    assert report["deferred"] == len(later)
+    assert report["deferred"] == len(later) + 1
     source = supplement._outcome_path(plan, first) / "outcome.json"
     outcome = load_json(source)
     assert outcome["observation"]["worker_group_reaped"] is group_reaped
@@ -333,7 +336,8 @@ def test_confirmed_group_during_restart_permits_saved_recovery_and_peer_dispatch
     monkeypatch.setattr(supplement, "_save_outcome", real_save)
     rows, _ = setup.complete(setup.prepare())
     assert setup.calls == list(plan.contexts)
-    assert all(r["status"] == "RENDERED_COMPLETED" for r in rows.values())
+    assert all(rows[t]["status"] == "RENDERED_COMPLETED" for t in setup.tickers)
+    assert rows['CORE']['status'] == 'EARLIER_STAGE_CONTINUATION_UNAVAILABLE'
 
 
 def test_stopped_opening_can_reuse_accepted_without_peer_dispatch(setup):
@@ -355,7 +359,8 @@ def test_restored_armed_guard_uses_bound_positive_exit_observation(setup, monkey
     with pytest.raises(asyncio.CancelledError):
         setup.complete(plan)
     def recovered(root, run_id, ticker):
-        assert ticker == first
+        if ticker != first:
+            return {}
         return dict(invocation=run_id + "-" + "a"*32, worker_dispatched=True, worker_group_reaped=True,
                     cli_started=True, worker_group_checked_at=START.isoformat())
     monkeypatch.setattr(production_model_transport, "saved_b2_observation", recovered)

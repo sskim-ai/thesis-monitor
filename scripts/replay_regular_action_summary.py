@@ -5,7 +5,9 @@ from pathlib import Path
 
 from app.services.monitoring_summary import summary_message, telegram_message_parts, verify_summary_message
 from app.services.preopen_roster import roster_projection
-from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY, project_regular_summary
+from app.services.regular_summary_presentation import (
+    REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARIES, project_regular_summary,
+)
 from app.services.research_no_send_run import PARTIAL, TERMINAL
 from app.services.research_request_storage import load_stage_request
 from app.services.unified_run_artifacts import durable_json, load_json
@@ -59,7 +61,7 @@ def _redacted_request(cycle, review_root, receipt, binding):
     return dict(**header, snapshot=snapshot, inputs=inputs)
 
 
-def replay(cycle, *, review_root=None):
+def replay(cycle, *, review_root=None, presentation_version=REGULAR_ACTION_SUMMARY):
     terminal = load_json(cycle / 'terminal.json')
     originals = terminal['messages']
     if (terminal['status'] not in {PARTIAL, TERMINAL} or terminal['normal_messages_sent'] is not False
@@ -89,15 +91,15 @@ def replay(cycle, *, review_root=None):
     context = project_regular_summary(market=market, generation=generation, subjects=subjects, roster=roster,
         market_decision=market_row['output'], cores=_rows(request['inputs'], 'CORE', 'cores'),
         decisions={key: normalize_decision(value) for key, value in _rows(request['inputs'], 'B', 'decisions').items()},
-        b2_rows=request['inputs']['B2']['output']['rows'])
+        b2_rows=request['inputs']['B2']['output']['rows'], presentation_version=presentation_version)
     new = summary_message(market=market, generation=generation, subjects=subjects, messages=originals[2:],
         omitted=omitted, completed=completed, cutoff=binding['cutoff'], market_message=originals[0],
-        presentation_version=REGULAR_ACTION_SUMMARY, regular_context=context)
+        presentation_version=presentation_version, regular_context=context)
     new.update(NO_SEND=True, snapshot_sha256=old['snapshot_sha256'], telegram_parts=telegram_message_parts(new))
     messages = [originals[0], new, *originals[2:]]
     verify_summary_message(messages=messages, market=market, subjects=subjects, omitted=omitted,
         expected_cutoff=binding['cutoff'], expected_generation=generation, expected_completed=completed,
-        expected_presentation=REGULAR_ACTION_SUMMARY)
+        expected_presentation=presentation_version)
     scope = originals[:1] + originals[2:]
     if digest(scope) != digest(messages[:1] + messages[2:]):
         raise ValueError('regular_summary_replay_changed_market_or_detail')
@@ -123,8 +125,10 @@ def main():
     parser.add_argument('cycle', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--review-root', type=Path, help='Review package root for its documented credential-query redaction')
+    parser.add_argument('--presentation-version', choices=sorted(REGULAR_ACTION_SUMMARIES),
+                        default=REGULAR_ACTION_SUMMARY)
     args = parser.parse_args()
-    old, new, proof = replay(args.cycle, review_root=args.review_root)
+    old, new, proof = replay(args.cycle, review_root=args.review_root, presentation_version=args.presentation_version)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'before.txt').write_text(old['text'] + '\n', encoding='utf-8')
     (args.output / 'after.txt').write_text(new['text'] + '\n', encoding='utf-8')
