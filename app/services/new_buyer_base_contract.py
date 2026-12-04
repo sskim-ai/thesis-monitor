@@ -88,6 +88,13 @@ def timing(subject):
                   relation='INSIDE' if inside else 'BELOW' if current < low else 'ABOVE',
                   evidence_refs=sorted(set(row['evidence_refs'] + [price['ref_id']])),
                   reason='EXACT_SELECTED_ZONE_RELATION')
+    if 'entry_execution_context' in subject:
+        from app.services.entry_execution_context import timing_with_execution
+        execution = subject['entry_execution_context']
+        if (execution['context_sha256'] != subject['frozen_authority']['context']
+                or execution['price'] != subject['current_price']):
+            raise ValueError('entry_execution_subject_binding_mismatch')
+        result = timing_with_execution(result, execution)
     return result
 
 
@@ -106,7 +113,7 @@ def wait_reasons(subject, state):
     caution = sorted(set(cap['confidence'] + cap['quality']))
     if caution or business_state(subject) == 'INSUFFICIENT':
         reasons['CONFIDENCE_UNCERTAINTY'] = caution
-    if entry['state'] == 'WAIT_FOR_ZONE':
+    if entry['state'] in {'WAIT_FOR_ZONE', 'WAIT_FOR_CONFIRMATION'}:
         reasons['NO_CLEAN_ENTRY'] = entry['evidence_refs']
     elif entry['state'] == 'UNRESOLVED':
         reasons['ENTRY_TIMING_UNRESOLVED'] = []

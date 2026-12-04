@@ -201,6 +201,10 @@ class CanonicalProductionSourceBackend:
         run_ledger.source_captured(plan.market)
         require_captured_phase(root, frozen, outcome, 'stocks')
         market_inputs(root, frozen, outcome, policy)
+        if exact_research and plan.market == 'kr':
+            from app.services.retained_kr_completed_market import freeze_retained_kr_completed_market
+
+            await _source_sync(freeze_retained_kr_completed_market, root, frozen, policy=policy)
         regular_kr = (plan.market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr'
                       and root.name == 'source' and root.parent.name == 'kr-' + frozen['sessions']['kr'])
         if regular_kr:

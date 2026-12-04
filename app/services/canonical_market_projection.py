@@ -645,14 +645,51 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
     cross = None
     if market == 'kr':
         value = deepcopy(component['value'])
+        field_origins = {key: 'market_sources/component/value/' + key
+                         for key in ('indices', 'sectors', 'breadth', 'breadth_by_scope')}
+        retained = packet['market_sources'].get('retained_completed_context')
+        retained_fields = []
+        if retained is not None:
+            from app.services.retained_kr_completed_market import CONTRACT as retained_contract
+
+            require(retained.get('contract') == retained_contract
+                and retained.get('generation_id') == packet['market_sources']['run_id']
+                and retained.get('target_session') == component['session']
+                and datetime.fromisoformat(retained['research_cutoff']) == datetime.fromisoformat(seed['started_at'])
+                and retained.get('new_financial_http') == retained.get('new_model_calls') == 0,
+                'kr_retained_completed_market_scope_mismatch')
+            require(retained['status'] in {'AVAILABLE_SAME_COMPLETED_SESSION', 'OPTIONAL_UNAVAILABLE'},
+                'kr_retained_completed_market_status_invalid')
+            if retained['status'] == 'AVAILABLE_SAME_COMPLETED_SESSION':
+                require(retained.get('current_price_replaced') is False
+                    and digest(retained['value']) == retained['value_sha256']
+                    and datetime.fromisoformat(retained['original_source_time'])
+                        <= datetime.fromisoformat(retained['original_received_at'])
+                        <= datetime.fromisoformat(retained['original_completed_at'])
+                        <= datetime.fromisoformat(retained['research_cutoff']),
+                    'kr_retained_completed_market_time_or_value_mismatch')
+                for key in ('sectors', 'breadth', 'breadth_by_scope'):
+                    if not value.get(key) and retained['value'].get(key):
+                        value[key] = deepcopy(retained['value'][key])
+                        field_origins[key] = 'market_sources/retained_completed_context/value/' + key
+                        retained_fields.append(key)
         flow=packet['market_sources'].get('aggregate_flows',{})
+        flow_origin = 'market_sources/aggregate_flows/value/market_flows/'
+        flow_observed = component['original_source_time']
+        if (flow.get('status') != 'AVAILABLE_AGGREGATE_ONLY' and retained is not None
+                and retained['status'] == 'AVAILABLE_SAME_COMPLETED_SESSION'
+                and retained.get('aggregate_flows', {}).get('status') == 'AVAILABLE_AGGREGATE_ONLY'):
+            flow = retained['aggregate_flows']
+            flow_origin = 'market_sources/retained_completed_context/aggregate_flows/value/market_flows/'
+            flow_observed = retained['original_source_time']
+            retained_fields.append('aggregate_flows')
         if flow.get('status')=='AVAILABLE_AGGREGATE_ONLY':
             from app.services.unified_aggregate_owners import validate_aggregate_flow_rows
             from app.services.market_cross_section_service import MarketFlowFact
             view=flow['value']
             require(flow['owner_contract']==view['contract']=='kiwoom-aggregate-flows-reference-v1'
                 and digest(view)==flow['value_sha256'] and view['session']==component['session']
-                and flow['original_source_time']==component['original_source_time']
+                and flow['original_source_time']==flow_observed
                 and view['scope']=='AGGREGATE_ONLY_SOURCE_REFERENCE'
                 and view['concentration']==[] and view['concentration_eligible'] is False
                 and view['full_market_parent'] is False and view['economic_use'] is False,
@@ -679,24 +716,27 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
             if kind=='market_cross_section_index':
                 indices=[i for i,r in enumerate(value['indices']) if r['symbol']==f['fields']['symbol']]
                 require(len(indices)==1,'kr_index_occurrence_ambiguous')
-                refs[f['fact_id']]=['market_sources/component/value/indices/'+str(indices[0])]
+                refs[f['fact_id']]=[field_origins['indices']+'/'+str(indices[0])]
             elif kind=='market_cross_section_sector':
                 indices=[i for i,r in enumerate(value['sectors']) if r.get('source_ref')==f['fields'].get('source_ref')]
                 require(len(indices)==1,'kr_sector_occurrence_ambiguous')
-                refs[f['fact_id']]=['market_sources/component/value/sectors/'+str(indices[0])]
+                refs[f['fact_id']]=[field_origins['sectors']+'/'+str(indices[0])]
             elif kind=='market_flow':
                 indices=[i for i,r in enumerate(value['market_flows']) if r['source_ref']==f['fields']['source_ref']]
                 require(len(indices)==1,'kr_aggregate_flow_occurrence_ambiguous')
-                refs[f['fact_id']]=['market_sources/aggregate_flows/value/market_flows/'+str(indices[0])]
+                refs[f['fact_id']]=[flow_origin+str(indices[0])]
                 if flow.get('status')=='AVAILABLE_AGGREGATE_ONLY':
                     f['fields'].update(renderer_only=True,today_signal_eligible=False)
             elif kind in {'market_breadth_counts', 'market_breadth_returns'} and f['fields'].get('market_scope'):
                 indices = [i for i, row in enumerate(value['breadth_by_scope'])
                            if row['scope'] == f['fields']['market_scope']]
                 require(len(indices) == 1, 'kr_scoped_breadth_occurrence_ambiguous')
-                refs[f['fact_id']] = [f'market_sources/component/value/breadth_by_scope/{indices[0]}/breadth']
+                refs[f['fact_id']] = [field_origins['breadth_by_scope']+f'/{indices[0]}/breadth']
             else:
-                refs[f['fact_id']]=['market_sources/component/value/breadth']
+                refs[f['fact_id']]=[field_origins['breadth']]
+            if retained_fields and any('/retained_completed_context/' in path for path in refs[f['fact_id']]):
+                f['fields']['retained_completed_session_reference'] = True
+                f['fields']['original_observed_at'] = retained['original_source_time']
     else:
         observations = component['value']['observations']
         require(observations, 'us_mandatory_market_source_missing')
@@ -796,11 +836,21 @@ def _project_market_context(packet, seed, graph, *, expected_authority_sha256, e
         source['night_futures_ownership'] = night_ownership
         if not night_rows and not night_ownership.get('period_only_hashes'):
             source['optional_denials']['night_futures'] = deepcopy(night_ownership)
+    if market == 'kr' and retained is not None:
+        reference = {key: deepcopy(retained[key]) for key in (
+            'contract', 'status', 'reason', 'target_session', 'research_cutoff',
+            'original_source_time', 'original_received_at', 'original_source_seal_sha256',
+            'original_aggregate_receipt_sha256', 'new_financial_http', 'new_model_calls') if key in retained}
+        reference['used_fields'] = retained_fields
+        reference['current_indices_retained'] = False
+        source['retained_completed_market_reference'] = reference
     projected = dict(market=market, assessment_date=assessed.isoformat(), generated_at=cutoff.isoformat(),
         **execution_metadata, market_context=source)
     parity = validate_market_packet_session_parity(projected)
     require(parity['status'] == 'PASS', 'market_projected_session_invalid')
     context = consumer.market_context(projected)
+    if market == 'kr' and retained is not None:
+        context['retained_completed_market_reference'] = deepcopy(reference)
     boundary = consumer.numeric_boundary(context, source)
     aliases = numeric_alias_audit(context, source)
     require(context['parity_status'] == boundary['status'] == 'PASS', 'market_consumer_parity_failed')

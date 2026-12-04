@@ -128,8 +128,11 @@ class CanonicalMonitoringDomain:
                             self.valuation_method_inputs = {}
                         self.valuation_method_inputs[t] = inputs
                         ctx['valuation_method_inputs'] = methods.model_inputs(inputs)
-                        schemas[t]['properties']['valuation_method_proposals'] = methods.schema(inputs)
-                        schemas[t]['required'].append('valuation_method_proposals')
+                        field = ('valuation_method_reviews' if inputs.get('method_review_version') == 2
+                                 else 'valuation_method_proposals')
+                        schemas[t]['properties'][field] = (methods.review_schema(inputs)
+                            if field == 'valuation_method_reviews' else methods.schema(inputs))
+                        schemas[t]['required'].append(field)
             schema=add_limits(c.schemas.obj({'decisions':c.schemas.obj(schemas)}),self.prepared,spec['subjects'])
             from app.services.provider_valuation_calibration_context import context_prompt
             extra = '\n' + context_prompt(contexts) if any('valuation_context' in ctx for ctx in contexts.values()) else ''
@@ -148,8 +151,9 @@ class CanonicalMonitoringDomain:
                           ' duties and provisional NewBuyer contract; B2 evaluates the economic stance.'
                           ' Never offset active material risk with a historical price relationship.')
             if any('valuation_method_inputs' in ctx for ctx in contexts.values()):
-                from app.services.valuation_method_owner import PROMPT
-                extra += '\n' + PROMPT
+                from app.services.valuation_method_owner import PROMPT, REVIEW_PROMPT
+                extra += '\n' + (REVIEW_PROMPT if any(ctx.get('valuation_method_inputs', {}).get(
+                    'method_review_version') == 2 for ctx in contexts.values()) else PROMPT)
             requests.append(self.capture('pass-b',spec,contexts,schema,c.schemas.B_PROMPT+'\n'+c.LIMIT_PROMPT+extra))
         self.freeze_stage('pass-b',requests)
         return requests
@@ -160,7 +164,8 @@ class CanonicalMonitoringDomain:
         accepted={}
         for t in self.partition(spec):
             original = raw['decisions'][t]
-            decision = {key: value for key, value in original.items() if key != 'valuation_method_proposals'}
+            decision = {key: value for key, value in original.items()
+                        if key not in ('valuation_method_proposals', 'valuation_method_reviews')}
             snapshot_context = self.valuation_context(t)
             if snapshot_context is not None:
                 from app.services.provider_valuation_calibration_context import validate_calibration_output
@@ -176,11 +181,16 @@ class CanonicalMonitoringDomain:
                 from app.services import valuation_method_owner as methods
                 if not hasattr(self, 'valuation_method_bundles'):
                     self.valuation_method_bundles = {}
-                bundle = methods.compile_bundle(self.valuation_method_inputs[t], original['valuation_method_proposals'],
-                    accepted_b=row, context=self.bctx[t])
+                inputs = self.valuation_method_inputs[t]
+                if inputs.get('method_review_version') == 2:
+                    bundle = methods.compile_review_bundle(inputs, original['valuation_method_reviews'],
+                        accepted_b=row, context=self.bctx[t])
+                else:
+                    bundle = methods.compile_bundle(inputs, original['valuation_method_proposals'],
+                        accepted_b=row, context=self.bctx[t])
                 self.valuation_method_bundles[t] = bundle
                 p.write(dest/(t+'-valuation-method-owner.json'), bundle)
-            elif 'valuation_method_proposals' in original:
+            elif {'valuation_method_proposals', 'valuation_method_reviews'} & original.keys():
                 raise ValueError('valuation_method_proposal_without_frozen_authority')
         p.write(dest/'accepted.json',accepted)
         self.brows.update(accepted)

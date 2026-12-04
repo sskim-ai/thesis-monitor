@@ -138,7 +138,15 @@ def test_exact_owner_routes_to_common_model_validate_render(tmp_path, monkeypatc
         assert finding['current']['action']==action
         assert finding['review']['state']==action
         assert finding['adjudication']['output']==reviewed_output(private,action)
-        assert finding['adjudication']['request_context_sha256']==digest(private)
+        requests = list((tmp_path/'common'/'unified-snapshot-runs').glob('**/b2/'+ticker+'/request.json'))
+        assert len(requests) == 1
+        actual = json.loads(requests[0].read_bytes())
+        semantic = actual.get('semantic_input', actual['provider_request']['input'])
+        consumed = semantic['personal_holder_context']
+        assert consumed['projection'] == private['projection']
+        assert finding['adjudication']['request_context_sha256'] == digest(consumed)
+        assert finding.get('quantitative_context') == consumed.get('quantitative_context')
+        assert 'quantitative_context' in consumed
         if private['projection']['context']['future_scenarios']:
             assert '미래 가정 1:' in finding['text']
             assert '미체결·체결 전 조건 실패 시 추가 거래는 없습니다.' in finding['text']

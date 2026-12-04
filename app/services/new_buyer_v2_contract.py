@@ -230,6 +230,18 @@ would change the economic action. Keep Holder and technical timing independent.
     if 'valuation_method_owner' in model_input:
         from app.services.valuation_method_owner import B2_PROMPT
         prompt += '\n' + B2_PROMPT
+        if 'method_review_audit' in model_input.get('valuation_method_catalog', {}):
+            from app.services.valuation_method_owner import B2_REVIEW_PROMPT
+            prompt += '\n' + B2_REVIEW_PROMPT
+    if 'entry_execution_context' in model_input:
+        prompt += '''
+The backend entry_execution_context uses the same selected candidate, target, stop,
+obstacles and current-price RR as final presentation. timing_context.relation is
+price location only. INSIDE with WAIT_FOR_CONFIRMATION is not a favorable entry:
+explain the supplied concrete execution limitation without changing economics.
+Historical reclaim observations and a current fixed-line recovery are different
+observations. Never use a hypothetical support-entry RR as current-price RR.
+'''
     if 'personal_holder_context' in model_input:
         prompt += '\n' + model_input['personal_holder_context']['instructions']
     if 'native_technical_context' not in model_input:

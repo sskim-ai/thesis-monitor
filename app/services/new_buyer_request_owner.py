@@ -94,7 +94,8 @@ def economic_price_diagnostics(official, model_input, blocked=()):
 
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
-                  step2_quality=False, compact_wire=False, personal_holder_context=None):
+                  step2_quality=False, compact_wire=False, personal_holder_context=None,
+                  compact_wire_contract=compact.CONTRACT):
     if not enabled:
         return None
     before = digest([v1_request,coverage,census,legacy_records,confidence])
@@ -160,6 +161,10 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                 or scenario['evidence_ref'] not in model_input['timing_refs']):
             raise ValueError('v2_selected_entry_scenario_mismatch')
         model_input['selected_entry_scenario'] = deepcopy(scenario)
+    if 'entry_execution_context' in subject:
+        model_input['entry_execution_context'] = deepcopy(subject['entry_execution_context'])
+        model_input['prompt_version'] += '-entry-execution-v1'
+        model_input['schema_version'] += '-entry-execution-v1'
     if 'technical_structure_context' in subject:
         model_input['technical_structure_context'] = deepcopy(subject['technical_structure_context'])
         model_input['prompt_version'] += '-entry-structure'
@@ -274,6 +279,10 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         attach_semantic(model_input, subject['valuation_method_owner'])
     if personal_holder_context is not None:
         from app.services.exact_research_holder_review import validate_context
+        if compact_wire and compact_wire_contract == compact.CONTRACT:
+            from app.services.exact_research_holder_review import enrich_context
+            personal_holder_context = enrich_context(personal_holder_context, subject['current_price'],
+                selected_entry_scenario=subject.get('selected_entry_scenario'))
         validate_context(personal_holder_context)
         if personal_holder_context['ticker'] != model_input['ticker']:
             raise ValueError('personal_holder_b2_subject_changed')
@@ -286,7 +295,8 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         stance_capability=branches)
     schema = contract.output_schema(model_input)
     if compact_wire:
-        provider, input_projection, projection = _compact_provider(model_input, schema)
+        provider, input_projection, projection = _compact_provider(
+            model_input, schema, wire_contract=compact_wire_contract)
         wire = provider['response_schema']
     else:
         wire, projection = project_provider_wire_schema(v1.obj(dict(new_buyer_shadow=schema)))
@@ -316,7 +326,7 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
     if digest([v1_request,coverage,census,legacy_records,confidence]) != before:
         raise ValueError('v2_authority_mutation')
     if compact_wire:
-        request.update(contract=compact.CONTRACT, semantic_input=model_input,
+        request.update(contract=compact_wire_contract, semantic_input=model_input,
                        semantic_input_sha256=digest(model_input), input_projection=input_projection)
     return sealed(request)
 
@@ -344,19 +354,20 @@ def _required_order_only(schema):
     return result
 
 
-def _compact_provider(model_input, internal):
+def _compact_provider(model_input, internal, *, wire_contract=compact.CONTRACT):
     from app.services.model_input_projection import project_context, projection_receipt
 
     wire_input, _ = project_context('B2', model_input)
-    wire, schema_projection = compact.wire_schema(internal)
-    provider = dict(prompt=compact.output_instructions(contract.prompt_for(model_input)),
+    wire, schema_projection = compact.wire_schema(internal, wire_contract=wire_contract)
+    provider = dict(prompt=compact.output_instructions(contract.prompt_for(model_input),
+                                                     wire_contract=wire_contract),
                     input=wire_input, response_schema=wire)
     return provider, projection_receipt('B2', [model_input['ticker']], model_input, provider,
                                         validation_schema=internal), schema_projection
 
 
 def is_compact(request):
-    return request.get('contract') == compact.CONTRACT
+    return request.get('contract') in compact.SUPPORTED_CONTRACTS
 
 
 def semantic_input(request):
@@ -373,10 +384,11 @@ def provider_payload(request, *, expected_request_sha256):
         from app.services.exact_research_holder_review import validate_context
         validate_context(model_input['personal_holder_context'])
     if is_compact(request):
-        verified(request, compact.CONTRACT)
+        verified(request, request['contract'])
         model_input = semantic_input(request)
         internal = contract.output_schema(model_input)
-        provider, projection, schema_projection = _compact_provider(model_input, internal)
+        provider, projection, schema_projection = _compact_provider(
+            model_input, internal, wire_contract=request['contract'])
         actual = request['provider_request']
         if (request['semantic_input_sha256'] != digest(model_input)
                 or request['request_sha256'] != expected_request_sha256 or digest(actual) != expected_request_sha256
@@ -408,7 +420,7 @@ def evaluate_wire_output(output, request, *, expected_request_sha256):
     expanded, proof = output, None
     if is_compact(request):
         try:
-            expanded, proof = compact.expand(output, request['output_schema'])
+            expanded, proof = compact.expand(output, request['output_schema'], wire_contract=request['contract'])
         except ValueError as exc:
             return dict(status='FAIL', errors=[str(exc)]), None, None
         proof.update(semantic_input_sha256=request['semantic_input_sha256'], request_sha256=expected_request_sha256,

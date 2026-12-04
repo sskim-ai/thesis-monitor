@@ -29,7 +29,8 @@ CODE=('app/services/selected_source_composition.py','app/services/selected_sourc
     'app/services/prospective_class_c_owner.py','app/services/production_source_transport.py',
     'app/jobs/production_kis_worker.py','scripts/kr8_kis_integration.py',
     'app/services/canonical_source_replay.py', 'app/services/regular_kis_night.py',
-    'app/services/kis_night_collection.py', 'app/services/kis_night_rest.py')
+    'app/services/kis_night_collection.py', 'app/services/kis_night_rest.py',
+    'app/services/retained_kr_completed_market.py')
 
 
 def code_fingerprints():
@@ -117,9 +118,13 @@ def selected_market_packet(native):
     from app.services.unified_aggregate_receipt import AggregateReceipt,verify_aggregate
     from app.services.unified_aggregate_owners import kiwoom_aggregate_owner
     from app.services.unified_kiwoom_observer import KiwoomRead
+    native = dict(native)
+    retained_context = native.pop('retained_completed_context', None)
     packet=dict(run_id=native['run_id'],attempt_id=native['attempt_id'],
         attempt_started_at=native['start'].isoformat(),cutoff=native['cutoff'].isoformat(),component=_resolve(**native))
     if native['role'].market!='kr':return packet
+    if retained_context is not None:
+        packet['retained_completed_context'] = retained_context
     item=native['item'];owner=native['owners'][native['role'].owner]
     receipt=AggregateReceipt.model_validate(json.loads(read_bound_artifact(native['root'],
         item.receipt_artifact,item.receipt_sha256)))
@@ -218,10 +223,19 @@ def build_inputs(root,frozen,outcome,policy,*,prospective_owners,master_id,filin
         denial='DETAIL_NOT_CAPTURED_OR_COMPLETED_DATE_NOT_QUALIFIED',run_id=plan.run_id))
     if excluded:
         denials['night_futures']=excluded_night_receipt(plan.run_id)
-    if native.get('kr',{}).get('aggregate_flows',{}).get('status')=='AVAILABLE_AGGREGATE_ONLY':
+    flow_reference = native.get('kr', {}).get('aggregate_flows', {})
+    retained_market = native.get('kr', {}).get('retained_completed_context') or {}
+    retained_flow = False
+    if (flow_reference.get('status') != 'AVAILABLE_AGGREGATE_ONLY'
+            and retained_market.get('status') == 'AVAILABLE_SAME_COMPLETED_SESSION'):
+        flow_reference = retained_market.get('aggregate_flows', {})
+        retained_flow = flow_reference.get('status') == 'AVAILABLE_AGGREGATE_ONLY'
+    if flow_reference.get('status')=='AVAILABLE_AGGREGATE_ONLY':
         denials['kr_market_investor_flows']=dict(status='AVAILABLE_AGGREGATE_ONLY',
-            value_sha256=native['kr']['aggregate_flows']['value_sha256'],run_id=plan.run_id,
-            concentration='UNAVAILABLE',stock_contribution='UNAVAILABLE')
+            value_sha256=flow_reference['value_sha256'],run_id=plan.run_id,
+            concentration='UNAVAILABLE',stock_contribution='UNAVAILABLE',
+            **(dict(retained_completed_session=True, original_source_time=retained_market['original_source_time'])
+               if retained_flow else {}))
     seed=SelectedSourceRunBinding(parent_run_id=plan.run_id,child_id=plan.run_id,master_id=master_id,
         execution_purpose=frozen.get('execution_purpose','MANUAL_SHADOW_UNSENT'),
         us_night_policy=KIS_NIGHT_REST if normal_night else US_NIGHT_EXCLUDED if excluded else US_NIGHT_OPTIONAL if optional else 'ORIGINAL_CURRENT_PROBE_ONLY',

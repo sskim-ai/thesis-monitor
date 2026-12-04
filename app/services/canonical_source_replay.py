@@ -662,6 +662,12 @@ def market_inputs(root, frozen, outcome, policy):
         result[market] = dict(native_aggregate=dict(item=item, role=role, root=path, run_id=frozen['generation_id'],
             start=datetime.fromisoformat(frozen['frozen_at']), cutoff=datetime.fromisoformat(outcome['completed_at']),
             attempt_id=receipt.attempt_id, policy=policy, owners={role.owner: owner}))
+        if market == 'kr' and frozen.get('execution_purpose') == 'EXACT_RESEARCH_NO_SEND':
+            from app.services.retained_kr_completed_market import read_retained_kr_completed_market
+
+            retained_context = read_retained_kr_completed_market(root, frozen, policy=policy)
+            if retained_context is not None:
+                result[market]['native_aggregate']['retained_completed_context'] = retained_context
     return result
 
 def publication_inputs(root, frozen, outcome, policy):

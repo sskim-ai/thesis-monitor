@@ -8,13 +8,14 @@ import json
 import pytest
 
 from app.services import new_buyer_request_owner as owner
+from app.services import new_buyer_compact_output as compact
 from app.services import production_b2_execution as execution
 from app.services import production_model_transport as wire
 from app.services.unified_snapshot_contract import digest
 from app.services.vnext_execution_profile import SOL_HIGH_V1
 from tests.test_b2_compact_output import _wire, request_and_auth
 from tests.test_c22bf_timeout import FixtureWorker
-from tests.test_c22y_sol_high_contract import installation
+from tests.test_c22y_sol_high_contract import installation  # noqa: F401 -- pytest fixture registration
 from tests.test_production_b2_execution import Transport
 
 
@@ -26,7 +27,7 @@ def archived(request, auth):
     'authority_sha256', 'generation_id', 'source_generation_id', 'owner_sha256', 'core_sha256',
     'pass_a_sha256', 'pass_b_sha256', 'source_envelope_sha256', 'validator_sha256'])
 def test_compatibility_changes_only_known_validator_pin(field):
-    request, auth, binding = request_and_auth()
+    request, auth, binding = request_and_auth(compact_wire_contract=compact.LEGACY_CONTRACT)
     old = archived(request, auth)
     execution.verify_authorization(request, old, **binding, archived=True)
     damaged = old.model_copy(update={field: digest('unrelated')})
@@ -37,7 +38,7 @@ def test_compatibility_changes_only_known_validator_pin(field):
 
 
 def test_ordinary_dispatch_refuses_archived_pin_before_any_model_call(tmp_path):
-    request, auth, binding = request_and_auth()
+    request, auth, binding = request_and_auth(compact_wire_contract=compact.LEGACY_CONTRACT)
     raw = json.dumps(_wire(request['output_schema']['anyOf'][0])).encode()
     transport = Transport([raw])
     with pytest.raises(ValueError, match='authorization_drift'):
@@ -46,8 +47,8 @@ def test_ordinary_dispatch_refuses_archived_pin_before_any_model_call(tmp_path):
     assert transport.calls == [] and not (tmp_path/'regular').exists()
 
 
-def test_approved_saved_plan_uses_exact_archived_wire_once(installation, tmp_path):
-    request, auth, binding = request_and_auth()
+def test_approved_saved_plan_uses_exact_archived_wire_once(installation, tmp_path):  # noqa: F811 -- injected fixture
+    request, auth, binding = request_and_auth(compact_wire_contract=compact.LEGACY_CONTRACT)
     old = archived(request, auth)
     original = deepcopy(request)
     raw = json.dumps(_wire(request['output_schema']['anyOf'][0])).encode()
@@ -101,3 +102,20 @@ def test_new_personal_context_requires_current_validator_modules(monkeypatch):
         if module.__name__.endswith('.exact_research_holder_review') else original_sha(module))
     with pytest.raises(ValueError, match='authorization_drift'):
         execution.verify_authorization(request, auth, **binding)
+
+
+def test_new_single_evidence_wire_cannot_borrow_an_archived_validator():
+    request, auth, binding = request_and_auth()
+    for pin in (execution._LEGACY_COMPACT_VALIDATOR_SHA256,
+                execution._HANDOFF_VALIDATOR_PINS[(True, False, False)]):
+        with pytest.raises(ValueError, match='authorization_drift'):
+            execution.verify_authorization(request, auth.model_copy(update={'validator_sha256': pin}),
+                **binding, archived=True)
+
+
+def test_handoff_original_wire_reads_without_granting_new_dispatch():
+    request, auth, binding = request_and_auth(compact_wire_contract=compact.LEGACY_CONTRACT)
+    old = auth.model_copy(update={'validator_sha256': execution._HANDOFF_VALIDATOR_PINS[(True, False, False)]})
+    execution.verify_authorization(request, old, **binding, archived=True)
+    with pytest.raises(ValueError, match='authorization_drift'):
+        execution.verify_authorization(request, old, **binding)

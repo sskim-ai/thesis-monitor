@@ -93,6 +93,24 @@ def build_context(projection, stock_receipt, *, ticker, completed_session, analy
         instructions=INSTRUCTIONS)
 
 
+def enrich_context(context, reference_price, *, selected_entry_scenario=None):
+    """Add request-owned arithmetic while preserving the original private envelope.
+
+    Callers pass the same frozen subject quote used by B2. Legacy requests remain
+    byte-compatible because enrichment is opt-in at the new request boundary.
+    """
+    from app.services.exact_research_holder_quantitative import (
+        INSTRUCTIONS as quantitative_instructions, build_quantitative_context,
+    )
+
+    validate_context(context)
+    result = deepcopy(context)
+    result['quantitative_context'] = build_quantitative_context(result['projection'], reference_price,
+        completed_session=result['canonical_completed_session'], selected_entry_scenario=selected_entry_scenario)
+    result['instructions'] = INSTRUCTIONS + '\n' + quantitative_instructions
+    return validate_context(result)
+
+
 def schema(context):
     """A private inner B2 field; no-context requests retain their old wire schema."""
     text = dict(type='string', minLength=1, maxLength=1800)
@@ -125,6 +143,18 @@ def validate_context(context):
     payload = context['projection']['context']
     stock = context['stock_reference']
     pin = payload['stock'] or {}
+    instructions = INSTRUCTIONS
+    if 'quantitative_context' in context:
+        from app.services.exact_research_holder_quantitative import (
+            INSTRUCTIONS as quantitative_instructions, build_quantitative_context,
+        )
+        quantitative = context['quantitative_context']
+        expected = build_quantitative_context(context['projection'], quantitative['reference_price'],
+            completed_session=context['canonical_completed_session'],
+            selected_entry_scenario=quantitative['selected_entry_scenario'])
+        if quantitative != expected:
+            raise ValueError('exact_holder_quantitative_calculation_changed')
+        instructions += '\n' + quantitative_instructions
     if (context['contract'] != CONTRACT
             or context['context_sha256'] != context['projection']['sha256']
             or digest(context['projection']['context']) != context['context_sha256']
@@ -144,7 +174,7 @@ def validate_context(context):
             or context['stock_reference']['corporate_value_authority'] is not False
             or context['stock_reference']['completion_verified'] is not False
             or context['stock_reference']['adjustment_verified'] is not False
-            or context['instructions'] != INSTRUCTIONS):
+            or context['instructions'] != instructions):
         raise ValueError('exact_holder_context_custody_changed')
     return context
 
