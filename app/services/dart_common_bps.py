@@ -54,6 +54,55 @@ def _cells(row, offset, line):
                       concept=a.get('ACODE') or a.get('AUNIT'), context=a.get('ACONTEXT'))
 
 
+def _blank_nci_column(group, start, width, line):
+    """Locate one explicitly labelled NCI column in the complete SCE header.
+
+    A missing context on an empty cell is not evidence of zero. This only
+    identifies the column; _equity must independently reconcile the reported
+    parent components and the reported total before deriving a zero residual.
+    """
+    heads = list(re.finditer(r'<THEAD\b[^<>]*>(.*?)</THEAD>', group, re.S))
+    if len(heads) != 1:
+        return None
+    head = heads[0]
+    rows = list(_ROW.finditer(head[1]))
+    if not rows or len(rows) > 16 or not 1 < width <= 64:
+        return None
+    grid, matches = {}, []
+    cells = re.compile(r'<T([HD])\b([^<>]*)>(.*?)</T\1>', re.S)
+    for ri, row in enumerate(rows):
+        ci = 0
+        for cell in cells.finditer(row[1]):
+            while (ri, ci) in grid:
+                ci += 1
+            attrs = dict(_ATTR.findall(cell[2]))
+            try:
+                rs = int(attrs.get('ROWSPAN', '1'))
+                cs = int(attrs.get('COLSPAN', '1'))
+            except ValueError:
+                return None
+            if rs < 1 or cs < 1 or ri + rs > len(rows) or ci + cs > width:
+                return None
+            label = plain(re.sub(r'<[^<>]*>', ' ', cell[3])).strip()
+            normalized = re.sub(r'\s+', '', label).lower()
+            is_nci = normalized in {'비지배지분', 'non-controllinginterests', 'noncontrollinginterests'}
+            if is_nci:
+                if cs != 1 or ri + rs != len(rows):
+                    return None
+                matches.append(dict(column=ci + 1, label=label,
+                    line=line(start + head.start(1) + row.start(1) + cell.start())))
+            for rr in range(ri, ri + rs):
+                for cc in range(ci, ci + cs):
+                    if (rr, cc) in grid:
+                        return None
+                    grid[rr, cc] = normalized
+            ci += cs
+    if (len(matches) != 1 or len(grid) != len(rows) * width
+            or any((ri, ci) not in grid for ri in range(len(rows)) for ci in range(width))):
+        return None
+    return matches[0]
+
+
 def _equity(group, start, ctx, end, line):
     """The closing CFS SCE row itemizes owners' components separately from NCI."""
     closed = []
@@ -68,9 +117,26 @@ def _equity(group, start, ctx, end, line):
         if len(units) != 1:
             continue
         unit = units[0]
-        reported = {}
-        for attrs, cell in cells[1:]:
+        reported, unreported_nci = {}, None
+        for column, (attrs, cell) in enumerate(cells[1:], 2):
             c = attrs.get('ACONTEXT', '')
+            if (attrs.get('ACODE') == 'ifrs-full_Equity' and not c
+                    and not cell['text'].strip() and attrs.get('ANEGATED', 'N') == 'N'):
+                # Header indices identify a body column only when every body
+                # cell spans one column and one row. Do not flatten merged or
+                # malformed body cells into a different NCI location.
+                try:
+                    single_cells = all(int(a.get(key, '1')) == 1
+                                       for a, _ in cells for key in ('COLSPAN', 'ROWSPAN'))
+                except ValueError:
+                    single_cells = False
+                if not single_cells:
+                    break
+                header = _blank_nci_column(group, start, len(cells), line)
+                if not header or header['column'] != column or unreported_nci is not None:
+                    break
+                unreported_nci = dict(cell, header=header)
+                continue
             # Blank/foreign/missing dimensions must not silently drop a component.
             if (attrs.get('ACODE') != 'ifrs-full_Equity' or not c.startswith(ctx)
                     or c[len(ctx):] and not c[len(ctx):].startswith(_AXIS)
@@ -83,6 +149,17 @@ def _equity(group, start, ctx, end, line):
             reported[member] = dict(cell, value=number*_SCALE[unit], unit=unit, scale=_SCALE[unit],
                                     row=cells[0][1]['text'], table='EF_C')
         else:
+            if unreported_nci is not None:
+                pieces = {k: v for k, v in reported.items() if k not in (_PARENT, _NCI, '')}
+                if (not {_PARENT, '', _CAPITAL, 'ifrs-full_RetainedEarningsMember'} <= reported.keys()
+                        or _NCI in reported or not set(pieces) <= _COMPONENTS
+                        or sum(v['value'] for v in pieces.values()) != reported[_PARENT]['value']
+                        or reported['']['value'] != reported[_PARENT]['value']):
+                    continue
+                reported[_NCI] = dict(unreported_nci, value=0, unit=unit, scale=_SCALE[unit],
+                    row=cells[0][1]['text'], table='EF_C', reported_value=None,
+                    derivation='ZERO_RESIDUAL_FROM_REPORTED_TOTAL_AND_RECONCILED_PARENT',
+                    operands=dict(total_krw=reported['']['value'], parent_krw=reported[_PARENT]['value']))
             if {_PARENT, _NCI, '', _CAPITAL, 'ifrs-full_RetainedEarningsMember'} <= reported.keys():
                 pieces = {k:v for k,v in reported.items() if k not in (_PARENT, _NCI, '')}
                 if (set(pieces) <= _COMPONENTS

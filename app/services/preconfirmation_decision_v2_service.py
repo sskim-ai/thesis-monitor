@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from app.services.order_language_guard import ORDER_LANGUAGE
 from app.services.cross_market_decision_engine_service import (
     Confidence,
     Decision,
@@ -274,11 +275,9 @@ class RenderedPreconfirmationDecision(FrozenModel):
     validation: PreconfirmationValidationResult
 
 
-_ORDER_LANGUAGE = re.compile(
-    r"시장가|지정가|(?:매수|매도)\s*주문|주문\s*실행|전량\s*(?:매도|매수)|"
-    r"포지션\s*크기|buy\s+now|sell\s+now",
-    re.IGNORECASE,
-)
+# Shared execution-language owner; corporate terms alone are not instructions.
+_ORDER_LANGUAGE = ORDER_LANGUAGE
+
 _FIXED_SCORE_LANGUAGE = re.compile(
     r"(?:가중|고정)\s*(?:점수|배점)|점수\s*합산|weighted\s+score",
     re.IGNORECASE,

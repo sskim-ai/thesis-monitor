@@ -118,6 +118,16 @@ def calibration_market_render(plan):
         f"완료된 정규장 기준: {completed}", "", *lines])
 
 
+class AcceptedCalibrationRenderError(ValueError):
+    """Stable, payload-free diagnostics for an accepted-message rejection."""
+
+    code = "ACCEPTED_CALIBRATION_RENDER_INVALID"
+
+    def __init__(self, errors, fields=()):
+        super().__init__("accepted_calibration_render_invalid:" + ",".join(errors))
+        self.diagnostics = {"fields": [dict(field=field, rule=rule) for field, rule in fields]}
+
+
 def calibration_render(packet, plan):
     # Import here to share the existing production result and language guards.
     from app.services.accepted_decision_v2_service import (
@@ -125,6 +135,7 @@ def calibration_render(packet, plan):
         _EXACT_NUMBER, _INTERNAL_LABEL_LANGUAGE, _ORDER_LANGUAGE,
     )
     errors = []
+    diagnostic_fields = []
     expected = {"status": "PASS", "errors": [], "ticker": plan.ticker,
         "source_generation_id": plan.source_generation_id,
         "execution_generation_id": plan.execution_generation_id,
@@ -152,17 +163,23 @@ def calibration_render(packet, plan):
         consumed.update(row[name])
     if any(not plan.claim_lineage.get(r) or not set(plan.claim_lineage[r]) <= allowed for r in consumed):
         errors.append("accepted_calibration_claim_lineage_missing")
-    reasons = [row[k] for k in ("overall_reason", "holder_reason", "new_buyer_reason")]
-    for reason in reasons:
+    for field in ("overall_reason", "holder_reason", "new_buyer_reason"):
+        reason = row[field]
         if not isinstance(reason, str) or not reason.strip():
             errors.append("accepted_reason_missing")
             continue
-        if _ORDER_LANGUAGE.search(reason) or _INTERNAL_LABEL_LANGUAGE.search(reason):
+        if _ORDER_LANGUAGE.search(reason):
             errors.append("accepted_language_invalid")
+            diagnostic_fields.append((field, "TRADE_INSTRUCTION"))
+        if _INTERNAL_LABEL_LANGUAGE.search(reason):
+            errors.append("accepted_language_invalid")
+            diagnostic_fields.append((field, "INTERNAL_LABEL"))
         if _EXACT_NUMBER.search(reason):
             errors.append("accepted_unbound_numeric")
+            diagnostic_fields.append((field, "UNBOUND_NUMERIC"))
         if any(ref in reason for ref in allowed | set(plan.claim_lineage)):
             errors.append("accepted_internal_ref_leak")
+            diagnostic_fields.append((field, "INTERNAL_REF"))
     direction = {"BUY": "매수 관점", "HOLD": "중립·관찰", "SELL": "매도 관점"}
     buyer = {"ATTRACTIVE": "신규 진입 매력 있음", "WAIT": "확인 대기", "AVOID": "신규 진입 보류"}
     holder = {"HOLDABLE": "보유 유지 가능", "REVIEW": "보유 근거 재검토", "REDUCE": "노출 축소 검토"}
@@ -206,7 +223,7 @@ def calibration_render(packet, plan):
         if prefix == "tactical_watch":
             lines.append("가격 흐름 관찰 구간은 적정가치 평가가 아닙니다.")
     if errors:
-        raise ValueError("accepted_calibration_render_invalid:" + ",".join(errors))
+        raise AcceptedCalibrationRenderError(errors, diagnostic_fields)
     return RenderedProductionAcceptedDecision(ticker=packet.ticker,
         accepted_decision=row["overall_direction"], accepted_source=AcceptedDecisionSource.CANDIDATE,
         accepted_directional_balance=balance, text="\n".join(lines),

@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from app.services.order_language_guard import ORDER_LANGUAGE
 from app.services.accepted_calibration_message_service import AcceptedCalibrationPlan, calibration_render
 
 from app.services.cross_market_decision_engine_service import (
@@ -175,11 +176,9 @@ class RenderedProductionAcceptedDecision(FrozenModel):
     validation: AcceptedRenderValidationResult
 
 
-_ORDER_LANGUAGE = re.compile(
-    r"시장가|지정가|(?:매수|매도)\s*주문|주문\s*실행|전량\s*(?:매도|매수)|"
-    r"포지션\s*크기|buy\s+now|sell\s+now",
-    re.IGNORECASE,
-)
+# Shared execution-language owner; corporate terms alone are not instructions.
+_ORDER_LANGUAGE = ORDER_LANGUAGE
+
 _EXACT_NUMBER = re.compile(
     r"(?<![A-Za-z])[-+]?\d[\d,.]*(?:\.\d+)?\s*(?:%|원|달러|USD|KRW|배|주|MW|GW)"
 )

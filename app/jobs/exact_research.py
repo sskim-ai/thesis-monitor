@@ -14,14 +14,18 @@ import sys
 from types import SimpleNamespace
 
 from app.config import Settings
-from app.jobs.unified_market_snapshot import _local_model_binding, _local_model_runtime, load_adapter
+from app.jobs.unified_market_snapshot import (
+    _local_model_binding, _local_model_runtime, _local_model_runtime_preflight, load_adapter,
+)
 from app.services.exact_research_admission import valid_provider_scope
 from app.services.exact_research_lease import inherited_schedule_lease
 from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, roster_model_ceiling
 from app.services.production_source_backend import runtime_code_identity
 from app.services.production_source_configuration import ProtocolFile
 from app.services.research_artifact_budget import ResearchArtifactBudget, plain_path
-from app.services.research_no_send_run import PARTIAL, RESEARCH_STAGES, TERMINAL, run_prepared_research
+from app.services.research_no_send_run import (
+    PARTIAL, RESEARCH_STAGES, TERMINAL, _first_failure, _persist_first_failure, run_prepared_research,
+)
 from app.services.research_request_storage import load_stage_request, load_stage_response
 from app.services.unified_run_artifacts import durable_json, sha256_bytes
 from app.services.unified_snapshot_contract import digest
@@ -193,6 +197,47 @@ def _accounting(ledger):
                 providers=source['provider_http'])
 
 
+def _record_exact_failure(directory, error, stage):
+    failure = _first_failure(error, stage)
+    state = dict(first_failure=failure)
+    _persist_first_failure(directory, state)
+    return failure
+
+
+def _close_source(directory, child, cleanup):
+    from app.services.research_failure_diagnostic import exception_diagnostic
+    errors = []
+    for phase, close in (('SOURCE_OWNER_CLOSE', child.owner.close), ('SOURCE_AUTHORITY_CLEANUP', cleanup)):
+        try:
+            close()
+        except Exception as exc:
+            errors.append((phase, exc))
+    if errors:
+        durable_json(directory/'cleanup-failure.json', dict(NO_SEND=True,
+            failures=[dict(phase=phase, diagnostic=exception_diagnostic(exc)) for phase, exc in errors]),
+            exclusive=True)
+        raise errors[0][1]
+
+
+def _pre_source_runtime_preflight(policy, directory):
+    # No generation, provider request or model invocation is created here. The
+    # original runtime still rechecks free space immediately before use.
+    _, disk = _local_model_runtime_preflight()
+    model_binding = ProtocolFile.model_validate({**policy['model_binding'], 'purpose':'PROTOCOL_CONTROL'})
+    _local_model_binding(SimpleNamespace(model_binding=model_binding))
+    from app.services.exact_research_holder_review import schema_validator
+    schema_validator()
+    durable_json(directory/'runtime-admission.json', dict(
+        contract='tm-exact-research-runtime-admission-v1', before_financial_http=True,
+        model_binding_sha256=model_binding.sha256, disk=disk, NO_SEND=True), exclusive=True)
+
+
+def _settled_before_model(ledger):
+    state = ledger.state()
+    return (state['model_total'] == 0 and not state['pending']
+            and not (state['runtime'] or {}).get('pending'))
+
+
 def _adapter(*, settings, child, policy, artifact_root, ledger):
     model_binding = ProtocolFile.model_validate({**policy['model_binding'], 'purpose':'PROTOCOL_CONTROL'})
     binding = _local_model_binding(SimpleNamespace(model_binding=model_binding))
@@ -236,6 +281,16 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
             return result
     settings = settings.model_copy(update={'data_dir':str(directory)})
     begin_code = runtime_code_identity()
+    if adapter_factory is None:
+        try:
+            _pre_source_runtime_preflight(policy, directory)
+        except Exception as exc:
+            failure = _record_exact_failure(directory, exc, 'RUNTIME_PREFLIGHT')
+            result.update(status='PARTIAL', missing=['EXACT_RESEARCH_RUNTIME_PREFLIGHT_FAILED'],
+                          accounting=dict(financial_http=0, model_invocations=0, providers={}),
+                          first_failure=failure)
+            durable_json(directory/'RESULT.json', result, exclusive=True)
+            return result
     source_transport = {key: value for key, value in transport.items() if key not in {'holder_context','stock_reference'}}
     try:
         child, proof, ledger, cleanup = await (source_factory or prepare_exact_research)(
@@ -245,6 +300,12 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
             financial_http=exc.accounting['physical_http'], model_invocations=0, providers=exc.accounting['provider_http']))
         durable_json(directory/'RESULT.json', result, exclusive=True)
         return result
+    except Exception as exc:
+        # Unknown source failures may still contain pending physical work. Keep
+        # the diagnostic, but do not synthesize a closed accounting result.
+        _record_exact_failure(directory, exc, 'SOURCE')
+        raise
+    stage = 'SOURCE_ADMISSION'
     try:
         child.verify()
         identity = proof['identity']
@@ -279,6 +340,7 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
                           accounting=_accounting(ledger))
             durable_json(directory/'RESULT.json', result, exclusive=True)
             return result
+        stage = 'MODEL_PREFLIGHT'
         adapter = (adapter_factory or _adapter)(settings=settings, child=child, policy=policy,
                                                artifact_root=directory, ledger=ledger)
         adapter.model.exact_research_model_window = True
@@ -289,6 +351,7 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
                                             deepcopy(transport['stock_reference']))
         # The regular launcher selects a scheduled session before this same
         # runner. An independent request has its own Source-admitted session.
+        stage = 'MODEL_EXECUTION'
         terminal = await run_prepared_research(adapter, root=directory/RUNTIME_RUNS, enabled=True,
                                                split_model_timing=True)
         state = ledger.state()
@@ -335,11 +398,16 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
             holder = (dict(disposition='CONSUMED', context_sha256=finding['context_sha256'],
                            projection_sha256=finding['projection_sha256'], finding=finding) if finding else None)
             result.update(status='ACCEPTED_RESEARCH', holder=holder)
+    except Exception as exc:
+        failure = _record_exact_failure(directory, exc, stage)
+        # Only the known pre-model phase can close this way. Once any model or
+        # physical work is pending, preserve reconciliation instead of guessing.
+        if stage != 'MODEL_PREFLIGHT' or not _settled_before_model(ledger):
+            raise
+        result.update(status='PARTIAL', missing=['EXACT_RESEARCH_MODEL_PREFLIGHT_FAILED'],
+                      accounting=_accounting(ledger), first_failure=failure)
     finally:
-        try:
-            child.owner.close()
-        finally:
-            cleanup()
+        _close_source(directory, child, cleanup)
     durable_json(directory/'RESULT.json', result, exclusive=True)
     return result
 
