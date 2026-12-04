@@ -1,0 +1,40 @@
+"""Read compatibility for the inspected 2026-12-04 operating validator modules.
+
+These byte pins were reproduced from the delivered regular/engine sources.
+They only replace validator_sha256 during archived verification: request bytes,
+semantic policy, identity, authority and all other authorization fields remain
+exact. No current dispatch can borrow a historical validator.
+"""
+from app.services.unified_snapshot_contract import digest
+
+REVIEWED_MODULE_SHA256 = {'entry_execution_context': 'aea43039ccbd2fe8858bea4c9a6b8ee663ebf25749f048aebd366500910d7e8d',
+ 'exact_research_holder_quantitative': 'eac9e3faaead4ae650e0b2480f88bced66684c03749661aa34909adcef40b577',
+ 'exact_research_holder_review': 'f72404ea4d55d9c60b9591733f6f62a74d65ab5a701fb423ccd6c048e5a84d05',
+ 'model_input_projection': '36e3108fbaca77276df3ec3e54d54c6210296bb8aca6e135214f4f4db71069f6',
+ 'new_buyer_base_contract': '14f6dfdedafa50579ef69b46dc6eb40782db2a9beea4737042e35429e6800215',
+ 'new_buyer_compact_output': '78a1082d518f334dc69da78b725cc9bb8a7a92fdb99ddd11520304e97b9544ef',
+ 'new_buyer_request_owner': 'a5f1d843c2f0cbf587f1e81170a47f7aeed9de483490b6e2c4d8e846fede1005',
+ 'new_buyer_v2_contract': '67a671caf54a6814d5c1bd42c2c532c5d0d8dd0ed4d2164c8c05252ca8cf5568',
+ 'research_holder_math': 'd3e9fbd3a93c1c983a09df95139bc25b6977c8d632fbffbee6e78a3ab4727fce',
+ 'valuation_history_windows': 'cd07e0e7cd0f4cf11ea82435eddf78cc5d58d04ffbf6988a77886ef26e65d720',
+ 'valuation_method_owner': '0494effe323eb231ec1520234289cc315f75544e6e34ef2fdd5d7a433548a271',
+ 'valuation_method_scenarios': '8db8834f55682bc3954d0225c47199de7bf0733dd3a7cefa2173fe195159bcfe'}
+
+
+def reviewed_archive_pins(request):
+    from app.services import new_buyer_request_owner as canonical
+    current = canonical.semantic_input(request)
+    if '-business-quality-v2' in current.get('prompt_version', ''):
+        return set()
+    names = ['new_buyer_request_owner', 'new_buyer_v2_contract', 'new_buyer_base_contract']
+    if canonical.is_compact(request):
+        names.extend(('new_buyer_compact_output', 'model_input_projection'))
+    if 'valuation_method_owner' in current or 'valuation_method_catalog' in current:
+        names.extend(('valuation_method_owner', 'valuation_method_scenarios', 'valuation_history_windows'))
+    if 'personal_holder_context' in current:
+        names.append('exact_research_holder_review')
+        if 'quantitative_context' in current['personal_holder_context']:
+            names.extend(('exact_research_holder_quantitative', 'research_holder_math'))
+    if 'entry_execution_context' in current:
+        names.append('entry_execution_context')
+    return {digest([REVIEWED_MODULE_SHA256[name] for name in names])}

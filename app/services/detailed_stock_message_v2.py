@@ -6,7 +6,9 @@ from typing import Literal
 from app.services.detailed_stock_message_service import (
     DetailedStockMessagePlan, DetailedRow, _render_rows, _row, _source_number, detailed_render,
 )
-from app.services.production_b2_execution import ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2
+from app.services.production_b2_execution import (
+    ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3,
+)
 from app.services.kr_forward_valuation_message import KrForwardMessagePlan, render as render_kr
 from app.services.unified_snapshot_contract import ContractModel, digest
 from app.services import new_buyer_v2_contract as b2
@@ -25,7 +27,7 @@ class DetailedStockMessagePlanV2(ContractModel):
     base: DetailedStockMessagePlan | KrForwardMessagePlan
     b2_request: dict
     b2_result: dict
-    authorization: ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
+    authorization: ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
 
@@ -608,7 +610,7 @@ def _provider_reference_row(context):
         formatting='provider-native-quarterly-reference-v1')
 
 
-def _cited_official_values(diagnostics, output, facts=None):
+def _cited_official_values(diagnostics, output, facts=None, *, qualified_source_display=False):
     """Use a cited registered current multiple, or the cited original filing occurrences."""
     rows = []
     methods = output.get('economic_price_review', {}).get('method_reviews', {})
@@ -618,7 +620,8 @@ def _cited_official_values(diagnostics, output, facts=None):
     official = {fact['metric']: (ref, fact) for ref, fact in selected
                 if fact.get('source_kind') == 'OFFICIAL_CURRENT_MULTIPLE'}
     occurrences = output.get('official_valuation_refs', {})
-    for family in sorted(occurrences.keys() | official.keys()):
+    displayable = set(diagnostics.get('official', {})) if qualified_source_display else set()
+    for family in sorted(occurrences.keys() | official.keys() | displayable):
         refs = occurrences.get(family, ())
         data = diagnostics['official'][family]
         proof = data.get('reported_per_share') or {}
@@ -648,6 +651,14 @@ def _cited_official_values(diagnostics, output, facts=None):
             complete = True
         elif complete:
             rows.append(dict(family=family, denominator=True, **proof))
+        elif qualified_source_display and _displayable_per_share(data):
+            # Source display has independent authority from model citation and
+            # current-price comparison. Never pretend the model cited this row.
+            source_proof = dict(proof)
+            source_proof.pop('simple_multiple', None)
+            rows.append(dict(family=family, denominator=True, **source_proof,
+                             source_display_only=True))
+            complete = True
         for item in data.get('filing_observations', ()):
             if item['occurrence_id'] not in refs:
                 continue
@@ -665,11 +676,25 @@ def _cited_official_values(diagnostics, output, facts=None):
     return rows
 
 
+def _displayable_per_share(data):
+    """Require the already qualified, source-bound denominator; do not derive it."""
+    from app.services.new_buyer_base_contract import number
+
+    proof = data.get('reported_per_share') or {}
+    value = number(proof.get('value'))
+    return (data.get('denominator_status') == 'QUALIFIED' and value is not None
+            and value.is_finite() and value > 0 and proof.get('currency') in {'KRW', 'USD'}
+            and bool(proof.get('method')) and bool(proof.get('period_end'))
+            and bool(proof.get('publication_date')) and bool(proof.get('occurrence_ids'))
+            and bool(proof.get('evidence_refs')))
+
+
 def _official_value_line(row):
     from app.services.price_structure_v3_renderer_service import _price_display
 
     period = row['period_end']
-    if row.get('period_start') and (row['period_start'] != period or 'source_ref' not in row):
+    if row.get('period_start') and (row['period_start'] != period
+            or 'source_ref' not in row and not row.get('source_display_only')):
         period = row['period_start'] + '~' + period
     if row['family'] == 'PBR':
         measure = ('보통주 귀속 자본과 기말 주식수로 계산한 BPS' if 'source_ref' in row else '기말 보통주 BPS')
@@ -710,6 +735,10 @@ def _official_value_line(row):
                      f"{row['family']} {row['simple_multiple']:,.2f}배")
         else:
             line += f" · 기준 종가로 계산한 {row['family']} {row['simple_multiple']:,.2f}배"
+    if row.get('source_display_only'):
+        line += ' · 검증된 공시 분모 참고'
+        if row.get('quote_basis_comparable') is not True:
+            line += ' · 현재가와 가격·주식 기준 미확정, 현재 배수 미산출'
     return line
 
 
@@ -750,7 +779,9 @@ def _economic_price_projection(context, output):
         arithmetic_count=diagnostics['arithmetic_count'], selectable_count=diagnostics['selectable_count'],
         selection_limits=diagnostics['selection_limits'], methods=methods, business=thesis,
         business_evidence_refs=sorted(business_refs), decision_business_refs=economy.get('business_reason_refs', {}),
-        official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(diagnostics, output, context.get('qualified_usable_valuation_facts')),
+        official_refs=output.get('official_valuation_refs', {}), official_values=_cited_official_values(
+            diagnostics, output, context.get('qualified_usable_valuation_facts'),
+            qualified_source_display=b2.QUALITY_CONTEXT_PROMPT_SUFFIX in context.get('prompt_version', '')),
         inputs=inputs)
     if b2.BUSINESS_METHOD_PROMPT_SUFFIX in context.get('prompt_version', ''):
         projection['business_method_links'] = {
@@ -992,6 +1023,9 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
     projection = _economic_price_projection(context, output)
     typed_refs, typed_hashes, registered = set(), set(), set()
     for item in (projection or {}).get('official_values', ()):
+        if item.get('source_display_only'):
+            typed_refs.update(item['occurrence_ids'])
+            typed_hashes.update(item['evidence_refs'])
         if 'source_ref' in item:
             typed_refs.update((item['source_ref'], *item['occurrence_ids']))
             typed_hashes.add(item['input_sha256'])
@@ -1128,6 +1162,7 @@ def _cited_filing_rows(context, output, source):
     version = context.get('prompt_version', '')
     causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in version
     contract_clauses = b2.DART_CONTRACT_CLAUSES_SUFFIX in version
+    quality_display = b2.QUALITY_CONTEXT_PROMPT_SUFFIX in version
     available = {r['ref_id']: r for r in context.get('economic_context', {}).get('observations', ())}
     native = {r['ref_id']: r for r in source['packet']['stocks'][0].get('reported_filing_context', ())}
     rows = []
@@ -1217,11 +1252,12 @@ def _cited_filing_rows(context, output, source):
                 contract_stage = (contract_clauses and bool(record.get('contract_subject'))
                                   and literal.startswith('개발진행경과: '))
                 if ordinary_filing_quote(literal, dart=dart, preserve_period_labels=causal_display,
-                                         contract_stage=contract_stage):
+                                         contract_stage=contract_stage, product_labels=quality_display):
                     display.append('“' + literal + '”')
                 elif causal_display and literal.strip():
                     summary = qualitative_filing_excerpt(literal, dart=dart,
-                        classification=record['classification'], preserve_contract_clauses=contract_clauses)
+                        classification=record['classification'], preserve_contract_clauses=contract_clauses,
+                        preserve_approximation=quality_display)
                     if summary:
                         display.append('회사 설명 요지 · ' + summary)
                     else:

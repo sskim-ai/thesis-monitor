@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import Literal
 import re
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_validator, model_serializer
 from app.services.unified_snapshot_contract import ContractModel, digest
 
-from app.services.vnext_execution_profile import SOL_HIGH_V1, require_profile
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, require_profile
 
 CONTRACT_V2 = 'official-codex-production-transport-v2-sol-high'
+CONTRACT_V3 = 'official-codex-production-transport-v3-sol-high'
 DEFAULT_SOL_INPUT_BYTES = 384 * 1024
 
 
@@ -21,7 +22,7 @@ def sol_prompt_limit_bytes(frozen_market):
 
 
 def sol_high(profile):
-    if require_profile(profile) != SOL_HIGH_V1:
+    if require_profile(profile) not in (SOL_HIGH_V1, SOL_HIGH_V2):
         raise ValueError('exact_sol_high_profile_required')
     return profile
 
@@ -38,9 +39,16 @@ class SolHighWirePolicy:
     purpose: str = 'NO_SEND_RESEARCH'
 
     def validate(self):
-        if self != SolHighWirePolicy() or any(type(v) is not int for v in
+        if self not in (SolHighWirePolicy(), SolHighWirePolicy.for_profile(SOL_HIGH_V2)) or any(type(v) is not int for v in
                 (self.timeout_seconds, self.max_calls, self.retries)):
             raise ValueError('sol_high_wire_policy_drift')
+
+    @classmethod
+    def for_profile(cls, profile):
+        profile = sol_high(profile)
+        return cls(contract=CONTRACT_V3 if profile == SOL_HIGH_V2 else CONTRACT_V2,
+                   profile=profile.contract, model=profile.model, effort=profile.effort,
+                   timeout_seconds=profile.timeout_seconds)
 
 
 @dataclass(frozen=True)
@@ -130,6 +138,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             if self.b2_retry_policy else timeout_retry_cap)
         self.exhausted, self.timeouts, self.attempts, self.core_completed = set(), {}, {}, {}
         self.semantic_rejected, self.format_rejected = {}, {}
+        self.deferred_not_attempted, self.not_attempted = {}, {}
         self.physical_calls = self.retry_used = 0
         self.active_attempts = {}
         if run_ledger is not None and run_ledger.identity.get('timeout_retry_cap',0) != timeout_retry_cap:
@@ -185,6 +194,8 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 state[k] for k in ('exhausted','timeouts','attempts','physical_calls','retry_used'))
             self.semantic_rejected, self.format_rejected = state['semantic_rejected'], state['format_rejected']
             self.core_completed = state.get('core_completed', {})
+            self.deferred_not_attempted = state.get('deferred_not_attempted', {})
+            self.not_attempted = state.get('not_attempted', {})
 
     @property
     def split_core(self):
@@ -288,7 +299,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         if not isinstance(slot_scope, dict):
             raise ValueError('frozen_model_slot_scope_required')
         slot_id = slot_scope.get('slot_id')
-        retry = attempt is not None and attempt['ordinal'] == 2
+        retry = attempt is not None and attempt['ordinal'] > 1
         if (self.bound.get(slot_id) != slot_scope or slot_scope['stage'] != stage
                 or (self.inherited_market_slot is not None and (
                     slot_id == self.inherited_market_slot or self.inherited_market_slot not in self.inherited))
@@ -329,13 +340,16 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         if self.split_core and self.bound[slot_id]['stage'] == 'CORE':
             # The recovered subject consumes its own single physical invocation.
             # Exhaustion and the parent completion record are closed together afterwards.
-            return self.plan.slot(slot_id).retry_of_slot is None
+            from app.services.model_timeout_retry import slot_attempt_limit
+            return (self.plan.slot(slot_id).retry_of_slot is None
+                    or len(self.attempts[slot_id]) < slot_attempt_limit(self.b2_retry_policy, slot_id))
         fresh = self.run_ledger.identity.get('fresh_timeout_retry_market')
-        from app.services.model_timeout_retry import market_timeout_retry_cap, stock_slot_retry
+        from app.services.model_timeout_retry import market_timeout_retry_cap, stock_slot_retry, slot_attempt_limit
         stock_retry = stock_slot_retry(self.b2_retry_policy, slot_id)
         market_retry = self.bound[slot_id]['stage']=='MARKET' and market_timeout_retry_cap(
             self.b2_retry_policy,retry_cap=self.timeout_retry_cap,retry_market=self.retry_market)
-        if (self.physical_calls < self.maximum and len(self.attempts[slot_id]) == 1
+        maximum_attempts = slot_attempt_limit(self.b2_retry_policy, slot_id) if self.b2_retry_policy else 2
+        if (self.physical_calls < self.maximum and len(self.attempts[slot_id]) < maximum_attempts
                 and (not self.b2_retry_policy or self.retry_used < self.maximum-self.b2_retry_policy['base_slots'])
                 and (stock_retry or market_retry
                     if self.b2_retry_policy else self.retry_used < self.timeout_retry_cap)
@@ -345,10 +359,10 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         from app.services.model_timeout_retry import stage_tail_retry
         tail = stage_tail_retry(self.b2_retry_policy)
         if ((tail and self.bound[slot_id]['stage'] in ('CORE','A','B','B2')
-                and len(self.attempts[slot_id])==2)
+                and len(self.attempts[slot_id])==maximum_attempts)
                 or (self.bound[slot_id]['stage'] == 'B2' and self.retry_market!='kr'
                 and not (self.b2_retry_policy and self.timeout_retry_cap)
-                and (not self.b2_retry_policy or len(self.attempts[slot_id]) == 2))):
+                and (not self.b2_retry_policy or len(self.attempts[slot_id]) == maximum_attempts))):
             self._journal_state('RETRY_EXHAUSTED', slot_id=slot_id)
             try:
                 if tail:
@@ -367,6 +381,26 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         skipped = dependency_skips(self.b2_retry_policy, self.exhausted, self.core_completed)
         required = {s.slot_id for s in self.slots} - self.used - self.inherited.keys() - skipped
         return self.maximum - self.physical_calls > len(required)
+
+    def close_deferred_retry(self, slot_id, reason):
+        """Record a real timeout followed by a retry that was never dispatched."""
+        self._verify_plan()
+        self._journal_state('RETRY_NOT_ATTEMPTED', slot_id=slot_id, reason=reason)
+        try:
+            self.run_ledger.model_retry_not_attempted(self.bound[slot_id], reason)
+        except Exception:
+            self.stop()
+            raise
+
+    def close_unstarted_slot(self, slot_id, reason):
+        """Close a bound slot before I/O without manufacturing an attempt."""
+        self._verify_plan()
+        self._journal_state('SLOT_NOT_ATTEMPTED', slot_id=slot_id, reason=reason)
+        try:
+            self.run_ledger.model_slot_not_attempted(self.bound[slot_id], reason)
+        except Exception:
+            self.stop()
+            raise
 
     def close_core_recovery(self, parent_slot, skipped):
         self._verify_plan()
@@ -462,14 +496,18 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 skipped = dependency_skips(self.b2_retry_policy,self.exhausted,self.core_completed)
                 result['dependency_skipped_slots'] = sorted(skipped)
                 result['remaining_planned_slots'] -= len(skipped)
+                result['remaining_planned_slots'] -= len(self.not_attempted)
                 if self.split_core:
                     from app.services.model_timeout_retry import timeout_omissions
 
                     omitted = timeout_omissions(self.plan, self.exhausted, self.bound, self.attempts,
-                        core_completed=self.core_completed)
+                        core_completed=self.core_completed, deferred_not_attempted=self.deferred_not_attempted,
+                        not_attempted=self.not_attempted)
                     result.update(core_recovery_planned=len(self.plan.core_recovery_slots),
                         core_recovery_attempted=len(self.used)-len(initial_used),
                         core_completed=self.core_completed,
+                        deferred_not_attempted=self.deferred_not_attempted,
+                        not_attempted=self.not_attempted,
                         unissued=len(omitted)+len(self.semantic_rejected)+len(self.format_rejected))
         return result
 
@@ -487,7 +525,8 @@ class SavedB2Target(ContractModel):
 
 
 class SavedB2InvocationPlan(ContractModel):
-    contract: Literal['preopen-saved-b2-plan-v1'] = 'preopen-saved-b2-plan-v1'
+    contract: Literal['preopen-saved-b2-plan-v1', 'preopen-saved-b2-plan-v2'] = 'preopen-saved-b2-plan-v1'
+    execution_profile: Literal['SOL_61_HIGH_EXECUTION_V1', 'SOL_61_HIGH_EXECUTION_V2'] = SOL_HIGH_V1.contract
     market: Literal['kr', 'us']
     opening_session: date
     invocation_run_id: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
@@ -506,7 +545,20 @@ class SavedB2InvocationPlan(ContractModel):
                 or len({x.security_id for x in self.targets}) != len(self.targets)
                 or self.collection_end.utcoffset() is None or self.invocation_run_id == self.base_generation_id):
             raise ValueError('saved_b2_plan_scope_invalid')
+        if (self.contract == 'preopen-saved-b2-plan-v2') != (self.execution_profile == SOL_HIGH_V2.contract):
+            raise ValueError('saved_b2_plan_execution_policy_mismatch')
         return self
+
+    @model_serializer(mode='wrap')
+    def original_wire_unless_configured(self, handler):
+        value = handler(self)
+        if self.execution_profile == SOL_HIGH_V1.contract:
+            value.pop('execution_profile', None)
+        return value
+
+    @property
+    def maximum_attempts_per_target(self):
+        return 3 if self.execution_profile == SOL_HIGH_V2.contract else 1
 
     @property
     def sha256(self):
@@ -529,7 +581,7 @@ class SavedB2CallBudget:
     def __init__(self, saved_plan, runtime_root):
         from app.services.model_invocation_journal import SavedB2Journal
         self.saved_plan = saved_plan
-        self.maximum = len(saved_plan.targets)
+        self.maximum = len(saved_plan.targets) * saved_plan.maximum_attempts_per_target
         self.journal = SavedB2Journal(Path(runtime_root), saved_plan)
 
     def consume(self, panel, stage, payload_sha256, *, slot_scope, attempt):

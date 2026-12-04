@@ -69,7 +69,9 @@ def test_cold_opening_retains_b2_output_reasons_without_reauthorizing(
     opening.mkdir(parents=True)
     plan = prepare_supplement(opening, market, window, base, tmp_path)
     assert not plan.contexts and requested == ['TIMEOUT']
-    assert set(plan.statuses) == {'TIMEOUT'}
+    upstream = {'AAA', 'AAB', 'AAC', 'AAD'} if overflow else set()
+    assert set(plan.statuses) == {'TIMEOUT'} | upstream
+    assert all(plan.statuses[ticker] == 'EARLIER_STAGE_CONTINUATION_UNAVAILABLE' for ticker in upstream)
 
     proposed = dict.fromkeys(statuses, {'status': 'RENDERED_COMPLETED'})
     view = effective_view(market, base, proposed)
@@ -80,11 +82,12 @@ def test_cold_opening_retains_b2_output_reasons_without_reauthorizing(
     assert peer['text'].endswith(detail['text']) and peer['base_content_sha256'] == digest(detail['text'])
     for ticker, (_, label) in statuses.items():
         assert f'{ticker} — {label}·분석 미완료' in base.messages[1]['text']
-        expected = f'상세 미발행 · 본 분석·보충 제한 · {label} · {ticker}' if overflow else (
-            f'{ticker} · 본 분석 {label} · 상세 미완료')
+        # Current opening summaries group identical limitations. The ticker and
+        # exact failure category must remain on that same line at any cohort size.
+        expected = f'제한 · {ticker} · {label}'
         assert expected in summary['text']
     if not overflow:
-        assert 'TIMEOUT · 본 분석 시간 초과 · 상세 미완료' in summary['text']
+        assert '제한 · TIMEOUT · B2 · 본 분석 시간 초과 · 상세 미완료' in summary['text']
     assert terminal_file.read_bytes() == original
 
     terminal['unissued']['JSON']['status'] = 'B2_PROVIDER_SCHEMA_FAILURE'

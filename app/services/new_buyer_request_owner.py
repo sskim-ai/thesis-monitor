@@ -174,6 +174,7 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         # an eligible positive business claim or bypass an exact quality block.
         if step2_quality:
             model_input['prompt_version'] += contract.BUSINESS_METHOD_PROMPT_SUFFIX
+            model_input['prompt_version'] += contract.QUALITY_CONTEXT_PROMPT_SUFFIX
         economic = deepcopy(subject['economic_context'])
         blocked = {ref for item in visible_roles for ref in item.get('affected_metric_refs', ())}
         legacy_claims = [claims[r['claim_ref']] for r in legacy['rows']]

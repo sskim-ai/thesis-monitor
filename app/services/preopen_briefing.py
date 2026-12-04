@@ -287,7 +287,10 @@ def validate_supplement_detail(market, base, ticker, detail):
 
 
 def effective_view(market, base, supplements):
-    from app.services.monitoring_summary import summary_message, summary_presentation, telegram_message_parts, verify_summary_message
+    from app.services.monitoring_summary import (
+        RECOVERY_OMISSION_LABELS, TIMEOUT_OMISSION_STATUSES,
+        summary_message, summary_presentation, telegram_message_parts, verify_summary_message,
+    )
     from app.services.preopen_base import _eligible_projection
 
     messages, rows = base.messages, base.rows
@@ -298,9 +301,17 @@ def effective_view(market, base, supplements):
     accepted = {}
     statuses = {}
     for ticker, item in (supplements or {}).items():
-        if not base.is_current or not prior or omitted.get(ticker, {}).get('status') != 'B2_UNISSUED_TIMEOUT':
+        recoverable_omissions = TIMEOUT_OMISSION_STATUSES | RECOVERY_OMISSION_LABELS.keys()
+        if (not base.is_current or not prior
+                or omitted.get(ticker, {}).get('status') not in recoverable_omissions):
             continue
         statuses[ticker] = {k: item[k] for k in ('status', 'completed_at') if k in item}
+        if isinstance(item.get('recovery'), dict):
+            # Display only stage names; filesystem paths and backend execution
+            # details are neither useful nor appropriate in a briefing.
+            stage = item['recovery'].get('earliest_missing_stage')
+            if stage in {'CORE', 'A', 'B', 'B2'}:
+                statuses[ticker]['earliest_missing_stage'] = stage
         if item.get('status') != 'RENDERED_COMPLETED':
             continue
         try:
@@ -317,10 +328,13 @@ def effective_view(market, base, supplements):
         details = [accepted[t] if t in accepted else originals[t] for t in base.subjects if t not in omitted]
         cutoff = base.terminal['child_binding']['cutoff']
         market_message = originals['MARKET_' + market.upper()]
+        from app.services.regular_summary_presentation import supplement_regular_context
+
+        effective_context = supplement_regular_context(prior['summary_binding'].get('regular_context'), accepted)
         summary = summary_message(market=market, generation=base.generation_id, subjects=base.subjects,
             messages=details, omitted=omitted, completed=base.session.isoformat(), cutoff=cutoff,
             market_message=market_message, presentation_version=summary_presentation(prior),
-            regular_context=prior['summary_binding'].get('regular_context'))
+            regular_context=effective_context)
         summary.update(NO_SEND=True, telegram_parts=telegram_message_parts(summary))
         if 'snapshot_sha256' in prior:
             summary['snapshot_sha256'] = prior['snapshot_sha256']
@@ -364,6 +378,8 @@ _SUPPLEMENT_STATUS = {
     'MODEL_WORKSPACE_MISMATCH': '모델 실행 계정 불일치',
     'COMMON_MODEL_FAILURE': '공통 모델 오류로 보류',
     'SEMANTIC_REJECT': 'B2 응답 검증 실패',
+    'EARLIER_STAGE_CONTINUATION_UNAVAILABLE': '선행 분석부터 이어갈 실행 경로 미연결 · 보충 미실행',
+    'B2_CONTINUATION_ADMISSION_UNAVAILABLE': '미실행 B2의 이어가기 조건 미확정 · 보충 미실행',
 }
 
 
@@ -371,6 +387,8 @@ def _supplement_line(info, base, zone, zone_label):
     status = info['status']
     label = _SUPPLEMENT_STATUS.get(status, '처리 보류 또는 실패 (' + status + ')')
     text = '장전 보충 · ' + label
+    if info.get('earliest_missing_stage') in {'CORE', 'A', 'B', 'B2'}:
+        text += ' · 첫 미완료 ' + info['earliest_missing_stage']
     if status == 'RENDERED_COMPLETED':
         completed = datetime.fromisoformat(info['completed_at']).astimezone(zone)
         text += (f" · 완료 {completed:%m-%d %H:%M} {zone_label}"

@@ -327,13 +327,25 @@ class ProductionMonitoringSession:
             rows = [r for r in rows if not set(r['subjects'])&set(self.unissued)]
         return deepcopy(rows)
 
-    def mark_batch_timeout(self, stage, request, omissions):
+    def mark_batch_timeout(self, stage, request, omissions, *, maximum_attempts=2):
+        def valid_omission(row):
+            count = row.get('attempts')
+            if maximum_attempts == 2:
+                return row.get('status') == stage+'_UNISSUED_TIMEOUT' and count == 2
+            if maximum_attempts != 3 or type(count) is not int:
+                return False
+            if row.get('status') in (stage+'_NOT_ATTEMPTED_DEADLINE', stage+'_NOT_ATTEMPTED_BUDGET'):
+                return count == 0
+            return (row.get('status') == stage+'_UNISSUED_TIMEOUT' and (count == 3 or
+                count in (1, 2) and row.get('retry_not_attempted') in (
+                    'NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET')))
+
         key = (stage,request['batch'])
         if (not self.batch_local_dependencies or stage not in ('CORE','A','B')
                 or request not in self.captured.get(stage,()) or key in self._accepted_batches
                 or key in self._failed_batches or set(omissions)!=set(request['subjects'])
                 or set(omissions)&set(self.unissued)
-                or any(row['status']!=stage+'_UNISSUED_TIMEOUT' or row['attempts']!=2
+                or any(not valid_omission(row)
                        or row['request_sha256']!=request['payload_sha256'] for row in omissions.values())):
             raise ValueError('production_partial_batch_scope')
         self._failed_batches.add(key)

@@ -22,7 +22,7 @@ from app.services.research_request_storage import save_stage_request
 from app.services.unified_run_artifacts import SECRET_KEY, durable_json, load_json
 from app.services.unified_runtime_v2 import CONTRACT, STAGES, validate_stage_v2
 from app.services.unified_snapshot_contract import ContractModel, digest
-from app.services.vnext_execution_profile import SOL_HIGH_V1
+from app.services.vnext_execution_profile import profile_from_contract
 
 TERMINAL = 'RENDER_VERIFIED_NO_SEND'
 PARTIAL = 'RENDER_VERIFIED_PARTIAL_NO_SEND'
@@ -125,8 +125,9 @@ def stage_deadline(plan, stage):
         raise ValueError('research_stage_not_allowed')
     calls = sum(s.stage == stage for s in plan.slots)
     # Both finalization stages restore and render the entire accepted cohort.
-    total = FINALIZATION_LOCAL_SECONDS if stage in FINALIZATION_STAGES else 600*calls+30
-    return dict(stage=stage, planned_calls=calls, per_call_seconds=600,
+    seconds = profile_from_contract(plan.execution_profile).timeout_seconds
+    total = FINALIZATION_LOCAL_SECONDS if stage in FINALIZATION_STAGES else seconds*calls+30
+    return dict(stage=stage, planned_calls=calls, per_call_seconds=seconds,
         overhead_seconds=30, total_seconds=total, retries=0)
 
 
@@ -188,10 +189,12 @@ def current_stage_timer():
 def core_recovery_has_time():
     """Reserve the single worker and the existing finalization phase budgets."""
     timer = current_stage_timer()
-    if timer is None or timer.phase != 'local' or timer.deadline['stage'] != 'CORE':
+    if (timer is None or timer.phase != 'local' or (timer.deadline['stage'] != 'CORE'
+            and not (timer.deadline['per_call_seconds'] == 300 and timer.deadline['stage'] in MODEL_STAGES))):
         return False
     finalization = FINALIZATION_LOCAL_SECONDS * len(FINALIZATION_STAGES)
-    required = timer.deadline['per_call_seconds'] + timer.deadline['overhead_seconds'] + finalization
+    required = (timer.deadline['per_call_seconds'] + timer.deadline['overhead_seconds'] + finalization
+                + (15 if timer.deadline['per_call_seconds'] == 300 else 0))
     return timer.campaign_end - timer.loop.time() >= required
 
 
@@ -266,7 +269,7 @@ class PreparedResearchBridge(ProductionRuntimeBridgeV1):
         self.child = child
         self.child_binding = child.binding()
         super().__init__(settings=settings, sources=None, model=model, delivery=None, clock=clock,
-            execution_profile=SOL_HIGH_V1)
+            execution_profile=profile_from_contract(child.plan.execution_profile))
         model.bind_cycle(market=child.market, run_id=child.plan.cohort.run_id)
 
     def _render_market(self, session):
@@ -316,7 +319,8 @@ def build_research_no_send_adapter(*, enabled=False, child, settings, binding, r
     secrets = tuple(v.get_secret_value() if hasattr(v,'get_secret_value') else str(v)
         for k,v in settings.model_dump().items() if v and SECRET_KEY.search(k))
     model = OfficialProductionModelTransport(binding=binding, runtime_root=runtime_root,
-        execution_profile=SOL_HIGH_V1, call_budget=budget, cohort_source_owner=child.owner, secrets=secrets)
+        spacing_root=Path(runtime_root).parent / 'model-call-pacing',
+        execution_profile=profile_from_contract(child.plan.execution_profile), call_budget=budget, cohort_source_owner=child.owner, secrets=secrets)
     bridge = PreparedResearchBridge(child=child, settings=settings, model=model, clock=clock,
         retained_kr_ecos_body=retained_kr_ecos_body)
     bridge.artifact_budget = artifact_budget
@@ -392,11 +396,12 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                         retry_cap = getattr(bridge.model.call_budget,'timeout_retry_cap',0)
                         retry_market = getattr(bridge.model.call_budget,'retry_market','us')
                         per_ticker = getattr(bridge.model.call_budget,'b2_retry_policy',None)
-                        from app.services.model_timeout_retry import all_stage_retry, split_core_retry
+                        from app.services.model_timeout_retry import all_stage_retry, split_core_retry, retry_limit
                         if all_stage_retry(per_ticker) and bound['planned_calls']:
                             bound['all_stage_timeout_retry_cap'] = (
-                                len(per_ticker['core_recovery_slots']) if stage == 'CORE' and split_core_retry(per_ticker)
-                                else bound['planned_calls'])
+                                len(per_ticker['core_recovery_slots']) * retry_limit(per_ticker)
+                                if stage == 'CORE' and split_core_retry(per_ticker)
+                                else bound['planned_calls'] * retry_limit(per_ticker))
                         if retry_cap and bound['planned_calls'] and retry_market!='kr' and not per_ticker:
                             bound['campaign_timeout_retry_cap'] = retry_cap
                         if getattr(bridge.model.call_budget,'b2_retry_policy',None) and stage == 'B2':
@@ -405,7 +410,8 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                             from app.services.model_timeout_retry import market_timeout_retry_cap
                             if market_timeout_retry_cap(getattr(bridge.model.call_budget,'b2_retry_policy',None),
                                     retry_cap=retry_cap,retry_market=retry_market):
-                                bound['market_timeout_retry_cap'] = 1
+                                bound['market_timeout_retry_cap'] = market_timeout_retry_cap(
+                                    per_ticker, retry_cap=retry_cap, retry_market=retry_market)
                     request = dict(contract=CONTRACT, run_id=bridge.child.plan.cohort.run_id, stage=stage,
                         snapshot_sha256=snapshot_pin, snapshot=snapshot, inputs=dict(outputs),
                         configuration_sha256=digest(dict(purpose=TERMINAL, child_binding=bridge.child_binding)))
@@ -453,14 +459,20 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             from app.services.model_timeout_retry import (
                 B2_FORMAT_OMISSION_BY_CLASSIFICATION, B2_SEMANTIC_REJECTED, stage_tail_retry, dependency_skips,
             )
-            from app.services.monitoring_summary import TIMEOUT_OMISSION_STATUSES
             tail = stage_tail_retry(getattr(calls,'b2_retry_policy',None))
             core_completed = getattr(calls, 'core_completed', {})
             skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted,core_completed)
             required_slots = {slot.slot_id for slot in bridge.child.plan.slots}
             if bridge.child.plan.core_timeout_retry_mode:
                 required_slots.update(slot.slot_id for slot in bridge.child.plan.core_recovery_slots if slot.slot_id in calls.used)
-            timeout_slots = {row['slot_id'] for row in omitted.values() if row['status'] in TIMEOUT_OMISSION_STATUSES}
+            timeout_slots = {row['slot_id'] for row in omitted.values() if row['status'] not in
+                {B2_SEMANTIC_REJECTED, *B2_FORMAT_OMISSION_BY_CLASSIFICATION.values()}}
+            # A timed-out CORE parent can close a child without dispatching it.
+            # Its omission is proven by the parent closure, not a nonexistent
+            # child attempt. Keep the physical-call accounting below unchanged.
+            expected_timeout_slots = (exhausted - core_completed.keys()) | {
+                row['slot_id'] for rows in core_completed.values() for row in rows.values()
+                if row['status'] != 'ACCEPTED'}
             semantic_slots = {row['slot_id'] for row in omitted.values() if row['status'] == B2_SEMANTIC_REJECTED}
             format_slots = {row['slot_id'] for row in omitted.values()
                             if row['status'] in B2_FORMAT_OMISSION_BY_CLASSIFICATION.values()}
@@ -468,7 +480,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     or (rejected and not tail) or exhausted & rejected or semantic_rejected & format_rejected
                     or sorted(m['message_id'] for m in messages) != sorted(set(bridge.child_binding['message_ids'])-set(omitted))
                     or digest(messages) != outputs['VALIDATE']['output']['content_sha256']
-                    or exhausted - core_completed.keys() != timeout_slots
+                    or expected_timeout_slots != timeout_slots
                     or semantic_rejected != semantic_slots or format_rejected != format_slots
                     or accepted != required_slots-failed-skipped
                     or set(calls.used)&skipped

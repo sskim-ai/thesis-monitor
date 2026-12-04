@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 from app.services.unified_snapshot_contract import digest
 
 REGULAR_ACTION_SUMMARY = 'regular-action-summary-v1'
+REGULAR_ACTION_SUMMARY_V2 = 'regular-action-summary-v2'
+REGULAR_ACTION_SUMMARIES = {REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2}
 _MARKET_REGIME = {
     'BROAD_RISK_ON': '시장 전반 위험 선호', 'NARROW_LEADERSHIP': '일부 업종 주도',
     'MIXED': '방향 혼재', 'BROAD_RISK_OFF': '시장 전반 위험 회피', 'DATA_INSUFFICIENT': '판단 자료 부족',
@@ -30,14 +32,18 @@ def _quote(value, path, refs, limit):
     return None
 
 
-def _stock_context(ticker, core, decision, b2, limit):
+def _stock_context(ticker, core, decision, b2, limit, *, quality=False):
     assessment = core.get('business_assessment') or {}
     b2_decision = (b2.get('result', {}).get('output') or {}).get('new_buyer_shadow') or {}
     refs = set(b2_decision.get('valuation_context', {}).get('business_evidence_refs', ()))
     refs.update((decision.get('business_reason_refs') or {}).get('overall', ()))
     priorities = {name: i for i, name in enumerate(_FACET_ORDER)}
-    facets = sorted(enumerate(assessment.get('facets', ())), key=lambda pair: (
-        not set(pair[1]['evidence_refs']) <= refs, priorities.get(pair[1]['facet'], len(priorities)), pair[0]))
+    def facet_order(pair):
+        cited = not set(pair[1]['evidence_refs']) <= refs
+        priority = priorities.get(pair[1]['facet'], len(priorities))
+        return (priority, cited, pair[0]) if quality else (cited, priority, pair[0])
+
+    facets = sorted(enumerate(assessment.get('facets', ())), key=facet_order)
     prefix = f'CORE/cores/{ticker}/business_assessment'
     business = next((quote for index, row in facets if (quote := _quote(row['reason'],
         f'{prefix}/facets/{index}/reason', row['evidence_refs'], limit))), None)
@@ -53,12 +59,29 @@ def _stock_context(ticker, core, decision, b2, limit):
         if risk is None:
             risk = _quote(decision.get('holder_reason'), f'B/decisions/{ticker}/holder_axis/holder_reason',
                           decision.get('holder_reason_evidence_refs', ()), 155)
-    return dict(business=business, holder_risk=risk)
+    result = dict(business=business, holder_risk=risk)
+    if quality:
+        # Ordinary burdens are meaningful even with a HOLDABLE conclusion.
+        # Quote an accepted assessment; never infer polarity from a sector/name.
+        order = {'CURRENT_MATERIAL': 0, 'ORDINARY_BURDEN': 1, 'UNRESOLVED': 2}
+        risks = sorted(enumerate(assessment.get('risk_materiality', ())),
+                       key=lambda pair: (order.get(pair[1].get('assessment'), 3), pair[0]))
+        counter = next((quote for i, row in risks if (quote := _quote(row['reason'],
+            f'{prefix}/risk_materiality/{i}/reason', row['evidence_refs'], 230))), None)
+        if counter is None:
+            counter = next((quote for i, row in facets
+                if row['facet'] in {'EARNINGS_QUALITY', 'CASH_AND_CAPITAL', 'PER_SHARE'}
+                and (quote := _quote(row['reason'], f'{prefix}/facets/{i}/reason',
+                                    row['evidence_refs'], 230)) and quote != business), None)
+        result['economic_check'] = counter
+    return result
 
 
-def project_regular_summary(*, market, generation, subjects, roster, market_decision, cores, decisions, b2_rows):
+def project_regular_summary(*, market, generation, subjects, roster, market_decision, cores, decisions, b2_rows,
+                            presentation_version=REGULAR_ACTION_SUMMARY):
     """Take bounded quotations and parent references, without changing detailed plan rows."""
-    if (market_decision.get('market') != market.upper() or market_decision.get('regime') not in _MARKET_REGIME
+    if (presentation_version not in REGULAR_ACTION_SUMMARIES
+            or market_decision.get('market') != market.upper() or market_decision.get('regime') not in _MARKET_REGIME
             or roster['market'] != market or roster['generation'] != generation
             or [row['ticker'] for row in roster['rows']] != list(subjects)
             or roster['sha256'] != digest({k: v for k, v in roster.items() if k != 'sha256'})):
@@ -77,19 +100,51 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
                        market_decision.get('macro_context_refs', ()), 140))
     # When the cohort grows, keep the accepted action/condition lines and refer to detail
     # rather than chopping a rationale mid-statement to fit a transport target.
-    limit = max(100, min(150, 1500 // max(len(b2_rows), 1)))
-    stocks = {ticker: _stock_context(ticker, cores.get(ticker, {}), decisions.get(ticker, {}), b2_rows[ticker], limit)
+    quality = presentation_version == REGULAR_ACTION_SUMMARY_V2
+    limit = 230 if quality else max(100, min(150, 1500 // max(len(b2_rows), 1)))
+    stocks = {ticker: _stock_context(ticker, cores.get(ticker, {}), decisions.get(ticker, {}), b2_rows[ticker], limit,
+                                    quality=quality)
               for ticker in subjects if ticker in b2_rows}
-    return dict(market=market, generation=generation, roster_sha256=roster['sha256'], names=names,
-                market_view=market_view, stocks=stocks)
+    result = dict(market=market, generation=generation, roster_sha256=roster['sha256'], names=names,
+                  market_view=market_view, stocks=stocks)
+    if quality:
+        partials = {}
+        for ticker in subjects:
+            if ticker in b2_rows or not (cores.get(ticker) or decisions.get(ticker)):
+                continue
+            core, decision = cores.get(ticker, {}), decisions.get(ticker, {})
+            partials[ticker] = dict(accepted_stage='B' if decision else 'CORE',
+                core_sha256=digest(core) if core else None,
+                decision_sha256=digest(decision) if decision else None,
+                business=_stock_context(ticker, core, decision, {}, 230, quality=True)['business'],
+                final_judgment=False)
+        result.update(projection_version=REGULAR_ACTION_SUMMARY_V2, partials=partials)
+    return result
 
 
-def verify_regular_context(context, *, market, generation, subjects, rows):
-    if (not isinstance(context, dict) or set(context) != {'market', 'generation', 'roster_sha256', 'names',
-            'market_view', 'stocks'} or (context['market'], context['generation']) != (market, generation)
+def verify_regular_context(context, *, market, generation, subjects, rows,
+                           presentation_version=REGULAR_ACTION_SUMMARY):
+    quality = presentation_version == REGULAR_ACTION_SUMMARY_V2
+    fields = {'market', 'generation', 'roster_sha256', 'names', 'market_view', 'stocks'}
+    if quality:
+        fields.update(('projection_version', 'partials'))
+    if (not isinstance(context, dict) or set(context) != fields
+            or (context['market'], context['generation']) != (market, generation)
             or set(context['names']) - set(subjects) or set(context['stocks']) - set(subjects)
             or context['market_view']['regime'] not in _MARKET_REGIME):
         raise ValueError('regular_summary_projection_scope')
+    if quality:
+        import re
+        complete = {row['ticker'] for row in rows if row['status'] == 'COMPLETE'}
+        if (context['projection_version'] != presentation_version
+                or set(context['partials']) - (set(subjects) - complete)):
+            raise ValueError('regular_summary_partial_scope')
+        for value in context['partials'].values():
+            parent = value.get('decision_sha256') if value.get('accepted_stage') == 'B' else value.get('core_sha256')
+            if (set(value) != {'accepted_stage', 'core_sha256', 'decision_sha256', 'business', 'final_judgment'}
+                    or value['accepted_stage'] not in {'CORE', 'B'} or value['final_judgment'] is not False
+                    or not re.fullmatch(r'[a-f0-9]{64}', parent or '')):
+                raise ValueError('regular_summary_partial_stage')
     for row in rows:
         parent = (row.get('preopen') or {}).get('security') or {}
         name = context['names'].get(row['ticker'])
@@ -97,6 +152,20 @@ def verify_regular_context(context, *, market, generation, subjects, rows):
                 and (name['security_id'] != parent['canonical_security_id']
                      or name['name'] != _text(parent.get('company_name')))):
             raise ValueError('regular_summary_security_identity_changed')
+
+
+def supplement_regular_context(context, completed):
+    """Project successful B2 supplements without rewriting the retained base."""
+    if not context or context.get('projection_version') != REGULAR_ACTION_SUMMARY_V2:
+        return context
+    from copy import deepcopy
+
+    result = deepcopy(context)
+    for ticker in completed:
+        partial = result['partials'].pop(ticker, None)
+        if partial is not None:
+            result['stocks'][ticker] = dict(business=partial['business'], holder_risk=None, economic_check=None)
+    return result
 
 
 def _label(row, names):
@@ -236,6 +305,10 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
             lines.append('사업 · ' + business['text'])
         else:
             lines.append('사업 근거는 종목 상세 참조')
+        stock = stocks.get(ticker) or {}
+        check = stock.get('economic_check')
+        if check and check not in (business, stock.get('holder_risk')):
+            lines.append('점검 · ' + check['text'])
         if technical := _technical_line(row):
             lines.append('기술 · ' + technical)
         if (row.get('preopen') or {}).get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
@@ -257,6 +330,16 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
         lines.extend(('', '미완료·제한'))
         for row in pending:
             lines.append(f"{_label(row, names)} — {_pending_label(row['status'], row, omission_labels)}")
+            deferred = row.get('retry_not_attempted')
+            if deferred in {'NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET'}:
+                reason = ('보호 일정·실행 마감' if deferred == 'NOT_ATTEMPTED_DEADLINE' else '실행 계획 호출 한도')
+                lines.append(f'남은 재시도 미실행 · {reason}')
+            partial = context.get('partials', {}).get(row['ticker'])
+            if partial:
+                lines.append(f"중간 결과 · {partial['accepted_stage']} 단계 수락자료 보존 · 최종 종목 판단 미완료")
+                if partial['business']:
+                    lines.append('중간 사업 근거 · ' + partial['business']['text'])
+                lines.append('신규 가격·진입 및 최종 보유 판단은 완료되지 않음')
     if no_preferred or missing_history or condensed:
         lines.extend(('', '공통 제약'))
         if no_preferred:

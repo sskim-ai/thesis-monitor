@@ -163,8 +163,11 @@ def validate_binding(binding,codex_bin,*,profile=None):
 def parent_environment(binding,base=None):
     if type(binding) is not CurrentOfficialCodexBinding:
         return dict(os.environ if base is None else base)
-    from app.services.vnext_execution_profile import SOL_HIGH_V1
-    q=_review(binding,SOL_HIGH_V1)
+    from app.services.vnext_execution_profile import profile_from_contract
+    # The qualification is hash-bound and revalidated below. Reading its profile
+    # does not migrate or rewrite an older qualification.
+    raw = json.loads(binding.qualification_path.read_bytes())
+    q=_review(binding,profile_from_contract(raw['profile_contract']))
     env={k:v for k,v in (os.environ if base is None else base).items() if k in ('TMPDIR','LANG')}
     env.update(HOME=binding.home,PATH=q['environment']['PATH'])
     if binding.codex_home is not None:env['CODEX_HOME']=binding.codex_home

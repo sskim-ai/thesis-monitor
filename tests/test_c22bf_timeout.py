@@ -53,7 +53,8 @@ def proof(row):
 
 def test_research_finalization_local_deadline():
     for stage, calls, total in (("VALIDATE",0,600),("RENDER",0,600),("MARKET",1,630),("CORE",4,2430)):
-        plan = SimpleNamespace(slots=[SimpleNamespace(stage=stage)] * calls, validate=lambda: None)
+        plan = SimpleNamespace(slots=[SimpleNamespace(stage=stage)] * calls, validate=lambda: None,
+                               execution_profile='SOL_61_HIGH_EXECUTION_V1')
         original = stage_deadline(plan, stage)
         split = _split_stage_deadline(original, 900)
         assert original["total_seconds"] == total

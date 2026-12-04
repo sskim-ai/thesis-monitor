@@ -20,7 +20,7 @@ from app.services import new_buyer_v2_contract as economic_contract
 from app.services import new_buyer_v2_policy as economic_policy
 from app.services import new_buyer_request_owner as canonical
 from app.services.production_model_profile import sol_high
-from app.services.vnext_execution_profile import SOL_HIGH_V1
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2
 
 SHA = r"^[a-f0-9]{64}$"
 # Reviewed ac4fae74's unchanged V2 schema and validation behavior. Read only.
@@ -48,18 +48,24 @@ _HANDOFF_VALIDATOR_PINS = {
 
 def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
+    if economic_contract.QUALITY_CONTEXT_PROMPT_SUFFIX in current.get('prompt_version', ''):
+        # Every wire form carrying the new quality prompt requires current
+        # validator ownership; older reviewed pins predate this contract.
+        return set()
+    from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
+    baseline = reviewed_archive_pins(request)
     compact_request = canonical.is_compact(request)
     if ((compact_request and request['contract'] != compact.LEGACY_CONTRACT)
             or 'entry_execution_context' in current
             or 'quantitative_context' in current.get('personal_holder_context', {})
             or 'method_review_audit' in current.get('valuation_method_catalog', {})):
-        return set()
+        return baseline
     methods = 'valuation_method_owner' in current or 'valuation_method_catalog' in current
     holder = 'personal_holder_context' in current
     pins = {_HANDOFF_VALIDATOR_PINS[(compact_request, methods, holder)]}
     if not _EXTENDED_B2_CONTEXT_KEYS.intersection(current):
         pins.add(_LEGACY_COMPACT_VALIDATOR_SHA256 if compact_request else _LEGACY_VALIDATOR_SHA256)
-    return pins
+    return pins | baseline
 
 
 def file_sha(module):
@@ -104,11 +110,28 @@ class ProductionB2ExecutionAuthorizationV2(ProductionB2ExecutionAuthorizationV1)
     transport_form_retries: Literal[0] = 0
 
 
+class ProductionB2ExecutionAuthorizationV3(ProductionB2ExecutionAuthorizationV2):
+    """300-second wire request; retry authority stays in the enclosing frozen plan."""
+    contract: Literal['production-b2-execution-authorization-v3-sol-high'] = 'production-b2-execution-authorization-v3-sol-high'
+    execution_profile: Literal['SOL_61_HIGH_EXECUTION_V2'] = SOL_HIGH_V2.contract
+    timeout_seconds: Literal[300] = 300
+
+
+def _sol_authorization(value):
+    return type(value) in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3)
+
+
+def _authorization_profile(value):
+    return (SOL_HIGH_V2 if type(value) is ProductionB2ExecutionAuthorizationV3 else
+            SOL_HIGH_V1 if type(value) is ProductionB2ExecutionAuthorizationV2 else None)
+
+
 def parse_authorization(value, *, execution_profile=None):
     if execution_profile is None:
         return ProductionB2ExecutionAuthorizationV1.model_validate(value)
-    sol_high(execution_profile)
-    return ProductionB2ExecutionAuthorizationV2.model_validate(value)
+    profile = sol_high(execution_profile)
+    cls = ProductionB2ExecutionAuthorizationV3 if profile == SOL_HIGH_V2 else ProductionB2ExecutionAuthorizationV2
+    return cls.model_validate(value)
 
 
 def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256,
@@ -116,8 +139,8 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
                  execution_profile=None):
     cls = ProductionB2ExecutionAuthorizationV1
     if execution_profile is not None:
-        sol_high(execution_profile)
-        cls = ProductionB2ExecutionAuthorizationV2
+        profile = sol_high(execution_profile)
+        cls = ProductionB2ExecutionAuthorizationV3 if profile == SOL_HIGH_V2 else ProductionB2ExecutionAuthorizationV2
         if retries not in (None, 0):
             raise ValueError('sol_high_b2_retry_forbidden')
     retries = (2 if execution_profile is None else 0) if retries is None else retries
@@ -169,13 +192,13 @@ def verify_authorization(request, authorization, *, generation_id, source_envelo
                          archived=False):
     if type(archived) is not bool:
         raise ValueError('production_b2_archive_mode_invalid')
-    if type(authorization) not in (ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2):
+    if type(authorization) not in (ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3):
         raise ValueError('production_b2_authorization_type')
     expected = authorize_b2(request, generation_id=generation_id,
         source_envelope_sha256=source_envelope_sha256, owner_sha256=owner_sha256,
         core_sha256=core_sha256, pass_a_sha256=pass_a_sha256, pass_b_sha256=pass_b_sha256,
         retries=authorization.transport_form_retries, source_generation_id=source_generation_id,
-        execution_profile=SOL_HIGH_V1 if type(authorization) is ProductionB2ExecutionAuthorizationV2 else None)
+        execution_profile=_authorization_profile(authorization))
     if archived and authorization.validator_sha256 in _archive_validator_pins(request):
         # Only the reviewed code pin is compatible. The current provider/schema
         # reconstruction and every other authorization field must still match.
@@ -217,19 +240,30 @@ async def execute_b2(request, authorization, *, current_binding, transport: Mode
                      deferred_retry=False, isolate_output=False):
     from app.services.production_model_transport import OfficialProductionModelTransport
     saved = type(transport) is OfficialProductionModelTransport and transport.saved_plan is not None
-    if isolate_output and (saved or type(authorization) is not ProductionB2ExecutionAuthorizationV2):
+    if isolate_output and (saved or not _sol_authorization(authorization)):
         raise ValueError('production_b2_regular_output_isolation_scope')
     if saved:
         plan = transport.saved_plan
-        if (deferred_retry or type(authorization) is not ProductionB2ExecutionAuthorizationV2
+        if (deferred_retry or not _sol_authorization(authorization)
+                or authorization.execution_profile != plan.execution_profile
                 or authorization.generation_id != plan.base_generation_id
                 or authorization.source_generation_id != plan.source_generation_id
                 or plan.slot(authorization.ticker)['authorization_sha256'] != digest(authorization.model_dump(mode='json'))):
             raise ValueError('saved_b2_authorization_drift')
     initial = transport.total if saved else None
     try:
-        result = await _execute_b2(request, authorization, current_binding=current_binding, transport=transport,
-            directory=directory, deferred_retry=deferred_retry, bounded_saved=saved, isolate_output=isolate_output)
+        for saved_ordinal in range(1, (plan.maximum_attempts_per_target if saved else 1) + 1):
+            try:
+                result = await _execute_b2(request, authorization, current_binding=current_binding, transport=transport,
+                    directory=directory, deferred_retry=deferred_retry or saved_ordinal > 1,
+                    bounded_saved=saved, isolate_output=isolate_output)
+                break
+            except ModelTransportError as exc:
+                if not saved or plan.maximum_attempts_per_target != 3 or getattr(exc, 'confirmed_timeout', None) is None:
+                    raise
+                pending = transport.call_budget.journal.confirm_timeout(authorization.ticker, exc.confirmed_timeout)
+                if not pending:
+                    raise
     except BaseException as exc:
         if saved and transport.total > initial:
             unknown = isinstance(exc, (TimeoutError, asyncio.CancelledError)) or str(exc) in {
@@ -258,23 +292,33 @@ def _read_wire_output(raw, schema, request):
 
 async def _execute_b2(request, authorization, *, current_binding, transport, directory, deferred_retry, bounded_saved,
                       isolate_output):
+    from app.services.production_model_transport import CoreRecoveryDeadlineBeforeDispatch
     verify_authorization(request, authorization, **current_binding, archived=bounded_saved)
     frozen = deepcopy(request)
     payload = canonical.provider_payload(frozen, expected_request_sha256=authorization.request_sha256)
     from app.services.research_artifact_budget import artifact_role
     if deferred_retry:
-        if (type(authorization) is not ProductionB2ExecutionAuthorizationV2
+        if (not _sol_authorization(authorization)
                 or json.loads((directory/'authorization.json').read_bytes())!=authorization.model_dump(mode='json')
                 or json.loads((directory/'request.json').read_bytes())!=frozen
                 or (directory/'accepted.json').exists()):
             raise ValueError('production_b2_deferred_original_request_drift')
-        first = json.loads((directory/'attempt-1'/'receipt.json').read_bytes())
-        if (first.get('ordinal')!=1 or first.get('classification')!='TRANSPORT_FAILURE'
-                or first.get('request_sha256')!=authorization.request_sha256
-                or first.get('authorization_sha256')!=digest(authorization.model_dump(mode='json'))):
-            raise ValueError('production_b2_deferred_original_timeout_gap')
-        attempts = [first]
-        ordinals = (2,)
+        attempts = []
+        maximum = 3 if type(authorization) is ProductionB2ExecutionAuthorizationV3 else 2
+        for number in range(1, maximum):
+            attempt_path = directory / f'attempt-{number}'
+            if not attempt_path.exists():
+                break
+            previous = json.loads((attempt_path/'receipt.json').read_bytes())
+            if (previous.get('ordinal') != number or previous.get('classification') != 'TRANSPORT_FAILURE'
+                    or previous.get('request_sha256') != authorization.request_sha256
+                    or previous.get('authorization_sha256') != digest(authorization.model_dump(mode='json'))
+                    or 'raw_sha256' in previous or (attempt_path/'response.raw').exists()):
+                raise ValueError('production_b2_deferred_original_timeout_gap')
+            attempts.append(previous)
+        if not attempts or len(attempts) >= maximum:
+            raise ValueError('production_b2_deferred_attempt_scope')
+        ordinals = (len(attempts) + 1,)
     else:
         durable_json(directory / "authorization.json", authorization.model_dump(mode="json"), exclusive=True)
         with artifact_role('scratch'):
@@ -293,7 +337,7 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
         wire = expanded = proof = None
         try:
             from app.services.research_no_send_run import current_stage_timer
-            scope = dict(stage='B2', panel=authorization.ticker) if type(authorization) is ProductionB2ExecutionAuthorizationV2 else {}
+            scope = dict(stage='B2', panel=authorization.ticker) if _sol_authorization(authorization) else {}
             if deferred_retry:
                 scope['deferred_retry'] = True
             call = transport.request(deepcopy(payload), model=authorization.model,
@@ -302,12 +346,17 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
                 raw = await call
             else:
                 raw = await asyncio.wait_for(call, authorization.timeout_seconds)
+        except CoreRecoveryDeadlineBeforeDispatch as exc:
+            row.update(classification='NOT_DISPATCHED', physical_call_consumed=False,
+                reason=str(exc), error_type=type(exc).__name__)
+            durable_json(attempt/'receipt.json', row, exclusive=True)
+            raise
         except (ModelTransportError, TimeoutError) as exc:
             observations = getattr(transport, 'observations', {}).get(authorization.ticker)
             if observations:
                 row['execution_observation'] = observations
             row.update(classification="TRANSPORT_FAILURE", error_type=type(exc).__name__)
-            if type(authorization) is ProductionB2ExecutionAuthorizationV2:
+            if _sol_authorization(authorization):
                 attempts.append(row)
                 durable_json(attempt / "receipt.json", row, exclusive=True)
                 if isinstance(exc, TimeoutError):
@@ -339,7 +388,7 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
         attempts.append(row)
         durable_json(attempt / "receipt.json", row, exclusive=True)
         if row["classification"] == "SEMANTIC_REJECT":
-            if type(authorization) is ProductionB2ExecutionAuthorizationV2 and not bounded_saved:
+            if _sol_authorization(authorization) and not bounded_saved:
                 raise B2SemanticReject(ordinal)
             raise SemanticReject("production_b2_semantic_reject_no_retry")
         if isolate_output and row['classification'] in B2_FORMAT_OMISSION_BY_CLASSIFICATION:
@@ -369,21 +418,24 @@ def verify_b2_output_rejection(directory, *, ordinal, classification, expected_r
     def read(name):
         return json.loads(plain_path(directory / name).read_bytes())
 
-    if type(ordinal) is not int or ordinal not in (1, 2):
+    if type(ordinal) is not int or ordinal not in (1, 2, 3):
         raise ValueError("production_b2_semantic_attempt_scope")
     semantic = classification == 'SEMANTIC_REJECT'
     if not semantic and classification not in B2_FORMAT_OMISSION_BY_CLASSIFICATION:
         raise ValueError('production_b2_output_rejection_classification')
     proof_type = 'semantic' if semantic else 'output'
     auth_value = read("authorization.json")
-    auth = ProductionB2ExecutionAuthorizationV2.model_validate(auth_value)
+    profile = SOL_HIGH_V2 if auth_value.get('execution_profile') == SOL_HIGH_V2.contract else SOL_HIGH_V1
+    auth = parse_authorization(auth_value, execution_profile=profile)
+    if ordinal > (3 if profile == SOL_HIGH_V2 else 2):
+        raise ValueError('production_b2_semantic_attempt_scope')
     request = read("request.json")
     if ((expected_request is not None and request != expected_request)
             or (expected_authorization is not None and auth != expected_authorization)
             or (expected_ticker is not None and auth.ticker != expected_ticker)
             or auth_value != auth.model_dump(mode="json")
             or plain_path(directory / "accepted.json").exists()
-            or (ordinal == 1 and plain_path(directory / "attempt-2").exists())):
+            or (plain_path(directory / f"attempt-{ordinal + 1}").exists())):
         raise ValueError(f'production_b2_{proof_type}_original_binding')
     authority = auth.model_dump(include={"generation_id", "source_generation_id", "source_envelope_sha256",
         "owner_sha256", "core_sha256", "pass_a_sha256", "pass_b_sha256"})
@@ -402,9 +454,9 @@ def verify_b2_output_rejection(directory, *, ordinal, classification, expected_r
             raise ValueError(f'production_b2_{proof_type}_receipt_binding')
         return receipt
 
-    if ordinal == 2:
-        first = check_receipt(1, "TRANSPORT_FAILURE")
-        if "raw_sha256" in first or plain_path(directory / "attempt-1/response.raw").exists():
+    for previous_number in range(1, ordinal):
+        first = check_receipt(previous_number, "TRANSPORT_FAILURE")
+        if "raw_sha256" in first or plain_path(directory / f"attempt-{previous_number}/response.raw").exists():
             raise ValueError(f'production_b2_{proof_type}_previous_attempt_binding')
     receipt = check_receipt(ordinal, classification)
     path = plain_path(directory / f"attempt-{ordinal}/response.raw")
@@ -485,7 +537,8 @@ def verify_accepted_artifact(directory, result, expected_authorization, *, archi
         raise ValueError('research_timeout_cold_b2_artifact_drift')
     canonical.verify_accepted_output(result, request)
     if canonical.is_compact(request):
-        profile = SOL_HIGH_V1 if auth_record.get('execution_profile') == SOL_HIGH_V1.contract else None
+        profile = (SOL_HIGH_V2 if auth_record.get('execution_profile') == SOL_HIGH_V2.contract else
+                   SOL_HIGH_V1 if auth_record.get('execution_profile') == SOL_HIGH_V1.contract else None)
         auth = parse_authorization(auth_record, execution_profile=profile)
         scope = auth.model_dump(include={'generation_id', 'source_generation_id', 'source_envelope_sha256',
                                         'owner_sha256', 'core_sha256', 'pass_a_sha256', 'pass_b_sha256'})
@@ -504,17 +557,34 @@ def verify_accepted_artifact(directory, result, expected_authorization, *, archi
 def recover_saved_b2(request, authorization, *, current_binding, directory, runtime_root=None, invocation_run_id=None):
     """Reconcile only a complete, request-bound wire response and accepted attempt receipt."""
     from app.services.research_artifact_budget import plain_path
-    if type(authorization) is not ProductionB2ExecutionAuthorizationV2:
+    if not _sol_authorization(authorization):
         raise ValueError('saved_b2_recovery_profile')
     verify_authorization(request, authorization, **current_binding, archived=True)
     directory = plain_path(Path(directory))
     def read(name):
         return json.loads(plain_path(directory / name).read_bytes())
     auth = authorization.model_dump(mode='json')
-    intent = read('attempt-1/intent.json')
-    receipt_path = plain_path(directory / 'attempt-1/receipt.json')
-    raw_path = plain_path(directory / 'attempt-1/response.raw')
-    receipt = read('attempt-1/receipt.json') if receipt_path.is_file() else None
+    ordinal = 1
+    previous_receipts = []
+    if type(authorization) is ProductionB2ExecutionAuthorizationV3:
+        present = [n for n in range(1,4) if plain_path(directory / f'attempt-{n}/intent.json').is_file()]
+        if not present or present != list(range(1,len(present)+1)):
+            raise ValueError('saved_b2_recovery_attempt_gap')
+        ordinal = present[-1]
+        for number in present[:-1]:
+            prior = read(f'attempt-{number}/receipt.json')
+            expected = dict(ordinal=number, request_sha256=authorization.request_sha256,
+                authorization_sha256=digest(auth), generation_id=authorization.generation_id)
+            if (read(f'attempt-{number}/intent.json') != dict(expected, classification='INTENT')
+                    or any(prior.get(k) != v for k,v in expected.items())
+                    or prior.get('classification') != 'TRANSPORT_FAILURE'
+                    or 'raw_sha256' in prior or plain_path(directory / f'attempt-{number}/response.raw').exists()):
+                raise ValueError('saved_b2_recovery_prior_attempt_drift')
+            previous_receipts.append(prior)
+    intent = read(f'attempt-{ordinal}/intent.json')
+    receipt_path = plain_path(directory / f'attempt-{ordinal}/receipt.json')
+    raw_path = plain_path(directory / f'attempt-{ordinal}/response.raw')
+    receipt = read(f'attempt-{ordinal}/receipt.json') if receipt_path.is_file() else None
     if receipt is None and runtime_root is not None and invocation_run_id is not None:
         from app.services.production_model_transport import saved_b2_completed_raw
         raw, observation = saved_b2_completed_raw(runtime_root, invocation_run_id, authorization)
@@ -524,7 +594,7 @@ def recover_saved_b2(request, authorization, *, current_binding, directory, runt
         if receipt is None or not 0 < raw_path.stat().st_size <= 128 * 1024:
             raise ValueError('saved_b2_incomplete_or_unbound_result')
         raw = raw_path.read_bytes()
-    scope = dict(ordinal=1, request_sha256=authorization.request_sha256,
+    scope = dict(ordinal=ordinal, request_sha256=authorization.request_sha256,
         authorization_sha256=digest(auth), generation_id=authorization.generation_id)
     if (read('authorization.json') != auth or read('request.json') != request
             or intent != dict(scope, classification='INTENT')
@@ -548,7 +618,7 @@ def recover_saved_b2(request, authorization, *, current_binding, directory, runt
         if not raw_path.exists():
             durable_bytes(raw_path, raw, exclusive=True)
         durable_json(receipt_path, receipt, exclusive=True)
-    result = _accepted_b2(authorization, expanded, [receipt], wire=parsed, proof=proof)
+    result = _accepted_b2(authorization, expanded, [*previous_receipts, receipt], wire=parsed, proof=proof)
     path = directory / 'accepted.json'
     if path.exists():
         if read('accepted.json') != result:

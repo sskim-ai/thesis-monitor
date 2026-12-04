@@ -19,7 +19,8 @@ from app.jobs.unified_market_snapshot import (
 )
 from app.services.exact_research_admission import valid_provider_scope
 from app.services.exact_research_lease import inherited_schedule_lease
-from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, roster_model_ceiling
+from app.services.model_timeout_retry import (ALL_MODEL_STAGE_ONE_RETRY_V1, ALL_MODEL_STAGE_TWO_RETRY_V2,
+    policy_for_plan, roster_model_ceiling)
 from app.services.production_source_backend import runtime_code_identity
 from app.services.production_source_configuration import ProtocolFile
 from app.services.research_artifact_budget import ResearchArtifactBudget, plain_path
@@ -131,7 +132,7 @@ def verify_transport(transport, *, configuration_sha256):
             or not valid_provider_scope(scope['provider_caps'], scope['max_http'])
             or type(scope['identity_discovery']) is not bool
             or type(scope['max_model_attempts']) is not int
-            or scope['max_model_attempts'] != roster_model_ceiling([ticker])):
+            or scope['max_model_attempts'] not in (10, 15)):
         raise ValueError('exact_research_unapproved_scope_or_budget')
     stock, projection = transport['stock_reference'], transport['holder_context']
     if (digest(stock) if stock is not None else None) != scope['stock_receipt_sha256']:
@@ -219,12 +220,13 @@ def _close_source(directory, child, cleanup):
         raise errors[0][1]
 
 
-def _pre_source_runtime_preflight(policy, directory):
+def _pre_source_runtime_preflight(policy, directory, maximum_model_attempts=10):
     # No generation, provider request or model invocation is created here. The
     # original runtime still rechecks free space immediately before use.
     _, disk = _local_model_runtime_preflight()
     model_binding = ProtocolFile.model_validate({**policy['model_binding'], 'purpose':'PROTOCOL_CONTROL'})
-    _local_model_binding(SimpleNamespace(model_binding=model_binding))
+    _local_model_binding(SimpleNamespace(model_binding=model_binding,
+        model_execution_policy=(ALL_MODEL_STAGE_TWO_RETRY_V2 if maximum_model_attempts == 15 else ALL_MODEL_STAGE_ONE_RETRY_V1)))
     from app.services.exact_research_holder_review import schema_validator
     schema_validator()
     durable_json(directory/'runtime-admission.json', dict(
@@ -240,7 +242,7 @@ def _settled_before_model(ledger):
 
 def _adapter(*, settings, child, policy, artifact_root, ledger):
     model_binding = ProtocolFile.model_validate({**policy['model_binding'], 'purpose':'PROTOCOL_CONTROL'})
-    binding = _local_model_binding(SimpleNamespace(model_binding=model_binding))
+    binding = _local_model_binding(SimpleNamespace(model_binding=model_binding, model_execution_policy=policy_for_plan(child.plan)))
     runtime = _local_model_runtime(child.plan.cohort.run_id)
     journal = runtime/'invocation-ledger'/child.plan.cohort.run_id/'events.jsonl'
     durable_json(artifact_root/'model-runtime-preflight.json', dict(
@@ -252,8 +254,8 @@ def _adapter(*, settings, child, policy, artifact_root, ledger):
         journal_path=journal,
         run_ledger=ledger, approved_max_invocations=roster_model_ceiling(
             [subject.ticker for subject in child.plan.cohort.subjects],
-            core_timeout_retry_mode=child.plan.core_timeout_retry_mode),
-        approved_plan_sha256=child.plan.sha256, b2_retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1,
+            core_timeout_retry_mode=child.plan.core_timeout_retry_mode, retry_policy=policy_for_plan(child.plan)),
+        approved_plan_sha256=child.plan.sha256, b2_retry_policy=policy_for_plan(child.plan),
         artifact_budget=artifacts)
 
 
@@ -283,7 +285,7 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
     begin_code = runtime_code_identity()
     if adapter_factory is None:
         try:
-            _pre_source_runtime_preflight(policy, directory)
+            _pre_source_runtime_preflight(policy, directory, scope['max_model_attempts'])
         except Exception as exc:
             failure = _record_exact_failure(directory, exc, 'RUNTIME_PREFLIGHT')
             result.update(status='PARTIAL', missing=['EXACT_RESEARCH_RUNTIME_PREFLIGHT_FAILED'],
@@ -328,14 +330,15 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
                 or any(approved[key] != transport[key] for key in (
                     'request_sha256','approval_plan_sha256','configuration_sha256'))
                 or roster_model_ceiling([scope['ticker']],
-                    core_timeout_retry_mode=child.plan.core_timeout_retry_mode) > scope['max_model_attempts']
+                    core_timeout_retry_mode=child.plan.core_timeout_retry_mode, retry_policy=policy_for_plan(child.plan)) > scope['max_model_attempts']
                 or runtime_code_identity() != begin_code):
             raise ValueError('exact_research_common_model_admission_drift')
         ledger.bind_model_plan(child)
-        from app.services.exact_research_window import source_window, MINIMUM_MODEL_START_SECONDS
-        model_window = source_window(scope['execution_window']['ends_at'], scope['market'].lower())
+        from app.services.exact_research_window import source_window
+        model_window = source_window(scope['execution_window']['ends_at'], scope['market'].lower(),
+                                     maximum_model_attempts=scope['max_model_attempts'])
         durable_json(directory/'model-window.json', model_window, exclusive=True)
-        if model_window['remaining_seconds'] < MINIMUM_MODEL_START_SECONDS:
+        if model_window['remaining_seconds'] < model_window['minimum_model_start_seconds']:
             result.update(status='PARTIAL', missing=['EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT'],
                           accounting=_accounting(ledger))
             durable_json(directory/'RESULT.json', result, exclusive=True)

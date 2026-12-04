@@ -3,6 +3,7 @@ from app.services.accepted_directional_balance_service import (
     compatible_buy_scores, accepted_directional_balance, DIRECTION_BALANCE_OUTPUT_RULE,
 )
 from scripts import m12ds_r3_schemas as r3
+from app.services.business_quality_guidance import BUSINESS_QUALITY_GUIDANCE
 
 obj, enum, string, refs = r3.obj, r3.enum, r3.string, r3.refs
 from scripts import m12ds_r4_r4_policy as policy
@@ -26,7 +27,7 @@ units and periods. A cumulative cash-flow observation is not a quarterly flow or
 a quarterly income amount as a direct ratio. Do not combine different reporting scopes or
 transfer issuer figures to a traded share unit. These refs do not grant recurring-profit,
 valuation denominator, tier support or trade authority.
-Keep archetype_supporting_claim_refs and valuation tier permissions separate.'''
+Keep archetype_supporting_claim_refs and valuation tier permissions separate.''' + '\n' + BUSINESS_QUALITY_GUIDANCE
 
 ASSESSMENT_RULE = """Where business_assessment is requested, write short Korean qualitative reasons,
 using exact refs from this subject. Return only evidenced facets. Explain what actually drove the
@@ -37,11 +38,11 @@ CURRENT_MATERIAL (claim ACTIVE_MATERIAL_RISK), ORDINARY_BURDEN or UNRESOLVED (cl
 Cite its parent source ref and important supporting or countervailing context. Assess size, duration
 and remaining cash or financing burden. A single-period decline alone does not establish materiality
 or persistence. A management assertion or forecast alone cannot establish recovery."""
-CORE_PROMPT = ASSESSMENT_RULE + "\n" + r3.CORE_PROMPT + "\n" + DOCUMENT_LABEL_RULE + "\n" + ECONOMIC_BUSINESS_GUIDANCE
+CORE_PROMPT = ASSESSMENT_RULE + "\n" + r3.CORE_PROMPT + "\n" + DOCUMENT_LABEL_RULE + "\n" + ECONOMIC_BUSINESS_GUIDANCE + "\n" + BUSINESS_QUALITY_GUIDANCE
 B_PROMPT = """Use the accepted business_assessment in the Overall and Holder reasoning. Interpret
 related revenue, profit and margin changes together. Carry ordinary burdens into the economic
 counterargument. Cite the original context used for each axis in business_reason_refs when available.
-Preserve frozen active risk, and distinguish it from missing evidence.""" + "\n" + r3.B_PROMPT + "\n" + DIRECTION_BALANCE_OUTPUT_RULE + "\n" + DOCUMENT_LABEL_RULE + "\n" + ECONOMIC_BUSINESS_GUIDANCE
+Preserve frozen active risk, and distinguish it from missing evidence.""" + "\n" + r3.B_PROMPT + "\n" + DIRECTION_BALANCE_OUTPUT_RULE + "\n" + DOCUMENT_LABEL_RULE + "\n" + ECONOMIC_BUSINESS_GUIDANCE + "\n" + BUSINESS_QUALITY_GUIDANCE
 
 
 def core_schema(inputs):

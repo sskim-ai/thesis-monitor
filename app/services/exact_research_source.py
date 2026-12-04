@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from app.models.security import SecurityMaster
 from app.services import exact_research_admission as exact
 from app.services import prospective_class_c_owner as registration
-from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1
+from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, ALL_MODEL_STAGE_TWO_RETRY_V2
 from app.services.production_source_backend import CanonicalProductionSourceBackend, runtime_code_identity
 from app.services.production_source_configuration import ProductionSourceConfiguration
 from app.services.production_source_context import POLICY, credential_binding, inspect_native
@@ -602,7 +602,8 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
         ledger = SelectedRunLedger(path=Path(directory) / 'campaign.jsonl', approval=approval, master_id=master,
             children={market: dict(generation=generation, execution_generation=execution, subjects=[scope.ticker])},
             provider_caps={}, max_http=0, max_models=scope.max_model_attempts, database_identity=None,
-            staged_markets=True, timeout_retry_market=market, b2_retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1,
+            staged_markets=True, timeout_retry_market=market, b2_retry_policy=(ALL_MODEL_STAGE_TWO_RETRY_V2 if scope.max_model_attempts == 15
+                else ALL_MODEL_STAGE_ONE_RETRY_V1),
             wallclock_seconds_max=max(1, round((scope.ends_at - scope.starts_at).total_seconds())),
             runtime_cap=dict(endpoints=endpoints, market_subjects={'us': market_symbols, 'kr': []},
                 stop_on_first_external_failure=True, optional_regular_kis_night=True,
@@ -647,7 +648,7 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
         if runtime_code_identity() != initial_code:
             raise ExactResearchSourceRefusal('EXACT_RESEARCH_SOURCE_CODE_CHANGED', official.get('identity_http'))
         from app.services.exact_research_window import source_window
-        window = source_window(scope.ends_at, market)
+        window = source_window(scope.ends_at, market, maximum_model_attempts=scope.max_model_attempts)
         durable_json(Path(directory)/'execution-window.json', window, exclusive=True)
         if window['source_budget_seconds'] <= 0:
             raise ExactResearchSourceRefusal('EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT',

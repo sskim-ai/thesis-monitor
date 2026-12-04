@@ -260,18 +260,63 @@ def retain_kr_observations(root, session, stocks):
     return _retain_optional(root.parent / 'kr-multiple-observations.json', observations)
 
 
-def freeze_kr_history(root, session, subjects, *, cutoff=None, expected_securities=None):
+def _retained_kr_archive(run_root, source_root, *, ticker, session, cutoff, observations, expected):
+    """Prefer the common store, then an intact frozen copy from an older Source.
+
+    A present but invalid store/copy is a verification failure, not a reason to
+    silently search past it. Loading a frozen copy reruns the existing PIT and
+    current-security checks. Older Source files and their seals remain unchanged.
+    """
+    from app.services.kr_valuation_archive import load_archive
+    from app.services.research_artifact_budget import plain_path
+
+    common = run_root/'kr-pit-archive'/(ticker + '.json')
+    selected = dict(kind='COMMON_STORE', session=None)
+    if common.exists() or common.is_symlink():
+        path = plain_path(common)
+    else:
+        path = None
+        for candidate in sorted(run_root.glob('kr-????-??-??'), reverse=True):
+            day = candidate.name[3:]
+            if day > session or candidate/'source' == source_root:
+                continue
+            directory = candidate/'source'/'financial'/ticker
+            original = directory/'kr-pit-archive-input.json'
+            if not original.exists() and not original.is_symlink():
+                continue
+            # The input must be bound to the frozen per-stock audit, rather than
+            # an arbitrary JSON file placed in an old session directory.
+            if read_frozen_kr_history(directory, ticker=ticker, session=day) is None:
+                raise ValueError('retained_archive_frozen_binding_invalid')
+            path = plain_path(original)
+            selected = dict(kind='FROZEN_SOURCE', session=day)
+            break
+        if path is None:
+            return None, dict(kind='NOT_PRESENT', session=None)
+    archive = load_archive(path, ticker=ticker, cutoff=cutoff, assessment_session=session,
+        regular_observations=observations, expected_identity=expected,
+        cadence_days=get_settings().financial_reporting_cadence_days)
+    if archive is not None:
+        selected['archive_sha256'] = archive[0]['sha256']
+    return archive, selected
+
+
+def freeze_kr_history(root, session, subjects, *, cutoff=None, expected_securities=None,
+                      retained_root=None):
     """Freeze compact older sessions in the current Source seal; replay reads only that seal."""
     from app.services.research_artifact_budget import plain_path
     from app.services.unified_snapshot_contract import digest
     from app.services.preopen_base import ACCEPTED
-    from app.services.kr_valuation_archive import load_archive
+    root = plain_path(root)
+    if retained_root is not None and not Path(retained_root).is_absolute():
+        raise ValueError('retained_valuation_root_must_be_absolute')
+    run_root = plain_path(retained_root if retained_root is not None else root.parent.parent)
     window_end = date.fromisoformat(session)
     window_start = window_end.replace(year=window_end.year - 5,
         day=min(window_end.day, monthrange(window_end.year - 5, window_end.month)[1])).isoformat()
     groups = {t: [] for t in subjects}
     unreadable = 0
-    for path in sorted(root.parent.parent.glob('kr-????-??-??/kr-multiple-observations.json')):
+    for path in sorted(run_root.glob('kr-????-??-??/kr-multiple-observations.json')):
         day = path.parent.name[3:]
         if not window_start <= day < session:
             continue
@@ -315,19 +360,22 @@ def freeze_kr_history(root, session, subjects, *, cutoff=None, expected_securiti
                         metric=metric, proof=dict(method=name))
             summaries.append(dict(security_id=security, currency=currency, methods=methods, provider=provider))
         directory = root / 'financial' / ticker
-        archive_path = root.parent.parent / 'kr-pit-archive' / (ticker + '.json')
         archive_state = 'NOT_PRESENT'
+        selection = dict(kind='NOT_PRESENT', session=None)
         try:
             expected = expected_securities[ticker] if expected_securities is not None else None
-            archive = load_archive(archive_path, ticker=ticker, cutoff=cutoff, assessment_session=session,
-                regular_observations=observations, expected_identity=expected,
-                cadence_days=get_settings().financial_reporting_cadence_days)
-            if archive is None and archive_path.exists():
+            archive, selection = _retained_kr_archive(run_root, root, ticker=ticker,
+                session=session, cutoff=cutoff, observations=observations, expected=expected)
+            if archive is None and selection['kind'] != 'NOT_PRESENT':
                 archive_state = 'UNAVAILABLE'
         except (OSError, ValueError, KeyError, TypeError) as error:
             archive = None
             archive_state = ('SECURITY_MISMATCH' if str(error) == 'archive_identity_not_bound_to_current_source'
                              else 'NOT_ADMITTED')
+            selection = dict(kind='REJECTED', session=None, reason=(
+                'RETAINED_ARCHIVE_READ_FAILED' if isinstance(error, OSError) else
+                'RETAINED_ARCHIVE_CURRENT_SECURITY_MISMATCH' if archive_state == 'SECURITY_MISMATCH'
+                else 'RETAINED_ARCHIVE_PROOF_OR_CUTOFF_INVALID'))
         if archive:
             original, audit = archive
             source_identity = (audit['identity']['security_id'], audit['identity']['currency'])
@@ -345,7 +393,8 @@ def freeze_kr_history(root, session, subjects, *, cutoff=None, expected_securiti
                 series['archive_methods'] = audit['methods']
             archive_state = 'FROZEN' if original_pin and audit_pin else 'NOT_RETAINED'
         payload = dict(ticker=ticker, session=session, market='kr', series=summaries,
-                       unreadable_sessions=unreadable, archive_admission=archive_state)
+                       unreadable_sessions=unreadable, archive_admission=archive_state,
+                       archive_source_selection=selection)
         _retain_optional(directory / 'prior-multiple-history.json', dict(payload, sha256=digest(payload)))
 
 
@@ -459,6 +508,9 @@ def attach_retained_history(view, retained_history):
               else 'UNAVAILABLE_NO_CURRENT_COMPATIBLE_OWNER')
     history = dict(sampling=VALUATION_HISTORY_ALGORITHM, methods=stats, provider_snapshot=provider_counts,
         unreadable_sessions=retained_history['unreadable_sessions'])
+    if 'archive_source_selection' in retained_history:
+        history['archive_source_selection'] = retained_history['archive_source_selection']
+        history['archive_admission'] = retained_history['archive_admission']
     if archive:
         history['archive_methods'] = {
             metric: [kr_archive_history_sample(row) for row in methods.values()]

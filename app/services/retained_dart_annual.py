@@ -35,17 +35,22 @@ def retain_prior_annual(store, plan, current, rows, directory, acquisition):
     filing = prior_annual_filing(rows, plan, current)
     if filing is None:
         return
-    acquisition['dart_prior_annual'] = {'status': 'UNAVAILABLE', 'filing': filing}
+    acquisition['dart_prior_annual'] = {'status': 'UNAVAILABLE', 'filing': filing,
+        'reason': 'SELECTED_PRIOR_ANNUAL_NOT_FOUND_IN_RETAINED_SOURCES'}
     try:
         found = store.find(plan, filing)
         if found is None:
             return
         origin, raw = found
         extract_dart_xml(raw, filing['receipt_no'], corp_code=filing['corp_code'], report_code='11011')
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        acquisition['dart_prior_annual']['reason'] = (
+            'RETAINED_PRIOR_ANNUAL_READ_FAILED' if isinstance(error, OSError)
+            else 'RETAINED_PRIOR_ANNUAL_VERIFICATION_FAILED')
         return
     durable_bytes(Path(directory) / 'dart-prior-annual.zip', raw, exclusive=True)
-    acquisition['dart_prior_annual'].update(status='RETAINED', origin=origin)
+    acquisition['dart_prior_annual'].update(status='RETAINED', origin=origin,
+                                           reason='VERIFIED_ORIGINAL_DOCUMENT_REUSED')
 
 
 def verified_prior_annual(plan, acquisition, directory, receipts, current):

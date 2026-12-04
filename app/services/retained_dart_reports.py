@@ -84,8 +84,9 @@ def verify_retained_dart_document(descriptor, wire, filing, proof, raw, *, froze
 
 class DartReportStore:
     def __init__(self, run_root, *, source_root=None):
-        self.source_root = Path(source_root) if source_root is not None else None
-        self.root = Path(run_root) / 'retained-dart'
+        from app.services.research_artifact_budget import plain_path
+        self.source_root = plain_path(source_root) if source_root is not None else None
+        self.root = plain_path(run_root) / 'retained-dart'
 
     def _directory(self, filing):
         identity = filing_identity(filing)
@@ -110,11 +111,40 @@ class DartReportStore:
             for session in sorted(self.root.parent.glob('kr-????-??-??'), reverse=True):
                 if self.source_root is not None and session == self.source_root.parent:
                     continue
+                if 'cutoff' in plan and session.name[3:] > datetime.fromisoformat(
+                        plan['cutoff']).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat():
+                    continue
+                if any(p.is_symlink() for p in (session, *session.parents)):
+                    raise ValueError('dart_retained_path_invalid')
                 proof_path = session/marker
                 if proof_path.exists() or proof_path.is_symlink():
                     key = f"financial:{filing['ticker']}:filing1:report"
                     doc_path = session/'source'/'dispatch'/'raw'/key/'source.body'
                     break
+                if role == 'fiscal_operand':
+                    # A migrated completed Source may retain the annual original
+                    # only in its frozen per-stock copy. Reuse that exact body
+                    # and its original capture proof; never restamp the receipt
+                    # or rewrite an older Source seal.
+                    directory = session/'source'/'financial'/filing['ticker']
+                    acquisition_path = directory/'owner-acquisition.json'
+                    if acquisition_path.is_symlink():
+                        raise ValueError('dart_retained_file_invalid')
+                    if not acquisition_path.exists():
+                        continue
+                    from app.services.research_artifact_budget import plain_path
+                    try:
+                        acquisition = json.loads(plain_path(acquisition_path).read_bytes())
+                        annual = acquisition.get('dart_prior_annual') or {}
+                        if (annual.get('status') != 'RETAINED'
+                                or filing_identity(annual['filing']) != filing_identity(filing)):
+                            continue
+                        raw = plain_path(directory/'dart-prior-annual.zip').read_bytes()
+                        proof = annual['origin']
+                        self._validate_found(plan, filing, proof, raw)
+                    except (IndexError, KeyError, TypeError) as exc:
+                        raise ValueError('dart_retained_origin_invalid') from exc
+                    return proof, raw
             else:
                 return None
         for path in (proof_path, doc_path):
@@ -122,12 +152,16 @@ class DartReportStore:
                 raise ValueError('dart_retained_file_invalid')
         try:
             proof, raw = json.loads(proof_path.read_bytes()), doc_path.read_bytes()
-            original = check_origin(filing, proof, raw)
-            if 'cutoff' in plan and datetime.fromisoformat(original['finished_at']) >= datetime.fromisoformat(plan['cutoff']):
-                raise ValueError('dart_retained_capture_after_cutoff')
+            self._validate_found(plan, filing, proof, raw)
         except (IndexError, KeyError, TypeError) as exc:
             raise ValueError('dart_retained_origin_invalid') from exc
         return proof, raw
+
+    @staticmethod
+    def _validate_found(plan, filing, proof, raw):
+        original = check_origin(filing, proof, raw)
+        if 'cutoff' in plan and datetime.fromisoformat(original['finished_at']) >= datetime.fromisoformat(plan['cutoff']):
+            raise ValueError('dart_retained_capture_after_cutoff')
 
     def save(self, filing, raw, proof):
         from app.services.dart_report_artifact import extract_dart_xml

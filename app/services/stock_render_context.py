@@ -22,7 +22,7 @@ from app.services.production_monitoring_session import model_wire_context
 from app.services.research_artifact_budget import plain_path
 from app.services.unified_run_artifacts import durable_bytes, sha256_bytes
 from app.services.unified_snapshot_contract import ContractModel, digest, encoded
-from app.services.vnext_execution_profile import SOL_HIGH_V1
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, profile_from_contract
 
 SHA = r'^[0-9a-f]{64}$'
 
@@ -320,14 +320,17 @@ def load_saved_render_context(*, run_root, base, ticker, cache_root, expected_de
         stage = _stage_response(root, terminal, 'B2', snapshot_pin)['output']
         directory = root/'b2'
         if (stage['unissued'][ticker] != omission or omission['status'] != 'B2_UNISSUED_TIMEOUT'
-                or type(omission['attempts']) is not int or not 1 <= omission['attempts'] <= 2
+                or type(omission['attempts']) is not int or not 1 <= omission['attempts'] <= 3
                 or ticker in stage['rows'] or _read(directory/ticker/'unissued.json') != omission
                 or plain_path(directory/ticker/'accepted.json').exists()):
             raise ValueError('render_context_missing_original_timeout')
         request = _read(directory/ticker/'request.json')
         auth_value = _read(directory/ticker/'authorization.json')
         try:
-            auth = parse_authorization(auth_value, execution_profile=SOL_HIGH_V1)
+            profile = profile_from_contract(auth_value.get('execution_profile', SOL_HIGH_V1.contract))
+            auth = parse_authorization(auth_value, execution_profile=profile)
+            if omission['attempts'] > (3 if profile == SOL_HIGH_V2 else 2):
+                raise ValueError('render_context_attempt_policy_drift')
         except (TypeError, ValueError) as exc:
             raise ValueError('BASE_REQUEST_CONTRACT_INCOMPATIBLE') from exc
         if (auth.ticker != ticker or auth.generation_id != base.generation_id
