@@ -21,6 +21,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
+from app.services.order_language_guard import ORDER_LANGUAGE
 from app.services.reported_comparison_context import ReportedComparisonContext, context_for_fact
 from app.services.reported_business_projection import ReportedBusinessProjection, projection_for_fact, validate_packet_binding
 
@@ -439,12 +440,9 @@ class RenderedDecision(FrozenModel):
     validation: DecisionValidationResult
 
 
-_ORDER_LANGUAGE = re.compile(
-    r"시장가|지정가|(?:매수|매도)\s*주문|주문\s*실행|전량\s*매도|전량\s*매수|"
-    r"포지션\s*크기|(?:trade|position|brokerage)\s*(?:order\s*)?size|"
-    r"buy\s+now|sell\s+now",
-    re.IGNORECASE,
-)
+# Shared execution-language owner; corporate terms alone are not instructions.
+_ORDER_LANGUAGE = ORDER_LANGUAGE
+
 _UNSUPPORTED = re.compile(
     r"FCF\s*(?:yield|수익률|주당)|EV\s*/\s*FCF|P\s*/\s*FCF|"
     r"runway\s*(?:개월|months?)",

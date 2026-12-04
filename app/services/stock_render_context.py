@@ -210,10 +210,27 @@ def _stage_response(root, terminal, stage, snapshot_pin):
     return response
 
 
-def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, authorization, archived=False):
-    """Rebuild the pure builder's inputs from the original cohort's accepted artifacts."""
+def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, authorization, archived=False,
+                          failed_validate_snapshot_sha256=None):
+    """Rebuild the pure builder's inputs from the original cohort's accepted artifacts.
+
+    A final language rejection has no published message from which to read the
+    snapshot pin. That narrowly scoped recovery must prove its original failed
+    terminal and accepted B2 stage instead; it grants no new invocation rights.
+    """
     binding = terminal['child_binding']
-    snapshot_pin = terminal['messages'][0]['snapshot_sha256']
+    if failed_validate_snapshot_sha256 is None:
+        snapshot_pin = terminal['messages'][0]['snapshot_sha256']
+    else:
+        if (archived is not True or terminal.get('status') != 'FAILED_NO_SEND'
+                or (terminal.get('first_failure') or {}).get('stage') != 'VALIDATE'
+                or terminal.get('normal_messages_sent') is not False
+                or terminal.get('failure_notifications_sent') is not False
+                or terminal.get('messages') or any(row.get('stage') in {'VALIDATE', 'RENDER'}
+                    and row.get('status') == 'PASS' for row in terminal.get('stage_receipts', ()))):
+            raise ValueError('render_context_failed_validate_scope')
+        snapshot_pin = failed_validate_snapshot_sha256
+        _stage_response(consumer_dir, terminal, 'B2', snapshot_pin)
     if snapshot['child_binding'] != binding or digest(snapshot) != snapshot_pin:
         raise ValueError('render_context_legacy_snapshot')
     market = binding['market']

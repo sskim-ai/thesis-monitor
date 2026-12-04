@@ -212,6 +212,9 @@ def _first_failure(exc, stage):
     from app.services.exact_research_window import ExactResearchModelWindowInsufficient
     if type(exc) is ExactResearchModelWindowInsufficient:
         failure['code'] = 'EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT'
+    if not isinstance(exc, (ArtifactCapacityError, ArtifactScanError, ModelPromptSizeExceeded)):
+        from app.services.research_failure_diagnostic import exception_diagnostic
+        failure['diagnostic'] = exception_diagnostic(exc)
     return failure
 
 

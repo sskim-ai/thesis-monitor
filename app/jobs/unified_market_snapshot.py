@@ -233,12 +233,10 @@ def _local_model_binding(config):
     return binding
 
 
-def _local_model_runtime(execution, *, reuse_invocation=False, existing=False):
-    """Private generation scratch outside Git, independent of launchd HOME."""
+def _local_model_runtime_preflight(*, existing=False):
+    """Check the existing runtime owner and disk before financial acquisition."""
     from app.services.research_artifact_budget import FREE_GUARD
 
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,159}', execution):
-        raise ValueError('local_model_runtime_generation_invalid')
     uid = os.getuid()
     home = _absolute_local_path(pwd.getpwuid(uid).pw_dir)
     if not home.is_dir() or home.stat().st_uid != uid:
@@ -246,17 +244,29 @@ def _local_model_runtime(execution, *, reuse_invocation=False, existing=False):
     base = _absolute_local_path(str(home/'Library/Application Support/ThesisMonitor/private-model-runtime'))
     if any((p/'.git').exists() for p in (base.resolve(), *base.resolve().parents)):
         raise ValueError('production_model_input_root_inside_repository')
-    if existing and not reuse_invocation:
-        raise ValueError('local_model_runtime_existing_invocation_required')
     if not existing:
         base.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = base.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError('local_model_runtime_private_directory_required')
+    free_bytes = None
     if not existing:
         fs = os.statvfs(base)
-        if fs.f_bavail*fs.f_frsize < FREE_GUARD:
-            raise ValueError('local_model_runtime_free_space_guard')
+        free_bytes = fs.f_bavail * fs.f_frsize
+        if free_bytes < FREE_GUARD:
+            from app.services.research_failure_diagnostic import ModelRuntimeFreeSpaceError
+            raise ModelRuntimeFreeSpaceError(free_bytes, FREE_GUARD)
+    return base, dict(free_bytes=free_bytes, minimum_free_bytes=FREE_GUARD)
+
+
+def _local_model_runtime(execution, *, reuse_invocation=False, existing=False):
+    """Private generation scratch outside Git, independent of launchd HOME."""
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,159}', execution):
+        raise ValueError('local_model_runtime_generation_invalid')
+    if existing and not reuse_invocation:
+        raise ValueError('local_model_runtime_existing_invocation_required')
+    base, _ = _local_model_runtime_preflight(existing=existing)
+    uid = os.getuid()
     if reuse_invocation:
         runtime = _absolute_local_path(str(base / execution))
         if not existing:
