@@ -1,4 +1,5 @@
 """Dispatch an approved research job to the pinned common-engine checkout."""
+from datetime import datetime, timezone
 from hashlib import file_digest
 import json
 import os
@@ -82,8 +83,45 @@ def _run_common(config, transport, root, *, lease_fd):
         "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('app.jobs.exact_research',run_name='__main__')",
         str(checkout), "--output", str(root), "--lease-fd", str(lease_fd), "--policy", str(policy),
         "--policy-sha256", release_policy]
-    subprocess.run(command, input=encoded(transport), cwd=checkout, pass_fds=(lease_fd,), start_new_session=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    from scripts.research_process_capture import capture_process
+
+    parent = plain_path(root.parent)
+    intent = dict(contract='tm-common-process-intent-v1', transport_sha256=digest(encoded(transport)),
+                  started_at=datetime.now(timezone.utc).isoformat(), NO_SEND=True)
+    durable_json(parent / 'COMMON_PROCESS_INTENT.json', intent, exclusive=True)
+    stderr, observed = capture_process(command, input_bytes=encoded(transport), cwd=checkout,
+                                       pass_fds=(lease_fd,))
+    durable_bytes(parent / 'COMMON_PROCESS_STDERR.txt', stderr, exclusive=True)
+    durable_json(parent / 'COMMON_PROCESS_EXIT.json', dict(observed,
+        contract='tm-common-process-exit-v1', intent_sha256=digest(encoded(intent)),
+        stderr_retained_sha256=digest(stderr), stderr_retained_bytes=len(stderr), NO_SEND=True), exclusive=True)
+    if observed['returncode'] != 0:
+        raise ValueError('common_research_child_failed')
+
+
+def _verify_process_completion(root, transport):
+    intent_path = root / 'COMMON_PROCESS_INTENT.json'
+    if not intent_path.exists():
+        # Previously completed releases did not record process receipts. Their
+        # original accepted-result verification remains unchanged.
+        return
+    intent = json.loads(private_file(intent_path))
+    observed = json.loads(private_file(root / 'COMMON_PROCESS_EXIT.json'))
+    if (intent.get('contract') != 'tm-common-process-intent-v1' or intent.get('NO_SEND') is not True
+            or intent.get('transport_sha256') != digest(encoded(transport))
+            or observed.get('contract') != 'tm-common-process-exit-v1' or observed.get('NO_SEND') is not True
+            or observed.get('intent_sha256') != digest(encoded(intent))
+            or type(observed.get('returncode')) is not int or observed['returncode'] != 0):
+        raise ValueError('common_research_process_exit_unverified')
+    stderr_path = plain_path(root / 'COMMON_PROCESS_STDERR.txt')
+    with stderr_path.open('rb') as stream:
+        info = os.fstat(stream.fileno())
+        import stat
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_mode & 0o077 or info.st_size != observed.get('stderr_retained_bytes')
+                or not 0 <= info.st_size <= 60 * 1024
+                or file_digest(stream, 'sha256').hexdigest() != observed.get('stderr_retained_sha256')):
+            raise ValueError('common_research_process_stderr_changed')
 
 
 def _pin(path, raw):
@@ -96,6 +134,7 @@ def _pin(path, raw):
 
 
 def _materialize_result(request, plan, root, transport):
+    _verify_process_completion(root, transport)
     raw = private_file(root / "common" / "RESULT.json")
     accepted = json.loads(raw)
     scope = transport["request_scope"]

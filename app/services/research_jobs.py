@@ -105,7 +105,7 @@ def _check_stored_context(record):
 
 
 def _public_status(record, result, published_context=None):
-    public = {k: v for k, v in result.items() if k not in {"admitted_plan_sha256", "queue_approval"}}
+    public = {k: v for k, v in result.items() if k not in {"admitted_plan_sha256", "queue_approval", "operator_closure"}}
     if cutoff := record.get("analysis_as_of"):
         public["analysis_as_of"] = cutoff
     public["phase"] = result["status"]

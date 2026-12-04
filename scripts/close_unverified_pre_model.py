@@ -1,0 +1,261 @@
+"""Explicitly close one abandoned, proven zero-model research; never replay it.
+
+The default inspection is read-only. Execution requires the exact inspection
+input hash, the existing worker lock and shared lease, two process observations,
+and the unchanged original ledger. The original error cause remains unknown.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+from app.services.dated_research_model import digest, encoded
+from app.services.research_artifact_budget import plain_path
+from app.services.research_jobs import ResearchJobs, private_file
+from app.services.stock_chart_saved_research import read_pinned
+from app.services.unified_run_artifacts import durable_json
+
+
+CLOSURE_FILE = 'OPERATOR_PRE_MODEL_CLOSURE.json'
+CLOSURE_CODE = 'OPERATOR_CLOSED_PRE_MODEL_CAUSE_UNAVAILABLE'
+_FILES = ('PLAN.json', 'COMMON_TRANSPORT.json', 'common/campaign.jsonl',
+          'common/source-seal.json', 'common/model-window.json')
+_EVENTS = {'OPEN', 'EXACT_RESEARCH_ADMITTED', 'PLAN', 'INTENT', 'PHYSICAL_INTENT',
+           'PHYSICAL_DISPATCH', 'PHYSICAL_RESULT', 'RESULT', 'CAPTURE', 'SOURCE', 'MODEL_PLAN', 'STOP'}
+
+
+def _read(path):
+    path = plain_path(path)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_mode & 0o077 or not 0 < info.st_size <= 64 * 1024**2):
+            raise ValueError('closure_private_original_required')
+        raw = stream.read(64 * 1024**2 + 1)
+        if len(raw) != info.st_size:
+            raise ValueError('closure_original_changed_during_read')
+        return raw
+
+
+def prove_pre_model_ledger(raw, transport):
+    """Verify the original chain and every pending HTTP pair; reject model work."""
+    if not raw.endswith(b'\n'):
+        raise ValueError('closure_torn_ledger')
+    previous = identity = None
+    logical, physical, dispatched, complete = set(), {}, set(), set()
+    markers, worker_pids = {}, set()
+    scope = transport['request_scope']
+    for index, line in enumerate(raw.splitlines()):
+        row = json.loads(line)
+        pin = row.pop('sha256')
+        if (row['sequence'] != index or row['previous'] != previous or digest(encoded(row)) != pin
+                or identity is not None and identity != row['identity'] or row['event'] not in _EVENTS):
+            raise ValueError('closure_ledger_chain_or_event_changed')
+        identity = row['identity']
+        previous = pin
+        event, value = row['event'], row['value']
+        markers[event] = markers.get(event, 0) + 1
+        if event == 'INTENT':
+            if value.get('kind') != 'HTTP' or value['key'] in logical:
+                raise ValueError('closure_not_proven_zero_model')
+            logical.add(value['key'])
+        elif event == 'RESULT':
+            if value['key'] not in logical or value.get('ok') is not True:
+                raise ValueError('closure_logical_http_unsettled')
+            logical.remove(value['key'])
+        elif event == 'PHYSICAL_INTENT':
+            key = value['attempt_id']
+            if key in physical or value.get('phase') != 'SOURCE':
+                raise ValueError('closure_physical_http_scope_changed')
+            physical[key] = value['provider']
+            if type(value.get('worker_pid')) is int:
+                worker_pids.add(value['worker_pid'])
+        elif event == 'PHYSICAL_DISPATCH':
+            key = value['attempt_id']
+            if key not in physical or key in dispatched:
+                raise ValueError('closure_physical_http_scope_changed')
+            dispatched.add(key)
+        elif event == 'PHYSICAL_RESULT':
+            key = value['attempt_id']
+            if (key not in dispatched or key in complete or value.get('outcome') != 'HTTP_RESPONSE'
+                    or type(value.get('status')) is not int):
+                raise ValueError('closure_physical_http_unsettled')
+            complete.add(key)
+        elif event == 'EXACT_RESEARCH_ADMITTED':
+            admitted = value['receipt']
+            bound = admitted['scope']
+            keys = ('request_id', 'run_id', 'ticker', 'market', 'exchange')
+            if (digest(encoded(admitted)) != identity['source_admission_sha256']
+                    or any(bound[key] != scope[key] for key in keys)
+                    or any(bound[key] != transport[key] for key in (
+                        'request_sha256', 'approval_plan_sha256', 'configuration_sha256'))):
+                raise ValueError('closure_ledger_transport_binding_changed')
+    if (identity is None or identity.get('purpose') != 'EXACT_RESEARCH_NO_SEND'
+            or identity.get('send') is not False or identity.get('database_identity') is not None
+            or logical or set(physical) != dispatched or dispatched != complete
+            or any(markers.get(key) != 1 for key in ('EXACT_RESEARCH_ADMITTED', 'SOURCE', 'MODEL_PLAN'))
+            or event != 'STOP' or value.get('reason') != 'ORIGINAL_BACKEND_AUTHORITY_REVOKED'):
+        raise ValueError('closure_pre_model_completion_unproven')
+    children = identity['children']
+    market = scope['market']
+    if set(children) != {market} or children[market]['subjects'] != [scope['ticker']]:
+        raise ValueError('closure_ledger_subject_changed')
+    providers = {provider: list(physical.values()).count(provider) for provider in sorted(set(physical.values()))}
+    return dict(ledger_sha256=digest(raw), rows=index+1, last_at=row['recorded_at'],
+        model_invocations=0, physical_http=len(dispatched), providers=providers,
+        pending_logical_http=0, pending_physical_http=0, source_worker_pids=sorted(worker_pids),
+        execution_generation=children[market]['execution_generation'])
+
+
+def observe_processes(scope, ledger):
+    """Inspect live commands, retaining only hashes and matching process metadata."""
+    completed = subprocess.run(['/bin/ps', '-ww', '-axo', 'pid=,ppid=,lstart=,command='],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, env={**os.environ, 'LC_ALL':'C'}, timeout=20)
+    processes = []
+    for line in completed.stdout.decode('utf-8', errors='replace').splitlines():
+        parts = line.strip().split(None, 7)
+        if len(parts) != 8 or not parts[0].isdigit() or not parts[1].isdigit():
+            raise ValueError('closure_process_snapshot_unreadable')
+        started = datetime.strptime(' '.join(parts[2:7]), '%a %b %d %H:%M:%S %Y').astimezone()
+        processes.append((int(parts[0]), int(parts[1]), started, parts[7]))
+    parents = {pid: ppid for pid, ppid, _, _ in processes}
+    control, current = set(), os.getpid()
+    while current > 0 and current not in control:
+        control.add(current)
+        current = parents.get(current, 0)
+    last_at = datetime.fromisoformat(ledger['last_at'])
+    matches = []
+    for pid, ppid, started, command in processes:
+        if pid in control:
+            continue
+        if (scope['run_id'] in command or ledger['execution_generation'] in command
+                or 'app.jobs.exact_research' in command
+                or pid in ledger['source_worker_pids'] and started <= last_at):
+            matches.append(dict(pid=pid, ppid=ppid, started_at=started.isoformat(),
+                                command_sha256=digest(command.encode())))
+    if matches:
+        raise ValueError('closure_associated_process_still_present')
+    return dict(observed_at=datetime.now(timezone.utc).isoformat(), snapshot_sha256=digest(completed.stdout),
+                matched_processes=[], inspected_process_count=len(processes))
+
+
+def _inputs(jobs, record, state, scope, *, closed_dispatch_sha256=None):
+    from scripts.research_job_worker import DISPATCH_RECEIPT, _dispatch_receipt
+    root = plain_path(jobs.runs / record['execution']['run_id'])
+    active_path = jobs.root / DISPATCH_RECEIPT
+    if closed_dispatch_sha256 is not None and not active_path.exists():
+        active_sha = closed_dispatch_sha256
+    else:
+        active_raw = private_file(active_path)
+        if json.loads(active_raw) != _dispatch_receipt(record, scope):
+            raise ValueError('closure_active_dispatch_changed')
+        active_sha = digest(active_raw)
+    if any((root/name).exists() for name in ('RESULT.json', 'common/RESULT.json',
+            'common/model-runtime-preflight.json', 'common/unified-snapshot-runs')):
+        raise ValueError('closure_existing_model_or_result_requires_original_reconciliation')
+    originals = {name:_read(root/name) for name in _FILES}
+    transport, plan = json.loads(originals['COMMON_TRANSPORT.json']), json.loads(originals['PLAN.json'])
+    if (transport['approval_plan_sha256'] != scope or digest(encoded(plan)) != scope
+            or plan['request_sha256'] != digest(encoded(record['execution']))):
+        raise ValueError('closure_original_plan_changed')
+    ledger = prove_pre_model_ledger(originals['common/campaign.jsonl'], transport)
+    pins = dict(request_sha256=digest(private_file(jobs.requests/(record['selection']['request_id']+'.json'))),
+        state_sha256=digest(private_file(jobs.states/(record['selection']['request_id']+'.json'))),
+        dispatch_sha256=active_sha, files={name:digest(raw) for name,raw in originals.items()})
+    return root, transport, ledger, pins
+
+
+def _write_closed_state(jobs, record, scope, receipt, path):
+    from scripts.research_job_worker import _clear_dispatch
+    result = jobs.state(record, 'FAILED', admitted_plan_sha256=scope, missing=[CLOSURE_CODE],
+        operator_closure=dict(path=str(path), sha256=digest(encoded(receipt))))
+    _clear_dispatch(jobs, record, scope)
+    return result
+
+
+def recover_operator_closure(jobs, record, state, scope):
+    """Finish only an already-authorized immutable closure after a local crash."""
+    path = jobs.runs/record['execution']['run_id']/CLOSURE_FILE
+    if not path.exists():
+        return None
+    receipt = json.loads(private_file(path))
+    if (receipt.get('contract') != 'tm-operator-pre-model-closure-v1'
+            or receipt.get('request_id') != record['selection']['request_id']
+            or receipt.get('run_id') != record['execution']['run_id']
+            or receipt.get('admitted_plan_sha256') != scope or receipt.get('NO_SEND') is not True):
+        raise ValueError('closure_saved_receipt_scope_changed')
+    expected = receipt['input_pins']
+    closed = (state.get('status') == 'FAILED' and state.get('missing') == [CLOSURE_CODE]
+              and state.get('operator_closure') == dict(path=str(path), sha256=digest(encoded(receipt))))
+    root, transport, ledger, pins = _inputs(jobs, record, state, scope,
+        closed_dispatch_sha256=expected['dispatch_sha256'] if closed else None)
+    if (any(pins[key] != expected[key] for key in ('request_sha256','dispatch_sha256','files'))
+            or not closed and pins['state_sha256'] != expected['state_sha256']):
+        raise ValueError('closure_saved_inputs_changed')
+    observe_processes(transport['request_scope'], ledger)
+    return _write_closed_state(jobs, record, scope, receipt, path)
+
+
+def close_pre_model(jobs, request_id, *, shared_lease, expected_input_sha256=None):
+    from scripts.research_job_worker import UNVERIFIED_OUTCOME, _pinned_plan, _worker_lock
+    with _worker_lock(jobs), shared_lease.acquire() as acquired:
+        if not acquired:
+            raise ValueError('closure_shared_execution_still_active')
+        record = jobs.request_record(request_id)
+        state = jobs.read_state(record)
+        _, scope = _pinned_plan(jobs, record)
+        if expected_input_sha256 is not None:
+            recovered = recover_operator_closure(jobs, record, state, scope)
+            if recovered is not None:
+                return recovered
+        if state.get('status') != 'FAILED' or state.get('missing') != [UNVERIFIED_OUTCOME]:
+            raise ValueError('closure_only_failed_unverified_pre_model')
+        root, transport, ledger, pins = _inputs(jobs, record, state, scope)
+        first = observe_processes(transport['request_scope'], ledger)
+        input_sha = digest(encoded(pins))
+        if expected_input_sha256 is None:
+            return dict(status='ELIGIBLE_FOR_EXPLICIT_PRE_MODEL_CLOSURE', request_id=request_id,
+                        input_sha256=input_sha, ledger=ledger, process_observation=first, NO_SEND=True)
+        if expected_input_sha256 != input_sha:
+            raise ValueError('closure_inspected_inputs_changed')
+        second = observe_processes(transport['request_scope'], ledger)
+        _, _, _, current_pins = _inputs(jobs, record, state, scope)
+        if current_pins != pins:
+            raise ValueError('closure_inputs_changed_after_process_observation')
+        receipt = dict(contract='tm-operator-pre-model-closure-v1', request_id=request_id,
+            run_id=record['execution']['run_id'], admitted_plan_sha256=scope,
+            recorded_at=datetime.now(timezone.utc).isoformat(), input_pins=pins,
+            original_state=state, original_cause='UNAVAILABLE', disposition=CLOSURE_CODE,
+            ledger=ledger, process_observations=[first,second], NO_SEND=True,
+            automatic_replay=False, accepted_research=False)
+        path = root/CLOSURE_FILE
+        durable_json(path, receipt, exclusive=True)
+        return _write_closed_state(jobs, record, scope, receipt, path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('job-root','policy','base-catalog','shared-lease'):
+        parser.add_argument('--'+name, type=Path, required=True)
+    for name in ('policy-sha256','base-catalog-sha256','request-id'):
+        parser.add_argument('--'+name, required=True)
+    parser.add_argument('--close-input-sha256', help='Exact hash returned by the preceding read-only inspection')
+    args = parser.parse_args()
+    if args.close_input_sha256 and not re.fullmatch(r'[a-f0-9]{64}', args.close_input_sha256):
+        parser.error('--close-input-sha256 must be an exact SHA-256')
+    from scripts.research_job_worker import SharedResearchLease
+    policy = read_pinned(dict(path=str(args.policy), sha256=args.policy_sha256))
+    jobs = ResearchJobs(args.job_root, policy=policy,
+        base_catalog=dict(path=str(args.base_catalog), sha256=args.base_catalog_sha256))
+    result = close_pre_model(jobs, args.request_id, shared_lease=SharedResearchLease(args.shared_lease),
+                            expected_input_sha256=args.close_input_sha256)
+    print(encoded(result).decode())
+
+
+if __name__ == '__main__':
+    main()

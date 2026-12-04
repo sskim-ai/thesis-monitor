@@ -369,6 +369,10 @@ def _reconcile_started(jobs, record, state, plan, scope, publisher):
     root = plain_path(jobs.runs / request["run_id"])
     try:
         if plan.get("engine_version") == COMMON_ENGINE:
+            from scripts.close_unverified_pre_model import recover_operator_closure
+            closed = recover_operator_closure(jobs, record, state, scope)
+            if closed is not None:
+                return closed
             from scripts.common_research_execution import recover_completed_common_research
 
             result = recover_completed_common_research(request, plan=plan, root=root)
