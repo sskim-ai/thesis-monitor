@@ -5,11 +5,12 @@ from app.services.unified_snapshot_contract import digest
 
 def project_holder(projection, stock, *, packet, plan, entry_context, company_text_sha256):
     from app.services import new_buyer_request_owner as owner
-    from app.services.exact_research_holder_review import CONTRACT, build_context, validate_output
+    from app.services.exact_research_holder_review import CONTRACT, build_context, enrich_context, validate_output
     from app.services.kr_forward_valuation_message import KrForwardMessagePlan
     from app.services.monitoring_summary import accepted_stock_summary
 
     context = projection['context']
+    stock_pin = context['stock'] or {}
     model_input = owner.semantic_input(plan.b2_request)
     private_input = model_input.get('personal_holder_context')
     if private_input is None:
@@ -17,6 +18,10 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
     expected = build_context(projection, stock, ticker=packet.ticker,
         completed_session=private_input['canonical_completed_session'],
         analysis_as_of=private_input['analysis_as_of'])
+    quantitative = private_input.get('quantitative_context')
+    if quantitative is not None:
+        expected = enrich_context(expected, quantitative['reference_price'],
+            selected_entry_scenario=quantitative['selected_entry_scenario'])
     if private_input != expected:
         raise ValueError('exact_holder_request_projection_changed')
     b2 = plan.b2_result['output']['new_buyer_shadow']
@@ -30,6 +35,14 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
     base = plan.base.base if isinstance(plan.base, KrForwardMessagePlan) else plan.base
     common_holder_reason = base.accepted_calibration.decision['holder_reason']
     current = projection['calculations']['current']
+    if quantitative is not None:
+        # The new B2 arithmetic uses the accepted research quote. A stale user
+        # quote can imply different affordability, so never render its trade
+        # state beside the new comparison. Keep the old projection as custody.
+        current = (quantitative.get('known_inputs') or {}).get('current_scenarios')
+        if current is None:
+            current = [dict(action=row['action'], state='REFERENCE_PRICE_COMPARISON_UNAVAILABLE')
+                       for row in context['current_choices']]
     executions = [row['state'] for row in current if row['action'] == action]
     execution_review = {'HOLD': 'NO_TRADE', 'REVIEW': 'REVIEW_ONLY'}.get(action)
     if execution_review is None:
@@ -53,6 +66,10 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
     for scenario in adjudicated['future_scenario_reviews']:
         lines.append(f"미래 가정 {scenario['scenario_index'] + 1}: {scenario['statement']}")
         lines.append('가정 체결은 현재 보유에 포함하지 않습니다. 미체결·체결 전 조건 실패 시 추가 거래는 없습니다.')
+    if quantitative is not None:
+        from app.services.exact_research_holder_quantitative import render_quantitative_context
+
+        lines.extend(render_quantitative_context(quantitative))
     lines.append(execution_text)
     return dict(contract='tm-common-private-holder-v1', state='CONSUMED',
         context_sha256=projection['sha256'], projection_sha256=digest(projection),
@@ -66,11 +83,12 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
         current=dict(action=action, reason='MODEL_ADJUDICATED_PRIVATE_CONTEXT',
             actual_execution=execution_review, candidate_states=executions),
         chart=dict(disposition=private_input['stock_reference']['chronology'],
-            reason='DATED_STOCK_REFERENCE_WITHOUT_COMPANY_OR_PRICE_AUTHORITY',
-            stock_completed_session=stock['handoff']['source'].get('bar_as_of_label'),
+            reason='DATED_STOCK_REFERENCE_WITHOUT_COMPANY_OR_PRICE_AUTHORITY' if stock else 'NO_STOCK_REFERENCE',
+            stock_completed_session=stock['handoff']['source'].get('bar_as_of_label') if stock else None,
             canonical_completed_session=private_input['canonical_completed_session'],
-            receipt_reference=context['stock']['receipt_reference'],
-            handoff_sha256=context['stock']['handoff_sha256'], review_evidence_ids=context['stock']['evidence_ids'],
+            receipt_reference=stock_pin.get('receipt_reference'),
+            handoff_sha256=stock_pin.get('handoff_sha256'), review_evidence_ids=stock_pin.get('evidence_ids', []),
             independent_view=context['independent_analysis']),
         input_status={key: value['status'] for key, value in context['user_inputs'].items() if value is not None},
-        calculations=projection['calculations'], text='\n'.join(lines))
+        calculations=projection['calculations'], text='\n'.join(lines),
+        **({'quantitative_context': quantitative} if quantitative is not None else {}))

@@ -4,7 +4,7 @@ No collection or dispatch occurs here. A B proposal can introduce a labelled
 assumption; it cannot introduce a denominator, source fact, or executable trade.
 """
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date
 
 from app.services.unified_snapshot_contract import digest
 from app.services.valuation_method_scenarios import (
@@ -13,6 +13,7 @@ from app.services.valuation_method_scenarios import (
 )
 
 CONTRACT = 'production-economic-method-owner-v1'
+REVIEW_VERSION = 2
 PROMPT = '''Optionally propose valuation_method_proposals using only the listed owned
 denominator refs. An empty array is valid. Preserve the stated fiscal period and
 share/currency basis. All scenario parameters are MODEL_ASSUMPTION, not facts.
@@ -23,6 +24,22 @@ coverage gap is not a veto on a separately supported earnings/book scenario.
 Do not create prices; the backend calculates and B2 reviews them. Do not infer
 EPS from a ratio, turn book into tangible book, or change company/holder direction.
 These scenarios do not grant immediate entry permission. Return Korean rationale.'''
+REVIEW_PROMPT = '''Review every eligible family in valuation_method_inputs once in
+valuation_method_reviews. Return either its source-bound proposal or a reasoned
+not_proposed branch (NOT_SUITABLE or INSUFFICIENT_EVIDENCE). The code reports
+source-unavailable families; do not invent denominators or complete missing inputs.
+Availability does not establish economic suitability. Assess earnings/book
+representativeness, cash conversion, capital allocation, business change and the
+opposite evidence. For each proposed ECONOMIC_MECHANISM explain sustainable ROE or
+payout, required return, growth and invalidation. These are MODEL_ASSUMPTION, not
+observed facts. Keep FY1 estimates separate from reported annual/trailing EPS;
+atomic forwardPE does not supply an EPS denominator. Use ARBITRARY_SENSITIVITY for
+unexplained target multiples. Existing historical ranges use their own B2 review
+channel; a gap there does not veto a separately supported method. A reasoned
+decline is valid and requires no price. The backend computes proposed scenarios
+and B2 decides whether any range or preferred boundary is useful. Return concise
+Korean explanations. Do not create a price, change company/holder direction or
+grant immediate entry permission.'''
 B2_PROMPT = '''Review valuation_method_catalog independently of historical ranges.
 The backend owns prices and input classification. Select one candidate ID and,
 only for CONDITIONAL_PREFERRED, a registered low/base/high boundary. A method
@@ -32,6 +49,13 @@ an unsuitable method, explain the material counterevidence and remaining conditi
 Never alter inputs, repeat prices in prose, waive active risk or infer current-price
 comparability. CONDITIONAL_PREFERRED is a model assumption based review price,
 not an order or a new business, current-multiple, timing, or Holder authority.'''
+B2_REVIEW_PROMPT = '''When method_review_audit is present, distinguish unavailable
+source inputs, B's reasoned nonproposal, and a proposal excluded by the backend.
+Explain the actual remaining limitation when no method is selected; do not say
+all financial data or all valuation methods are missing. A valid available
+method may still be unsuitable. Assess a preferred low/base/high boundary using
+the stated assumptions and opposite evidence, not because the price is the
+lowest number. A selected range with no preferred boundary remains useful.'''
 
 
 def _seal(value, field='receipt_sha256'):
@@ -166,14 +190,18 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
                 value=float(quote['close']) if qualified else None,
                 owner_receipt_sha256=digest([quote, forward.kis['current_fper']])).model_dump(mode='json')
     evidence, descriptions = _evidence(subject, context)
-    value = dict(contract=CONTRACT, subject=subject.model_dump(mode='json'),
+    # B does not consume historical distributions here. They retain their own
+    # source-qualified B2 path; NOT_EVALUATED must not be displayed as missing.
+    history_status = {key: 'SEPARATE_HISTORICAL_REVIEW' for key in ('PER', 'PBR', 'provider')}
+    value = dict(contract=CONTRACT, method_review_version=REVIEW_VERSION,
+        subject=subject.model_dump(mode='json'),
         denominators=[r.model_dump(mode='json') for r in denominators],
         evidence=[r.model_dump(mode='json') for r in evidence], current_prices=prices,
         source_view_sha256=digest(view.model_dump(mode='json')), security_sha256=view.security_sha256,
         security_projection_sha256=digest(security),
         context_authority_sha256=digest(context['source_evidence_binding']),
         business_descriptions=descriptions,
-        methods=method_registry(subject, denominators, history_status={}))
+        methods=method_registry(subject, denominators, history_status=history_status))
     return _seal(value)
 
 
@@ -181,12 +209,22 @@ def model_inputs(inputs):
     _verify(inputs)
     # Reuse the evidence already visible in B; only new generated facet IDs need
     # a short explanation. This keeps the frozen B prompt below its original cap.
-    return dict(contract=CONTRACT, input_receipt_sha256=inputs['receipt_sha256'],
+    value = dict(contract=CONTRACT, input_receipt_sha256=inputs['receipt_sha256'],
         subject=inputs['subject'], methods=inputs['methods'],
         denominators=[{k:r[k] for k in ('ref_id','kind','origin','value','unit','period','observed_on')}
                       for r in inputs['denominators']],
         evidence=[dict(ref_id=r['ref_id'], role=r['role'], source_refs=r['source_refs'])
                   for r in inputs['business_descriptions']])
+    if inputs.get('method_review_version') == REVIEW_VERSION:
+        value['method_review_version'] = REVIEW_VERSION
+        value['output_field'] = 'valuation_method_reviews'
+        # These facets have new IDs. Unlike existing business claims their
+        # statement cannot be recovered by looking up an already visible ID.
+        descriptions = {r['ref_id']: r for r in inputs['business_descriptions']}
+        for row in value['evidence']:
+            if row['ref_id'].startswith('economic-assessment:'):
+                row['statement'] = descriptions[row['ref_id']]['statement']
+    return value
 
 
 def _typed(inputs):
@@ -199,6 +237,73 @@ def _typed(inputs):
 def schema(inputs):
     typed = _typed(inputs)
     return proposal_schema(typed['subject'], typed['denominators'])
+
+
+def review_schema(inputs):
+    """One keyed decision per eligible method; source-unavailable is code-owned.
+
+    A proposal and its nonproposal explanation are mutually exclusive. There
+    is no duplicated model-generated status/ID list to reconcile later.
+    """
+    typed = _typed(inputs)
+    proposals = proposal_schema(typed['subject'], typed['denominators'])['items'].get('anyOf', [])
+    props = {}
+    for method in (FY1, BOOK):
+        branches = [row for row in proposals if row['properties']['method_id']['const'] == method]
+        if not branches:
+            continue
+        refs = sorted({r.ref_id for r in typed['evidence']} |
+                      {row['properties']['denominator_ref']['const'] for row in branches})
+        declined = dict(type='object', properties=dict(
+            reason_code={'type': 'string', 'enum': ['NOT_SUITABLE', 'INSUFFICIENT_EVIDENCE']},
+            rationale={'type': 'string', 'minLength': 1, 'maxLength': 320},
+            evidence_refs={'type': 'array', 'maxItems': min(8, len(refs)),
+                           'items': {'type': 'string', 'enum': refs}}),
+            required=['reason_code', 'rationale', 'evidence_refs'], additionalProperties=False)
+        props[method] = {'anyOf': [
+            dict(type='object', properties={'proposal': {'anyOf': branches}},
+                 required=['proposal'], additionalProperties=False),
+            dict(type='object', properties={'not_proposed': declined},
+                 required=['not_proposed'], additionalProperties=False)]}
+    return dict(type='object', properties=props, required=list(props), additionalProperties=False)
+
+
+def compile_review_bundle(inputs, raw_reviews, *, accepted_b, context):
+    """Normalize a new B review once, retaining the unchanged model response."""
+    from jsonschema import Draft202012Validator
+    from app.services.detailed_stock_message_service import _safe_prose
+    if inputs.get('method_review_version') != REVIEW_VERSION:
+        raise ValueError('valuation_method_review_version_mismatch')
+    Draft202012Validator(review_schema(inputs)).validate(raw_reviews)
+    # Persisted JSON sorts object keys. Proposal order must not depend on the
+    # provider's object order when an accepted bundle is replayed later.
+    proposals = [deepcopy(raw_reviews[method]['proposal']) for method in sorted(raw_reviews)
+                 if 'proposal' in raw_reviews[method]]
+    bundle = compile_bundle(inputs, proposals, accepted_b=accepted_b, context=context)
+    audit = []
+    for method in inputs['methods']:
+        name = method['method_id']
+        if name not in (FY1, BOOK):
+            continue
+        raw = raw_reviews.get(name)
+        if raw is None:
+            audit.append(dict(method_id=name, state='SOURCE_UNAVAILABLE', reasons=method['reasons']))
+        elif 'not_proposed' in raw:
+            decline = raw['not_proposed']
+            refs = decline['evidence_refs']
+            if len(refs) != len(set(refs)):
+                raise ValueError('valuation_method_decline_duplicate_evidence')
+            _safe_prose(decline['rationale'], refs)
+            audit.append(dict(method_id=name, state=decline['reason_code'], rationale=decline['rationale'],
+                              evidence_refs=list(refs)))
+        else:
+            excluded = [row['reason'] for row in bundle['catalog']['excluded'] if row['method_id'] == name]
+            audit.append(dict(method_id=name, state='PROPOSAL_EXCLUDED' if excluded else 'PROPOSAL_COMPILED',
+                              reasons=excluded))
+    bundle = {key: value for key, value in bundle.items() if key != 'receipt_sha256'}
+    bundle.update(method_review_version=REVIEW_VERSION, raw_method_reviews=deepcopy(raw_reviews),
+                  method_review_audit=audit)
+    return _seal(bundle)
 
 
 def compile_bundle(inputs, raw_proposals, *, accepted_b, context):
@@ -220,6 +325,14 @@ def verify_bundle(bundle, *, authority=None):
     if (rebuilt != bundle['catalog'] or bundle['ticker'] != typed['subject'].ticker
             or bundle['source_generation'] != typed['subject'].source_generation):
         raise ValueError('valuation_method_catalog_changed')
+    if bundle.get('method_review_version') == REVIEW_VERSION:
+        # Recompute only the review projection; the existing numeric owner is
+        # revalidated above and remains the only scenario calculator.
+        reviewed = compile_review_bundle(bundle['inputs'], bundle['raw_method_reviews'],
+            accepted_b=None, context=None)
+        if (reviewed['proposals'] != bundle['proposals']
+                or reviewed['method_review_audit'] != bundle['method_review_audit']):
+            raise ValueError('valuation_method_review_projection_changed')
     adapter = bundle.get('context_adapter')
     if adapter is not None:
         _verify(adapter)
@@ -282,13 +395,33 @@ def _b2_catalog(bundle, model_input):
     return typed, catalog
 
 
+def _visible_review_audit(bundle, typed, catalog):
+    """Apply B2's existing evidence restrictions to explanatory review text too."""
+    available = {row.ref_id for row in (*typed['evidence'], *typed['denominators'])}
+    rows = []
+    for raw in bundle.get('method_review_audit', ()):
+        row = deepcopy(raw)
+        if not set(row.get('evidence_refs', ())) <= available:
+            row = dict(method_id=row['method_id'], state='REVIEW_SOURCE_RESTRICTED',
+                       reasons=['SOURCE_USE_RESTRICTED'])
+        elif row['state'] == 'PROPOSAL_COMPILED':
+            excluded = [r['reason'] for r in catalog['excluded'] if r['method_id'] == row['method_id']]
+            if excluded:
+                row.update(state='PROPOSAL_EXCLUDED', reasons=excluded)
+        rows.append(row)
+    return rows
+
+
 def attach_semantic(model_input, bundle):
     verify_bundle(bundle, authority=model_input['authority_digests'])
     if (bundle['ticker'], bundle['source_generation'], bundle['inputs']['subject']['security_id']) != (
             model_input['ticker'], model_input['source_generation'], model_input['security_id']):
         raise ValueError('valuation_method_b2_subject_changed')
     model_input['valuation_method_owner'] = deepcopy(bundle)
-    model_input['valuation_method_catalog'] = _b2_catalog(bundle, model_input)[1]
+    typed, catalog = _b2_catalog(bundle, model_input)
+    model_input['valuation_method_catalog'] = catalog
+    if bundle.get('method_review_version') == REVIEW_VERSION:
+        catalog['method_review_audit'] = _visible_review_audit(bundle, typed, catalog)
     model_input['prompt_version'] += '-economic-method-v1'
     model_input['schema_version'] += '-economic-method-v1'
 
@@ -296,6 +429,8 @@ def attach_semantic(model_input, bundle):
 def verify_semantic(model_input):
     bundle = model_input['valuation_method_owner']
     typed, catalog = _b2_catalog(bundle, model_input)
+    if bundle.get('method_review_version') == REVIEW_VERSION:
+        catalog['method_review_audit'] = _visible_review_audit(bundle, typed, catalog)
     if model_input['valuation_method_catalog'] != catalog:
         raise ValueError('valuation_method_visible_catalog_changed')
     return typed
@@ -305,7 +440,7 @@ def accept_selection(selection, model_input):
     typed = verify_semantic(model_input)
     bundle = model_input['valuation_method_owner']
     selected = Selection.model_validate(selection)
-    catalog = model_input['valuation_method_catalog']
+    catalog = {k: v for k, v in model_input['valuation_method_catalog'].items() if k != 'method_review_audit'}
     candidate = next((r for r in catalog['candidates'] if r['candidate_id'] == selected.candidate_id), None)
     quote = (bundle['inputs']['current_prices'].get(candidate['denominator']['ref_id']) if candidate else None)
     result = accept_method_selection(selected, catalog,
@@ -317,6 +452,8 @@ def accept_selection(selection, model_input):
         catalog_sha256=catalog['catalog_sha256'],
         candidate=deepcopy(candidate) if result['prices'] else None,
         selection=selected.model_dump(mode='json'), action_authority=False)
+    if bundle.get('method_review_version') == REVIEW_VERSION:
+        result['method_review_audit'] = deepcopy(model_input['valuation_method_catalog']['method_review_audit'])
     return result
 
 
@@ -331,10 +468,26 @@ def presentation_lines(value, *, compact=False):
         return []
     candidate = value['candidate']
     if candidate is None:
-        return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
+        if not value.get('method_review_audit'):
+            return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
+        lines = ['독립 가치 시나리오 미선택 · ' + value['selection']['rationale']]
+        if not compact:
+            labels = {FY1: 'FY1 EPS', BOOK: '공시 BPS'}
+            for row in value['method_review_audit']:
+                if row['state'] in ('NOT_SUITABLE', 'INSUFFICIENT_EVIDENCE'):
+                    label = '방법 부적합' if row['state'] == 'NOT_SUITABLE' else '가정 근거 부족'
+                    lines.append(f"{labels[row['method_id']]} {label}: {row['rationale']}")
+                elif row['state'] == 'SOURCE_UNAVAILABLE':
+                    lines.append(f"{labels[row['method_id']]}: 이 방법에 적격인 주당 분모 미확보")
+                elif row['state'] == 'PROPOSAL_EXCLUDED':
+                    lines.append(f"{labels[row['method_id']]}: 제안의 근거·가정 검증 미통과")
+                elif row['state'] == 'REVIEW_SOURCE_RESTRICTED':
+                    lines.append(f"{labels[row['method_id']]}: 허용된 근거 범위에서 설명 재검토 필요")
+        return lines
     from app.services.price_structure_v3_renderer_service import _price_display
     currency = candidate['subject']['currency']
-    price = lambda v: _price_display(v, currency)
+    def price(v):
+        return _price_display(v, currency)
     method = 'FY1 EPS' if candidate['method_id'] == FY1 else '공시 BPS'
     state = value['state']
     label = '민감도' if state == 'SENSITIVITY_ONLY' else '조건부 가치 범위'
@@ -350,7 +503,23 @@ def presentation_lines(value, *, compact=False):
     if compact:
         return [line]
     denominator = candidate['denominator']
-    return [line, f"기준: {denominator['period']} {method} · {candidate['calculation']['formula']}",
+    detail = [f"기준: {denominator['period']} {method} · {candidate['calculation']['formula']}"]
+    if value.get('method_review_audit'):
+        detail.append(f"주당 기준값: {price(denominator['value'])} · 공시/추정 기준일 {denominator['observed_on']}")
+        labels = dict(required_return='요구수익률', sustainable_growth='지속 성장률',
+                      sustainable_roe='지속 ROE', payout_fraction='배당성향', value='배수')
+        names = dict(low='하단', base='기준', high='상단')
+        for boundary, assumptions in candidate['assumptions']['scenarios'].items():
+            parts = []
+            for field, amount in assumptions.items():
+                if field == 'unit':
+                    continue
+                numeric = amount if assumptions['unit'] == 'MULTIPLE_X' else amount * 100
+                unit = '배' if assumptions['unit'] == 'MULTIPLE_X' else '%'
+                parts.append(f'{labels[field]} {numeric:.2f}{unit}')
+            detail.append(f"모델 가정({names[boundary]}): " + ' · '.join(parts))
+        detail.append(f"가정별 산출값: {price(low)} / {price(base)} / {price(high)}")
+    return [line, *detail,
         '채택 근거: ' + value['selection']['rationale'],
         *(['가정 무효 조건: ' + '; '.join(candidate['invalidators'])] if candidate['invalidators'] else []),
         '현재가·기술 조건·사업 위험은 별도 판단하며 즉시 매수 권한은 부여하지 않습니다.']
@@ -360,9 +529,26 @@ def numeric_registry(value):
     candidate = value.get('candidate')
     if candidate is None:
         return []
-    return [dict(key=candidate['candidate_id'] + ':calculation.prices.' + boundary,
+    result = [dict(key=candidate['candidate_id'] + ':calculation.prices.' + boundary,
         value=amount, unit=candidate['subject']['currency'], value_kind='DERIVED', registered=True,
         input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION', formula=candidate['calculation']['formula'],
         candidate_id=candidate['candidate_id'], catalog_sha256=value['catalog_sha256'],
         owner_receipt_sha256=value['owner_receipt_sha256'])
         for boundary, amount in value['prices'].items()]
+    if value.get('method_review_audit'):
+        denominator = candidate['denominator']
+        result.append(dict(key=candidate['candidate_id'] + ':denominator.value', value=denominator['value'],
+            unit=denominator['unit'], value_kind=denominator['value_kind'], registered=True,
+            input_kind=denominator['origin'], evidence_refs=denominator['evidence_refs'],
+            candidate_id=candidate['candidate_id'], owner_receipt_sha256=value['owner_receipt_sha256']))
+        for boundary, scenario in candidate['assumptions']['scenarios'].items():
+            for field, amount in scenario.items():
+                if field == 'unit':
+                    continue
+                ratio = scenario['unit'] == 'DECIMAL_FRACTION'
+                result.append(dict(key=candidate['candidate_id'] + ':assumptions.' + boundary + '.' + field,
+                    value=amount * 100 if ratio else amount, unit='%' if ratio else 'x',
+                    value_kind='MODEL_ASSUMPTION', registered=True, input_kind='EXPLICIT_MODEL_ASSUMPTION',
+                    raw_value=amount, raw_unit=scenario['unit'], candidate_id=candidate['candidate_id'],
+                    owner_receipt_sha256=value['owner_receipt_sha256']))
+    return result

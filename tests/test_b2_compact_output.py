@@ -22,7 +22,7 @@ from tests.test_newbuyer_b2_v2 import inputs
 from tests.test_production_b2_execution import Transport
 
 
-def request_and_auth(**kwargs):
+def request_and_auth(*, compact_wire_contract=compact.CONTRACT, **kwargs):
     data = inputs(**kwargs)
     frozen = data['v1_request']
     subject = frozen['subject']
@@ -31,7 +31,7 @@ def request_and_auth(**kwargs):
 
     frozen['output_schema'] = output_schema(subject)
     frozen['request_sha256'] = digest({k: v for k, v in frozen.items() if k != 'request_sha256'})
-    request = owner.build_request(**data, compact_wire=True)
+    request = owner.build_request(**data, compact_wire=True, compact_wire_contract=compact_wire_contract)
     binding = dict(generation_id=subject['source_generation_id'], source_envelope_sha256=digest('source-envelope'),
                    owner_sha256=digest('owner'), core_sha256=digest('core'), pass_a_sha256=digest('pass_a'),
                    pass_b_sha256=digest('accepted_b'))
@@ -58,27 +58,57 @@ def test_compact_all_legal_branches_expand_without_changing_legacy_semantics(sce
         assert expanded == {'new_buyer_shadow': instantiate(branch)}
         assert proof['semantic_input_sha256'] == digest(owner.semantic_input(request))
         assert proof['wire_output_sha256'] == digest(wire) and proof['expanded_output_sha256'] == digest(expanded)
-        assert len(proof['fields']) == len(fixed) and proof['matching_branch_count'] == 1
+        derived = branch['properties']['reason_class']['const'] in {'VALUATION_NEUTRAL', 'VALUATION_BURDENSOME'}
+        assert len(proof['fields']) == len(fixed) + int(derived) and proof['matching_branch_count'] == 1
         reintroduced = deepcopy(wire)
         reintroduced['new_buyer_shadow']['active_risk_refs'] = []
         assert owner.validate_result(reintroduced, request,
             expected_request_sha256=request['request_sha256'])['status'] == 'FAIL'
 
 
-def test_compact_dynamic_refs_remain_model_owned_and_ambiguous_branch_rejects():
+def test_compact_valuation_reason_uses_one_validated_model_selection():
     request, _, _ = request_and_auth()
     branch = next(r for r in request['output_schema']['anyOf']
                   if r['properties']['reason_class']['const'] == 'VALUATION_NEUTRAL')
     wire = _wire(branch)
-    assert 'reason_evidence_refs' in wire['new_buyer_shadow']
+    assert 'reason_evidence_refs' not in wire['new_buyer_shadow']
     with pytest.raises(ValueError, match='not_unique'):
         compact.expand(wire, dict(anyOf=[branch, branch]))
+    selected = ['valuation:PER', 'valuation:FORWARD_PE']
+    wire['new_buyer_shadow']['valuation_context']['valuation_evidence_refs'] = selected
+    before = deepcopy(wire)
+    verdict, expanded, proof = owner.evaluate_wire_output(wire, request,
+        expected_request_sha256=request['request_sha256'])
+    assert verdict['status'] == 'PASS' and wire == before
+    assert expanded['new_buyer_shadow']['reason_evidence_refs'] == selected
+    derived = [row for row in proof['fields'] if row['source'] == 'VALIDATED_MODEL_SELECTED_VALUATION_REFS']
+    assert len(derived) == 1 and derived[0]['value_sha256'] == digest(selected)
+    wire['new_buyer_shadow']['reason_evidence_refs'] = selected
+    assert owner.validate_result(wire, request, expected_request_sha256=request['request_sha256'])['status'] == 'FAIL'
+
+
+@pytest.mark.parametrize('refs', [['unknown:fact'], ['valuation:PER', 'valuation:PER'], []])
+def test_compact_alias_does_not_repair_invalid_model_evidence(refs):
+    request, _, _ = request_and_auth()
+    branch = next(r for r in request['output_schema']['anyOf']
+                  if r['properties']['reason_class']['const'] == 'VALUATION_BURDENSOME')
+    wire = _wire(branch)
+    wire['new_buyer_shadow']['valuation_context']['valuation_evidence_refs'] = refs
+    assert owner.validate_result(wire, request, expected_request_sha256=request['request_sha256'])['status'] == 'FAIL'
+
+
+def test_legacy_compact_duplicate_ref_rejection_is_not_rewritten():
+    request, _, _ = request_and_auth(compact_wire_contract=compact.LEGACY_CONTRACT)
+    branch = next(r for r in request['output_schema']['anyOf']
+                  if r['properties']['reason_class']['const'] == 'VALUATION_NEUTRAL')
+    wire = dict(new_buyer_shadow=instantiate(compact.split_branch(
+        branch, wire_contract=compact.LEGACY_CONTRACT)[0]))
     wire['new_buyer_shadow']['reason_evidence_refs'] = ['valuation:FORWARD_PE']
     wire['new_buyer_shadow']['valuation_context']['valuation_evidence_refs'] = ['valuation:PER']
+    original = deepcopy(wire)
     assert owner.validate_result(wire, request, expected_request_sha256=request['request_sha256'])['errors'] == [
         'V2_REASON_VALUATION_REF_MISMATCH']
-    del wire['new_buyer_shadow']['reason_evidence_refs']
-    assert owner.validate_result(wire, request, expected_request_sha256=request['request_sha256'])['status'] == 'FAIL'
+    assert wire == original
 
 
 @pytest.mark.parametrize('tamper', ['raw', 'wire', 'expanded', 'receipt', 'request'])

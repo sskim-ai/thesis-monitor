@@ -28,7 +28,38 @@ _LEGACY_VALIDATOR_SHA256 = '13ad4d005c57d7a21f2973d08b7b0abb1acd92e74ba07401c306
 # Verified 9d3afb05 compact request-owner, V2, wire, compact-output and input
 # projector files; the retained KR6/US14 authorizations carry this exact pin.
 _LEGACY_COMPACT_VALIDATOR_SHA256 = 'e2b313bd2357cf1ed5952ca588939f3c1845614a4f0276cbd21a9a25463d5cab'
-_EXTENDED_B2_CONTEXT_KEYS = frozenset({'personal_holder_context', 'valuation_method_catalog', 'valuation_method_owner'})
+_EXTENDED_B2_CONTEXT_KEYS = frozenset({
+    'personal_holder_context', 'valuation_method_catalog', 'valuation_method_owner', 'entry_execution_context',
+})
+# The delivered c713f25d regular baseline's module bytes, checked against the export
+# manifest before editing. These pins permit archived reads only and only with
+# the original wire/semantic versions. They grant no fresh dispatch authority.
+_HANDOFF_VALIDATOR_PINS = {
+    (False, False, False): '2cc9bf8d07bf71a7cfacc6b8e7d95ba8b8188005593a15408fc2a1a93093354c',
+    (False, False, True): 'b170531de0c94e8740d49d3a086fc9a43969b19434f12eb883115dda5bcec32f',
+    (False, True, False): 'ad0f07c4c049f9d8b6b380a04b318d9b3ac6cd6800cb91612410196fd45748cc',
+    (False, True, True): 'e527403e37e031096080763dc1041ccb1eb5ebd0b3b874475ce0817a2f10dfc5',
+    (True, False, False): 'e12eb421db705e3ba53bc8933cf16eb861e59a7ad42dd79841215c0a58201eea',
+    (True, False, True): 'bd59b64447aa2f5636d307065225bd19067fd9b611b1a6a0bd1dd606dcf865e0',
+    (True, True, False): '482d8c722d1a94233d070b3dd4f02b011deccd83dd90149342661d55cce97aa5',
+    (True, True, True): 'b13e984a2e8ec7a7d2594faf6f41b56a5caaaf0d11e9031ef1eacab539fcb30e',
+}
+
+
+def _archive_validator_pins(request):
+    current = canonical.semantic_input(request)
+    compact_request = canonical.is_compact(request)
+    if ((compact_request and request['contract'] != compact.LEGACY_CONTRACT)
+            or 'entry_execution_context' in current
+            or 'quantitative_context' in current.get('personal_holder_context', {})
+            or 'method_review_audit' in current.get('valuation_method_catalog', {})):
+        return set()
+    methods = 'valuation_method_owner' in current or 'valuation_method_catalog' in current
+    holder = 'personal_holder_context' in current
+    pins = {_HANDOFF_VALIDATOR_PINS[(compact_request, methods, holder)]}
+    if not _EXTENDED_B2_CONTEXT_KEYS.intersection(current):
+        pins.add(_LEGACY_COMPACT_VALIDATOR_SHA256 if compact_request else _LEGACY_VALIDATOR_SHA256)
+    return pins
 
 
 def file_sha(module):
@@ -113,6 +144,15 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
         from app.services import exact_research_holder_review
 
         validators.append(file_sha(exact_research_holder_review))
+        if 'quantitative_context' in current['personal_holder_context']:
+            from app.services import exact_research_holder_quantitative, research_holder_math
+
+            validators.extend(file_sha(module) for module in (
+                exact_research_holder_quantitative, research_holder_math))
+    if 'entry_execution_context' in current:
+        from app.services import entry_execution_context
+
+        validators.append(file_sha(entry_execution_context))
     return cls(
         generation_id=generation_id, source_generation_id=source_generation_id,
         ticker=current["ticker"], security_id=current["security_id"],
@@ -136,12 +176,10 @@ def verify_authorization(request, authorization, *, generation_id, source_envelo
         core_sha256=core_sha256, pass_a_sha256=pass_a_sha256, pass_b_sha256=pass_b_sha256,
         retries=authorization.transport_form_retries, source_generation_id=source_generation_id,
         execution_profile=SOL_HIGH_V1 if type(authorization) is ProductionB2ExecutionAuthorizationV2 else None)
-    legacy_pin = _LEGACY_COMPACT_VALIDATOR_SHA256 if canonical.is_compact(request) else _LEGACY_VALIDATOR_SHA256
-    if (archived and authorization.validator_sha256 == legacy_pin
-            and not _EXTENDED_B2_CONTEXT_KEYS.intersection(canonical.semantic_input(request))):
+    if archived and authorization.validator_sha256 in _archive_validator_pins(request):
         # Only the reviewed code pin is compatible. The current provider/schema
         # reconstruction and every other authorization field must still match.
-        expected = expected.model_copy(update={'validator_sha256': legacy_pin})
+        expected = expected.model_copy(update={'validator_sha256': authorization.validator_sha256})
     if expected != authorization:
         raise ValueError("production_b2_detached_authorization_drift")
 

@@ -172,11 +172,17 @@ _CLASS_AXIS = ('_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-f
 
 
 def dart_ordinary_identity(plan, security):
-    """Normalize only the type label of the exact frozen domestic ordinary listing."""
+    """Adapt a frozen Korean ordinary listing to the DART market-family contract.
+
+    KOSPI and KOSDAQ are listing markets within KRX, not different share classes.
+    Keep the original identity/hash intact; only the local denominator adapter
+    uses the exchange-family spelling expected by the existing DART owners.
+    """
     original = str(security.get('security_type') or '')
     spelling = re.sub(r'[ _-]+', '_', original.strip().lower())
     matched = (spelling == 'common_stock' and plan.get('provider') == 'opendart'
-        and plan.get('market') == 'kr' and security.get('country') == 'KR' and security.get('exchange') == 'KRX'
+        and plan.get('market') == 'kr' and security.get('country') == 'KR'
+        and security.get('exchange') in ('KRX', 'KOSPI', 'KOSDAQ')
         and security.get('issuer_type') in ('krx', 'domestic_kr') and security.get('canonical_security_id')
         and security.get('ticker') == plan.get('ticker') and security.get('corp_code') == plan.get('issuer')
         and security.get('share_class') in (None, '', security['ticker'], 'common_stock', '보통주')
@@ -327,9 +333,10 @@ def _dart_methods(rows, security, identity, artifact, note, plan, projection, pr
     from app.services.dart_ttm_eps import reported_quarter_ttm
     from app.services.dart_weighted_eps import annual_weighted_operands, weighted_trailing_eps
 
-    # The canonical identity is immutable. Only the local type comparison uses
-    # its normalized spelling; every accession and occurrence keeps its original hash.
-    ordinary = {**security, 'security_type': identity['normalized_type']}
+    # Never rewrite the frozen listing or its occurrence lineage. The already
+    # verified identity alone permits the existing KRX-family denominator code.
+    ordinary = {**security, 'security_type': identity['normalized_type'],
+                'exchange': 'KRX' if identity['normalized_type'] else security.get('exchange')}
     eps = _dart_official_eps(rows, ordinary)
     book = _dart_official_bps(rows, ordinary, note)
     if not artifact or not note:

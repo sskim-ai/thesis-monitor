@@ -534,6 +534,8 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
     scenario = selected_entry_scenario(context, selected)
     if scenario is not None:
         subject['selected_entry_scenario'] = scenario
+    from app.services.entry_execution_context import bind_subject
+    subject['entry_execution_context'] = bind_subject(subject, context)
     if subject.get('native_technical_context', {}).get('comparison_version') == 1:
         subject['technical_structure_context'] = technical_structure_context(context, selected, scenario)
     if 'economic_context' in context:

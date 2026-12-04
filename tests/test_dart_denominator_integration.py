@@ -30,9 +30,10 @@ def test_ordinary_alias_in_exact_bound_krx_identity(label, valid):
     assert dart_ordinary_identity(dict(plan, issuer='00000000'), sec)['normalized_type'] is None
 
 
-def test_verified_ordinary_spelling_reaches_registered_ratio_and_conflict_blocks(tmp_path):
+@pytest.mark.parametrize('exchange', ['KRX', 'KOSPI', 'KOSDAQ'])
+def test_verified_ordinary_spelling_reaches_registered_ratio_and_conflict_blocks(tmp_path, exchange):
     plan, sec = identity('Common Stock')
-    sec.update(canonical_company_id='ex',company_name='Fictional Co.')
+    sec.update(canonical_company_id='ex',company_name='Fictional Co.', exchange=exchange)
     before = digest(sec)
     view = source_view(tmp_path,currency='KRW',security=sec)
     assert digest(sec) == before == view.security_sha256 and sec['security_type'] == 'Common Stock'
@@ -48,6 +49,49 @@ def test_verified_ordinary_spelling_reaches_registered_ratio_and_conflict_blocks
         blocked = official_methods({'plan':bound_plan}, scope, sec, {}, **kw)
         assert all(not m['qualified'] for m in blocked.values())
         assert _filing_eps_observations(blocked['PER']) == []
+
+
+@pytest.mark.parametrize('change', [
+    {'exchange': 'KONEX'}, {'exchange': 'NASDAQ'}, {'country': 'US'},
+    {'security_type': 'preferred_stock'}, {'share_class': 'preferred'},
+    {'issuer_type': 'adr'}, {'adr_identifier': 'foreign-depositary'}, {'adr_ratio': 2},
+])
+def test_submarket_normalization_keeps_class_country_and_depositary_guards(change):
+    _, sec = identity('common_stock')
+    sec.update(exchange='KOSDAQ')
+    sec.update(change)
+    plan = dict(market='kr', provider='opendart', issuer=sec['corp_code'], ticker=sec['ticker'],
+                security=deepcopy(sec), identity_sha256=digest(sec))
+    assert dart_ordinary_identity(plan, sec)['normalized_type'] is None
+
+
+def test_submarket_adaptation_does_not_rebind_a_changed_frozen_identity():
+    plan, sec = identity('common_stock')
+    plan['security'] = deepcopy(sec)
+    sec['exchange'] = 'KOSDAQ'
+    assert dart_ordinary_identity(plan, sec)['normalized_type'] is None
+
+
+@pytest.mark.parametrize('exchange', ['KOSPI', 'KOSDAQ'])
+def test_submarket_identity_reaches_existing_common_book_owner_without_changing_operands(exchange):
+    from app.services.fresh_valuation_capability import _dart_methods
+    from tests.test_dart_common_bps import API, HEADER, SOURCE, balance, supply
+    _, sec = identity('common_stock')
+    sec.update(exchange=exchange, corp_code=SOURCE['corp_code'])
+    plan = dict(market='kr', provider='opendart', issuer=sec['corp_code'], ticker=sec['ticker'],
+                security=deepcopy(sec), identity_sha256=digest(sec), cutoff='2026-11-17T00:00:00+09:00')
+    xml = (HEADER + balance() + supply() + '</BODY></DOCUMENT>').encode()
+    proof = dict(SOURCE, ticker=sec['ticker'], zip_sha256='b'*64, retrieved_at=plan['cutoff'])
+    projected = _dart_methods([deepcopy(API)], sec, dart_ordinary_identity(plan, sec), (xml, proof),
+                             _dart_share_note(xml, proof), plan, {})
+    assert projected['PBR']['qualified'] and projected['PBR']['value'] == 120/45
+    assert projected['PBR']['operands']['common_equity_krw'] == 120
+    assert sec == plan['security'] and digest(sec) == plan['identity_sha256']
+    sec['share_class'] = 'preferred'
+    plan.update(security=deepcopy(sec), identity_sha256=digest(sec))
+    denied = _dart_methods([deepcopy(API)], sec, dart_ordinary_identity(plan, sec), (xml, proof),
+                          _dart_share_note(xml, proof), plan, {})
+    assert not denied['PBR']['qualified']
 
 
 def test_q3_class_book_cannot_use_annual_or_half_year_instant():
