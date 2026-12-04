@@ -20,6 +20,7 @@ from app.services.on_demand_research import _cutoff
 from app.services.research_artifact_budget import plain_path
 from app.services.research_holder_context import bound_holder_context
 from app.services.research_jobs import REQUEST_ID, ResearchJobs, private_file
+from app.services.research_schedule_priority import protected_boundary
 from app.services.stock_chart_saved_research import load_saved_research, read_pinned
 from app.services.unified_run_artifacts import durable_bytes, durable_json
 from scripts.on_demand_research_execution import REFERENCE, _common_dispatch_start, compile_plan, execute
@@ -151,9 +152,8 @@ def publish_result(jobs, record, admitted_sha):
 def _protect_schedules(jobs, request):
     starts = datetime.now(timezone.utc)
     ends = _cutoff(request["execution_window"]["ends_at"])
-    for window in jobs.policy.get("protected_windows", []):
-        if _cutoff(window["starts_at"]) < ends and starts < _cutoff(window["ends_at"]):
-            raise ValueError("protected_operating_window_conflict")
+    if protected_boundary(jobs.policy, starts=starts, ends=ends) < ends:
+        raise ResearchPriorityDeferred("protected_operating_window_conflict")
 
 
 @contextmanager
@@ -169,6 +169,10 @@ def _worker_lock(jobs):
 
 class ResearchWorkerBusy(ValueError):
     pass
+
+
+class ResearchPriorityDeferred(ValueError):
+    """No dispatch occurred; leave the queued request available for a later gap."""
 
 
 class ResearchReconciliationRequired(ValueError):
@@ -392,7 +396,8 @@ def _waiting_for_cutoff(record, state):
             and state["queue_approval"]["authority"] == STANDING_RESEARCH)
 
 
-def _advance_queued(jobs, record, state, recovering, shared_lease, executor, publisher, *, lease_held=False):
+def _advance_queued(jobs, record, state, recovering, shared_lease, executor, publisher, *,
+                    lease_held=False, freeze_pending=False):
     if not recovering and _waiting_for_cutoff(record, state):
         if record["policy_sha256"] != digest(encoded(jobs.policy)):
             return jobs.state(record, "FAILED", missing=["QUEUED_RESEARCH_POLICY_CHANGED"])
@@ -409,9 +414,8 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
                 return None
             if not frozen["execution"] or frozen["public"]["research_reference"] != state["research_reference"]:
                 return jobs.state(record, "FAILED", missing=frozen["public"].get("missing") or ["RESEARCH_PLAN_FREEZE_FAILED"])
-            durable_json(jobs.requests / (record["selection"]["request_id"] + ".json"), frozen)
             return _advance_queued(jobs, frozen, frozen["initial_queue_state"], False, shared_lease, executor,
-                                   publisher, lease_held=True)
+                                   publisher, lease_held=True, freeze_pending=True)
     try:
         plan, scope = _pinned_plan(jobs, record)
         if state.get("admitted_plan_sha256") != scope:
@@ -440,6 +444,11 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
         if standing:
             late = cutoff
         if now >= late:
+            if freeze_pending:
+                # Local preparation can cross the tentative cutoff (for
+                # example after a suspended host resumes). No plan or dispatch
+                # was persisted, so the latest request still owns a future gap.
+                return None
             return jobs.state(record, "FAILED", admitted_plan_sha256=scope, missing=["EXECUTION_WINDOW_EXPIRED"])
         if canonical and now < _common_dispatch_start(plan):
             return None
@@ -459,6 +468,14 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
             return None
 
         def mark_running(approved):
+            # Release verification and shared provider-lane checks can take time.
+            # Recheck immediately before durable RUNNING/dispatch, still under
+            # the same shared lease. A latest request is not frozen by a defer.
+            _protect_schedules(jobs, request)
+            if standing and datetime.now(timezone.utc) >= cutoff:
+                raise ResearchPriorityDeferred("research_cutoff_passed_during_preflight")
+            if freeze_pending:
+                durable_json(jobs.requests / (record["selection"]["request_id"] + ".json"), record)
             jobs.state(record, "RUNNING", admitted_plan_sha256=approved, queue_approval=state["queue_approval"])
             durable_json(jobs.root / DISPATCH_RECEIPT, _dispatch_receipt(record, approved), exclusive=True)
 
@@ -473,6 +490,10 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
                 raise ResearchReconciliationRequired(record["selection"]["request_id"]) from error
             if current_state["status"] == "RUNNING":
                 return _reconcile_started(jobs, record, current_state, plan, scope, publisher)
+            if (isinstance(dispatch_error, ResearchPriorityDeferred)
+                    or freeze_pending and isinstance(dispatch_error, ValueError)
+                    and str(dispatch_error) == "approved_common_research_window_closed"):
+                return None
             blocker = ("EXISTING_SHARED_KIWOOM_LANE_REQUIRED" if str(dispatch_error) == "existing_shared_kiwoom_lane_required"
                        else "RESEARCH_DISPATCH_REJECTED")
             return jobs.state(record, "FAILED", admitted_plan_sha256=scope, missing=[blocker])

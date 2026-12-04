@@ -361,6 +361,8 @@ def _check_holder_model_artifacts(directory, holder, accepted_b2, row):
     request, auth = read("request.json"), read("authorization.json")
     semantic = request.get("semantic_input", request["provider_request"]["input"])
     private = semantic.get("personal_holder_context")
+    if private is not None and holder.get('quantitative_context') != private.get('quantitative_context'):
+        raise ValueError('canonical_research_holder_quantitative_context_changed')
     adjudicated = accepted_b2.get("output", {}).get("new_buyer_shadow", {}).get("personal_holder_review")
     projection = request.get('input_projection') or {}
     if not _holder_wire_matches(private, request['provider_request']['input'].get('personal_holder_context'),

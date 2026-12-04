@@ -2,7 +2,8 @@
 from pathlib import Path
 from datetime import datetime, timedelta
 import re
-from zoneinfo import ZoneInfo
+
+from app.services.research_schedule_priority import protected_boundary
 
 
 COMMON_ENGINE = "TM_CANONICAL_EXACT_RESEARCH_V1"
@@ -40,26 +41,7 @@ def standing_deadline(policy, *, starts, cutoff, market, maximum_model_attempts)
         market=market, maximum_model_attempts=maximum_model_attempts)
     end = cutoff + timedelta(seconds=bound["source_ceiling_seconds"]
                             + bound["maximum_bound_excluding_source_seconds"])
-    for row in calendars:
-        zone = ZoneInfo(row["timezone"])
-        local = starts.astimezone(zone)
-        days = row["weekdays"]
-        if (not days or any(type(day) is not int or not 0 <= day <= 6 for day in days)
-                or type(row["hour"]) is not int or type(row["minute"]) is not int):
-            raise ValueError("standing_research_protected_calendar_invalid")
-        for offset in range(8):
-            on = local + timedelta(days=offset)
-            if on.weekday() in days:
-                trigger = on.replace(hour=row["hour"], minute=row["minute"], second=0, microsecond=0)
-                if trigger >= local:
-                    end = min(end, trigger.astimezone(starts.tzinfo))
-                    break
-    for row in policy.get("protected_windows", []):
-        begin, finish = (datetime.fromisoformat(row[key]) for key in ("starts_at", "ends_at"))
-        if begin <= starts < finish:
-            end = starts
-        elif starts < begin:
-            end = min(end, begin)
+    end = protected_boundary(policy, starts=starts, ends=end).astimezone(starts.tzinfo)
     minimum = bound["source_ceiling_seconds"] + bound["first_attempt_bound_excluding_source_seconds"]
     if end < cutoff + timedelta(seconds=minimum):
         raise ValueError("standing_research_protected_window_insufficient")
