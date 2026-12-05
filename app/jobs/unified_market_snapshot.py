@@ -22,6 +22,9 @@ from pydantic import Field, model_serializer, model_validator
 
 from app.config import get_settings
 from app.services.production_model_selection import ModelSelectionConfiguration
+from app.services.configured_regular_backfill import (
+    uses_regular_source, uses_regular_us_backfill, regular_night_run_root,
+)
 from app.services.unified_market_run import KST, RunConfiguration, UnifiedMarketRun
 from app.services.unified_run_artifacts import SECRET_KEY
 from app.services.unified_snapshot_contract import ContractModel, digest
@@ -357,7 +360,8 @@ def _local_model_cap(config, one_shot_tag, *, subjects=None):
                 or one_shot_tag in (KR_RECOVERY_20261123_TAG, KR_C42_20261123_TAG)):
             raise ValueError('local_schedule_all_stage_retry_conflict')
         mode = getattr(config, 'core_timeout_retry_mode', None)
-        if mode and one_shot_tag is not None:
+        if (one_shot_tag is not None and not uses_regular_us_backfill(config, one_shot_tag)
+                and (mode or getattr(config, 'model_execution_policy', None) == ALL_MODEL_STAGE_TWO_RETRY_V2)):
             raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
         return None if subjects is None else roster_model_ceiling(subjects, core_timeout_retry_mode=mode,
             retry_policy=getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1))
@@ -413,8 +417,8 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     core_retry = getattr(config, 'core_timeout_retry_mode', None)
     subjects = (tuple(registered_subjects) if all_stage_retry else
         SR5_SUBJECTS if sr5 else US2_SUBJECTS if diagnostic else UNIVERSE[market])
-    caps = (SR5_CAPS if sr5 else US2_CAPS if diagnostic else LOCAL_CAPS[market]
-            ) if one_shot_tag else {}
+    regular_source = uses_regular_source(config, one_shot_tag)
+    caps = {} if regular_source else (SR5_CAPS if sr5 else US2_CAPS if diagnostic else LOCAL_CAPS[market])
     max_models = (_local_model_cap(config, one_shot_tag, subjects=subjects) if all_stage_retry
         else _local_model_cap(config, one_shot_tag))
     combined_retry = config.market_b2_timeout_retry
@@ -441,13 +445,14 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         master += '-once-' + one_shot_tag
     generation, execution = master+'-source', master+'-consumer'
     runtime = _local_model_runtime(execution)
-    regular_night = one_shot_tag is None
+    regular_night = regular_source
+    night_run_root = regular_night_run_root(config, directory, one_shot_tag)
     settings = Settings(_env_file=config.settings_env_file, notification_dry_run=True,
         unified_snapshot_enabled=True, unified_snapshot_adapter_version='production-v1',
         unified_snapshot_runtime_contract='unified-query-time-snapshot-v2',
         unified_snapshot_live_delivery_authorized=False, data_dir=str(directory/'results'),
         us_price_structure_v3_enabled=True, kr_price_structure_v3_enabled=True)
-    cache = kis_night_cache_path({'kr': directory.parent}, settings) if regular_night else None
+    cache = kis_night_cache_path({'kr': night_run_root}, settings) if regular_night else None
     artifacts = ResearchArtifactBudget(roots=kis_night_artifact_roots(
         {directory:'source', directory/'results':'result', runtime:'scratch'}, cache))
     durable_json(directory/'model-runtime-preflight.json', dict(
@@ -511,7 +516,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             **(dict(routine_us_no_send_source_seconds=1800) if market == 'us' else {})))
         ledger = SelectedRunLedger(path=directory/'campaign.jsonl', approval=approval, master_id=master,
             children=children, provider_caps=caps, max_http=sum(caps.values()),
-            **(dict(plan_http_market=market) if one_shot_tag is None else {}),
+            **(dict(plan_http_market=market) if regular_source else {}),
             max_models=max_models, staged_markets=True,
             timeout_retry_cap=market_retry_cap, timeout_retry_market=market if combined_retry or all_stage_retry else 'kr' if kr_market_retry else 'us',
             b2_retry_policy=retry_policy, wallclock_seconds_max=16200,
@@ -551,7 +556,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             ohlcv_source_url=settings.ohlcv_base_url.rstrip('/')+'/ohlcv', run_ledger=ledger, enabled=True,
             include_kr_stock_flow=market == 'kr', kr_stock_chart_v3=market == 'kr',
             us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary,
-            **(dict(kis_night_settings=settings, kis_night_run_root=directory.parent) if regular_night else {}))
+            **(dict(kis_night_settings=settings, kis_night_run_root=night_run_root) if regular_night else {}))
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
         if regular_night and (plan.kis_night_rest or {}).get('cache_directory') != str(cache):
             raise KisNightCustodyError('KIS_NIGHT_FROZEN_CACHE_PATH_DRIFT', 'CACHE_ROOT')
@@ -562,7 +567,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             durable_json(source_root/'kis-plan.json', kis, exclusive=True)
             require_persisted_plan(source_root, kis, plan)
         budget = request_budget({'plan':plan}, kis)
-        if one_shot_tag and (budget['total'] > ledger.identity['max_http'] or any(
+        if not regular_source and (budget['total'] > ledger.identity['max_http'] or any(
                 n > caps.get(p, 0) for p,n in budget['providers'].items())):
             raise ValueError('local_schedule_frozen_plan_exceeds_original_caps')
         frozen.update(protocol_inputs=protocols, private_export_limit_bytes=64*1024**2,
@@ -570,7 +575,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             protected_input_hashes={str(p.relative_to(source_root)):sha256_bytes(p.read_bytes())
                 for p in (source_root/'static').rglob('*') if p.is_file()})
         durable_json(source_root/'production-frozen-source-plan.json', frozen, exclusive=True)
-        ledger.bind_source_plan(market, plan, **(dict(kis_plan=kis) if one_shot_tag is None else {}))
+        ledger.bind_source_plan(market, plan, **(dict(kis_plan=kis) if regular_source else {}))
         if diagnostic:
             financial_subjects=set(subjects)|({'000660'} if auxiliary else set())
             if (tuple(plan.subjects)!=subjects or tuple(compiler['stock'].subjects)!=subjects
@@ -753,7 +758,8 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                     model_maximum_attempts_per_context=3)
                if config.model_execution_policy == ALL_MODEL_STAGE_TWO_RETRY_V2 else {}),
             **(dict(max_http=sum((SR5_CAPS if sr5 else US2_CAPS if diagnostic else LOCAL_CAPS[market]).values()))
-               if one_shot_tag else dict(max_http=None, max_http_basis='PENDING_FROZEN_SOURCE_PLAN')),
+               if not uses_regular_source(config, one_shot_tag)
+               else dict(max_http=None, max_http_basis='PENDING_FROZEN_SOURCE_PLAN')),
             max_models=max_models,
             market_timeout_retry_cap=int(config.market_b2_timeout_retry or market=='kr' and config.kr_market_timeout_retry),
             b2_retry_policy=(getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1) if getattr(config,'all_stage_timeout_retry',False)

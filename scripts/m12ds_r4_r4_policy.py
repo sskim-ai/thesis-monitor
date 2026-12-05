@@ -8,9 +8,9 @@ from scripts.m12ds_r3_policy import (  # noqa: F401
 )
 from scripts import m12ds_r3_policy as r3
 
-
-BUSINESS_FACETS = ('PROFIT_ENGINE', 'GROWTH_AND_CYCLE', 'EARNINGS_QUALITY', 'CASH_AND_CAPITAL', 'PER_SHARE')
-RISK_ASSESSMENTS = ('CURRENT_MATERIAL', 'ORDINARY_BURDEN', 'UNRESOLVED')
+from app.services.core_business_risk_explanations import (  # noqa: F401
+    BUSINESS_FACETS, RISK_ASSESSMENTS, selected_adverse_materiality, validate_business_assessment,
+)
 
 
 def business_refs(economic, observed):
@@ -38,33 +38,9 @@ def materialize_core(ticker, raw, metadata, authority, fact_fields=None, *, econ
     allowed = business_refs(economic_context, observed)
     classes = {r['ref_id']: r['observation'].get('classification') for r in economic_context['observations']
                if isinstance(r['observation'], dict)}
-    adverse = {oid: claim['materiality'] for claim in raw['claims'] if claim['effect'] in ADVERSE
-               for oid in claim['observation_ids']}
-    facets = [r['facet'] for r in assessment['facets']]
-    if len(set(facets)) != len(facets) or not set(facets) <= set(BUSINESS_FACETS):
-        raise ValueError('core_business_facet_duplicate_or_unknown')
-    risks = [r['observation_id'] for r in assessment['risk_materiality']]
-    if len(set(risks)) != len(risks) or set(risks) != set(adverse):
-        raise ValueError('core_business_risk_coverage')
-    for row in assessment['facets'] + assessment['risk_materiality']:
-        refs = row['evidence_refs']
-        if not 1 <= len(set(refs)) == len(refs) <= 4 or not set(refs) <= allowed:
-            raise ValueError('core_business_context_ref')
-        # The original observations own all values, units and periods. The model supplies interpretation.
-        reason = row['reason']
-        if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 230 or any(c.isdigit() for c in reason):
-            raise ValueError('core_business_reason_needs_qualitative_text')
-    for row in assessment['risk_materiality']:
-        oid, level = row['observation_id'], row['assessment']
-        parent = observed[oid]['source_ref']
-        if (parent not in row['evidence_refs'] or level not in RISK_ASSESSMENTS
-                or (level == 'CURRENT_MATERIAL') != (adverse[oid] == 'ACTIVE_MATERIAL_RISK')):
-            raise ValueError('core_business_risk_parent_or_materiality')
-        other = set(row['evidence_refs']) - {parent}
-        if (level == 'ORDINARY_BURDEN' and other and all(classes.get(ref) in {
-                'MANAGEMENT_EXPLANATION', 'MANAGEMENT_OUTLOOK_OR_ESTIMATE'} for ref in other)):
-            raise ValueError('management_only_risk_mitigation')
-    core['business_assessment'] = deepcopy(assessment)
+    adverse = selected_adverse_materiality(raw['claims'], ADVERSE)
+    core['business_assessment'] = validate_business_assessment(assessment, observed=observed,
+        allowed=allowed, classes=classes, adverse=adverse)
     return core
 
 
