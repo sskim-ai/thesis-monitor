@@ -224,8 +224,14 @@ def provider_reference_candidates(reference):
     methods = {'PER':(MethodFamily.HISTORICAL_TRAILING_PE_QUANTILE,'epsTTM','series.quarterly.peTTM'),
                'PBR':(MethodFamily.HISTORICAL_PB_QUANTILE,'bookValuePerShareQuarterly','series.quarterly.pb')}
     result = []
+    unresolved = {r['metric'] for r in (reference.get('economic_qualification') or {}).get('decisions', ())
+                  if r['status'] == 'REFERENCE_ONLY_UNRESOLVED_CONFLICT'}
     for history in reference['history']:
         metric = history['metric']
+        if metric in unresolved:
+            # Retain the independently observed distribution as reference, but
+            # do not turn an unresolved denominator into a selectable price.
+            continue
         family, field, series = methods[metric]
         denominator = direct.get(metric)
         window = history.get('recent_five_years')

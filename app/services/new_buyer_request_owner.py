@@ -75,6 +75,13 @@ def economic_price_diagnostics(official, model_input, blocked=()):
             provider['reasons'].append('PROVIDER_DENOMINATOR_' + provider['denominator_status'])
         if provider['history_status'] != 'QUALIFIED':
             provider['reasons'].append('PROVIDER_HISTORY_' + provider['history_status'])
+        qualification = reference.get('economic_qualification') or model_input.get('provider_valuation_economic_qualification')
+        decision = next((item for item in (qualification or {}).get('decisions', ())
+                         if item['metric'] == method), None)
+        if decision is not None:
+            provider.update(economic_judgment_eligible=decision['judgment_eligible'], economic_status=decision['status'])
+            if not decision['judgment_eligible']:
+                provider['reasons'].append('PROVIDER_MULTIPLE_NOT_JUDGMENT_ELIGIBLE')
         result['provider'][method] = provider
         rows = [r for r in candidates if contract.price_method(r) == method]
         origins = ((row, 'OFFICIAL_PIT_WEEKLY'), (provider, 'PROVIDER_QUARTERLY_REFERENCE'))
@@ -290,6 +297,26 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['personal_holder_context'] = deepcopy(personal_holder_context)
         model_input['prompt_version'] += '-personal-holder-v1'
         model_input['schema_version'] += '-personal-holder-v1'
+    reference = model_input.get('provider_reference_context') or {}
+    qualification = reference.get('economic_qualification') or subject.get('provider_valuation_economic_qualification')
+    if qualification is not None:
+        from app.services.provider_valuation_economic_qualification import model_context, display_restricted_refs
+        restricted = display_restricted_refs(visible_roles, qualification)
+        projected_qualification = model_context(qualification, blocked_refs=restricted)
+        if reference.get('economic_qualification') is not None:
+            reference['economic_qualification'] = projected_qualification
+        else:
+            model_input['provider_valuation_economic_qualification'] = projected_qualification
+        diagnostics = model_input.get('economic_price_diagnostics', {}).get('provider', {})
+        for decision in projected_qualification['decisions']:
+            if detail := diagnostics.get(decision['metric']):
+                detail.update(economic_judgment_eligible=decision['judgment_eligible'], economic_status=decision['status'])
+                if not decision['judgment_eligible'] and 'PROVIDER_MULTIPLE_NOT_JUDGMENT_ELIGIBLE' not in detail['reasons']:
+                    detail['reasons'].append('PROVIDER_MULTIPLE_NOT_JUDGMENT_ELIGIBLE')
+    if step2_quality:
+        from app.services.source_quality_presentation import attach
+        attach(model_input)
+        model_input['prompt_version'] += '-source-quality-v1'
     branches = contract.capabilities(model_input)
     model_input.update(allowed_stances=sorted({r['stance'] for r in branches}),
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),
@@ -378,6 +405,8 @@ def semantic_input(request):
 def provider_payload(request, *, expected_request_sha256):
     from scripts.kis_eps_wire_calibration import verified
     model_input = semantic_input(request)
+    from app.services.source_quality_presentation import verify as verify_source_quality
+    verify_source_quality(model_input)
     if 'valuation_method_owner' in model_input:
         from app.services.valuation_method_owner import verify_semantic
         verify_semantic(model_input)

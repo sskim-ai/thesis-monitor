@@ -141,6 +141,7 @@ def section_coverage(rows):
 
 def _valuation_rows(valuation):
     from zoneinfo import ZoneInfo
+    from app.services.provider_valuation_economic_qualification import decision_for, limitation_text
 
     _require({m.metric for m in valuation.metrics} in ({'PER', 'PBR', 'fPER'}, {'PER', 'PBR', 'FORWARD_PE'})
              and len(valuation.metrics) == 3, 'detailed_valuation_section_incomplete')
@@ -173,6 +174,9 @@ def _valuation_rows(valuation):
             else:
                 retrieved = snapshot.retrieval_timestamp.astimezone(ZoneInfo('Asia/Seoul'))
                 text += ' · 지표 기준일 미제공 · 조회 ' + retrieved.strftime('%Y-%m-%d %H:%M KST')
+            limitation = limitation_text(decision_for(valuation, metric.metric))
+            if limitation:
+                text += ' · ' + limitation
         bound = bindings.get(metric.metric)
         rows.append(_row('valuation', metric.metric, display_name + ': ' + text,
             facts=(bound['fact']['fact_id'],) if bound else (),

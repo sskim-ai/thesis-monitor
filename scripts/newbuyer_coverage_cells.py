@@ -166,6 +166,20 @@ def native_cell(req, ticker, ref, source, snapshot, security, *, validated_metri
         cell['owner_state'] = 'QUALIFIED' if snapshot['new_buyer_valuation_context_eligible'] else 'DENIED'
         cell['qualification_reason_codes'] = [snapshot['state']] if cell['owner_state'] == 'QUALIFIED' else []
         cell['denial_reason_codes'] = [snapshot['state']] if cell['owner_state'] == 'DENIED' else []
+        qualification = next((r for r in (view.get('economic_qualification') or {}).get('decisions', ())
+                              if r['metric'] == snapshot['metric']), None)
+        if qualification is not None:
+            if qualification['native_snapshot_sha256'] != snapshot['snapshot_sha256']:
+                raise ValueError('native_coverage_economic_snapshot_binding')
+            cell['owner_field_eligibility'].update(economic_judgment_eligible=qualification['judgment_eligible'],
+                new_buyer_valuation_context_eligible=qualification['judgment_eligible'],
+                provider_snapshot_new_buyer_valuation_context_eligible=snapshot['new_buyer_valuation_context_eligible'])
+            cell['input_refs'].append(qualification['decision_sha256'])
+            if not qualification['judgment_eligible'] and snapshot['display_eligible']:
+                cell.update(owner_state='DENIED', qualification_reason_codes=[],
+                    denial_reason_codes=qualification['reason_codes'],
+                    owner_contract=qualification['contract'], owner_ref=qualification['decision_sha256'],
+                    owner_decision_version=qualification['contract'])
     else:
         raise AssertionError(category)
     return finish(cell)

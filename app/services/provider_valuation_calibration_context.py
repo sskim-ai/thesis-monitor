@@ -13,6 +13,9 @@ from app.services.provider_native_valuation_snapshot import (
     forward_horizon_metadata,
 )
 from app.services.unified_snapshot_contract import ContractModel, digest
+from app.services.provider_valuation_economic_qualification import (
+    decision_for, eligible_context_refs, validate_context_row,
+)
 
 CONTRACT = "provider-valuation-calibration-context-v1"
 PROMPT = """The valuation_context block contains atomic provider-latest snapshots, not
@@ -39,6 +42,13 @@ Thesis Monitor product interpretation, not a reproduced Finnhub field definition
 Preserve canonical_horizon, horizon_policy and the unknown provider_horizon.
 Do not claim Finnhub documented FY1 or owns an EPS denominator. This product
 policy grants no additional Overall/Core/A or business-direction authority."""
+ECONOMIC_QUALIFICATION_PROMPT = """
+When an economic_qualification marks a metric REFERENCE_ONLY_UNRESOLVED_CONFLICT,
+its original number remains display/reference evidence only. Do not select that
+ref for either axis or use it to infer cheapness, attractiveness or holding support.
+Explain its stated limitation when relevant. A diagnostic quote/denominator quotient
+does not establish an arithmetic error, a corrected ratio or a same-period basis.
+Other independently qualified metrics remain available."""
 VALUATION_TERMS = re.compile(
     r"(?<![A-Za-z])(?:Forward P/E|PER|PBR|fPER|P/E|P/B)(?![A-Za-z])|주가수익비율|주가순자산비율", re.I
 )
@@ -67,6 +77,7 @@ class ValuationCalibrationContext(ContractModel):
         if expected != set(self.facts):
             raise ValueError("valuation_context_fact_set_mismatch")
         for row in self.metric_states:
+            validate_context_row(row, self.facts.get(row['fact_ref']))
             qualified_states = ({FORWARD_QUALIFIED, FORWARD_FY1_QUALIFIED}
                                 if row['metric'] == 'FORWARD_PE'
                                 else {"QUALIFIED_PROVIDER_LATEST_SNAPSHOT"})
@@ -129,6 +140,10 @@ def calibration_context(view):
                             provider_horizon=native.provider_horizon, estimate_basis=native.estimate_basis,
                             canonical_horizon=native.canonical_horizon,
                             horizon_authority=native.horizon_authority, horizon_policy=native.horizon_policy)
+        qualification = decision_for(view, metric.metric)
+        if qualification is not None:
+            rows[-1].update(judgment_eligible=qualification['judgment_eligible'],
+                            economic_qualification=qualification)
     values = dict(
         ticker=view.ticker,
         run_id=view.run_id,
@@ -149,7 +164,7 @@ def with_axis_refs(schema, context):
     """Separate optional calibration refs; existing business capabilities unchanged."""
     context = parse_context(context)
     result = deepcopy(schema)
-    refs = sorted(context.facts)
+    refs = sorted(eligible_context_refs(context))
     for axis in ("holder", "new_buyer"):
         for branch in result["properties"][axis + "_axis"]["anyOf"]:
             field = axis + "_valuation_refs"
@@ -193,7 +208,7 @@ def validate_calibration_output(raw, context):
         if (
             not isinstance(refs, list)
             or len(refs) != len(set(refs))
-            or not set(refs) <= set(context.facts)
+            or not set(refs) <= eligible_context_refs(context)
         ):
             raise ValueError("valuation_axis_ref_not_owned")
         rest = {k: v for k, v in row.items() if k != field}
@@ -212,7 +227,8 @@ def validate_calibration_output(raw, context):
             terms[term.casefold()] for term in VALUATION_TERMS.findall(row[axis + "_reason"])
         }
         qualified = {
-            r["metric"]: r["fact_ref"] for r in context.metric_states if r["fact_ref"] is not None
+            r["metric"]: r["fact_ref"] for r in context.metric_states
+            if r["fact_ref"] is not None and r.get('judgment_eligible', True)
         }
         forward = next((r for r in context.metric_states if r['metric'] == 'FORWARD_PE'), None)
         if forward and forward.get('canonical_horizon') == 'FY1':
@@ -241,11 +257,15 @@ def parse_context(context):
 
 
 def context_prompt(contexts):
+    qualification = any(any('economic_qualification' in row for row in
+                            c.get('valuation_context', {}).get('metric_states', ()))
+                        for c in contexts.values())
+    extra = '\n' + ECONOMIC_QUALIFICATION_PROMPT if qualification else ''
     if any(c.get('valuation_context',{}).get('contract') == 'kr-fy1-valuation-calibration-context-v1'
            for c in contexts.values()):
         from app.services.kr_forward_valuation_context import PROMPT as KR_PROMPT
         has_forward = any(any(row.get('metric') == 'FORWARD_PE'
                               for row in c.get('valuation_context', {}).get('metric_states', []))
                           for c in contexts.values())
-        return KR_PROMPT + ('\n' + PROMPT if has_forward else '')
-    return PROMPT
+        return KR_PROMPT + ('\n' + PROMPT if has_forward else '') + extra
+    return PROMPT + extra

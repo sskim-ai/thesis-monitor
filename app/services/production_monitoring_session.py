@@ -460,6 +460,10 @@ class ProductionMonitoringSession:
 
     def capture(self, stage_name, spec, context, schema, prompt):
         self._verify_native_source()
+        if stage_name in {'core', 'pass-a', 'pass-b'}:
+            from app.services.business_quality_guidance import filing_coverage_guidance
+            if guidance := filing_coverage_guidance(context):
+                prompt += '\n' + guidance
         if self._manual_source_owner is not None and stage_name != "market":
             # Input visibility is not a complete economic output contract. Until
             # that adapter is qualified, do not fall back to legacy Core batches.

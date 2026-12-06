@@ -324,6 +324,12 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
             if fields:
                 # Included in the existing stock binding, outside directional facts and valuation.
                 stock['reported_absolute_context_fields'] = fields
+            if fp['provider'] == 'sec_edgar':
+                from app.services.sec_per_share_business_context import CONTRACT as PER_SHARE_CONTEXT, METRICS as PER_SHARE_METRICS
+                diagnostics = dict(contract=PER_SHARE_CONTEXT, ticker=fp['ticker'], issuer=fp['issuer'],
+                    original_projection_sha256=digest(projection), financial_plan_sha256=digest(fp),
+                    denied=[r for r in supplemental['denied'] if r['metric'] in PER_SHARE_METRICS])
+                stock['reported_per_share_context_limits'] = dict(diagnostics, receipt_sha256=digest(diagnostics))
             if supplemental.get('documentary_cash_flow', {}).get('observations'):
                 stock['reported_cash_flow_context'] = supplemental['documentary_cash_flow']
         if bridge and source_inputs['plan']['provider'] == 'opendart' and source_inputs['acquisition'].get('dart_report'):

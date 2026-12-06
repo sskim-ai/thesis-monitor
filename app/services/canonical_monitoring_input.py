@@ -403,8 +403,19 @@ def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
             **({'issuer_scope': 'issuer_business_only', 'valuation_or_recurring_profit_eligible': False}
                if graph else {}))))
 
+    from app.services.sec_per_share_business_context import verified_fields as verified_per_share_fields
+    per_share_refs = {row['normalized_hash'] for row in verified_per_share_fields(view, stock)}
+
     def admit_absolute(row):
         ref = row['normalized_hash']
+        if row.get('per_share_context'):
+            if ref not in per_share_refs:
+                exclusions[ref] = 'SEC_PER_SHARE_OWN_CONTEXT_UNBOUND'
+            elif not _pass_a_filing_dates(row, row.get('period_end'), window):
+                exclusions[ref] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
+            else:
+                return True
+            return False
         expected_unit = 'USD/shares' if row['metric'] == 'diluted_eps' else 'USD'
         key = (row.get('source_document_id'), row.get('period_end'), row.get('currency'), row.get('statement_basis'))
         if (row.get('source_provider') != 'sec_edgar' or row.get('provider_issuer_id') != issuer):
@@ -537,6 +548,8 @@ def filing_observations(view):
                         'filing_date','section','line','statement_basis','classification','excerpt')
             else:
                 keys = ('source_document_id','document','document_type','report_end','classification','excerpt')
+                keys += tuple(k for k in ('evidence_topics','excerpt_format','numeric_authority','table_headers',
+                    'table_row','table_preceding_context','coverage','selection_version','table_occurrence') if k in source)
         else:
             as_of = source['period_end']
             registry = item.get('numeric_registry_entry') or {}
@@ -609,6 +622,7 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
     """Select the original reported observations without conferring decision authority."""
     from app.services.new_buyer_base_contract import number
     from app.services.unified_snapshot_contract import digest
+    from app.services.sec_per_share_business_context import verified_fields as verified_per_share_fields
 
     owner = view.get('selected_financial_owner') or {}
     projection = view.get('projection') or {}
@@ -623,13 +637,15 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
         'operating_cash_flow','operating_cashflow','assets','liabilities','equity',
         'stockholders_equity','noncontrolling_interest','cash_and_cash_equivalents',
         'debt_including_current','interest_bearing_debt_total','inventory',
-        'ppe_capex_cash_outflow','ocf_less_ppe_capex','diluted_eps','diluted_shares',
-        'weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
+        'ppe_capex_cash_outflow','ocf_less_ppe_capex','basic_eps','diluted_eps','diluted_shares',
+        'weighted_average_basic_shares','weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
+    verified_per_share = {row['normalized_hash']: row for row in verified_per_share_fields(view, stock)}
     fields = [row for row in (*projection.get('fields', ()), *stock.get('reported_absolute_context_fields', ()))
               if row.get('ticker') == view['ticker']
               and row.get('canonical_security_id') == (view.get('valuation_view') or {}).get('security_id')
               and row.get('context_eligible') is True and not row.get('quality_errors')
               and row.get('source_use') == 'ABSOLUTE_CONTEXT_ELIGIBLE'
+              and (not row.get('per_share_context') or row.get('normalized_hash') in verified_per_share)
               and row.get('metric') in context_metrics - compared_metrics - set(reconciled_metrics)
               and number(row.get('value')) is not None and row.get('normalized_hash')
               and (admits is None or admits(row))]
@@ -652,6 +668,13 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
     for pair in projection.get('comparison_candidates', ()):
         if pair.get('current_ref') in selected and pair.get('prior_ref') in by_ref:
             selected.add(pair['prior_ref'])
+    # Per-share comparative columns have their own latest-filing lineage. They
+    # cannot borrow the revenue/income owner's possibly cumulative period.
+    own_pairs = {row['per_share_context']['receipt_sha256'] for ref, row in verified_per_share.items()
+                 if ref in selected and row['per_share_context']['comparison_status'] == 'SAME_FILING_COMPARISON_AVAILABLE'}
+    selected.update(ref for ref, row in verified_per_share.items()
+                    if ref in by_ref and row['current_prior_role'] == 'comparative'
+                    and row['per_share_context']['receipt_sha256'] in own_pairs)
     for ref in sorted(selected):
         row = by_ref[ref]
         if ref != digest({k:v for k,v in row.items() if k != 'normalized_hash'}):
@@ -660,9 +683,17 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
                 'current_prior_role','currency','unit','statement_basis','filing_date',
                 'source_provider','source_document_id','semantic','formal_state','quality_reason_codes',
                 'reported_value_basis','valuation_or_recurring_profit_eligible')
+        if row.get('per_share_context'):
+            keys += ('source_document_type','provider_issuer_id','occurrence_id','raw_artifact_sha256',
+                     'share_basis','valuation_denominator_eligible')
+        observation = {k: deepcopy(row[k]) for k in keys if k in row}
+        if row.get('per_share_context'):
+            proof = row['per_share_context']
+            observation['reported_per_share_context'] = {k: deepcopy(proof[k]) for k in
+                ('contract','receipt_sha256','comparison_status','comparison','share_class_basis','split_adjustment_basis')}
         result.append((row, dict(ref_id=ref, as_of=row.get('period_end'),
             kind='REPORTED_ABSOLUTE_CONTEXT_ONLY',
-            observation={k: deepcopy(row[k]) for k in keys if k in row})))
+            observation=observation)))
     return result
 
 
@@ -751,6 +782,21 @@ def economic_context(view, context, classification, *, original_rows=None):
     # A margin relationship uses two matched original periods, not a new
     # independent bullish/bearish vote. No denominator or period substitution.
     relations = cash_flow_relations
+    per_share_groups = {}
+    for observation in observed:
+        item = observation['observation']
+        proof = item.get('reported_per_share_context')
+        if proof and proof['comparison_status'] == 'SAME_FILING_COMPARISON_AVAILABLE':
+            per_share_groups.setdefault(proof['receipt_sha256'], {})[item['current_prior_role']] = observation
+    for pair in per_share_groups.values():
+        if set(pair) != {'current', 'comparative'}:
+            continue
+        curr, prev = (pair[role]['observation'] for role in ('current', 'comparative'))
+        relations.append(dict(kind='REPORTED_PER_SHARE_COMPARISON_CONTEXT_ONLY', metric=curr['metric'],
+            current_value=curr['value'], prior_value=prev['value'], share_basis=curr['share_basis'],
+            unit=curr['unit'], source_refs=[pair[role]['ref_id'] for role in ('current', 'comparative')],
+            **deepcopy(curr['reported_per_share_context']['comparison']),
+            scope='SAME_FILING_CONTEXT_NOT_INDEPENDENT_DIRECTION_OR_VALUATION'))
     comparisons = [r for r in observed if r['kind'] == 'REPORTED_COMPARISON']
     revenue = [r for r in comparisons if r['observation']['metric'] == 'revenue']
     operating = [r for r in comparisons if r['observation']['metric'] == 'operating_income']
@@ -772,6 +818,17 @@ def economic_context(view, context, classification, *, original_rows=None):
              if r.get('review_scope') == 'HEADLINE_FOLLOWUP_ONLY'
              and r.get('reason') == 'business_relevance_failure' and r.get('published_at')]
     scope = {}
+    from app.services.sec_per_share_business_context import verified_limits as verified_per_share_limits
+    per_share_limits = verified_per_share_limits(view, rows[0])
+    if per_share_limits:
+        scope['per_share_context_limits'] = per_share_limits
+    if per_share_groups:
+        scope['per_share_scope'] = ('Use the current filing\'s basic/diluted EPS and weighted-average shares only '
+            'within their linked reported periods. Keep quarter and cumulative columns separate. The latest '
+            'filing comparative replaces older vintages, including restated or split-adjusted columns; do not '
+            'mix them. Diluted loss-period figures may exclude anti-dilutive securities. Fiscal-week count '
+            'differences are disclosed, not normalized. These issuer-wide observations do not qualify a traded '
+            'share class, recurring EPS, TTM, FY1, valuation denominator or independent direction.')
     if filing_rows:
         kinds = {r['kind'] for r in filing_rows}
         guidance = []

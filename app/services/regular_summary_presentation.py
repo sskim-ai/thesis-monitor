@@ -146,6 +146,9 @@ def verify_regular_context(context, *, market, generation, subjects, rows,
                     or not re.fullmatch(r'[a-f0-9]{64}', parent or '')):
                 raise ValueError('regular_summary_partial_stage')
     for row in rows:
+        if 'source_quality' in row:
+            from app.services.source_quality_presentation import verify_projection
+            verify_projection(row['source_quality'], ticker=row['ticker'])
         parent = (row.get('preopen') or {}).get('security') or {}
         name = context['names'].get(row['ticker'])
         if (name and parent.get('ticker') == row['ticker'] and parent.get('canonical_security_id')
@@ -268,11 +271,24 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
     counts = {state: sum(row['action_class'] == state for row in done)
               for state in ('REVIEW_NOW', 'CONDITIONAL', 'WAIT', 'AVOID')}
     view = context['market_view']
+    from app.services.source_quality_presentation import limitation_periods, presentation_lines
+    quality_marked = [row for row in done if 'source_quality' in row]
+    quality_rows = [row for row in quality_marked
+                    if (row['source_quality'].get('technical') or {}).get('periods')]
+    limited_rows = [row for row in quality_rows if limitation_periods(row['source_quality'])]
+    completion = ('미완료 ' if quality_marked else '미완료·제한 ') + str(len(rows) - len(done))
     lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
         f'기준 완료장 {completed} · 분석 기준일 {stamp} KST',
         f"분석 완료 {len(done)}/{len(rows)} · 신규 검토 {counts['REVIEW_NOW']} · 조건부 {counts['CONDITIONAL']}"
-        f" · 대기 {counts['WAIT']} · 회피 {counts['AVOID']} · 미완료·제한 {len(rows) - len(done)}", '',
+        f" · 대기 {counts['WAIT']} · 회피 {counts['AVOID']} · {completion}", '',
         '시장 · ' + _MARKET_REGIME[view['regime']]]
+    if quality_marked:
+        lines.insert(3, (f'기술지표 자료 제한 {len(limited_rows)}/{len(quality_rows)}종목 확인 · 분석 완료와 별도 집계'
+                        if quality_rows else '기술지표 자료 제한 집계 불가 · 확인 자료 없음'))
+        if len(quality_rows) < len(done):
+            lines.insert(4, f'기술지표 제한 집계 미확인 {len(done) - len(quality_rows)}종목')
+        lines.insert(5 if len(quality_rows) < len(done) else 4,
+                     '뉴스·가치평가 자료의 완전성을 뜻하지 않으며 각 자료의 제한은 상세 참조')
     if breadth := view['breadth']:
         lines[-1] += ' · ' + breadth['text']
     dated = _dated_check(market, completed, market_message)
@@ -311,6 +327,8 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
             lines.append('점검 · ' + check['text'])
         if technical := _technical_line(row):
             lines.append('기술 · ' + technical)
+        if 'source_quality' in row:
+            lines.extend(presentation_lines(row['source_quality']))
         if (row.get('preopen') or {}).get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
             lines.append('완료 종가 미확보 · 가격 비교 제한')
         if value := _value_line(row, review):

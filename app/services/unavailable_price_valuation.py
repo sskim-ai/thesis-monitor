@@ -85,13 +85,15 @@ def derive(*, ticker, run_id, security, price, projection, price_state, native_i
     independent = independent_denominators(ticker=ticker, run_id=run_id, security=security, price=price,
         projection=projection, target_session=state.target_session, inputs=denominator_source_inputs,
         issuer_bridge=issuer_bridge)
-    return UnavailablePriceValuationView(ticker=ticker, security_id=security['canonical_security_id'],
+    view = UnavailablePriceValuationView(ticker=ticker, security_id=security['canonical_security_id'],
         run_id=run_id, currency=price['currency'], price_session=state.target_session,
         price_basis='UNAVAILABLE_COMPLETED_CLOSE', price_context_sha256=digest(price),
         security_sha256=digest(security), financial_projection_sha256=digest(projection),
         owner_output_sha256=digest([state.model_dump(mode='json'), [m.model_dump(mode='json') for m in metrics]]),
         metrics=metrics, price_state=state, provider_reference_context=reference,
         independent_filing_denominators=independent)
+    from app.services.provider_valuation_economic_qualification import attach
+    return attach(view)
 
 
 def independent_denominators(*, ticker, run_id, security, price, projection, target_session, inputs,

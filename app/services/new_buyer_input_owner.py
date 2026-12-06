@@ -60,6 +60,10 @@ def qualified_facts(context, ticker, generation, *, valuation_view=None, forward
               or fact['fields']['currency'] != 'KRW' or fact['decimal_value'] != row['value']
               or fact['input_receipt_sha256'] != row['input_receipt_sha256']):
             raise ValueError('shadow_kr_fper_owner_binding')
+        if row.get('judgment_eligible') is False:
+            # Validate the original snapshot first. A valid reference-only
+            # observation is not a failed collection or global business veto.
+            continue
         facts[ref] = dict(metric=row['metric'], ticker=ticker, security_id=vc['security_id'],
                           metadata=deepcopy(row),
                           source_fact=deepcopy(fact), registry=deepcopy(registry),
@@ -345,6 +349,8 @@ def native_reference_for_b2(context, valuation_view, forward_view=None):
     ref = deepcopy(view.provider_reference_context)
     if ref is None:
         return None
+    if view.economic_qualification is not None:
+        ref['economic_qualification'] = deepcopy(view.economic_qualification)
     if forward_view is not None:
         from app.services.kr_forward_valuation_context import KrForwardValuationView, calibration_context as kr_context
         forward = KrForwardValuationView.model_validate(forward_view)
@@ -516,6 +522,11 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
                    frozen_authority=dict(core=digest(core), capability=digest(capability),
                        pass_a=digest(pass_a), accepted_b=digest(accepted),
                        context=digest(context)))
+    if valuation_view is not None:
+        from app.services.unavailable_price_valuation import parse_view
+        qualification = parse_view(valuation_view).economic_qualification
+        if qualification is not None:
+            subject['provider_valuation_economic_qualification'] = deepcopy(qualification)
     if 'native_technical_context' in context:
         subject['native_technical_context'] = deepcopy(context['native_technical_context'])
     if valuation_method_bundle is not None:

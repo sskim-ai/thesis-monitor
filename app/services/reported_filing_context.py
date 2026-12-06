@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from math import isfinite
+import json
 import re
 
 from app.services.sec_primary_inline_financial import (
@@ -15,15 +16,26 @@ from app.services.unified_snapshot_contract import digest
 # Select whole sentences about operating drivers. Rankings are by economic topic,
 # shared across issuers. Keep quotations verbatim apart from layout whitespace.
 _TOPICS = {
-    'mix': r'\b(?:accounted for|represented|contributed)\b.{0,40}% of .{0,40}(?:revenue|sales)',
+    'mix': r'\b(?:accounted for|represented|contributed|was|were)\b.{0,60}% (?:and .{0,20}% )?of .{0,40}(?:revenue|sales)',
     'operations': r'\b(?:revenues?|sales|profit(?:ability)?|margin|pricing|utilization|volumes?|shipments?)\b',
     'investment': r'\b(?:capacit(?:y|ies)|capital expenditures?|production|manufacturing|facilit(?:y|ies)|construction)\b',
     'customers': r'\b(?:contracts?|agreements?|customer commitments?|deliver(?:ed|ies)|commercialization)\b',
     'cash': r'\b(?:cash flows?|cash outflows?|cash used in|working capital|capital returns?|repurchases?|dividends?)\b',
+    'asset_remeasurement': r'\b(?:(?:gain|loss)(?:s|es)? on digital assets|fair value remeasurement|mark.to.market)\b',
+    'company_adjusted_earnings': r'\badjusted (?:EBITDA|earnings|net income)\b',
+    'reported_operating_result': r'\boperating (?:income|loss|profit|expenses?)\b',
+    'primary_revenue': r'\b(?:reserve income|interest yield|average yields?|average daily .{0,24}in circulation)\b',
+    'incident_definition': r'\b(?:unauthorized access|data (?:incident|breach)|cybersecurity incident)\b',
+    'incident_impact': r'\b(?:incident|fire|inventory losses|fixed asset impairments?)\b',
+    'operating_cost_drivers': r'\b(?:cost of sales|gross profit|gross margin|supply chain|customer discounts)\b',
+    'customer_activity': r'\b(?:active customers?|customer growth|customer retention)\b',
+    'loss_recognition': r'\b(?:administrative fines?|recognized|accrued|impairment (?:loss|charge)s?)\b',
+    'cash_payment': r'\b(?:unpaid|installments?|instalments?|payment (?:schedule|terms)|paid .{0,30}fine)\b',
 }
 _TOPIC_WORDS = {k: re.compile(v, re.I) for k, v in _TOPICS.items()}
 _EXPLANATION = re.compile(r'\b(?:driven by|due (?:primarily )?to|attributable to|resulted from|reflect(?:ed|ing)|as a result of)\b', re.I)
 _CHANGE = re.compile(r'\b(?:increas\w*|decreas\w*|grew|declin\w*|rose|fell|expand\w*|improv\w*|deliver\w*|completed|achieved|executed|entered into|commenced|began|generated|accounted for)\b', re.I)
+_REPORTED = re.compile(r'\b(?:was|were|recognized|accrued|recorded|paid|unpaid|received approval|became aware|resulted in|impacted|affected|remained)\b', re.I)
 _PLAN = re.compile(r'\b(?:expect\w*|anticipat\w*|plan(?:s|ned)?|intend\w*|forecast\w*|target(?:s|ed)?|aim(?:s)?|estimat\w*|projected|scheduled|outlook|to be recognized|to be achieved|set to|goals?|committed to|may|might|could|would|will|believ\w*)\b', re.I)
 _SKIP = re.compile(r'\b(?:forward.looking statements?|safe harbor|table of contents|see note|refer to note|incorporated by reference|fair value hierarchy|deferred tax assets?|stock price|share price|price target|market price of|trading price|per ADS|per ADR)\b', re.I)
 _SENTENCE = re.compile(r'(?<=[.!?])\s+(?=[A-Z(•])')
@@ -38,8 +50,37 @@ _METRICS = {
     'Revenues': 'segment_revenue', 'Revenue': 'segment_revenue',
     'OperatingIncomeLoss': 'segment_operating_income',
 }
-_MAX_EXCERPTS = 6
+# A byte budget, not a count quota: reserve coverage before ranking additional
+# context. The enclosing request owner's existing input bound still applies.
+_MAX_EXCERPT_BYTES = 24 * 1024
+_MAX_PASSAGE_CHARS = 2400
 _MAX_FILING_AMOUNTS = 8
+_COVERAGE_TOPICS = (
+    'asset_remeasurement', 'company_adjusted_earnings', 'reported_operating_result',
+    'primary_revenue', 'revenue_total', 'incident_definition', 'incident_impact',
+    'loss_recognition', 'cash_payment', 'operating_cost_drivers', 'customer_activity',
+    'mix', 'cash', 'operations', 'investment', 'customers',
+)
+_TABLE_LABELS = (
+    ('company_adjusted_earnings', re.compile(r'^adjusted (?:EBITDA|earnings|net income)\b', re.I)),
+    ('asset_remeasurement', re.compile(r'^(?:\(?gain\)?|\(?loss\)?).{0,24}(?:digital assets|fair value|mark.to.market)', re.I)),
+    ('reported_operating_result', re.compile(r'^operating (?:\(?income\)?|\(?loss\)?|profit)\b', re.I)),
+    ('primary_revenue', re.compile(r'^reserve income$', re.I)),
+    ('revenue_total', re.compile(r'^total (?:net )?(?:revenue|revenues|sales)\b', re.I)),
+    ('loss_recognition', re.compile(r'^(?:certain )?administrative fines?\b|\bfire losses$', re.I)),
+)
+
+
+def _sentences(text):
+    """Do not sever a cause at an issuer/legal abbreviation or U.S. central bank."""
+    parts = _SENTENCE.split(text)
+    out = []
+    for part in parts:
+        if out and re.search(r'\b(?:[A-Z]\.){2,}$|\b(?:Inc|Corp|Ltd|Mr|Ms|Dr)\.$', out[-1]):
+            out[-1] += ' ' + part
+        else:
+            out.append(part)
+    return out
 
 # Exact primary-statement concepts. The order retains issuer-specific operating
 # lines ahead of the more common profitability and working-capital balances.
@@ -65,12 +106,17 @@ class _FilingDocument(InlineDocument):
         self.paragraph = []
         self.excerpts = {}
         self.pending_layout_line = None
+        self.visible_blocks = []
+        self.table_stack = []
+        self.table_excerpts = []
 
     def flush(self):
         text = ' '.join(''.join(self.paragraph).split()).lstrip('• ').strip()
         self.paragraph.clear()
         if not text:
             return
+        self.visible_blocks.append(text)
+        self.visible_blocks = self.visible_blocks[-8:]
         block = self.stack[-1] if self.stack else {}
         style = block.get('attrs', {}).get('style', '').lower()
         layout = (self.stack[-2]['ordinal'] if len(self.stack) >= 2 and block['tag'] == 'div'
@@ -78,19 +124,28 @@ class _FilingDocument(InlineDocument):
         if layout is not None and self.pending_layout_line and self.pending_layout_line[0] == layout:
             text = self.pending_layout_line[1] + ' ' + text
         self.pending_layout_line = None
-        sentences = _SENTENCE.split(text)
+        sentences = _sentences(text)
         if layout is not None and not sentences[-1].endswith(('.', '!', '?')):
             tail = sentences.pop()
-            if len(tail) <= 520:
+            if len(tail) <= _MAX_PASSAGE_CHARS:
                 self.pending_layout_line = (layout, tail)
+        # Preserve a following pronoun-bound explanation with its antecedent.
+        # This is source text, not a synthesized sentence or a numeric derivation.
+        passages = []
         for sentence in sentences:
-            if (not 48 <= len(sentence) <= 520 or not sentence.endswith(('.', '!'))
+            if (passages and re.match(r'^(?:This|These|The (?:favorable|unfavorable) variance|The .{0,25}(?:increase|decrease))\b', sentence)
+                    and len(passages[-1]) + len(sentence) + 1 <= _MAX_PASSAGE_CHARS):
+                passages[-1] += ' ' + sentence
+            else:
+                passages.append(sentence)
+        for sentence in passages:
+            if (not 35 <= len(sentence) <= _MAX_PASSAGE_CHARS or not sentence.endswith(('.', '!'))
                     or '\ufffd' in sentence or not sentence[0].isupper() or _SKIP.search(sentence)
                     or _ACCOUNTING_BOILERPLATE.search(sentence) or _FORM_INSTRUCTION.search(sentence)
                     or re.search(r'\b(?:[A-Z]\.){2,}$|\b(?:Inc|Corp|Ltd)\.$', sentence)):
                 continue
             topics = [key for key, regex in _TOPIC_WORDS.items() if regex.search(sentence)]
-            if not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence)):
+            if not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence) or _REPORTED.search(sentence)):
                 continue
             outlook = bool(_PLAN.search(sentence) or _FUTURE_ALLOCATION.search(sentence))
             if outlook:
@@ -98,7 +153,8 @@ class _FilingDocument(InlineDocument):
             elif _EXPLANATION.search(sentence):
                 kind = 'MANAGEMENT_EXPLANATION'
             elif re.search(r'\b(?:increased|decreased|grew|declined|rose|fell|delivered|completed|accounted for|'
-                           r'achieved|entered into|executed|began|commenced|generated|represented)\b', sentence, re.I):
+                           r'achieved|entered into|executed|began|commenced|generated|represented|recognized|accrued|'
+                           r'recorded|paid|unpaid|received approval|became aware|was|were)\b', sentence, re.I):
                 kind = 'COMPANY_REPORTED_OBSERVATION'
             else:
                 kind = 'MANAGEMENT_EXPLANATION'
@@ -110,7 +166,57 @@ class _FilingDocument(InlineDocument):
                          r'\b(?:operating cash outflow|net cash used in operating|cash flows? from operating)\b',
                          sentence, re.I)))
                      - 3 * outlook)
+            # Source-bound adverse causes, recognition timing and event identity
+            # must compete with optimistic activity descriptions on equal terms.
+            score += 4 * bool(set(topics) & {'asset_remeasurement', 'primary_revenue',
+                                            'incident_definition', 'cash_payment'})
+            score += 3 * bool('loss_recognition' in topics and re.search(r'\b(?:quarter|months ended)\b', sentence, re.I))
             self.excerpts.setdefault(sentence, (score, topics, kind, self.ordinal))
+
+    def _finish_table(self, table):
+        rows = [row for row in table['rows'] if any(cell.strip() for cell in row['cells'])]
+        headers = []
+        for row in rows:
+            cells = [' '.join(cell.split()) for cell in row['cells'] if cell.strip()]
+            label = cells[0] if cells else ''
+            topics = [key for key, pattern in _TABLE_LABELS if pattern.search(label)]
+            has_values = any(re.search(r'\d', cell) for cell in cells[1:])
+            if not headers or (not topics and any(re.search(r'\b(?:months? ended|December|September|March|June|thousands|millions)\b|^20\d{2}$', cell, re.I) for cell in cells)):
+                # Headers may also put a unit and the period on the same row.
+                if all(len(cell) < 180 for cell in cells) and sum(map(len, cells)) < 600:
+                    headers.append(cells)
+                continue
+            if all(re.fullmatch(r'(?:20\d{2}|\(?\$?\s*(?:increase|decrease|change|percentages?|in .{0,55})\)?|\$ Change|% Change)', cell, re.I) for cell in cells):
+                headers.append(cells)
+                continue
+            if not topics or not has_values or len(cells) < 2 or len(cells) > 24:
+                continue
+            # No column is reinterpreted as a normalized metric. Headers, signed
+            # literals and ordering survive exactly (layout whitespace apart).
+            prelude = [value for value in table['preceding'] if len(value) < 260 and (
+                re.search(r'\b(?:in (?:USD |U\.S\. dollars |US dollars )?(?:thousands|millions)|statements? of (?:operations|income)|non.GAAP|reconciliation)\b', value, re.I)
+                or (len(value) < 100 and re.fullmatch(r'[A-Za-z][A-Za-z /,()&:–-]+', value)
+                    and not re.search(r'table of contents', value, re.I)))]
+            for block in table['preceding']:
+                for sentence in _sentences(block):
+                    if (len(sentence) < 700 and sentence not in prelude
+                            and re.search(r'\b(?:joint venture|JV|investee|subsidiar\w*)\b', sentence, re.I)
+                            and re.search(r'\b(?:adjusted EBITDA|financial (?:performance|results)|non.GAAP)\b', sentence, re.I)):
+                        prelude.append(sentence)
+            text = '\n'.join(' '.join(part) for part in [*headers, cells])
+            if prelude:
+                text = '\n'.join(prelude) + '\n' + text
+            if len(text) > _MAX_PASSAGE_CHARS or not headers or not any(re.search(r'20\d{2}', ' '.join(head)) for head in headers):
+                continue
+            metadata = dict(excerpt_format='TABLE_CONTEXT', numeric_authority='CONTEXT_ONLY_NOT_REGISTERED',
+                            table_headers=headers.copy(), table_row=cells,
+                            table_preceding_context=prelude, table_occurrence=table['ordinal'])
+            # Prefer an explicit unit and a discrete-period reconciliation to a
+            # less self-contained repeat, without interpreting signs or scope.
+            score = 12 + 3 * bool(re.search(r'\b(?:thousands|millions)\b', text, re.I))
+            if len(topics) == 1 and topics[0] == 'company_adjusted_earnings':
+                score += 2 * bool(re.fullmatch(r'adjusted (?:EBITDA|earnings|net income)', label, re.I))
+            self.table_excerpts.append((text, score, topics, row['ordinal'], metadata))
 
     def handle_starttag(self, tag, attrs):
         if tag in ('p', 'div', 'td', 'th', 'li'):
@@ -124,15 +230,31 @@ class _FilingDocument(InlineDocument):
             style = node['attrs'].get('style') or ''
             node['hide_prose'] = (parent_hidden or tag in ('head', 'script', 'style', 'ix:header', 'ix:hidden')
                                   or 'hidden' in node['attrs'] or bool(re.search(r'display\s*:\s*none', style, re.I)))
+        if tag == 'table':
+            self.table_stack.append(dict(rows=[], ordinal=self.ordinal,
+                                         preceding=self.visible_blocks.copy(),
+                                         hidden=bool(self.stack and self.stack[-1].get('hide_prose'))))
+        elif tag == 'tr' and self.table_stack:
+            self.table_stack[-1]['rows'].append(dict(cells=[], ordinal=self.ordinal))
+        elif tag in ('td', 'th') and self.table_stack and self.table_stack[-1]['rows']:
+            self.table_stack[-1]['rows'][-1]['cells'].append('')
 
     def handle_endtag(self, tag):
         if tag in ('p', 'div', 'td', 'th', 'li'):
             self.flush()
+        if tag == 'table' and self.table_stack:
+            table = self.table_stack.pop()
+            if not table['hidden']:
+                self._finish_table(table)
         super().handle_endtag(tag)
 
     def handle_data(self, value):
         if not (self.stack and self.stack[-1].get('hide_prose')):
             self.paragraph.append(value)
+            if self.table_stack and self.table_stack[-1]['rows']:
+                cells = self.table_stack[-1]['rows'][-1]['cells']
+                if cells:
+                    cells[-1] += value
         # Unlike the statement parser we do not need a second full-document text copy.
         for node in reversed(self.stack):
             if not node['capturing']:
@@ -246,11 +368,18 @@ def extract_filing(plan, filing, filename, raw):
     parser.flush()
     sha = sha256_bytes(raw)
     texts = []
-    for sentence, (score, topics, kind, ordinal) in parser.excerpts.items():
+    passages = [(sentence, score, topics, kind, ordinal, {})
+                for sentence, (score, topics, kind, ordinal) in parser.excerpts.items()]
+    passages.extend((text, score, topics, 'COMPANY_REPORTED_OBSERVATION', ordinal, metadata)
+                    for text, score, topics, ordinal, metadata in parser.table_excerpts)
+    for sentence, score, topics, kind, ordinal, metadata in passages:
         row = dict(ticker=plan['ticker'], security_id=plan['security']['canonical_security_id'],
             issuer_id=plan['issuer'], source_document_id=filing['accessionNumber'], document=filename,
             document_type=filing['form'], filing_date=filing['filingDate'], report_end=filing['reportDate'],
-            raw_artifact_sha256=sha, occurrence=ordinal, classification=kind, excerpt=sentence)
+            raw_artifact_sha256=sha, occurrence=ordinal, classification=kind, excerpt=sentence,
+            selection_version='FILING_EVIDENCE_COVERAGE_V2', evidence_topics=topics,
+            excerpt_format='SOURCE_PASSAGE', numeric_authority='CONTEXT_ONLY_NOT_REGISTERED')
+        row.update(metadata)
         texts.append((score, topics, row))
     return texts, _segment_fields(parser, plan, filing, sha, filename)
 
@@ -379,18 +508,76 @@ def select_observations(texts, fields):
     ranked = sorted(texts, key=lambda t: (t[2]['report_end'], t[0]), reverse=True)
     chosen = []
     used = set()
+    used_bytes = 0
+    # Reserve the diagnostic allowance before selecting. It reports missing
+    # coverage without turning a missing optional source into a run failure.
+    budget = _MAX_EXCERPT_BYTES - 1800
+    def size(row):
+        envelope = dict(ref_id='0' * 64, as_of=row['filing_date'],
+                        kind='FILING_EXCERPT_CONTEXT_ONLY', observation=row)
+        return len(json.dumps(envelope, ensure_ascii=False, sort_keys=True).encode('utf-8'))
     def take(candidates):
+        nonlocal used_bytes
         for _, _, row in candidates:
-            if row['excerpt'] not in used and len(chosen) < _MAX_EXCERPTS:
-                chosen.append(row)
-                used.add(row['excerpt'])
-                return
-    for topic in ('operations', 'mix', 'customers', 'investment', 'cash'):
-        take(r for r in ranked if topic in r[1])
-    for item in sorted(ranked, key=lambda t: t[0], reverse=True):
+            key = (row['source_document_id'], ' '.join(row['excerpt'].split()))
+            if key in used:
+                continue
+            if row.get('excerpt_format') != 'TABLE_CONTEXT' and any(
+                    existing['source_document_id'] == row['source_document_id']
+                    and existing.get('excerpt_format') != 'TABLE_CONTEXT'
+                    and key[1] in ' '.join(existing['excerpt'].split()) for existing in chosen):
+                continue
+            cost = size(row)
+            if cost + used_bytes <= budget:
+                chosen.append(dict(row))
+                used.add(key)
+                used_bytes += cost
+                return True
+        return False
+    def coverage_rank(item, topic):
+        score, _, row = item
+        text = row['excerpt']
+        preferred = {
+            'asset_remeasurement': r'^(?:Gain|Loss)(?:s|es)? on digital assets\b',
+            'company_adjusted_earnings': r'\b(?:we define|defined as|reconciliation)\b',
+            'incident_definition': r'\b(?:became aware|unauthorized access)\b',
+            'loss_recognition': r'\b(?:quarter|months ended)\b.{0,45}\b(?:recognized|accrued)\b',
+            'cash_payment': r'\b(?:received approval|payment schedule|installments?|instalments?)\b',
+            'operating_cost_drivers': r'\b(?:cost of sales as a percentage|supply chain|customer discounts)\b',
+            'customer_activity': r'\b(?:growth|decline|decrease|increase)\b',
+        }.get(topic)
+        score += 15 * bool(preferred and re.search(preferred, text, re.I))
+        if topic == 'cash_payment':
+            score += 15 * bool(re.search(r'\breceived approval\b', text, re.I))
+        if topic == 'customer_activity':
+            score += 15 * bool(re.search(r'\b(?:lower .{0,35}growth|negatively affected|declin\w*)\b', text, re.I))
+        return row['report_end'], score
+    for topic in _COVERAGE_TOPICS:
+        # An economic cause and its source table fill different coverage needs.
+        # Do not let a numeric row crowd out the company's causal explanation.
+        candidates = sorted((r for r in ranked if topic in r[1]),
+                            key=lambda r: coverage_rank(r, topic), reverse=True)
+        take(r for r in candidates if r[2].get('excerpt_format') != 'TABLE_CONTEXT')
+        take(r for r in candidates if r[2].get('excerpt_format') == 'TABLE_CONTEXT')
+    for item in ranked:
         take([item])
-        if len(chosen) == _MAX_EXCERPTS:
-            break
+    if chosen:
+        candidate_topics = set().union(*(set(topics) for _, topics, _ in texts)) if texts else set()
+        selected_topics = set().union(*(set(row.get('evidence_topics', ())) for row in chosen))
+        chosen[0]['coverage'] = dict(selection_version='FILING_EVIDENCE_COVERAGE_V2',
+            candidate_count=len(texts), selected_count=len(chosen), byte_budget=_MAX_EXCERPT_BYTES,
+            present_topics=sorted(candidate_topics), selected_topics=sorted(selected_topics),
+            unavailable_topics=[topic for topic in _COVERAGE_TOPICS if topic not in candidate_topics],
+            omitted_topics=[topic for topic in _COVERAGE_TOPICS if topic in candidate_topics and topic not in selected_topics],
+            status='CONTEXT_ONLY_NOT_A_COMPLETENESS_OR_DECISION_GRANT')
+        # Keep the envelope budget honest even if future topic names grow.
+        while sum(size(row) for row in chosen) > _MAX_EXCERPT_BYTES and len(chosen) > 1:
+            chosen.pop()
+        chosen[0]['coverage']['selected_count'] = len(chosen)
+        selected_topics = set().union(*(set(row.get('evidence_topics', ())) for row in chosen))
+        chosen[0]['coverage']['selected_topics'] = sorted(selected_topics)
+        chosen[0]['coverage']['omitted_topics'] = [topic for topic in _COVERAGE_TOPICS
+            if topic in candidate_topics and topic not in selected_topics]
     # Round-robin across metric and dimension families, so large segment catalogs
     # cannot crowd out product revenue or operating income.
     families = defaultdict(list)

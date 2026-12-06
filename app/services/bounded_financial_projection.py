@@ -267,7 +267,8 @@ def _dart_cash_flow_context(plan, acquisition, directory, receipts, *, availabil
     return reconcile(xml, rows, filing=filing, plan=plan, cfs_source=cfs_source, xml_source=xml_source)
 
 
-def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_analysis_fields=False):
+def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_analysis_fields=False,
+                        original_projection_sha256=None):
     fields, denied = [], []
     payload = json.loads(raw)
     if str(payload.get('cik', '')).lstrip('0') != plan['issuer'].lstrip('0'):
@@ -288,7 +289,6 @@ def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_anal
         })
     if business_analysis_fields:
         concepts.update({
-            'EarningsPerShareDiluted': ('diluted_eps', 'duration'),
             'PaymentsToAcquirePropertyPlantAndEquipment': ('ppe_capex_cash_outflow', 'duration'),
             'PaymentsForRepurchaseOfCommonStock': ('share_repurchases', 'duration'),
             'PaymentsOfDividendsCommonStock': ('dividends', 'duration'),
@@ -339,6 +339,12 @@ def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_anal
                 consolidation_explicitly_proven=False, accounting_standard='US-GAAP')
             fields.append(field_record(plan, metric=metric, value=item.get('val'), lineage=lineage,
                 quality=errors, raw_sha=raw_sha, role='current', allow_instant=True))
+    if business_analysis_fields:
+        from app.services.sec_per_share_business_context import project_fields
+        per_share, per_share_denied = project_fields(plan, filing, payload, raw_sha,
+            field_builder=field_record, projection_sha256=original_projection_sha256)
+        fields.extend(per_share)
+        denied.extend(per_share_denied)
     return fields, denied
 
 
@@ -372,11 +378,21 @@ def reported_context_fields(plan, acquisition, directory, receipts, *, expected_
     filing = current[0]
     if plan['provider'] == 'sec_edgar':
         # Foreign statements keep their separate, existing basis/period owner.
-        if filing.get('form') not in ('10-Q', '10-K') or not acquisition.get('companyfacts_artifact'):
+        amended_per_share = business_analysis_fields and filing.get('form') in ('10-Q/A', '10-K/A')
+        if ((filing.get('form') not in ('10-Q', '10-K') and not amended_per_share)
+                or not acquisition.get('companyfacts_artifact')):
             return dict(fields=[], denied=[dict(metric='all', reason='FOREIGN_CONTEXT_FIELD_SCOPE_NOT_QUALIFIED')])
         raw = _raw(directory, acquisition['companyfacts_artifact'], receipts)
-        fields, denied = _sec_context_fields(plan, filing, raw, extended_sec_fields,
-                                            business_analysis_fields=business_analysis_fields)
+        if amended_per_share:
+            from app.services.sec_per_share_business_context import project_fields
+            payload = json.loads(raw)
+            if str(payload.get('cik', '')).lstrip('0') != plan['issuer'].lstrip('0'):
+                raise ValueError('issuer_mismatch')
+            fields, denied = project_fields(plan, filing, payload, sha256_bytes(raw),
+                field_builder=field_record, projection_sha256=digest(actual))
+        else:
+            fields, denied = _sec_context_fields(plan, filing, raw, extended_sec_fields,
+                business_analysis_fields=business_analysis_fields, original_projection_sha256=digest(actual))
     elif plan['provider'] == 'opendart':
         from app.services.opendart_financial_recovery_service import FieldSpec, select_basis_occurrence
         document = _dart_cfs_document(plan, filing, acquisition, directory, receipts)

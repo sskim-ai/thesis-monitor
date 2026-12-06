@@ -127,13 +127,15 @@ class CurrentValuationView(ContractModel):
     official_per_share: dict | None = None
     retained_multiple_history: dict | None = None
     independent_filing_denominators: dict | None = None
+    economic_qualification: dict | None = None
 
     @model_serializer(mode='wrap')
     def omit_absent_provider_reference(self, handler):
         result = handler(self)
         if self.provider_reference_context is None:
             result.pop('provider_reference_context', None)
-        for name in ('official_per_share', 'retained_multiple_history', 'independent_filing_denominators'):
+        for name in ('official_per_share', 'retained_multiple_history', 'independent_filing_denominators',
+                     'economic_qualification'):
             if getattr(self, name) is None:
                 result.pop(name, None)
         return result
@@ -209,6 +211,9 @@ class CurrentValuationView(ContractModel):
                            or s.raw_sha256 != ref.get('raw_sha256')
                            or s.source_receipt_sha256 != ref.get('source_receipt_sha256') for s in native)):
                 raise ValueError('valuation_provider_reference_binding_mismatch')
+        if self.economic_qualification is not None:
+            from app.services.provider_valuation_economic_qualification import verify_view
+            verify_view(self)
         return self
 
 
@@ -336,7 +341,8 @@ def derive_current_valuation(*, ticker, run_id, security, price, projection, iss
     if retained_history is not None:
         from app.services.historical_valuation_service import attach_retained_history
         view = attach_retained_history(view, retained_history)
-    return view
+    from app.services.provider_valuation_economic_qualification import attach
+    return attach(view)
 
 
 def _native_metrics(metrics, inputs, *, ticker, run_id, price, security):
@@ -391,7 +397,12 @@ def _native_metrics(metrics, inputs, *, ticker, run_id, price, security):
 
 
 def verify_current_valuation(view, **inputs):
-    if view != derive_current_valuation(**inputs):
+    replay = derive_current_valuation(**inputs)
+    if view.economic_qualification is None:
+        # A retained V1 owner is verified under the contract it originally
+        # sealed. Replaying it does not retroactively issue a new use decision.
+        replay = replay.model_copy(update={'economic_qualification': None})
+    if view != replay:
         raise ValueError('current_valuation_replay_mismatch')
     return True
 
@@ -399,6 +410,7 @@ def verify_current_valuation(view, **inputs):
 def valuation_numeric_bindings(view):
     """Use the existing valuation registry, detached from directional evidence."""
     from app.services.numeric_semantic_registry import build_numeric_registry
+    from app.services.provider_valuation_economic_qualification import decision_for
     fields = {'PER': 'trailing_pe', 'PBR': 'price_to_book', 'fPER': 'forward_pe', 'FORWARD_PE': 'forward_pe'}
     result = {}
     for metric in view.metrics:
@@ -417,6 +429,15 @@ def valuation_numeric_bindings(view):
         rows = build_numeric_registry([fact])
         if len(rows) != 1 or not rows[0]['registered'] or rows[0]['unit'] != 'x':
             raise ValueError('current_valuation_numeric_registration_failed')
+        qualification = decision_for(view, metric.metric)
+        if qualification is not None:
+            fact['economic_qualification'] = qualification
+            rows[0].update(judgment_eligible=qualification['judgment_eligible'],
+                economic_qualification_sha256=qualification['decision_sha256'])
+            if not qualification['judgment_eligible']:
+                # Registration still owns exact display, not economic usability.
+                rows[0].update(financial_quality_state='reference_only_unresolved_conflict',
+                    denial_reason='PROVIDER_ECONOMIC_BASIS_UNRESOLVED')
         result[metric.metric] = dict(fact=fact, registry=rows[0])
     return result
 

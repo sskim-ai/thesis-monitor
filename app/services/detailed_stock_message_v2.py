@@ -1373,6 +1373,13 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         hashes=(base.acceptance_sha256, digest(b2_result), digest(authorization.model_dump(mode="json"))),
         formatting="accepted-independent-b2-axes-v2")
     rows = (row, *(r for r in presentation.rows if r.section != "judgment"))
+    from app.services.source_quality_presentation import verify as source_quality, presentation_lines
+    quality = source_quality(context)
+    if quality is not None:
+        lines = presentation_lines(quality)
+        if lines:
+            rows += (_row('price', 'source-quality', '\n'.join(lines),
+                hashes=(quality['sha256'], digest(b2_request)), formatting='source-quality-presentation-v1'),)
     if step2:
         rows += tuple(_cited_filing_rows(context, output, base.source_stock))
         # These are the exact accepted entry/economic lines, not a second model.

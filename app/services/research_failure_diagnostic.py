@@ -44,6 +44,9 @@ def exception_diagnostic(error):
     candidate = error.args[0] if len(error.args) == 1 and type(error.args[0]) is str else None
     if candidate in _SAFE_CODES:
         value['stable_error_code'] = candidate
+    from app.services.core_business_risk_explanations import bounded_business_assessment_error
+    if business_code := bounded_business_assessment_error(error):
+        value['stable_error_code'] = business_code
     if type(error) is ModelRuntimeFreeSpaceError:
         value['disk'] = dict(free_bytes=error.free_bytes, minimum_free_bytes=error.minimum_free_bytes)
     # Import lazily: the renderer imports many production owners. Diagnostics
