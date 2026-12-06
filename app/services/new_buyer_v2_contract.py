@@ -82,6 +82,22 @@ def c60_technical_input(model_input):
 
 def prompt_for(model_input):
     prompt = PROMPT
+    from app.services.business_quality_guidance import filing_coverage_guidance
+    if guidance := filing_coverage_guidance(model_input.get('economic_context')):
+        prompt += '\n' + guidance
+    if ((model_input.get('provider_reference_context') or {}).get('economic_qualification')
+            or model_input.get('provider_valuation_economic_qualification')):
+        prompt += '''\nThe provider economic_qualification is a separate economic-use decision over
+unchanged original provider numbers. A metric marked REFERENCE_ONLY_UNRESOLVED_CONFLICT
+may be described as unresolved source context, but cannot justify cheapness,
+fundamental attractiveness, a value scenario or a supportive Holder conclusion.
+Do not select one of the conflicting numbers or treat a diagnostic quotient as
+a corrected multiple. Independent qualified official multiples retain their own
+eligibility; do not transfer a provider restriction to another source or method.
+'''
+    if 'source_quality_context' in model_input:
+        from app.services.source_quality_presentation import PROMPT as source_quality_prompt
+        prompt += '\n' + source_quality_prompt
     if '-official-current' in model_input.get('prompt_version', ''):
         prompt += """
 An OFFICIAL_CURRENT_MULTIPLE is the bound completed-security close divided by the specified

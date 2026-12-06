@@ -294,7 +294,10 @@ def accepted_stock_summary(packet, plan, entry_context):
     action_first = context.get('step2_quality_version') == 1
     invalidation = next((row.text for row in plan.rows if row.row_id == 'price:selected-support-invalidation'
                          and row.formatting_contract == 'selected-support-invalidation-registry-v1'), None)
+    from app.services.source_quality_presentation import verify as source_quality
+    quality = source_quality(context)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
+        **({'source_quality': quality} if quality is not None else {}),
         **({'fper_basis': fper_basis} if fper_basis else {}),
         **({'action_first': True, 'summary_presentation': 'CONCISE_REASONS_V1'} if action_first else {}),
         **({'invalidation': invalidation} if action_first and invalidation else {}),

@@ -33,3 +33,33 @@ normalized earnings, recurrence or valuation. Management targets, milestones and
 plans remain attributed statements until realized evidence is supplied.
 Keep every source's entity, statement scope, period, units and uncertainty.
 Do not add calculations or unsupported numeric values to qualitative reasons.'''
+
+
+FILING_RECONCILIATION_GUIDANCE = '''For the supplied filing-coverage observations, prioritize the main earnings
+driver and material counterevidence. Treat exact table rows as cells with their
+own headers, units, period and issuer scope, not as a continuous quoted sentence.
+Company, subsidiary, investee and segment amounts are not interchangeable. Keep
+quarterly and cumulative table columns separate, including non-GAAP measures.
+Separate GAAP operating income, fair-value or asset gains, and the company's
+attributed non-GAAP reconciliation. Subtracting a selected gain or expense alone
+does not establish normalized earnings, recurring profit or free cash flow.
+Explain revenue mix and the separately evidenced volume and yield effects.
+Preserve the definition of a named incident and keep distinct incidents separate.
+Distinguish when an expense was recognized, its reported quarter or cumulative
+period, any unpaid liability, and later cash installments. Payment timing does
+not move an expense into another reporting period. Company expectations remain
+attributed outlook. Keep context-only values outside valuation denominators and
+new numeric claims; use their exact source refs for qualitative reasoning.'''
+
+
+def filing_coverage_guidance(context):
+    """Opt in from the new source marker without altering retained prompts."""
+    def has_marker(value):
+        if isinstance(value, dict):
+            if value.get('selection_version') == 'FILING_EVIDENCE_COVERAGE_V2':
+                return True
+            return any(has_marker(child) for child in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(has_marker(child) for child in value)
+        return False
+    return FILING_RECONCILIATION_GUIDANCE if has_marker(context) else ''

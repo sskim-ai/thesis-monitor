@@ -141,6 +141,8 @@ class KrValuationCalibrationContext(ContractModel):
         if expected != set(self.facts):
             raise ValueError('kr_valuation_fact_set_gap')
         for row in self.metric_states:
+            from app.services.provider_valuation_economic_qualification import validate_context_row
+            validate_context_row(row, self.facts.get(row['fact_ref']))
             if row.get('overall_direction_use') is not False:
                 raise ValueError('kr_valuation_direction_permission_leak')
             if row['fact_ref'] is None and row['value'] is not None:
@@ -167,6 +169,7 @@ def calibration_context(view):
 
 def validate_output(raw, context):
     from app.services.provider_valuation_calibration_context import require_direction_isolation, VALUATION_TERMS
+    from app.services.provider_valuation_economic_qualification import eligible_context_refs
     context=KrValuationCalibrationContext.model_validate(context)
     require_direction_isolation(raw['overall'])
     if VALUATION_TERMS.search(raw['overall']['overall_reason']) or 'FY1' in raw['overall']['overall_reason']:
@@ -176,7 +179,7 @@ def validate_output(raw, context):
         row=raw[axis+'_axis']
         field=axis+'_valuation_refs'
         refs=row[field]
-        if not isinstance(refs,list) or len(refs)!=len(set(refs)) or not set(refs)<=set(context.facts):
+        if not isinstance(refs,list) or len(refs)!=len(set(refs)) or not set(refs)<=eligible_context_refs(context):
             raise ValueError('kr_valuation_axis_ref_not_owned')
         require_direction_isolation({k:v for k,v in row.items() if k!=field})
         text=row[axis+'_reason']
@@ -193,7 +196,8 @@ def validate_output(raw, context):
         if 'EPS' in text.upper():
             groups.append({'FY1_EPS'})
         for group in groups:
-            available={r['fact_ref'] for r in context.metric_states if r['metric'] in group and r['fact_ref'] is not None}
+            available={r['fact_ref'] for r in context.metric_states if r['metric'] in group
+                       and r['fact_ref'] is not None and r.get('judgment_eligible', True)}
             if available and not available.intersection(refs):
                 raise ValueError('kr_valuation_reason_requires_axis_ref')
         selected[axis]=refs
