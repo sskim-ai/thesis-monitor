@@ -120,7 +120,7 @@ def price_receipt(eps, security, evidence, receipt, calendar, documentation):
     verify_calendar(calendar)
     code = eps["security_code"]
     if (security.get("ticker") != code or not security.get("canonical_security_id")
-            or security.get("exchange") != "KRX" or security.get("currency") != "KRW"
+            or security.get("exchange") not in ("KRX", "KOSPI", "KOSDAQ") or security.get("currency") != "KRW"
             or security.get("standard_code") != eps["security"]["standard_code"]):
         raise SemanticGap("PRICE_SECURITY_CURRENCY_GAP")
     if documentation.get("price", {}).get("params") != {"FID_ORG_ADJ_PRC": {"0": "UNADJUSTED", "1": "ADJUSTED"}}:
