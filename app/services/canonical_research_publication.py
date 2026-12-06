@@ -393,9 +393,8 @@ def _check_holder_model_artifacts(directory, holder, accepted_b2, row):
             or read("accepted.json") != accepted_b2
             or accepted_b2["output_sha256"] != digest(encoded(accepted_b2["output"]))):
         raise ValueError("canonical_research_holder_model_artifact_changed")
-    attempt = accepted_b2["attempts"][-1]
-    if type(attempt.get("ordinal")) is not int or attempt["ordinal"] not in (1, 2):
-        raise ValueError("canonical_research_holder_model_attempt_changed")
+    from app.services.research_b2_attempt_readback import accepted_attempt
+    attempt = accepted_attempt(directory, accepted_b2, auth, request, read=read)
     prefix = "attempt-" + str(attempt["ordinal"])
     raw = plain_path(directory / prefix / "response.raw").read_bytes()
     wire = json.loads(raw)
