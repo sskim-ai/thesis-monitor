@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from calendar import monthrange
 from datetime import date
-from typing import Iterable, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 
-from app.models.financial import FinancialSnapshot
+if TYPE_CHECKING:
+    from app.models.financial import FinancialSnapshot
 
 
 FINANCIAL_LINEAGE_VERSION = "financial-lineage-v2"

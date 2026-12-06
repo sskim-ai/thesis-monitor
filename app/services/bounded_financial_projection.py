@@ -128,9 +128,15 @@ def reported_filing_context(plan, acquisition, directory, receipts, *, report_di
             return []
         document = _dart_cfs_document(plan, filing, acquisition, directory, receipts, optional=True)
         accounts = []
+        revenue_periods = []
         if document:
             raw, rows = document
             accounts = dart_operating_observations(plan, filing, rows, sha256_bytes(raw))
+            from app.services.dart_operating_quality import revenue_periods as bind_revenue, same_period_pairs
+            revenue_periods = bind_revenue(plan, filing, rows, sha256_bytes(raw))
+            pairs = same_period_pairs(plan, filing, rows, sha256_bytes(raw))
+            if pairs:
+                accounts = [r for r in accounts if r['observation']['metric'] != 'gross_profit'] + pairs
         if acquisition.get('dart_report'):
             from app.services.dart_report_artifact import verified_dart_report
             from app.services.dart_business_report import parse_dart_business_report
@@ -142,7 +148,8 @@ def reported_filing_context(plan, acquisition, directory, receipts, *, report_di
             else:
                 xml, provenance = artifact
                 try:
-                    parsed = parse_dart_business_report(xml, corp_code=plan['issuer'], report_code=filing['report_code'])
+                    parsed = parse_dart_business_report(xml, corp_code=plan['issuer'], report_code=filing['report_code'],
+                                                        revenue_periods=revenue_periods)
                 except ValueError:
                     # Raw acquisition may be successful while XML or the report cover is unusable.
                     reason = 'DART_REPORT_PARSE_UNAVAILABLE'

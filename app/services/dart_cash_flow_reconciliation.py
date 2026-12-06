@@ -18,6 +18,23 @@ CONTRACT = 'dart-retained-statement-cash-flow-reconciliation-v1'
 METRICS = (Metric.OCF.value, Metric.CAPEX.value)
 CONCEPTS = {entry.semantic.replace(':', '_', 1).lower(): entry
             for entry in SEMANTIC_REGISTRY if entry.namespace == 'ifrs-full'}
+# Optional exact cash-flow concepts: preserve signs of reconciliation adjustments.
+# None of these is an earnings, valuation or autonomous directional operand.
+from app.services.dart_operating_quality import VERSION as DART_ECONOMIC_VERSION
+EXTRA_CONCEPTS = {
+    'intangible_cash_acquisition': ('dart_purchaseofintangibleassetsotherthangoodwill',
+        'ifrs-full_purchaseofintangibleassetsclassifiedasinvestingactivities'),
+    'cash_flow_net_income': ('ifrs-full_profitloss',),
+    'operating_assets_liabilities_adjustment': ('dart_adjustmentsforassetsliabilitiesofoperatingactivities',),
+    'trade_receivable_cash_adjustment': ('ifrs-full_adjustmentsfordecreaseincreaseintradeaccountreceivable',
+        'ifrs-full_adjustmentsfordecreaseincreaseintradereceivables'),
+    'inventory_cash_adjustment': ('ifrs-full_adjustmentsfordecreaseincreaseininventories',),
+    'advance_payment_cash_adjustment': ('dart_adjustmentsfordecreaseincreaseinadvancepayments',),
+    'customer_advance_cash_adjustment': ('dart_adjustmentsforincreasedecreaseinadvancescustomers',),
+    'trade_payable_cash_adjustment': ('ifrs-full_adjustmentsforincreasedecreaseintradeaccountpayable',
+        'ifrs-full_adjustmentsforincreasedecreaseintradepayables'),
+    'contract_work_receivable_cash_adjustment': ('dart_adjustmentsfordecreaseincreaseinduefromcustomersforcontractwork',),
+}
 _PERIODS = {'11013': 'Q1', '11012': 'Q2', '11014': 'Q3', '11011': 'FY'}
 _CF_GROUP = re.compile(r'<TABLE-GROUP\b[^>]*\bACLASS=["\']\{XBRL\}CF_C["\'][^>]*>(.*?)</TABLE-GROUP>', re.S)
 _TITLE = re.compile(r'<TITLE\b[^>]*>(.*?)</TITLE>', re.S)
@@ -179,6 +196,83 @@ def _one_occurrence(row, entry, *, cell, period, role, filing, plan, xml_source,
     return audit, decision.fact
 
 
+def _extra_occurrence(metric, row, *, cell, period, role, filing, plan, xml_source, cfs_source,
+                      row_index, table_row, table_line, unit, unit_line):
+    # The CF table has already proved the selected consolidated primary
+    # statement, exact fiscal bounds, and the reported currency/unit. Require
+    # the same statement occurrence in JSON and XML, not a note-table match.
+    column = _ROLE_COLUMNS[role]
+    prefix = ('CFY' if role == 'current' else 'PFY') + str(period['end'].year)
+    if (row.get('currency') != 'KRW' or cell.tag != 'TE'
+            or not re.fullmatch(rf'{prefix}d[A-Z]+{re.escape(_CONSOLIDATED_SUFFIX)}', cell.context)):
+        raise ValueError('DART_CF_EXTRA_CONTEXT_UNVERIFIED')
+    reported = _decimal(cell.text) * _KRW_SCALE[unit]
+    cfs_value = _decimal(row.get(column))
+    purchase = metric == 'intangible_cash_acquisition'
+    # Like the existing PPE payment concept, exact intangible purchase tags
+    # can be presented as an outflow or a payment magnitude. Preserve both
+    # source signs, normalize only the explicitly identified payment.
+    stated = abs(reported) if purchase else reported
+    if stated != (abs(cfs_value) if purchase else cfs_value) or stated != stated.to_integral_value():
+        raise ValueError('DART_CF_EXTRA_XML_JSON_AMOUNT_MISMATCH')
+    audit = dict(contract=CONTRACT, metric=metric, selected_filing=dict(filing),
+        canonical_company_id=plan['security']['canonical_company_id'],
+        canonical_security_id=plan['security']['canonical_security_id'], provider_issuer_id=plan['issuer'],
+        statement_basis='consolidated', current_prior_role=role, fiscal_year=period['end'].year,
+        period_start=period['start'].isoformat(), period_end=period['end'].isoformat(),
+        period_role='full_year' if _PERIODS[filing['report_code']] == 'FY' else 'year_to_date_cumulative',
+        currency='KRW', unit='KRW', value=int(stated), cfs_reported_decimal=str(cfs_value),
+        xml_reported_krw_decimal=str(reported), xml_display_unit=unit, xml_unit_scale=_KRW_SCALE[unit],
+        sign_rule='CASH_OUTFLOW_MAGNITUDE' if purchase else 'SIGNED_REPORTED_ADJUSTMENT',
+        semantic=row['account_id'], cfs_source=dict(cfs_source), xml_source=dict(xml_source),
+        cfs_locator=dict(row=row_index,column=column,account_id=row['account_id']),
+        xml_locator=dict(table_line=table_line,row=table_row,column=period['column'],line=cell.line,
+                         header_line=period['header_line'],period_line=period['span_line'],unit_line=unit_line,
+                         context=cell.context,account_code=cell.fact),
+        raw_values=dict(cfs=row[column],xml=cell.text), selection_version=DART_ECONOMIC_VERSION,
+        authority=dict(reported_observation=True,interpretation='CONTEXT_ONLY',
+                       independent_direction=False,recurring_profit=False,valuation_denominator=False))
+    audit['observation_sha256'] = digest(audit)
+    return audit
+
+
+def extra_observations(rows, *, columns, grid, filing, plan, xml_source, cfs_source, table_line, unit, unit_line):
+    """Optional paired amounts only. Missing is not zero; no component summation."""
+    observed, denied = [], []
+    for metric, concepts in EXTRA_CONCEPTS.items():
+        candidates = [(i,r) for i,r in enumerate(rows) if r.get('sj_div')=='CF'
+            and r.get('account_detail') in (None,'','-') and r.get('fs_div') in (None,'','CFS')
+            and str(r.get('account_id','')).lower() in concepts
+            and str(r.get('rcept_no'))==filing['receipt_no'] and str(r.get('corp_code'))==plan['issuer']
+            and str(r.get('bsns_year'))==str(filing['business_year']) and r.get('reprt_code')==filing['report_code']]
+        if not candidates:
+            continue
+        if len(candidates)!=1:
+            denied.append(dict(metric=metric,reason='DART_CF_EXTRA_JSON_NOT_UNIQUE'))
+            continue
+        idx,row=candidates[0]; pair=[]
+        for role in _ROLE_COLUMNS:
+            period=columns.get(role)
+            if period is None:
+                break
+            col=period['column']
+            matches=[(i,r[col]) for i,r in enumerate(grid,1) if r[col].fact.lower()==str(row['account_id']).lower()]
+            if len(matches)!=1:
+                denied.append(dict(metric=metric,role=role,reason='DART_CF_EXTRA_XML_NOT_UNIQUE'))
+                break
+            table_row,cell=matches[0]
+            try:
+                pair.append(_extra_occurrence(metric,row,cell=cell,period=period,role=role,filing=filing,
+                    plan=plan,xml_source=xml_source,cfs_source=cfs_source,row_index=idx,table_row=table_row,
+                    table_line=table_line,unit=unit,unit_line=unit_line))
+            except ValueError as exc:
+                denied.append(dict(metric=metric,role=role,reason=str(exc)))
+                break
+        if len(pair)==2:
+            observed.extend(pair)
+    return observed,denied
+
+
 def reconcile(xml, rows, *, filing, plan, xml_source, cfs_source):
     """Retain independently reconciled amounts; ambiguity withholds only that amount."""
     try:
@@ -238,4 +332,12 @@ def reconcile(xml, rows, *, filing, plan, xml_source, cfs_source):
                     value=int(decision.fact.value), role=role, currency='KRW', unit='KRW',
                     label='영업현금흐름−유형자산 현금취득액',
                     scope='CONTEXT_ONLY_NO_INDEPENDENT_DIRECTION_OR_VALUATION'))
-    return dict(observations=observed, denied=denied, relationships=relations)
+    extra, extra_denied = extra_observations(rows, columns=columns, grid=grid, filing=filing, plan=plan,
+        xml_source=xml_source, cfs_source=cfs_source, table_line=table_line, unit=unit, unit_line=unit_line)
+    result = dict(observations=observed + extra, denied=denied + extra_denied, relationships=relations)
+    # Opt new complete CFO/PPE pairs into bounded cash presentation even when
+    # no other CF components were disclosed. Retained source objects have no
+    # such marker and keep the previous prompt/presentation.
+    if all((metric,role) in facts for metric in METRICS for role in _ROLE_COLUMNS):
+        result['selection_version'] = DART_ECONOMIC_VERSION
+    return result
