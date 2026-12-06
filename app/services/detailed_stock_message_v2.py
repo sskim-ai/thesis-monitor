@@ -1467,6 +1467,8 @@ def render_detailed_v2(packet, plan, *, entry_context=None):
     base = plan.base.base if isinstance(plan.base, KrForwardMessagePlan) else plan.base
     result = {"text": text, "generation_id": base.execution_generation_id,
               "plan_sha256": plan.acceptance_sha256, "content_sha256": digest(text), "status": "PASS"}
-    if type(plan.authorization) is ProductionB2ExecutionAuthorizationV2:
+    # Both reviewed research wire profiles carry NO_SEND_RESEARCH. Keep
+    # exact-type admission: an unknown subclass gains no render permission.
+    if type(plan.authorization) in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3):
         result['NO_SEND'] = True
     return result
