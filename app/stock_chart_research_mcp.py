@@ -18,7 +18,8 @@ from app.services.dated_research_model import digest, encoded
 from app.services.research_artifact_budget import plain_path
 from app.services.monitoring_registration_preview import preview_registration, request_registration
 from app.services.on_demand_research import prepare_research_request
-from app.services.stock_chart_saved_research import read_pinned, saved_ticker_research
+from app.services.stock_chart_saved_research import lookup_research, read_pinned, saved_ticker_research
+from app.services.recovered_research_result import REFERENCE as RECOVERED_REFERENCE, read_recovered_review
 from app.services.stock_chart_company_research import prepare_from_receipt
 from app.services.stock_chart_handoff import (
     MAX_BYTES, accept_handoff, decode_stock_chart_export, load_handoff_receipt,
@@ -77,7 +78,9 @@ TOOLS = [
 TICKER = {"type": "string", "pattern": r"^(?:[0-9]{6}|[A-Za-z][A-Za-z.\-]{0,11})$"}
 FOLLOWUP_TOOLS = [
     _tool(SAVED_RESEARCH, "Read a stored, accepted model generation by exact ticker and research reference. "
-          "Includes dated public evidence and any separately eligible research valuation. NO_SEND.",
+          "Includes dated public evidence and any separately eligible research valuation. "
+          "An exact MODEL_RECOVERED_ reference may return a separately published private NO_SEND recovery review, "
+          "not an accepted generation or monitoring eligibility. NO_SEND.",
           {"ticker": TICKER, "research_reference": {"type": "string", "pattern": r"^MODEL_[A-Z][A-Z0-9_]{0,30}$"}},
           read_only=True),
     _tool(REGISTRATION_PREVIEW, "Review monitoring request prerequisites against stored isolated evidence. "
@@ -352,7 +355,11 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
                 return _reply(await asyncio.to_thread(_ticker_research, directory, arguments,
                                                       current_catalog(), archive, archive_sha))
             if params.name == SAVED_RESEARCH:
-                return _reply(saved_ticker_research(current_catalog(), **arguments))
+                catalog = current_catalog()
+                if (jobs and RECOVERED_REFERENCE.fullmatch(arguments["research_reference"])
+                        and lookup_research(catalog, arguments["ticker"], arguments["research_reference"]) is None):
+                    return _reply(await asyncio.to_thread(read_recovered_review, jobs.root, **arguments))
+                return _reply(saved_ticker_research(catalog, **arguments))
             if params.name == REQUEST_JOB:
                 if authenticated_research_ingress:
                     return _reply(await asyncio.to_thread(jobs.request, arguments, authenticated_ingress=True))
