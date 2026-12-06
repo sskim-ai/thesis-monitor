@@ -17,6 +17,7 @@ _SECTION = re.compile(r"<(/?)SECTION-([12])(?=[\s>])[^<>]*>")
 _TITLE = re.compile(r"\s*<TITLE(?:\s[^<>]*)?>(.*?)</TITLE>", re.S)
 _NOTE = re.compile(r"<TITLE(?:\s[^<>]*)?>(.*?)</TITLE>", re.S)
 _RELEVANT_NOTE = re.compile("영업부문|사업부문|부문별|고객과의계약|수주계약|영업수익|매출액|고객별")
+_PLAIN_NOTE = re.compile(r"<P(?:\s[^<>]*)?>\s*(\d{1,2}\.\s*[^<>\n]{1,100})\s*</P>")
 _BLOCK = re.compile(r"<(P|TABLE)(?=[\s>])[^<>]*>|</(P|TABLE)>")
 _ROW = re.compile(r"<TR(?=[\s>])[^<>]*>((?:(?!<TR(?=[\s>])).)*?)</TR>", re.S)
 _CELL = re.compile(r"<(T[DHUE])(?=[\s>])([^<>]*)>(.*?)</\1>", re.S)
@@ -339,17 +340,23 @@ def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
                               classification=classification, excerpt=f"{prefix} — {sentence}" if prefix else sentence)
 
 
-def _scoped(doc, chapter, sub, start, stop):
+def _scoped(doc, chapter, sub, start, stop, *, economic_tables=False):
     if re.match(r"II\s*\.", chapter) and "사업" in chapter:
         yield sub or chapter, "business_section", start, stop
     elif re.match(r"III\s*\.", chapter) and "주석" in sub:
         scope = "consolidated" if "연결" in sub else "separate"
         title, begin = sub, start
-        for note in _NOTE.finditer(doc, start, stop):
-            if _RELEVANT_NOTE.search(title.replace(" ", "")):
+        markers = list(_NOTE.finditer(doc, start, stop))
+        # Some reports label accounting notes with plain numbered paragraphs.
+        # Only use the alternative when the original TITLE boundary is absent.
+        relevant = (re.compile(_RELEVANT_NOTE.pattern + r"|부문정보|주요고객") if economic_tables else _RELEVANT_NOTE)
+        if economic_tables and not markers:
+            markers = list(_PLAIN_NOTE.finditer(doc, start, stop))
+        for note in markers:
+            if relevant.search(title.replace(" ", "")):
                 yield title, scope, begin, note.start()
             title, begin = plain(note[1]), note.end()
-        if _RELEVANT_NOTE.search(title.replace(" ", "")):
+        if relevant.search(title.replace(" ", "")):
             yield title, scope, begin, stop
 
 
@@ -379,7 +386,7 @@ def _select(candidates, limit):
     return selected
 
 
-def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) -> dict:
+def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, revenue_periods=None) -> dict:
     doc = xml.decode("utf-8-sig")
     if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", doc, re.I):
         raise ValueError("dart_report_doctype")
@@ -388,13 +395,15 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
     def lineno(pos):
         return bisect.bisect_left(newlines, pos) + 1
     texts, numbers, sections = [], [], []
+    economic_tables = revenue_periods is not None
     for chapter, sub, begin, stop in _areas(doc):
         if not re.match(r"I[IV]*\s*\.", chapter):
             continue
         if sub and ("주석" in sub or chapter.startswith("II.") or chapter.startswith("IV.")):
             sections.append(dict(chapter=chapter, title=sub, line=lineno(begin)))
-        for section, scope, a, b in _scoped(doc, chapter, sub, begin, stop):
+        for section, scope, a, b in _scoped(doc, chapter, sub, begin, stop, economic_tables=economic_tables):
             previous = []
+            caption_lines = {}
             business_heading = ""
             table_owner, awaiting_owner = "", False
             blocks = list(_blocks(doc, a, b))
@@ -426,10 +435,12 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                         if row:
                             texts.append(row)
                     previous = (previous + [paragraph])[-2:]
+                    caption_lines = {s: caption_lines.get(s, lineno(p)) for s in previous}
                     continue
                 rows = _grid(raw, p, lineno)
                 if not rows:
                     previous = []
+                    caption_lines = {}
                     continue
                 if scope != "business_section":
                     for row in rows:
@@ -472,8 +483,35 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str) 
                     table_owner=table_owner, qualifiers=qualifiers)
                 texts.extend(text_rows)
                 numbers.extend(numeric_rows)
+                if economic_tables:
+                    from app.services.dart_business_tables import _header_rows
+                    from app.services.dart_economic_tables import additional_tables
+                    n = _header_rows(rows)
+                    if 0 < n < len(rows):
+                        headers = [" / ".join(dict.fromkeys(r[c].text for r in rows[:n] if r[c].text))
+                                   for c in range(len(rows[0]))]
+                        numbers.extend(additional_tables(rows[n:], headers, section, scope, previous, notes,
+                            start, end, term, revenue_periods=revenue_periods, caption_lines=caption_lines))
                 previous = []
+                caption_lines = {}
     if not sections:
         raise ValueError("dart_report_sections_missing")
+    # Keep complete proof-bound tables as a group under a byte budget. Retain
+    # the existing ordinary KPI selection; do not squeeze out an older metric
+    # just because a new group has many rows.
+    import json
+    selected = _select([r for r in numbers if not r[2].get('table_group')], 12)
+    groups = {}
+    for score, key, obj in numbers:
+        if obj.get('table_group'):
+            groups.setdefault(obj['table_group'], []).append(obj)
+    used = 0
+    for rows in groups.values():
+        cost = len(json.dumps(rows, ensure_ascii=False).encode('utf-8'))
+        if used + cost <= 16 * 1024:
+            keys = {(r['metric'], r['subject'], r['scope'], r['period_start'], r['period_end'], r['line']) for r in rows}
+            selected = [r for r in selected if (r['metric'], r['subject'], r['scope'], r['period_start'], r['period_end'], r['line']) not in keys]
+            selected.extend(rows)
+            used += cost
     return dict(period_start=start, period_end=end, sections=sections,
-                texts=_select(texts, 8), numbers=_select(numbers, 12))
+                texts=_select(texts, 8), numbers=selected)

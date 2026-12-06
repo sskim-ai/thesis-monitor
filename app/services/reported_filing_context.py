@@ -489,6 +489,9 @@ def dart_document_observations(plan, filing, parsed, provenance):
             period_start=cell['period_start'], period_end=cell['period_end'], period_role=cell['period_role'],
             source_literal=cell['source_text'], source_unit=cell['unit_label'], unit_scale=cell['unit_scale'],
             currency=unit if monetary else None, unit=unit, notes=cell.get('notes', []))
+        for key in ('selection_version','table_group','period_reconciliation'):
+            if key in cell:
+                lineage[key] = cell[key]
         role = 'current' if cell['period_end'] == parsed['period_end'] else 'historical'
         record = field_record(plan, metric=metric, value=value, lineage=lineage, quality=[],
                               raw_sha=raw_sha, role=role, allow_instant=True, monetary=monetary)

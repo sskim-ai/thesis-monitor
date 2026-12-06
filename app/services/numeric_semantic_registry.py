@@ -61,6 +61,7 @@ _OPERATING_ACCOUNT_LABELS = {
     'other_operating_result': '기타영업손익', 'investment_income': '투자수익',
     'research_development_expense': '연구개발비',
     'current_contract_assets': '유동 계약자산', 'current_contract_liabilities': '유동 계약부채',
+    'selling_general_admin_expense': '판매비와관리비',
     'gross_profit': '매출총이익', 'current_trade_receivables': '유동 매출채권',
     'ppe_carrying_amount': '유형자산 장부금액',
 }
@@ -70,6 +71,8 @@ _REPORT_CURRENCIES = ('KRW', 'USD')
 _DART_BUSINESS_MEASURES = {
     'business_revenue': ('사업 매출', _REPORT_CURRENCIES),
     'business_revenue_share': ('매출 비중', ('pct',)),
+    'major_customer_revenue': ('주요 고객 매출', _REPORT_CURRENCIES),
+    'disclosed_customer_revenue_total': ('공시 주요 고객 합계 매출', _REPORT_CURRENCIES),
     'business_operating_profit': ('사업 영업손익', _REPORT_CURRENCIES),
     'production_capacity': ('생산능력', ('배치',)),
     'production_output': ('생산실적', ('배치',)),

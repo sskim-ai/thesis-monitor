@@ -569,12 +569,13 @@ def filing_observations(view):
             else:
                 keys += ('dimensions',)
             keys += ('semantic','metric','value','currency','unit','period_start','period_end','statement_basis')
+            keys += tuple(k for k in ('selection_version','table_group','period_reconciliation') if k in source)
         result.append(dict(ref_id=ref, as_of=as_of, kind=kind, observation={k: deepcopy(source[k]) for k in keys}))
     return result
 
 
 def _verified_cash_flow(view, stock):
-    from app.services.dart_cash_flow_reconciliation import CONTRACT, METRICS
+    from app.services.dart_cash_flow_reconciliation import CONTRACT, METRICS, EXTRA_CONCEPTS, DART_ECONOMIC_VERSION
     from app.services.new_buyer_base_contract import number
     from app.services.unified_snapshot_contract import digest
 
@@ -598,7 +599,12 @@ def _verified_cash_flow(view, stock):
     security = (view.get('valuation_view') or {}).get('security_id')
     for row in flow['observations']:
         ref = row['observation_sha256']
-        if (row['contract'] != CONTRACT or row['metric'] not in METRICS
+        if (row['contract'] != CONTRACT or (row['metric'] not in METRICS and not (
+                row['metric'] in EXTRA_CONCEPTS and row.get('selection_version') == DART_ECONOMIC_VERSION
+                and owner.get('owner_type') == 'direct_opendart' and not bridge
+                and row.get('provider_issuer_id') == owner.get('issuer_identity')
+                and row.get('authority', {}).get('interpretation') == 'CONTEXT_ONLY'
+                and row.get('authority', {}).get('recurring_profit') is False))
                 or ref != digest({k: v for k, v in row.items() if k != 'observation_sha256'})
                 or row.get('authority', {}).get('valuation_denominator') is not False
                 or row.get('authority', {}).get('independent_direction') is not False
@@ -611,6 +617,11 @@ def _verified_cash_flow(view, stock):
             source_provider='opendart', filed_date=row['selected_filing']['receipt_date'],
             reported_value_basis='DOCUMENT_XML_CFS_RECONCILED',
             valuation_or_recurring_profit_eligible=False)
+        if (row.get('selection_version') == DART_ECONOMIC_VERSION
+                or (flow.get('selection_version') == DART_ECONOMIC_VERSION and not bridge
+                    and owner.get('owner_type') == 'direct_opendart'
+                    and row.get('provider_issuer_id') == owner.get('issuer_identity'))):
+            values['selection_version'] = DART_ECONOMIC_VERSION
         if bridge:
             values.update(issuer_scope='issuer_business_only', legal_issuer_id=link['legal_issuer_id'])
         result.append((row, dict(ref_id=ref, as_of=row['period_end'],
@@ -813,6 +824,13 @@ def economic_context(view, context, classification, *, original_rows=None):
                     source_refs=[revenue[0]['ref_id'], operating[0]['ref_id']],
                     current_pct=float(a), prior_pct=float(b), change_pp=float(a-b),
                     scope='DERIVED_CONTEXT_NOT_INDEPENDENT_DIRECTION'))
+    from app.services.dart_operating_quality import VERSION as DART_ECONOMIC_VERSION, margin_bridge, cash_bridge, table_relationships
+    if any(r.get('observation', {}).get('selection_version') == DART_ECONOMIC_VERSION for r in observed):
+        if bridge := margin_bridge(observed):
+            relations.append(bridge)
+        if bridge := cash_bridge(observed):
+            relations.append(bridge)
+        relations.extend(table_relationships(observed))
     leads = [dict(title=r['title'], published_at=r['published_at'], source_use='HEADLINE_FOLLOWUP_ONLY')
              for r in (view.get('event_view') or {}).get('binding', {}).get('selected', ())
              if r.get('review_scope') == 'HEADLINE_FOLLOWUP_ONLY'

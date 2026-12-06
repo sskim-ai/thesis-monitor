@@ -1174,12 +1174,21 @@ def _cited_filing_rows(context, output, source):
         cited.extend(output.get('reason_evidence_refs', ()))
     axes = context.get('economic_context', {}).get('business_reason_refs', {})
     cited.extend(ref for axis in ('overall', 'holder') for ref in axes.get(axis, ()))
+    # New source-owned table rows are useful even when the model cites only a
+    # subset. This is a neutral disclosure, not a new accepted model claim.
+    from app.services.dart_operating_quality import VERSION as DART_ECONOMIC_VERSION
+    supplemental = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_METRIC_CONTEXT_ONLY'
+        and item['observation'].get('selection_version')==DART_ECONOMIC_VERSION}
+    cited.extend(ref for ref in available if ref in supplemental)
     for ref in dict.fromkeys(cited):
         item = available.get(ref)
         if ref not in native or item is None or item['kind'] != native[ref]['kind']:
             continue
         record = native[ref]['observation']
         kind = item['kind']
+        if ref in supplemental and (record.get('selection_version') != DART_ECONOMIC_VERSION
+                or digest({k: v for k,v in record.items() if k != 'normalized_hash'}) != ref):
+            continue
         dart_amount = kind == 'DART_BUSINESS_METRIC_CONTEXT_ONLY'
         if dart_amount or kind in ('REPORTED_SEGMENT_CONTEXT_ONLY', 'REPORTED_OPERATING_CONTEXT_ONLY'):
             reg = native[ref]['numeric_registry_entry']
@@ -1207,6 +1216,8 @@ def _cited_filing_rows(context, output, source):
                         value = ('약 ' if record['value'] % 100_000_000 else '') + compact
                 text = (f"{record['subject']} · {spec.approved_labels[0]} {value} "
                         f"({period}, {scope}, {record['document']} · {record['section']})")
+                if ref in supplemental:
+                    text = '공시 확인 자료 · ' + text
                 if record.get('notes'):
                     # Preserve complete qualitative qualifications without granting additional numbers.
                     notes = [re.sub(r'^(?:주\s*\d+\s*[).:]|[※*])\s*', '', n) for n in record['notes']]
@@ -1382,6 +1393,10 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
                 hashes=(quality['sha256'], digest(b2_request)), formatting='source-quality-presentation-v1'),)
     if step2:
         rows += tuple(_cited_filing_rows(context, output, base.source_stock))
+        from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows
+        rows += tuple(_row('business', row['key'], row['text'], facts=tuple(row['source_refs']),
+            hashes=(row['sha256'], digest(b2_request)), formatting='dart-economic-derived-context-v1')
+            for row in dart_economic_rows(context.get('economic_context', {})))
         # These are the exact accepted entry/economic lines, not a second model.
         for i, line in enumerate(entry_lines[:-1]):
             section = 'valuation' if line.startswith(('신규매수 근거:', '기업·가격 판단:')) else 'price'

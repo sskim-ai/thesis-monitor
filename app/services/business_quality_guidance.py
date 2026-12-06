@@ -52,14 +52,35 @@ attributed outlook. Keep context-only values outside valuation denominators and
 new numeric claims; use their exact source refs for qualitative reasoning.'''
 
 
+DART_ECONOMIC_GUIDANCE = """For new DART economic observations, distinguish the same-period gross
+margin, selling/administrative expense ratio, operating margin and any other
+operating residual. A higher operating margin is not proof of a higher gross
+margin or of product pricing power. Explain the observed accounting mechanism,
+then separate the unverified commercial drivers. Distinguish product sales,
+reported backlog at a date, delivery, recognized revenue and collection; backlog
+is not guaranteed revenue. Preserve anonymous customer labels and the exact
+reconciled reporting period. Treat disclosed customer concentration as exposure,
+not proof of the identity of a particular customer. Compare cash-flow accounts
+only over the same consolidated duration. Show the actual economic size and
+sign of the CFO change and selected asset cash acquisitions; the deterministic
+presentation owns their exact numbers. CFO less specified cash acquisitions is
+a scope-labelled calculation, not total cash change. Never define free cash
+flow as including all investing and financing activities. A missing acquisition
+component is not zero. Distinguish signed cash reconciliation adjustments from
+balance movements, and their total from the displayed subset. Explain how the
+observed cash conversion and cost structure affect the business thesis without
+manufacturing new directional evidence, forecasts, or valuation denominators."""
+
+
 def filing_coverage_guidance(context):
     """Opt in from the new source marker without altering retained prompts."""
-    def has_marker(value):
+    def has_marker(value, marker):
         if isinstance(value, dict):
-            if value.get('selection_version') == 'FILING_EVIDENCE_COVERAGE_V2':
+            if value.get('selection_version') == marker:
                 return True
-            return any(has_marker(child) for child in value.values())
+            return any(has_marker(child, marker) for child in value.values())
         if isinstance(value, (list, tuple)):
-            return any(has_marker(child) for child in value)
+            return any(has_marker(child, marker) for child in value)
         return False
-    return FILING_RECONCILIATION_GUIDANCE if has_marker(context) else ''
+    return '\n\n'.join(text for marker, text in (('FILING_EVIDENCE_COVERAGE_V2', FILING_RECONCILIATION_GUIDANCE),
+        ('DART_ECONOMIC_CONTEXT_V1', DART_ECONOMIC_GUIDANCE)) if has_marker(context, marker))
