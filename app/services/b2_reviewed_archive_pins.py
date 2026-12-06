@@ -1,4 +1,4 @@
-"""Read compatibility for the inspected 2026-12-04 operating validator modules.
+"""Read compatibility for inspected pre-quality-release validators.
 
 These byte pins were reproduced from the delivered regular/engine sources.
 They only replace validator_sha256 during archived verification: request bytes,
@@ -20,11 +20,19 @@ REVIEWED_MODULE_SHA256 = {'entry_execution_context': 'aea43039ccbd2fe8858bea4c9a
  'valuation_method_owner': '0494effe323eb231ec1520234289cc315f75544e6e34ef2fdd5d7a433548a271',
  'valuation_method_scenarios': '8db8834f55682bc3954d0225c47199de7bf0733dd3a7cefa2173fe195159bcfe'}
 
+# Verified at ee89a081 and 31c20a56, including the retained US 12/04
+# authorization. The other validator module bytes are identical.
+_PRE_Q01_OVERRIDES = {
+    'new_buyer_request_owner': '6bd480b0f0de35281e2440d2904baa39638526565e11fcd221bc25c9e912049b',
+    'new_buyer_v2_contract': '6edbb198a7b796a055f8103aaf36ee5cd9fbb3fe276a213ba8b420e8eb055556',
+}
+
 
 def reviewed_archive_pins(request):
     from app.services import new_buyer_request_owner as canonical
     current = canonical.semantic_input(request)
-    if '-business-quality-v2' in current.get('prompt_version', ''):
+    prompt_version = current.get('prompt_version', '')
+    if 'source_quality_context' in current or '-source-quality-v1' in prompt_version:
         return set()
     names = ['new_buyer_request_owner', 'new_buyer_v2_contract', 'new_buyer_base_contract']
     if canonical.is_compact(request):
@@ -37,4 +45,8 @@ def reviewed_archive_pins(request):
             names.extend(('exact_research_holder_quantitative', 'research_holder_math'))
     if 'entry_execution_context' in current:
         names.append('entry_execution_context')
-    return {digest([REVIEWED_MODULE_SHA256[name] for name in names])}
+    before_q01 = {**REVIEWED_MODULE_SHA256, **_PRE_Q01_OVERRIDES}
+    pins = {digest([before_q01[name] for name in names])}
+    if '-business-quality-v2' not in prompt_version:
+        pins.add(digest([REVIEWED_MODULE_SHA256[name] for name in names]))
+    return pins

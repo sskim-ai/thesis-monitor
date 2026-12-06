@@ -48,12 +48,14 @@ _HANDOFF_VALIDATOR_PINS = {
 
 def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
-    if economic_contract.QUALITY_CONTEXT_PROMPT_SUFFIX in current.get('prompt_version', ''):
-        # Every wire form carrying the new quality prompt requires current
-        # validator ownership; older reviewed pins predate this contract.
+    if 'source_quality_context' in current or '-source-quality-v1' in current.get('prompt_version', ''):
         return set()
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
     baseline = reviewed_archive_pins(request)
+    if economic_contract.QUALITY_CONTEXT_PROMPT_SUFFIX in current.get('prompt_version', ''):
+        # Pre-Q01 quality requests have their own reviewed archive pins. New
+        # source-quality requests have none and must match current ownership.
+        return baseline
     compact_request = canonical.is_compact(request)
     if ((compact_request and request['contract'] != compact.LEGACY_CONTRACT)
             or 'entry_execution_context' in current
