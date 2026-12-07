@@ -223,6 +223,17 @@ def _dart_keywords(title: str) -> list[str]:
     }.items():
         if needle.lower() in title_lower:
             keywords.append(keyword)
+    compact_title = re.sub(r"[\sㆍ·・]+", "", title_lower)
+    # Potentially material filing categories, not an economic impact verdict.
+    for patterns, keyword in (
+        (("타법인주식및출자증권취득", "타법인주식및출자증권처분", "타법인주식및출자증권양도"), "capital_allocation"),
+        (("영업양수", "영업양도", "회사합병", "회사분할", "합병결정", "분할결정", "주식교환", "주식이전"), "business_restructuring"),
+        (("생산중단", "생산재개", "영업정지", "영업재개"), "production_change"),
+        (("시설투자결정",), "facility_investment"),
+        (("자기주식소각", "주식소각", "자사주소각"), "treasury_stock"),
+    ):
+        if any(p in compact_title for p in patterns) and keyword not in keywords:
+            keywords.append(keyword)
     return keywords
 
 

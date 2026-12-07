@@ -185,11 +185,43 @@ def _filing_eps_observations(proof):
     send = []
     if current_rows:
         current = max(current_rows, key=lambda r:(r['period_end'],r['metric'] == 'diluted_eps',r['period_start']))
-        end = date.fromisoformat(current['period_end'])
-        comparable = [r for r in rows if r['metric'] == current['metric'] and r['accession'] == current['accession']
-                      and period_type(r) == period_type(current)
-                      and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
-        send = [current, *sorted(comparable, key=lambda r:r['period_end'], reverse=True)[:1]]
+        if 'annual_references' in proof:
+            # The latest eligible DART report can contain both a three-month
+            # period and a cumulative period. Keep each same-method pair; do
+            # not sum, annualize or grant denominator eligibility here.
+            latest = [r for r in current_rows if r['accession'] == current['accession']
+                      and r['period_end'] == current['period_end']]
+            for kind in ('QUARTER', 'INTERIM_CUMULATIVE', 'ANNUAL'):
+                group = [r for r in latest if period_type(r) == kind]
+                if not group:
+                    continue
+                def prior_rows(r):
+                    start, end = (date.fromisoformat(r[k]) for k in ('period_start','period_end'))
+                    return [p for p in rows if p.get('role') == 'prior'
+                            and p['metric'] == r['metric'] and p['accession'] == r['accession']
+                            and period_type(p) == kind
+                            and 350 <= (end - date.fromisoformat(p['period_end'])).days <= 380
+                            and 350 <= (start - date.fromisoformat(p['period_start'])).days <= 380
+                            and abs((end-start).days - (date.fromisoformat(p['period_end'])
+                                     - date.fromisoformat(p['period_start'])).days) <= 2]
+                # Prefer a complete same-method comparison over a standalone
+                # diluted observation. Repeated equivalent source cells are
+                # one observation; different eligible periods are ambiguous.
+                group.sort(key=lambda r: (bool(prior_rows(r)), r['metric']=='diluted_eps',
+                                           r['period_start'], r['occurrence_id']), reverse=True)
+                chosen = group[0]
+                if len({r['period_start'] for r in group}) != 1:
+                    continue
+                prior = prior_rows(chosen)
+                send.append(chosen)
+                if len({(r['period_start'],r['period_end']) for r in prior}) == 1:
+                    send.append(min(prior,key=lambda r:r['occurrence_id']))
+        else:
+            end = date.fromisoformat(current['period_end'])
+            comparable = [r for r in rows if r['metric'] == current['metric'] and r['accession'] == current['accession']
+                          and period_type(r) == period_type(current)
+                          and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
+            send = [current, *sorted(comparable, key=lambda r:r['period_end'], reverse=True)[:1]]
     if annual:
         prior = max(annual, key=lambda r:(r['period_end'], r['metric'] == 'diluted_eps'))
         send.append({**prior, 'current_vintage_annual_reference': True})

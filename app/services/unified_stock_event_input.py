@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import json
 from pathlib import Path
@@ -242,14 +242,20 @@ def replay_news(source: BoundNewsInput, *, security: dict, business_cutoff: date
             session.commit()
             target = next(r for r in targets if r.ticker == read.subject)
             normalized, rejected, candidates = qualify_event_rows(session, rows, target,
-                provider=read.provider, cutoff=norm_cutoff, lookback_days=read.lookback_days)
+                provider=read.provider, cutoff=norm_cutoff, lookback_days=read.lookback_days, publications=provider.last_publications)
             events = [_raw_event_to_model(r) for r in normalized]
             values = [e.model_dump(mode="json", exclude={"id", "created_at"}) for e in events]
     finally:
         engine.dispose()
     if values != norm["normalized"] or rejected != norm["rejected"] or candidates != norm.get("candidates"):
         raise ValueError("news_raw_normalization_replay_mismatch")
-    binding.update(candidates=candidates, source_items=publication)
+    from app.providers.news import publication_instant, search_coverage
+    lower = datetime.combine(query_cutoff.date() - timedelta(days=read.lookback_days), time.min,
+                             tzinfo=query_cutoff.tzinfo)
+    coverage = search_coverage([(r['title'], r['url'], publication_instant(r['published']))
+                                for r in provider.last_publications], cutoff=query_cutoff, lower=lower,
+                               capped=provider.last_results_capped, allow_older_boundary=read.market == "kr")
+    binding.update(candidates=candidates, source_items=publication, coverage=coverage)
     from app.services.event_relevance_service import operating_headline_lead
     from app.services.security_master_service import SecurityMasterService
     aliases = SecurityMasterService().aliases(SecurityMaster.model_validate(read.security))
@@ -287,5 +293,6 @@ def replay_news(source: BoundNewsInput, *, security: dict, business_cutoff: date
         seen.add(fp)
         binding["selected"].append(audit)
     binding["evidence"] = _baseline_evidence(selected)
-    binding["denial"] = None if selected else "no_qualified_business_event"
+    binding["denial"] = (None if selected else "news_coverage_limited" if coverage['gaps']
+                         else "no_qualified_business_event")
     return binding

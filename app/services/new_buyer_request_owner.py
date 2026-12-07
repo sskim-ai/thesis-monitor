@@ -316,7 +316,7 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
     if step2_quality:
         from app.services.source_quality_presentation import attach
         attach(model_input)
-        model_input['prompt_version'] += '-source-quality-v1'
+        model_input['prompt_version'] += '-source-quality-v2'
     branches = contract.capabilities(model_input)
     model_input.update(allowed_stances=sorted({r['stance'] for r in branches}),
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),

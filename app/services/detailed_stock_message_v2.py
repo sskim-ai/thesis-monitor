@@ -1390,7 +1390,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         lines = presentation_lines(quality)
         if lines:
             rows += (_row('price', 'source-quality', '\n'.join(lines),
-                hashes=(quality['sha256'], digest(b2_request)), formatting='source-quality-presentation-v1'),)
+                hashes=(quality['sha256'], digest(b2_request)), formatting=quality['contract']),)
     if step2:
         rows += tuple(_cited_filing_rows(context, output, base.source_stock))
         from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows

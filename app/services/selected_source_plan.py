@@ -25,6 +25,14 @@ SCOPE = 'SELECTED_ORIGINAL_RESEARCH_V1'
 STOCK_CONTRACT = 'selected-original-stock-plan-v1'
 WIRE_CONTRACT = 'selected-original-source-request-plan-v1'
 COUNTS = dict(adjusted_daily=1000,adjusted_weekly=700,adjusted_monthly=300,unadjusted_weekly_valuation=700)
+# Preserve the legacy sealed plan shape. New production requests allow a latest
+# incomplete month plus 300 completed months and five comparison rows. The
+# provider still owns pagination, normalization and all indicator math.
+CURRENT_COUNTS = dict(COUNTS, adjusted_monthly=306)
+
+def selected_count_profile(reads):
+    return any(all(r.count == profile.get(r.role) for r in reads)
+               for profile in (COUNTS, CURRENT_COUNTS))
 US_NIGHT_EXCLUDED = 'EXCLUDED_BEFORE_COLLECTION'
 US_NIGHT_OPTIONAL = 'OPTIONAL_CURRENT_PROBE'
 KIS_NIGHT_REST = 'KIS_KR_NIGHT_REST_V1'
@@ -123,7 +131,8 @@ class SelectedStockPlan(ContractModel):
         if (self.frozen_at.utcoffset() is None or not self.run_id or not self.acquisition_id
                 or tuple(sorted(set(self.subjects)))!=self.subjects
                 or len(self.reads)!=len(expected) or {r.entry_id for r in self.reads}!=expected
-                or any(r.market!=self.market or r.count!=COUNTS[r.role] for r in self.reads)):
+                or any(r.market!=self.market for r in self.reads)
+                or not selected_count_profile(self.reads)):
             raise ValueError('selected_exact_original_four_roles_required')
         for t in self.subjects:
             rows=[r for r in self.reads if r.subject==t]

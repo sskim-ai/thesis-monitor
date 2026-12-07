@@ -42,6 +42,60 @@ def _parse_rss_date(value: str | None) -> date:
         return date.today()
 
 
+def publication_instant(value):
+    try:
+        stamp = parsedate_to_datetime(value)
+        return stamp if stamp.utcoffset() is not None else None
+    except (AttributeError, TypeError, ValueError, IndexError, OverflowError):
+        return None
+
+
+def _valid_article_link(url):
+    try:
+        parsed = httpx.URL(url)
+        return parsed.scheme in {'http', 'https'} and bool(parsed.host) and not parsed.userinfo
+    except (TypeError, ValueError, httpx.InvalidURL):
+        return False
+
+
+def exact_publication_time(records, title, url):
+    if not _valid_article_link(url):
+        return None
+    matches = [publication_instant(r['published']) for r in records
+               if (r['title'], r['url']) == (title, url)]
+    return matches[0] if matches and None not in matches and len(set(matches)) == 1 else None
+
+
+def search_coverage(publications, *, cutoff, lower, capped, allow_older_boundary=False):
+    """Diagnostic bounded search coverage; never certify the entire news universe.
+
+    publications: (clean title, URL, timezone-aware datetime or None).
+    Old/empty responses are not affirmative evidence of no material event.
+    """
+    if cutoff.utcoffset() is None or lower.utcoffset() is None or lower > cutoff:
+        raise ValueError('news_coverage_aware_ordered_window_required')
+    items = list(publications)
+    valid = [at for _, url, at in items if _valid_article_link(url) and at is not None
+             and at.utcoffset() is not None]
+    observed = [at for at in valid if at <= cutoff]
+    gaps = []
+    if not items:
+        gaps.append('NEWS_EMPTY_SEARCH_UNVERIFIED')
+    if len(valid) != len(items):
+        gaps.append('NEWS_TIMESTAMP_OR_LINK_MISSING')
+    if any(at > cutoff for at in valid):
+        gaps.append('NEWS_AFTER_QUERY_CUTOFF')
+    if items and not any(lower <= at <= cutoff for at in observed):
+        gaps.append('NEWS_NO_IN_WINDOW_RESULT_UNVERIFIED')
+    if capped and (not allow_older_boundary or not observed or min(observed) > lower):
+        gaps.append('NEWS_RESULTS_CAPPED')
+    return dict(status='LIMITED' if gaps else 'BOUNDED_SEARCH_OBSERVED',
+                gaps=gaps, returned_count=len(items),
+                in_window_count=sum(lower <= at <= cutoff for at in observed),
+                earliest_publication=min(observed).isoformat() if observed else None,
+                latest_publication=max(observed).isoformat() if observed else None)
+
+
 class GoogleNewsRSSProvider(NewsProvider):
     name = "google_news_rss"
 
@@ -75,13 +129,18 @@ class GoogleNewsRSSProvider(NewsProvider):
     def parse_response(self, response, *, ticker, source_url=None):
         url = source_url or str(response.url)
         seen: set[tuple[str, str]] = set()
+        self.last_publications = []
+        self.last_results_capped = False
         try:
             root = ElementTree.fromstring(response.text)
         except ElementTree.ParseError:
             return []
-
+        items = root.findall(".//item")
+        self.last_publications = [dict(title=clean_text(item.findtext("title")) or "Untitled news item",
+            url=item.findtext("link"), published=item.findtext("pubDate")) for item in items]
+        self.last_results_capped = len(items) > self.max_items
         events: list[RawEvent] = []
-        for item in root.findall(".//item"):
+        for item in items:
             if len(events) >= self.max_items:
                 break
             title = clean_text(item.findtext("title")) or "Untitled news item"
@@ -147,7 +206,7 @@ class NaverNewsProvider(NewsProvider):
     name = "naver_news"
     endpoint = "https://openapi.naver.com/v1/search/news.json"
 
-    def __init__(self, timeout_seconds: float = 5.0, display: int = 10, *, transport=None, as_of=None, settings=None) -> None:
+    def __init__(self, timeout_seconds: float = 5.0, display: int = 100, *, transport=None, as_of=None, settings=None) -> None:
         self.timeout_seconds = timeout_seconds
         self.display = min(max(display, 1), 100)
         self.transport, self.as_of = transport, as_of
@@ -181,14 +240,23 @@ class NaverNewsProvider(NewsProvider):
 
     def request_params(self, ticker, *, search_aliases=None):
         terms = search_aliases or [ticker]
-        query = " OR ".join(f'"{term}"' for term in terms[:4])
+        # Naver search does not document Google-style OR syntax. The exact
+        # identity's primary name is first; aliases remain relevance evidence.
+        query = terms[0].strip()
         return {"query": query, "display": self.display, "start": 1, "sort": "date"}
 
     def parse_response(self, response, *, ticker):
         payload = response.json()
+        items = payload.get("items", [])
+        self.last_publications = [dict(title=clean_text(item.get("title")) or "Untitled Naver news item",
+            url=item.get("originallink") or item.get("link"),
+            published=item.get("pubDate")) for item in items]
+        # Unknown total is conservatively capped. Response data is never a new grant.
+        total = payload.get("total")
+        self.last_results_capped = type(total) is not int or total > len(items)
         events: list[RawEvent] = []
         seen: set[tuple[str, str]] = set()
-        for item in payload.get("items", []):
+        for item in items:
             if self.as_of is not None:
                 try:
                     parsedate_to_datetime(item.get("pubDate"))

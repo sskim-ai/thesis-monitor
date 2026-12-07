@@ -10,6 +10,8 @@ class NewsQueryService:
             for alias in aliases
             if len(alias) > 3 or not alias.isascii() or " " in alias
         ]
+        if security.country == 'KR' and security.company_name.strip():
+            return list(dict.fromkeys([security.company_name.strip(), *(precise or aliases)]))[:4]
         return (precise or aliases)[:4]
 
     def query(self, security: SecurityMaster) -> str:

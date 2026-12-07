@@ -43,7 +43,7 @@ class CachedEventRead:
     receipt_sha256: str
 
 
-def qualify_event_rows(session, rows, target, *, provider, cutoff, lookback_days):
+def qualify_event_rows(session, rows, target, *, provider, cutoff, lookback_days, publications=None):
     """Same identity/relevance path for wire capture and byte-owned offline replay."""
     normalized, rejected, candidates = [], [], []
     with session.no_autoflush:
@@ -58,6 +58,14 @@ def qualify_event_rows(session, rows, target, *, provider, cutoff, lookback_days
             ):
                 rejected.append({"raw_event_sha256": digest(record), "reason": "subject_or_publication_mismatch"})
                 continue
+            if publications is not None:
+                from app.providers.news import exact_publication_time
+                stamp = exact_publication_time(publications, raw.title, raw.url)
+                if stamp is None or stamp > cutoff:
+                    rejected.append({"raw_event_sha256": digest(record),
+                        "reason": "future_or_unverified_publication"})
+                    continue
+                audit["published_at"] = stamp.astimezone(timezone.utc).isoformat()
             audit["temporal_identity"] = "PASS"
             document_ok = validate_source_document_identity(raw)
             verdict = EventRelevanceService().validate(session, raw, target)
@@ -276,7 +284,8 @@ class EventAcquisition:
                     continue
                 attempts.append({"attempt": attempt, "raw_event_count": len(rows)})
                 normalized, rejected, candidates = qualify_event_rows(session, rows, target,
-                    provider=self.transport.provider, cutoff=self.cutoff, lookback_days=lookback_days)
+                    provider=self.transport.provider, cutoff=self.cutoff, lookback_days=lookback_days,
+                    publications=getattr(provider, 'last_publications', None) if isinstance(provider, NewsProvider) else None)
                 break
         finally:
             self.transport.used = True

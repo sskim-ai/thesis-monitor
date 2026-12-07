@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from app.services import prospective_class_c_owner as registration
 from app.services import exact_research_admission as exact
 from app.services.selected_kis_sources import build_plan as build_kis_plan
-from app.services.selected_source_plan import SCOPE, COUNTS, build_stock_plan, compile_selected_plan
+from app.services.selected_source_plan import SCOPE, CURRENT_COUNTS, build_stock_plan, compile_selected_plan
 from app.services.selected_source_registration import local_seed
 from app.services.provider_native_valuation_acquisition import routing_markets
 from app.services.unified_snapshot_contract import digest
@@ -56,7 +56,7 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
     if set(identities)!=set(receipt['bindings']):
         raise ValueError('selected_current_identity_coverage_required')
     stock=build_stock_plan(market=market,identities=identities,at=at,generation=generation,
-        code_sha=code_sha,counts=COUNTS,native=native,registration_sha256=digest(receipt),
+        code_sha=code_sha,counts=CURRENT_COUNTS,native=native,registration_sha256=digest(receipt),
         routine_us_no_send_source_seconds=receipt.get('routine_us_no_send_source_seconds'))
     private_local=local_seed(source_owner,stock=stock,policy=policy)
     records=list(identities.values())
