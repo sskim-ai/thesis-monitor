@@ -72,6 +72,31 @@ observed cash conversion and cost structure affect the business thesis without
 manufacturing new directional evidence, forecasts, or valuation denominators."""
 
 
+DART_COMPARATIVE_GUIDANCE = """Use the admitted comparative DART note tables as a whole. Discuss the
+actual current and prior same-duration reported segment revenue and profit drivers,
+material negative offsets, and concentration. Continuing-operations profit is not
+operating profit. Never add a subtotal to its components or equate segment revenue
+with external sales when intersegment adjustments exist. The selected table's
+reconciliation is an accounting bridge, not evidence of causal commercial drivers.
+Read reconciliation_states: COMPONENTS_DO_NOT_RECONCILE and REPORTED_MEASURE_NOT_RECONCILED_TO_CFS
+are explicitly partial reported comparisons, not complete profit contribution or
+margin bridges. Do not invent a residual or relabel a reported segment profit.
+PARTIAL_REPORTED_CASH_ADJUSTMENTS is not a complete cash-generation bridge.
+Separate observed cost, price, volume and mix from unverified hypotheses. Explain
+reported cash-generation adjustments (profit adjustments and operating asset/liability
+changes) separately from operating cash flow after tax/interest payments. Do not add
+partial working-capital rows to their own total. Use these groups as context only,
+not additional independent direction, recurring profit, or valuation denominator
+claims. Preserve insurance-specific earnings, reserves, and capital evidence;
+do not force industrial margins or cash-generation proxies on insurers. Link contract
+business evidence to delivery/recognition/collection, not guaranteed future revenue.
+Compare reported per-share periods and FY1 estimate date/period if supplied. A dated
+forecast before a later filing is not automatically post-filing or current consensus;
+only compare compatible share class, currency, accounting and duration. Do not annualize
+quarter/cumulative EPS or subtract it from a provider forecast to assert a fourth-quarter
+result without an independently verified common denominator. Distinguish capital
+allocation plans and completed events; no invented transaction economics."""
+
 def filing_coverage_guidance(context):
     """Opt in from the new source marker without altering retained prompts."""
     def has_marker(value, marker):
@@ -83,4 +108,5 @@ def filing_coverage_guidance(context):
             return any(has_marker(child, marker) for child in value)
         return False
     return '\n\n'.join(text for marker, text in (('FILING_EVIDENCE_COVERAGE_V2', FILING_RECONCILIATION_GUIDANCE),
-        ('DART_ECONOMIC_CONTEXT_V1', DART_ECONOMIC_GUIDANCE)) if has_marker(context, marker))
+        ('DART_ECONOMIC_CONTEXT_V1', DART_ECONOMIC_GUIDANCE),
+        ('DART_COMPARATIVE_BUSINESS_V1', DART_COMPARATIVE_GUIDANCE)) if has_marker(context, marker))

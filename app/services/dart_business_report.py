@@ -340,7 +340,7 @@ def _text_candidate(sentence, section, scope, line, prefix, report_end=""):
                               classification=classification, excerpt=f"{prefix} — {sentence}" if prefix else sentence)
 
 
-def _scoped(doc, chapter, sub, start, stop, *, economic_tables=False):
+def _scoped(doc, chapter, sub, start, stop, *, economic_tables=False, comparison_tables=False):
     if re.match(r"II\s*\.", chapter) and "사업" in chapter:
         yield sub or chapter, "business_section", start, stop
     elif re.match(r"III\s*\.", chapter) and "주석" in sub:
@@ -350,6 +350,8 @@ def _scoped(doc, chapter, sub, start, stop, *, economic_tables=False):
         # Some reports label accounting notes with plain numbered paragraphs.
         # Only use the alternative when the original TITLE boundary is absent.
         relevant = (re.compile(_RELEVANT_NOTE.pattern + r"|부문정보|주요고객") if economic_tables else _RELEVANT_NOTE)
+        if comparison_tables:
+            relevant = re.compile(relevant.pattern + r"|현금흐름")
         if economic_tables and not markers:
             markers = list(_PLAIN_NOTE.finditer(doc, start, stop))
         for note in markers:
@@ -386,7 +388,7 @@ def _select(candidates, limit):
     return selected
 
 
-def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, revenue_periods=None) -> dict:
+def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, revenue_periods=None, comparison_proofs=None) -> dict:
     doc = xml.decode("utf-8-sig")
     if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", doc, re.I):
         raise ValueError("dart_report_doctype")
@@ -513,5 +515,11 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
             selected = [r for r in selected if (r['metric'], r['subject'], r['scope'], r['period_start'], r['period_end'], r['line']) not in keys]
             selected.extend(rows)
             used += cost
-    return dict(period_start=start, period_end=end, sections=sections,
-                texts=_select(texts, 8), numbers=selected)
+    result = dict(period_start=start, period_end=end, sections=sections,
+                  texts=_select(texts, 8), numbers=selected)
+    if comparison_proofs:
+        from app.services.dart_batch2_context import collect_groups
+        groups = collect_groups(doc, start, end, term, lineno, comparison_proofs)
+        if groups:
+            result['texts'].extend(groups)
+    return result

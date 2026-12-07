@@ -1179,13 +1179,26 @@ def _cited_filing_rows(context, output, source):
     from app.services.dart_operating_quality import VERSION as DART_ECONOMIC_VERSION
     supplemental = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_METRIC_CONTEXT_ONLY'
         and item['observation'].get('selection_version')==DART_ECONOMIC_VERSION}
-    cited.extend(ref for ref in available if ref in supplemental)
+    from app.services.dart_batch2_context import VERSION as COMPARATIVE_VERSION, display_table, model_table
+    comparative = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
+                   and item['observation'].get('selection_version')==COMPARATIVE_VERSION}
+    cited.extend(ref for ref in available if ref in supplemental or ref in comparative)
     for ref in dict.fromkeys(cited):
         item = available.get(ref)
         if ref not in native or item is None or item['kind'] != native[ref]['kind']:
             continue
         record = native[ref]['observation']
         kind = item['kind']
+        if ref in comparative:
+            table = record.get('comparison_table')
+            if (record.get('selection_version') != COMPARATIVE_VERSION or digest(record) != ref
+                    or not table or model_table(table) != item['observation'].get('comparison_table')):
+                continue
+            text = display_table(table)
+            if text:
+                rows.append(_row('business', 'comparative-filing-' + ref, text, facts=(ref,),
+                    hashes=(ref, record['raw_artifact_sha256']), formatting='cited-filing-context'))
+            continue
         if ref in supplemental and (record.get('selection_version') != DART_ECONOMIC_VERSION
                 or digest({k: v for k,v in record.items() if k != 'normalized_hash'}) != ref):
             continue
@@ -1419,6 +1432,11 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     provider_reference = _provider_reference_row(context)
     if provider_reference is not None:
         rows += (provider_reference,)
+    from app.services.dart_batch2_context import fy1_vintage_note
+    if vintage := fy1_vintage_note(context):
+        rows += (_row('valuation', 'fy1-vintage-comparison', vintage['text'],
+            facts=tuple(vintage['fact_refs']), hashes=tuple(vintage['hashes']),
+            formatting='reported-fy1-filing-chronology-v1'),)
     historical = _historical_price_row(context, output, assessment, scenario_row=scenario_row)
     if historical is not None:
         if 'valuation_method_owner' in context and not context.get('historical_price_context', {}).get('candidates'):

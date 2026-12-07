@@ -546,6 +546,7 @@ def filing_observations(view):
             if dart_text:
                 keys = ('source_document_id','document','source_document_type','report_start','report_end',
                         'filing_date','section','line','statement_basis','classification','excerpt')
+                keys += tuple(k for k in ('selection_version','comparison_table') if k in source)
             else:
                 keys = ('source_document_id','document','document_type','report_end','classification','excerpt')
                 keys += tuple(k for k in ('evidence_topics','excerpt_format','numeric_authority','table_headers',
@@ -570,7 +571,13 @@ def filing_observations(view):
                 keys += ('dimensions',)
             keys += ('semantic','metric','value','currency','unit','period_start','period_end','statement_basis')
             keys += tuple(k for k in ('selection_version','table_group','period_reconciliation') if k in source)
-        result.append(dict(ref_id=ref, as_of=as_of, kind=kind, observation={k: deepcopy(source[k]) for k in keys}))
+        observed = {k: deepcopy(source[k]) for k in keys}
+        if dart_text and 'comparison_table' in observed:
+            from app.services.dart_batch2_context import VERSION, model_table
+            if observed.get('selection_version') != VERSION:
+                continue
+            observed['comparison_table'] = model_table(source['comparison_table'])
+        result.append(dict(ref_id=ref, as_of=as_of, kind=kind, observation=observed))
     return result
 
 
