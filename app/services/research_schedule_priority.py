@@ -4,9 +4,16 @@ A trigger remains due after its scheduled instant.  The shared lease protects a
 running process; these bounded occurrences protect a process that has not taken
 that lease yet.  Nothing in this module installs, starts or retries a job.
 """
+from contextlib import closing, contextmanager
 from datetime import date, datetime, time, timedelta, timezone
+from hashlib import sha256
 import json
+import logging
+import os
 from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -16,6 +23,12 @@ DEFAULT_RESERVATION_SECONDS = 16200
 _REGULAR_TERMINALS = {
     "RENDER_VERIFIED_NO_SEND", "RENDER_VERIFIED_PARTIAL_NO_SEND",
     "FAILED_NO_SEND", "STOPPED_NO_SEND", "STOPPED", "FAILED",
+}
+_STOCK_READ_REASONS = {
+    "BATCH_OS_LOCK_BUSY_NO_SEND", "stock_shared_lane_busy", "stock_shared_lane_not_idle",
+    "stock_calendar_identity_unverified", "stock_calendar_pin_changed", "stock_calendar_session_unverified",
+    "stock_ledger_identity_unverified", "stock_ledger_identity_changed", "stock_schedule_grace_changed",
+    "UNRESOLVED_PRIOR_SLOT_NO_RESTART", "UNRESOLVED_FINANCIAL_SEND_NO_RESTART",
 }
 
 
@@ -104,6 +117,119 @@ def _regular_finished(row, session):
         return False
 
 
+@contextmanager
+def _stock_resources(lane, lock):
+    from app.services.kiwoom_global_lane import _read
+    from stock_screener.kiwoom.batch_lock import check_batch_lock
+
+    stock_fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        check_batch_lock(lock, stock_fd)
+        lane_fd = lane._open()
+        try:
+            if not lane._try_lock(lane_fd):
+                raise BlockingIOError("stock_shared_lane_busy")
+            info = _read(lane.root / "state.json")
+            # Do not invoke _state(): it can record STOP on boot mismatch.
+            if (_read(lane.root / "activation.json") != lane.activation
+                    or any(info[key] != lane.activation[key] for key in ("protocol", "generation", "boot_identity"))
+                    or info["halted"] is not False or info["in_flight"] is not False):
+                raise ValueError("stock_shared_lane_not_idle")
+            yield
+        finally:
+            os.close(lane_fd)
+    finally:
+        os.close(stock_fd)
+
+
+def _stock_read(row, start, end):
+    """Run under installed Stock Python, which owns the calendar and flock contract."""
+    from app.services.kiwoom_global_lane import DEFAULT_ROOT, GlobalKiwoomLane
+    from stock_screener.kiwoom.batch_budget import BatchAbort, BatchLedger, _private, kst
+    from stock_screener.kiwoom.scheduled_batch import LEASE
+    from stock_screener.kiwoom.trading_calendar import _unique, plan
+
+    cfg = row["stock_runtime"]
+    path = Path(cfg["calendar"]["path"])
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("stock_calendar_identity_unverified")
+    with path.open("rb") as file:
+        raw = file.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024 or sha256(raw).hexdigest() != cfg["calendar"]["sha256"]:
+        raise ValueError("stock_calendar_pin_changed")
+    calendar = json.loads(raw, object_pairs_hook=_unique)
+    now = kst(start)
+    today = now.date().isoformat()
+    db_path = Path(cfg["ledger"])
+    if db_path.is_symlink() or not db_path.is_file():
+        raise ValueError("stock_ledger_identity_unverified")
+    _private(db_path)
+    with _stock_resources(GlobalKiwoomLane(DEFAULT_ROOT), LEASE), closing(sqlite3.connect(
+            db_path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+        db.execute("BEGIN")
+        scope, grant, config = db.execute("SELECT scope,grant_id,config FROM grant_state WHERE id=1").fetchone()
+        if (scope, grant) != (cfg["scope"], cfg["grant"]):
+            raise ValueError("stock_ledger_identity_changed")
+        # Terminal failures and a local batch STOP do not hold the shared resource.
+        if (db.execute("SELECT 1 FROM slots WHERE state='RUNNING' LIMIT 1").fetchone()
+                or db.execute("SELECT 1 FROM chains WHERE day>=? AND top_state IN "
+                              "('WAITING_DAILY','ADMITTED') LIMIT 1", (today,)).fetchone()):
+            return start
+        try:
+            BatchLedger(db_path, scope, grant)._check_unresolved(db, today)
+        except BatchAbort as error:
+            if str(error) not in _STOCK_READ_REASONS:
+                raise
+            return start
+        grace = json.loads(config)["start_lag_seconds"]
+        if type(grace) is not int or grace != row["reservation_seconds"]:
+            raise ValueError("stock_schedule_grace_changed")
+        day = now.date()
+        # Look only as far as the caller's existing budget can reach.
+        while day <= kst(end).date():
+            if day.weekday() in row["weekdays"]:
+                day_at = now if day == now.date() else datetime.combine(day, time.min, now.tzinfo)
+                session = plan(calendar, day_at.timestamp(), digest=cfg["calendar"]["sha256"],
+                               daily_trigger=time(row["hour"], row["minute"]))
+                if session.status == "UNVERIFIED":
+                    raise ValueError("stock_calendar_session_unverified")
+                if session.status == "OPEN":
+                    due = session.due
+                    if start < due < end:
+                        return due
+                    if due <= start < due + grace and not db.execute(
+                            "SELECT 1 FROM slots WHERE id=?", (session.daily_id,)).fetchone():
+                        return start
+            day += timedelta(days=1)
+    return end
+
+
+def _stock_boundary(row, start, end):
+    if end <= start:
+        return end
+    try:
+        config = row["stock_runtime"]
+        required = {"python", "stock_source", "ohlcv_source", "calendar", "ledger", "scope", "grant"}
+        if (set(config) != required or row["timezone"] != "Asia/Seoul" or "dates" in row
+                or any(not Path(config[key]).is_absolute() for key in ("python", "stock_source", "ohlcv_source", "ledger"))):
+            raise ValueError("stock_runtime_invalid")
+        result = subprocess.run([
+            config["python"], "-IB", str(Path(__file__).resolve()), "--stock-window-read",
+        ], input=json.dumps([row, start.timestamp(), end.timestamp()]), text=True, capture_output=True,
+            timeout=3, check=True, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+        reply = json.loads(result.stdout)
+        if "deny" in reply:
+            raise ValueError(reply["deny"] if reply["deny"] in _STOCK_READ_REASONS else "stock_state_unverified")
+        bound = datetime.fromtimestamp(reply["boundary"], timezone.utc)
+        return bound if start <= bound <= end else start
+    except (OSError, ValueError, OverflowError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        # Unknown state is not permission to dispatch. Stored queries do not call this guard.
+        reason = str(error)
+        logging.getLogger(__name__).warning("stock_protection_deferred: %s",
+            reason if reason in _STOCK_READ_REASONS else "stock_state_unverified")
+        return start
+
+
 def protected_boundary(policy, *, starts, ends):
     """Return the first reserved instant in [starts, ends), or ends itself.
 
@@ -117,6 +243,9 @@ def protected_boundary(policy, *, starts, ends):
         raise ValueError("standing_research_protected_calendar_invalid")
     for row in calendars:
         triggers, duration = _calendar(row, starts)
+        if row.get("kind") == "stock_screener" and "stock_runtime" in row:
+            boundary = min(boundary, _stock_boundary(row, starts, boundary))
+            continue
         for trigger in triggers:
             finish = trigger + duration
             if finish <= starts or trigger >= boundary:
@@ -141,3 +270,16 @@ def protected_boundary(policy, *, starts, ends):
         elif starts < begin:
             boundary = min(boundary, begin)
     return boundary
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--stock-window-read"]:
+    row, start, end = json.load(sys.stdin)
+    config = row["stock_runtime"]
+    sys.path[:0] = [config["stock_source"], config["ohlcv_source"]]
+    from stock_screener.kiwoom.batch_budget import BatchAbort
+
+    try:
+        print(json.dumps({"boundary": _stock_read(row, start, end)}))
+    except (BatchAbort, OSError, ValueError, KeyError, RuntimeError, sqlite3.Error) as error:
+        reason = str(error)
+        print(json.dumps({"deny": reason if reason in _STOCK_READ_REASONS else "stock_state_unverified"}))
