@@ -27,12 +27,22 @@ _PRE_Q01_OVERRIDES = {
     'new_buyer_v2_contract': '6edbb198a7b796a055f8103aaf36ee5cd9fbb3fe276a213ba8b420e8eb055556',
 }
 
+# Both ec848ebb (regular) and 64f22f59 (research) had these exact
+# validator bytes before source-quality v2. All other module pins match above.
+_SOURCE_QUALITY_V1_OVERRIDES = {
+    'new_buyer_request_owner': 'e3bfbf9d5d06d83ff12e9d21f06a989bac791984580a1a084f356c47675149ed',
+    'new_buyer_v2_contract': '2b8f74478590bd6d87f8168d87f8050804b9db91f90bebef3de97f83cc77de6f',
+}
+
 
 def reviewed_archive_pins(request):
     from app.services import new_buyer_request_owner as canonical
     current = canonical.semantic_input(request)
     prompt_version = current.get('prompt_version', '')
-    if 'source_quality_context' in current or '-source-quality-v1' in prompt_version:
+    quality = current.get('source_quality_context')
+    is_source_quality = 'source_quality_context' in current or '-source-quality-v1' in prompt_version
+    if is_source_quality and (not isinstance(quality, dict)
+                              or quality.get('contract') != 'source-quality-presentation-v1'):
         return set()
     names = ['new_buyer_request_owner', 'new_buyer_v2_contract', 'new_buyer_base_contract']
     if canonical.is_compact(request):
@@ -45,6 +55,9 @@ def reviewed_archive_pins(request):
             names.extend(('exact_research_holder_quantitative', 'research_holder_math'))
     if 'entry_execution_context' in current:
         names.append('entry_execution_context')
+    if is_source_quality:
+        previous = {**REVIEWED_MODULE_SHA256, **_SOURCE_QUALITY_V1_OVERRIDES}
+        return {digest([previous[name] for name in names])}
     before_q01 = {**REVIEWED_MODULE_SHA256, **_PRE_Q01_OVERRIDES}
     pins = {digest([before_q01[name] for name in names])}
     if '-business-quality-v2' not in prompt_version:

@@ -118,7 +118,9 @@ def _news_progress(record, prior, *, at):
     if record.get('reason') == 'RATE_LIMITED' or (record.get('status') == 'TIMEOUT' and requested is None):
         skipped += 1
     elif requested and requested <= at:
-        skipped, attempted = 0, max(attempted, requested)
+        # A 429 has no coverage; keep its place alongside subjects deferred by the same throttle.
+        skipped = skipped + 1 if record.get('reason') == 'HTTP_429' else 0
+        attempted = max(attempted, requested)
         if (received and requested <= received <= at
                 and record.get('status') in {'NO_SIGNIFICANT_CHANGE', 'HEADLINE_REVIEW'}):
             checked = max(checked, received)

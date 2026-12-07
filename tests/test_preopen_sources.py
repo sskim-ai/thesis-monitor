@@ -79,9 +79,12 @@ def test_limited_news_follows_frozen_same_security_coverage_across_openings(tmp_
         news = [record for record in output['coverage'] if record['topic'] == 'news']
         assert {record['ticker'] for record in news} == set(subjects)
         assert [record['status'] for record in news] == [
-            'NO_SIGNIFICANT_CHANGE', 'NO_SIGNIFICANT_CHANGE', 'UNAVAILABLE', *(['NOT_QUERIED'] * 3),
+            'PARTIAL', 'PARTIAL', 'UNAVAILABLE', *(['NOT_QUERIED'] * 3),
         ]
+        assert all(record['coverage_gaps'] == ['NEWS_EMPTY_SEARCH_UNVERIFIED'] for record in news[:2])
+        assert all(record['news_schedule']['last_checked_at'] is None for record in news[:2])
         assert news[2]['reason'] == 'HTTP_429'
+        assert news[2]['news_schedule']['deferred_openings'] > 0
         assert all(record['news_schedule']['deferred_openings'] > 0 and record['reason'] == 'RATE_LIMITED'
                    for record in news[3:])
         assert all(record['prior_query_at'] == prior.isoformat() for record in news[:2])
@@ -188,7 +191,7 @@ def test_sec_uses_acceptance_timestamp_document_scope_and_amendment():
     filing_scope = coverage(result, ticker='ACME', provider='sec_edgar')
     assert not filing_scope['material_change'] and filing_scope['filing_metadata_review']
     assert filing_scope['status'] == 'PARTIAL' and corrected['filing_items'] == ['2.02', '9.01']
-    assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'NO_SIGNIFICANT_CHANGE'
+    assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'PARTIAL'
 
 
 def _opening_sec_submissions(cik, *, item='1.01', published='2026-11-30T12:00:00Z', duplicate=False):
@@ -374,7 +377,9 @@ def test_official_roster_checks_run_before_news_and_survive_provider_throttle(tm
     partial, throttled, skipped = [coverage(result, ticker=ticker, provider='google_news_rss')
                                   for ticker in ('ACME', 'BETA', 'ZETA')]
     assert partial['status'] == 'PARTIAL' and partial['http_receipts']
-    assert partial['coverage_gaps'] == ['NEWS_TIMESTAMP_OR_LINK_MISSING']
+    assert set(partial['coverage_gaps']) == {
+        'NEWS_TIMESTAMP_OR_LINK_MISSING', 'NEWS_NO_IN_WINDOW_RESULT_UNVERIFIED',
+    }
     assert throttled['status'] == 'UNAVAILABLE' and throttled['reason'] == 'HTTP_429'
     assert throttled['http_receipts'] and throttled['queried_at'] and throttled['received_at']
     assert skipped['status'] == 'NOT_QUERIED' and skipped['reason'] == 'RATE_LIMITED'
@@ -492,7 +497,7 @@ def test_deadline_preserves_completed_sources_and_prevents_new_requests(monkeypa
 
     result = execute('us', at=at, rows=rows, handler=send, window=timedelta(seconds=0.08))
     assert len(seen) == 2
-    assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'NO_SIGNIFICANT_CHANGE'
+    assert coverage(result, ticker='ACME', provider='google_news_rss')['status'] == 'PARTIAL'
     assert coverage(result, ticker='BETA', provider='google_news_rss')['status'] == 'TIMEOUT'
     assert coverage(result, ticker='ZETA', provider='google_news_rss')['status'] == 'TIMEOUT'
 
