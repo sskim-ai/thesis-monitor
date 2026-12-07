@@ -472,6 +472,12 @@ def dart_document_observations(plan, filing, parsed, provenance):
             statement_basis=text['scope'], classification=text['classification'], excerpt=text['excerpt'])
         if text.get('contract_subject'):
             observation['contract_subject'] = text['contract_subject']
+        if text.get('comparison_table'):
+            from app.services.dart_batch2_context import VERSION as comparative_version
+            if text.get('selection_version') != comparative_version or text['scope'] != 'consolidated':
+                continue
+            observation['selection_version'] = comparative_version
+            observation['comparison_table'] = text['comparison_table']
         result.append(dict(ref_id=digest(observation), as_of=filing['receipt_date'],
                            kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', observation=observation))
     for cell in parsed['numbers']:
