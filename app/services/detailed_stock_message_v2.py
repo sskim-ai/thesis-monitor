@@ -457,7 +457,7 @@ def _entry_invalidation_row(packet, base, assessment, session):
         numeric=(fact_id + ':' + path,), formatting='selected-support-invalidation-registry-v1')
 
 
-def _entry_scenario_row(packet, base, assessment, session):
+def _entry_scenario_row(packet, base, assessment, session, *, economic_review=False):
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
     sc = assessment.scenario
@@ -526,6 +526,17 @@ def _entry_scenario_row(packet, base, assessment, session):
         else:
             lines.append(('현재 목표까지 중간 장벽 하단 ' if target else '관찰 장벽 하단 ')
                          + barrier + ' · 저항 역할 미확정')
+    if economic_review and target and barrier:
+        from app.services.economic_review_context import barrier_sensitivity, rr_display
+        # Do not use rounded display prices or an unregistered chart operand.
+        keys = ('reference_price', 'invalidation', 'current_target',
+                'possible_current_barrier_basis.zone_low', 'possible_current_barrier_basis.zone_high')
+        sensitivity = barrier_sensitivity(sc)
+        if sensitivity and all(display(key) is not None for key in keys):
+            low, high = (rr_display(sensitivity[k]) for k in ('rr_low','rr_high'))
+            interval = low if low == high else low + '–' + high
+            lines.append('중간 관찰 장벽 기준 RR 민감도 ' + interval +
+                         ' · 동일 현재가·무효화선 가정, ENTRY 적격 저항·행동 재판정 아님')
     current_ceiling = display('current_rr2_ceiling_inward')
     if current_ceiling:
         lines.append('현재 목표 고정 RR 2배 수학적 상한 ' + current_ceiling + ' (관찰 지지 아님)')
@@ -1344,6 +1355,8 @@ def _method_scenario_row(context, output):
     if value.get('method_review_audit'):
         refs = tuple(sorted(set(refs) | {ref for row in value['method_review_audit']
                                        for ref in row.get('evidence_refs', ())}))
+    if value.get('economic_review_context'):
+        refs = tuple(sorted(set(refs) | set(value['economic_review_context'].get('basis_evidence_refs', ()))))
     return _row('valuation', 'independent-method-scenario', '\n'.join(presentation_lines(value)),
         facts=refs, hashes=(value['catalog_sha256'], value['owner_receipt_sha256'], digest(value)),
         numeric=tuple(r['key'] for r in numeric_registry(value)),
@@ -1426,7 +1439,11 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         invalidation = _entry_invalidation_row(packet, base, assessment, price_session)
         if invalidation is not None:
             rows += (invalidation,)
-        scenario_row = _entry_scenario_row(packet, base, assessment, price_session)
+        from app.services.economic_review_context import VERSION
+        economic_review = context.get('valuation_method_owner', {}).get('inputs', {}).get(
+            'economic_review_context', {}).get('version') == VERSION
+        scenario_row = _entry_scenario_row(packet, base, assessment, price_session,
+            economic_review=economic_review)
         if scenario_row is not None:
             rows += (scenario_row,)
     provider_reference = _provider_reference_row(context)

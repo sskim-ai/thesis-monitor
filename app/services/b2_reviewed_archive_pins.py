@@ -41,8 +41,10 @@ def reviewed_archive_pins(request):
     prompt_version = current.get('prompt_version', '')
     quality = current.get('source_quality_context')
     is_source_quality = 'source_quality_context' in current or '-source-quality-v1' in prompt_version
-    if is_source_quality and (not isinstance(quality, dict)
-                              or quality.get('contract') != 'source-quality-presentation-v1'):
+    if current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context') is not None:
+        return set()
+    if is_source_quality and (not isinstance(quality, dict) or quality.get('contract') not in (
+            'source-quality-presentation-v1', 'source-quality-presentation-v2')):
         return set()
     names = ['new_buyer_request_owner', 'new_buyer_v2_contract', 'new_buyer_base_contract']
     if canonical.is_compact(request):
@@ -56,6 +58,12 @@ def reviewed_archive_pins(request):
     if 'entry_execution_context' in current:
         names.append('entry_execution_context')
     if is_source_quality:
+        if quality.get('contract') == 'source-quality-presentation-v2':
+            # Both reconstructed Batch 1 + 2A trees have exactly these pre-edit validator bytes.
+            previous = {**REVIEWED_MODULE_SHA256,
+                'new_buyer_request_owner': '03196e64e6bdfb4e6048f394165723ae9057a15e37e6d29cbd897ccc725f30bf',
+                'new_buyer_v2_contract': 'a52c99f1b75161b6bf736ea05bea344b5348cbe45dbb859d8f8cb3be7ff353b2'}
+            return {digest([previous[name] for name in names])}
         previous = {**REVIEWED_MODULE_SHA256, **_SOURCE_QUALITY_V1_OVERRIDES}
         return {digest([previous[name] for name in names])}
     before_q01 = {**REVIEWED_MODULE_SHA256, **_PRE_Q01_OVERRIDES}
