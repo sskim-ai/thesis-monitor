@@ -16,7 +16,7 @@ from app.jobs.unified_market_snapshot import (
 )
 from app.services.kis_night_collection import KisNightCustodyError, record_kis_night_custody_failure
 from app.services.preopen_base import read_preopen_base
-from app.services.preopen_briefing import effective_view, preopen_window, render_briefing
+from app.services.preopen_briefing import PREOPEN_COMPACT_V1, effective_view, preopen_window, render_briefing
 from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
 from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
 from app.services.preopen_retained_filing import RetainedSecFiling, attach_retained_sec_filing
@@ -130,8 +130,14 @@ async def _complete_plan(plan, *, clock, runtime, unavailable):
 async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *, clock, collect,
                            shared_lease_path, settings, configuration, retained_sec_filing=None,
                            retained_kis_opening=None):
-    base = read_preopen_base(run_roots[market], market, window.base_session)
+    prepared_at = clock()
+    base = read_preopen_base(run_roots[market], market, window.base_session, as_of=prepared_at)
     roster = base.query_rows()
+    source_execution = dict(contract='PREOPEN_SOURCE_EXECUTION_V1',
+        collection_requested=bool(collect), prepared_at=prepared_at.isoformat(),
+        lease_status='NOT_REQUESTED', collector_mode='RETAINED_ONLY',
+        network_collector_started=False,
+        skip_reason='NETWORK_NOT_REQUESTED' if not collect else None)
     plan = None
     supplements = {}
     report = {}
@@ -139,7 +145,9 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
     enabled = (collect and clock is utc_now and configuration is not None and configuration.enabled
                and configuration.preopen_b2_completion_enabled and configuration.one_shot is None
                and configuration.market == market and Path(configuration.run_root) == run_roots[market])
-    if enabled and base.is_current and base.status == 'PARTIAL':
+    selected_status = getattr(base, 'selected_status', None) or base.status
+    if (enabled and base.is_current and selected_status == 'PARTIAL'
+            and getattr(base, 'selected_kind', 'REGULAR') != 'REGULAR_BACKFILL'):
         try:
             _verify_local_code_pin(configuration)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -166,21 +174,27 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                 lease.enter_context(_local_lock(shared_lease_path, existing=True))
             except BlockingIOError:
                 source_status = 'LOCK_BUSY'
+                source_execution.update(lease_status='BUSY', skip_reason='SHARED_LEASE_BUSY')
             except OSError:
                 source_status = 'UNAVAILABLE'
+                source_execution.update(lease_status='UNAVAILABLE', skip_reason='SHARED_LEASE_UNAVAILABLE')
             else:
+                source_execution.update(lease_status='ACQUIRED', collector_mode='NETWORK_ENABLED')
                 try:
                     # Each request uses the collector's shared deadline. Completed
                     # observations survive a later source's cutoff or timeout.
                     prior_news = read_prior_news_coverage(**delivery_scope, before=clock())
+                    source_execution['network_collector_started'] = True
                     sources = await collect_preopen_sources(market, **source_scope, enable_network=True,
                         capture_directory=opening / 'source', prior_news_coverage=prior_news)
                 except KisNightCustodyError as exc:
                     return _stop_for_kis_custody(opening, exc)
                 except TimeoutError:
                     source_status = 'TIMEOUT'
+                    source_execution['skip_reason'] = 'COLLECTOR_TIMEOUT'
                 except (ImportError, OSError, ValueError):
                     source_status = 'UNAVAILABLE'
+                    source_execution['skip_reason'] = 'COLLECTOR_UNAVAILABLE'
                 if plan is not None:
                     runtime, unavailable = _supplement_runtime(configuration, settings, plan, clock)
                     supplements, report = await _complete_plan(plan, clock=clock, runtime=runtime,
@@ -188,6 +202,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                     plan = None
     elif collect:
         source_status = 'TIMEOUT'
+        source_execution['skip_reason'] = 'COLLECTION_DEADLINE_REACHED'
 
     if plan is not None:
         supplements, report = await _complete_plan(
@@ -195,12 +210,24 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             unavailable='INSUFFICIENT_PREPARATION_WINDOW' if source_status == 'TIMEOUT' else source_status,
         )
     if sources is None:
+        if collect:
+            source_execution['collector_mode'] = 'RETAINED_FALLBACK'
         try:
             sources = await collect_preopen_sources(market, **source_scope, enable_network=False)
         except KisNightCustodyError as exc:
             return _stop_for_kis_custody(opening, exc)
+        if source_execution['network_collector_started']:
+            # A failed collector may already have transmitted and retained HTTP
+            # evidence. The offline fallback's zero cannot describe the whole
+            # opening. Preserve the uncertainty instead of fabricating a zero.
+            sources['collection_report'] = dict(sources.get('collection_report') or {},
+                network_requested=True, captured_http_attempts=None,
+                http_count_status='PRIOR_COLLECTOR_OUTCOME_UNKNOWN', zero_http_reasons=[],
+                logical_read_attempts=None, prior_collector_outcome='UNCONFIRMED',
+                fallback_mode='RETAINED_ONLY')
     if source_status:
         sources['coverage'].append({'topic': 'market', 'provider': 'preopen', 'status': source_status})
+    sources['execution_report'] = source_execution
 
     generated_at = clock()
     if retained_sec_filing is not None:
@@ -211,13 +238,20 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             session=window.opening_session, start=window.collection_start,
             cutoff=min(window.collection_end, generated_at))
     view = effective_view(market, base, supplements)
-    messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster)
+    messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster,
+                              presentation_version=PREOPEN_COMPACT_V1)
     return await freeze_opening(
         opening=opening, **delivery_scope, messages=messages,
         metadata=dict(
             expected_base_session=window.base_session.isoformat(),
             base_session=base.session.isoformat() if base.session else None,
             base_status=base.status, base_generation_id=base.generation_id,
+            expected_cycle_status=getattr(base, 'expected_cycle_status', base.status),
+            selected_base_status=getattr(base, 'selected_status', None) or base.status,
+            selected_base_kind=getattr(base, 'selected_kind', None),
+            base_selection_reason=getattr(base, 'selection_reason', None),
+            base_selection_diagnostics=getattr(base, 'selection_diagnostics', ()),
+            lookup_roster_source=getattr(base, 'lookup_source', None),
             base_source_generation_id=base.source_generation_id, base_code_commit=base.code_commit,
             subjects=list(base.subjects),
             base_messages_sha256=base.messages_sha256,
@@ -226,6 +260,13 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             generated_at=generated_at.isoformat(), collection_end=window.collection_end.isoformat(),
             delivery_end=window.delivery_end.isoformat(), within_delivery_window=generated_at < window.delivery_end,
             source_coverage=sources['coverage'], source_requests=sources.get('requests', {}),
+            source_requests_status=('PRIOR_COLLECTOR_OUTCOME_UNKNOWN' if
+                sources.get('collection_report', {}).get('prior_collector_outcome') == 'UNCONFIRMED'
+                else 'COLLECTOR_REPORTED'),
+            source_execution=source_execution, source_collection_report=sources.get('collection_report'),
+            presentation_version=PREOPEN_COMPACT_V1,
+            briefing_subjects=[m['message_id'] for m in messages if m['message_id'] not in
+                               {f'MARKET_{market.upper()}', f'SUMMARY_{market.upper()}'}],
             source_receipts=sources.get('source_receipts', []),
             **({'night_futures': sources['night_futures']} if 'night_futures' in sources else {}),
             market_observations=[{k: v for k, v in row.items() if k != 'source_url'}

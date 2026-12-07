@@ -34,6 +34,7 @@ from app.services.night_futures_session_mapping_service import (
 )
 from app.services.news_query_service import NewsQueryService
 from app.services.preopen_applicability import confirmed_material_event
+from app.services.preopen_collection_report import collection_report
 from app.services.preopen_source_capture import OpeningSourceCapture
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_source_policy import UnifiedSourcePolicy
@@ -168,12 +169,18 @@ def _news_order(rows, provider, progress, events, *, at):
     return sorted(rows, key=priority)
 
 
-def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone):
+def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone, queried_from=None):
     # Without a provider watermark, the base cutoff can exclude old headlines
     # from the preview. It cannot establish completed provider coverage.
     boundary = lower or base_cutoff
+    query_boundary_only = boundary is None
     if boundary is None:
-        return []
+        # A verified identity can be queried even when no accepted analysis is
+        # available. Retain bounded candidates as unconfirmed-newness evidence;
+        # absence of a prior watermark must never imply "no change".
+        if queried_from is None:
+            return []
+        boundary = datetime.combine(queried_from, time.min, tzinfo=zone)
     boundary_date = boundary.astimezone(zone).date()
     result, seen, titles = [], set(previous), set()
     for candidate in candidates:
@@ -181,7 +188,8 @@ def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone):
         day = date.fromisoformat(candidate['published_date'])
         if candidate['id'] in seen or (at and at > checked):
             continue
-        outside_window = at <= boundary if at else day < boundary_date
+        outside_window = ((at < boundary if query_boundary_only else at <= boundary)
+                          if at else day < boundary_date)
         if outside_window:
             continue
         title = normalize_title(candidate['title'])
@@ -551,7 +559,7 @@ def _stored_market(run_roots, market, session, as_of):
     if not root or session is None:
         return {}
     from app.services.preopen_base import read_preopen_base
-    base = read_preopen_base(root, market, session, allow_reference=False)
+    base = read_preopen_base(root, market, session, allow_reference=False, as_of=as_of)
     if not base.is_current or any(at is not None and at > as_of for at in (base.cutoff, base.completed_at)):
         return {}
     market_message = base.messages[0]
@@ -568,6 +576,8 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                                   capture_directory=None, prior_news_coverage=()):
     """Collect a small supplement; each network attempt is optional and deadline-bounded."""
     started = clock()
+    network_requested = bool(enable_network)
+    network_client_ready = False
     if market not in {'kr', 'us'} or any(at.utcoffset() is None for at in
                                        (started, cutoff, *([base_cutoff] if base_cutoff else []))):
         raise ValueError('preopen_source_market_or_time')
@@ -769,6 +779,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
             try:
                 client = await stack.enter_async_context(httpx.AsyncClient(
                     timeout=READ_SECONDS, follow_redirects=False, transport=transport, event_hooks=hooks))
+                network_client_ready = True
             except (ImportError, OSError, ValueError):
                 enable_network = False
                 cover('market', 'preopen', 'UNAVAILABLE', reason='NETWORK_CLIENT_UNAVAILABLE')
@@ -841,6 +852,11 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         pairs = (('filings', 'opendart'), ('news', 'naver_news')) if market == 'kr' else (
             ('filings', 'sec_edgar'), ('news', 'google_news_rss'))
         for topic, provider in pairs:
+            if not rows:
+                # An empty lookup roster is a coverage gap, not a provider check
+                # with no significant events. Market collection remains independent.
+                cover(topic, provider, 'NOT_QUERIED', reason='LOOKUP_ROSTER_EMPTY')
+                continue
             document_submissions = []
             ordered = rows
             if topic == 'news' and enable_network:
@@ -901,7 +917,8 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                        for event in candidates):
                     gaps.append('EVENT_AFTER_QUERY_CUTOFF')
                 events = _incremental(candidates, lower=lower, base_cutoff=base_cutoff,
-                                      previous=previous, checked=checked_through, zone=zone)
+                                      previous=previous, checked=checked_through, zone=zone,
+                                      queried_from=first)
                 if events:
                     result['events'].setdefault(ticker, []).extend(events)
                 if (provider == 'sec_edgar' and capture and base_cutoff is not None
@@ -940,4 +957,7 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                         last_attempted_at=_iso(attempted) if attempted != _NO_NEWS_HISTORY else None)
     cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
     cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_LIVE_SOURCE_UNVERIFIED')
+    result['collection_report'] = collection_report(market, result,
+        network_requested=network_requested, network_client_ready=network_client_ready,
+        capture_configured=capture is not None, roster_count=len(rows), identity_count=len(targets))
     return result

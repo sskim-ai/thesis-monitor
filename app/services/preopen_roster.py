@@ -71,6 +71,12 @@ def verified_roster(record, base):
 
 
 def query_rows(base):
+    # Source acceptance may precede an eventual model failure. A separately
+    # verified current Source roster can still authorize bounded lookups; it
+    # never supplies an accepted investment decision or a current quote.
+    recovered = getattr(base, 'lookup_rows', ())
+    if recovered:
+        return tuple(recovered)
     if not base.is_current:
         return ()
     by_id = {r['ticker']:r for r in base.rows}

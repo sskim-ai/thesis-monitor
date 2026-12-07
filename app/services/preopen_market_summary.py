@@ -54,8 +54,8 @@ def _regular_market(market, base):
                  if message['message_id'] == f'MARKET_{market.upper()}'), {})
 
 
-def _selected_observations(regular, sources, window):
-    chosen = {}
+def _selected_observations(regular, sources, window, *, conflicts=None, not_after=None):
+    candidates = {}
     # The collector admits completed night rows against its current session
     # mapping. A historical MARKET projection alone cannot replace that check.
     from_base = (dict(row, observation_origin='SAVED_REGULAR')
@@ -70,11 +70,12 @@ def _selected_observations(regular, sources, window):
                 or not any(_finite(row.get(field)) for field in ('value', 'change_bp', 'change_pct'))):
             continue
         recorded = _instant(row.get('recorded_at'))
-        if recorded and recorded > window.collection_end:
+        latest = min(window.collection_end, not_after) if not_after is not None else window.collection_end
+        if recorded and recorded > latest:
             continue
         if scope == _CURRENT_TRADE:
             at = _instant(row.get('observation_timestamp'))
-            if not at or not window.collection_start <= at <= window.collection_end:
+            if not at or not window.collection_start <= at <= latest:
                 continue
             key = (series, _CURRENT_TRADE)
         elif scope in _NIGHT_SCOPES:
@@ -89,9 +90,29 @@ def _selected_observations(regular, sources, window):
         # Dates win first; an opening observation wins a same-date tie.
         rank = (day, _ORIGIN_ORDER.get(row.get('observation_origin'), 0),
                 recorded or window.collection_start, str(row['source_ref']))
-        if key not in chosen or rank > chosen[key][0]:
-            chosen[key] = (rank, row)
-    return {key: row for key, (_, row) in chosen.items()}
+        candidates.setdefault(key, []).append((rank, row))
+    chosen = {}
+    for key, records in candidates.items():
+        newest = max(rank[0] for rank, _ in records)
+        contemporaries = [row for rank, row in records if rank[0] == newest]
+        # Same-date records with explicitly different contracts/currencies or
+        # adjustment/session scopes cannot be merged by arrival-time priority.
+        # Keep the conflict observable instead of silently selecting a number.
+        dimensions = ('contract_code', 'currency', 'unit', 'price_basis',
+                      'adjustment_basis', 'exchange', 'market_session')
+        def basis_value(row, field):
+            value = str(row[field]).strip().casefold()
+            return str(_UNITS.get(value, value)).casefold() if field == 'unit' else value
+        different = [field for field in dimensions if len({
+            basis_value(row, field) for row in contemporaries
+            if row.get(field) is not None and str(row[field]).strip()
+        }) > 1]
+        if different:
+            if conflicts is not None:
+                conflicts.append(dict(series=key[0], observed_date=newest.isoformat(), fields=different))
+            continue
+        chosen[key] = max(records, key=lambda record: record[0])[1]
+    return chosen
 
 
 def _level(row):
@@ -133,7 +154,8 @@ def _dated_lines(rows, label):
                 comparison = f' · {previous} 대비'
             elif not row.get('previous_observed_date') and row['series'] in (*_ETFS, *_KR_INDICES):
                 comparison = ' · 직전 완료장 대비'
-        origin = '장전 조회' if row.get('observation_origin') == 'OPENING_HTTP' else '본 분석 보존'
+        origin = {'OPENING_HTTP': '장전 조회', 'REUSED_ORIGINAL': '보존 원문 재사용',
+                  'SAVED_REGULAR': '본 분석 보존'}.get(row.get('observation_origin'), '확보 경로 미확인')
         key = (row['observed_date'], comparison, row['provider'], origin)
         groups.setdefault(key, []).append(_point(row))
     return [f'{label} {day} · ' + ' / '.join(points)
@@ -228,14 +250,18 @@ def _conditions(etfs, expected, korea, macro, coverage):
         and _finite(rate.get('change_bp')) and _finite(credit.get('change_bp'))
         and rate['change_bp'] * credit['change_bp'] < 0
     ):
-        lines.append('국채 금리와 하이일드 스프레드의 직전 관측 대비 방향이 엇갈림 · 새 공표 확인')
+        origin = ('장전 조회 관측' if all(row.get('observation_origin') == 'OPENING_HTTP'
+                                        for row in (rate, credit)) else '저장·재사용 관측 포함')
+        lines.append('국채 금리와 하이일드 스프레드의 직전 관측 대비 방향이 엇갈림 · '
+                     + origin + ' · 추가 공표 여부 별도 확인')
     return [*lines, etf_scope]
 
 
-def market_environment_lines(market, window, base, sources):
+def market_environment_lines(market, window, base, sources, *, compact=False, as_of=None):
     """Return dated environment and limited observations mapped to the two sessions."""
     regular = _regular_market(market, base)
-    selected = _selected_observations(regular, sources, window)
+    conflicts = []
+    selected = _selected_observations(regular, sources, window, conflicts=conflicts, not_after=as_of)
     dated = {series: row for (series, state), row in selected.items() if state == 'DATED'}
     etfs = [dated[series] for series in _ETFS if series in dated]
     korea = [dated[series] for series in _KR_INDICES if series in dated]
@@ -243,9 +269,17 @@ def market_environment_lines(market, window, base, sources):
     expected = (window.base_session if market == 'us'
                 else preceding_exchange_session_date('XNYS', window.opening_session))
     lines = _regular_interpretation(regular, base.session, market)
+    if compact:
+        lines = [line if line.startswith('본 분석 해석 참고 (') else
+                 f'본 분석 해석 참고 ({base.session}) · {line.removesuffix(" · 본 분석 기준")}'
+                 for line in lines]
+    lines.extend(f'{row["series"]} {row["observed_date"]} · 계약·통화·가격 기준 상충으로 수치 선택 보류'
+                 for row in conflicts)
     lines.extend(_conditions(etfs, expected, korea if market == 'us' else (), macro, sources['coverage']))
     for rows, label in (
-        (etfs, '미국 완료장 ETF'), (korea, '개장 전 확인한 한국 완료장' if market == 'us' else '한국 완료장'),
+        (etfs, '미국 완료장 ETF'),
+        (korea, '한국 완료장 참고' if market == 'us' and compact else
+         '개장 전 확인한 한국 완료장' if market == 'us' else '한국 완료장'),
         (macro, '금융 여건 관측일'),
     ):
         lines.extend(_dated_lines(rows, label))

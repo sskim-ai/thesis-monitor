@@ -147,7 +147,7 @@ def test_opening_job_connects_offline_pinned_receipts_to_frozen_output(tmp_path,
     base.omitted = {}
     base.generation_id = base.source_generation_id = base.code_commit = base.completed_at = None
     base.subjects, base.messages_sha256 = ('EXAMPLE',), digest(base.messages)
-    monkeypatch.setattr(job, 'read_preopen_base', lambda *_: base)
+    monkeypatch.setattr(job, 'read_preopen_base', lambda *_, **_kwargs: base)
 
     async def offline(market, **kwargs):
         assert market == 'us' and kwargs['enable_network'] is False

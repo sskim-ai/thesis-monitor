@@ -159,7 +159,7 @@ def _omission(status):
     }.get(status, '본 분석 미완료 · 상세 미발행')
 
 
-def _stock_lines(stocks, labels, *, current):
+def _stock_lines(stocks, labels, *, current, full_risk=False):
     observation, waiting, holder_risks = [], defaultdict(list), []
     held, limited = defaultdict(list), defaultdict(list)
     for item in stocks:
@@ -175,7 +175,7 @@ def _stock_lines(stocks, labels, *, current):
         projection = row.get('preopen') or {}
         review = row.get('price_review') or {}
         thesis = review.get('business') or {}
-        thesis_risk = (_brief_reason(thesis['reason']) if thesis.get('reason') and
+        thesis_risk = ((thesis['reason'] if full_risk else _brief_reason(thesis['reason'])) if thesis.get('reason') and
                        thesis.get('assessment') in {'CURRENT_MATERIAL', 'UNRESOLVED'} else None)
         entry_reason = projection.get('entry_reason')
         reason = _ENTRY_REASONS.get(entry_reason)
@@ -257,7 +257,7 @@ def _coverage_line(coverage, topic, denominator):
 
 
 def render_opening_summary(market, window, base, sources, generated_at, *,
-                           stocks, labels, changes, base_status, supplemented=0):
+                           stocks, labels, changes, base_status, supplemented=0, compact=False):
     country, zone, clock_name = ('한국', SEOUL, 'KST') if market == 'kr' else ('미국', NEW_YORK, 'ET')
     total = len(stocks)
     completed = sum(stock.row['status'] in {'COMPLETE', 'LEGACY', 'UNKNOWN_LIMIT'} for stock in stocks)
@@ -270,13 +270,15 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
         heading.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {clock_name}')
     if total:
         scope = '현재 기준' if base.is_current else f'{base.session} 과거 참고'
-        heading.append(f'{scope} · 문안 {completed}/{total} · 미발행 {omitted} · 판단 완료 {ready}')
+        heading.append((f'{scope} · 기준본 문안 {completed}/{total} · 기준본 미발행 {omitted} · '
+                        f'기준본 판단 완료 {ready}') if compact else
+                       f'{scope} · 문안 {completed}/{total} · 미발행 {omitted} · 판단 완료 {ready}')
         if supplemented:
             heading.append(f'장전 보충 완료 {supplemented}종목 · 현재 완료 {ready}/{total}종목')
     else:
         heading.append('대상·미발행 수 미확인')
 
-    observations, disposition = _stock_lines(stocks, labels, current=base.is_current)
+    observations, disposition = _stock_lines(stocks, labels, current=base.is_current, full_risk=compact)
     if not base.is_current:
         observations.append('현재 적용할 본 분석 미확보 · 현재 신규 후보 확인 보류')
     statuses = [item.applicability for item in stocks if item.applicability and not item.synthetic_price]
@@ -306,12 +308,16 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
                         if any(row.get('topic') in {'filings', 'news'} for row in sources['coverage'])
                         else '장전 공시·뉴스 추가 관측 미확보')
     sections = (
-        ('시장 환경', market_environment_lines(market, window, base, sources), '적격 시장 관측 미확보'),
+        ('시장 환경', market_environment_lines(market, window, base, sources,
+                                           as_of=min(window.collection_end, generated_at)), '적격 시장 관측 미확보'),
         ('신규 투자자 관찰', observations, '관찰할 경제적 매력·장전 가격 조건 없음 또는 미확인'),
         ('매수 대기·회피와 보유 위험', disposition, '현재 적용 가능한 구조화 판단 미확보'),
         ('중요 신규 변경', changes, changes_fallback),
         ('오늘 할 일', today, ''),
     )
+    if compact:
+        heading.append('시장 관측은 장전 브리핑 참조 · 기존 판단과 오늘 확인 조건을 구분')
+        sections = sections[1:]
     return '\n\n'.join(['\n'.join(heading), *(
         '\n'.join([f'[{title}]', *(lines or [fallback])]) for title, lines, fallback in sections
     )])

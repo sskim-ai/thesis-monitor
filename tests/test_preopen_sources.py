@@ -508,8 +508,9 @@ def test_kr_uses_exact_saved_etf_and_only_eligible_completed_others(monkeypatch,
     captures = []
     reads = []
 
-    def read_preopen_base(root, market, day, *, allow_reference):
+    def read_preopen_base(root, market, day, *, allow_reference, as_of):
         assert not allow_reference
+        assert as_of == KR_AT
         reads.append((root, market, day.isoformat()))
         return SimpleNamespace(is_current=market == 'us', cutoff=None, completed_at=None, messages=[dict(preopen_market=[
             dict(series='SPY', provider='kiwoom', observed_date='2026-11-27', value=100,

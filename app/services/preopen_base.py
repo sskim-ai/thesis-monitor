@@ -33,6 +33,18 @@ class PreopenBase:
 
     terminal: dict = field(default_factory=dict, repr=False, compare=False)
     consumer_dir: Path | None = None
+    # The expected scheduled cycle and the selected analysis are separate facts.
+    # In particular, a valid backfill never rewrites the original FAILED cycle.
+    selected_status: str | None = None
+    selected_kind: str = 'NONE'
+    selection_reason: str | None = None
+    selection_diagnostics: tuple[dict, ...] = ()
+    lookup_rows: tuple[dict, ...] = ()
+    lookup_source: dict = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def expected_cycle_status(self):
+        return self.status
 
     @property
     def omitted(self):
@@ -53,17 +65,7 @@ class PreopenBase:
         if not self.is_current or self.consumer_dir is None or not self.messages:
             raise ValueError('preopen_current_snapshot_required')
         pin = self.snapshot_pin
-        snapshot = load_json(plain_path(self.consumer_dir / 'snapshots' / (pin + '.json')))
-        binding = self.terminal['child_binding']
-        collection = snapshot['collection']
-        if (digest(snapshot) != pin or snapshot['child_binding'] != binding
-                or collection['market'] != binding['market']
-                or collection['production_envelope']['generation_id'] != self.generation_id
-                or tuple(collection['production_envelope']['subjects']) != self.subjects
-                or collection['monitoring_input']['source_generation_id'] != self.source_generation_id
-                or digest(collection['monitoring_input']) != binding['consumed_source_sha256']):
-            raise ValueError('preopen_source_snapshot_drift')
-        return snapshot
+        return verified_source_snapshot(self.consumer_dir, pin, self.terminal['child_binding'], self.subjects)
 
     def source_snapshot(self):
         return self._original_snapshot
@@ -74,7 +76,23 @@ class PreopenBase:
 
     @property
     def is_current(self):
-        return self.session == self.expected_session and self.status in ACCEPTED.values()
+        selected = self.selected_status if self.selected_kind == 'REGULAR_BACKFILL' else self.status
+        return self.session == self.expected_session and selected in ACCEPTED.values()
+
+
+def verified_source_snapshot(consumer_dir, pin, binding, subjects):
+    if not isinstance(pin, str) or not re.fullmatch(r'[a-f0-9]{64}', pin):
+        raise ValueError('preopen_snapshot_pin')
+    snapshot = load_json(plain_path(consumer_dir / 'snapshots' / (pin + '.json')))
+    collection = snapshot['collection']
+    if (digest(snapshot) != pin or snapshot['child_binding'] != binding
+            or collection['market'] != binding['market']
+            or collection['production_envelope']['generation_id'] != binding['run_id']
+            or tuple(collection['production_envelope']['subjects']) != tuple(subjects)
+            or collection['monitoring_input']['source_generation_id'] != binding['source_generation']
+            or digest(collection['monitoring_input']) != binding['consumed_source_sha256']):
+        raise ValueError('preopen_source_snapshot_drift')
+    return snapshot
 
 
 def _timestamp(value):
@@ -84,7 +102,7 @@ def _timestamp(value):
     return result
 
 
-def _regular_result(directory, market, session):
+def _regular_result(directory, market, session, *, as_of=None):
     """Only the outer terminal establishes that the scheduled cycle finished."""
     try:
         terminal = plain_path(directory / 'terminal.json')
@@ -98,19 +116,35 @@ def _regular_result(directory, market, session):
         if (intent['market'], intent['session']) != (market, session.isoformat()) or 'one_shot_tag' in intent:
             return 'CORRUPT', {}
         if status in {'FAILED_NO_SEND', 'STOPPED_NO_SEND', 'STOPPED', 'FAILED'}:
+            if as_of is not None:
+                for finished in (result.get('completed_at'), (result.get('first_failure') or {}).get('at')):
+                    if finished is not None:
+                        _available_at(dict(completed_at=_timestamp(finished)), as_of)
             return 'FAILED', {}
         if status not in ACCEPTED:
             return 'CORRUPT', {}
         verified = _verified(result, intent, market, session)
+        _available_at(verified, as_of)
         return ACCEPTED[status], dict(**verified, terminal=result,
             consumer_dir=directory / 'results' / 'unified-snapshot-runs' / verified['generation_id'])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    except ValueError as exc:
+        return ('NOT_AVAILABLE_AT_OPENING' if str(exc) == 'preopen_base_not_available_at_opening' else 'CORRUPT'), {}
+    except (OSError, KeyError, TypeError, AttributeError, OverflowError):
         return 'CORRUPT', {}
 
 
-def _verified(result, intent, market, session):
+def _available_at(verified, as_of):
+    if as_of is not None:
+        if as_of.utcoffset() is None:
+            raise ValueError('preopen_base_unzoned_as_of')
+        if any(value is not None and value > as_of for value in (
+                verified.get('cutoff'), verified.get('completed_at'))):
+            raise ValueError('preopen_base_not_available_at_opening')
+
+
+def _verified(result, intent, market, session, *, expected_run=None):
     binding = result['child_binding']
-    run = f'local-{market}-{session.isoformat()}'
+    run = expected_run or f'local-{market}-{session.isoformat()}'
     cutoff = _timestamp(binding['cutoff'])
     finished = _timestamp(result['completed_at']) if result.get('completed_at') is not None else None
     source_gen, generation = binding['source_generation'], binding['run_id']
@@ -174,12 +208,38 @@ def _eligible_projection(row, market, session):
     return {key: value for key, value in row.items() if key != 'preopen'}
 
 
-def read_preopen_base(run_root: Path, market: str, base_session: date, *, allow_reference=True) -> PreopenBase:
+def read_preopen_base(run_root: Path, market: str, base_session: date, *, allow_reference=True,
+                      as_of=None) -> PreopenBase:
     root = plain_path(run_root)
+    if as_of is not None and as_of.utcoffset() is None:
+        raise ValueError('preopen_base_unzoned_as_of')
     prefix = market + '-'
-    status, result = _regular_result(root / (prefix + base_session.isoformat()), market, base_session)
-    if result or not allow_reference:
-        return PreopenBase(base_session, status, **result)
+    directory = root / (prefix + base_session.isoformat())
+    status, result = _regular_result(directory, market, base_session, as_of=as_of)
+    if status == 'COMPLETE' and result:
+        return PreopenBase(base_session, status, **result, selected_status=status,
+                           selected_kind='REGULAR', selection_reason='CURRENT_REGULAR_COMPLETE')
+    from app.services.preopen_backfill import select_backfill, failed_source_lookup
+    if status in {'FAILED', 'PARTIAL', 'MISSING'}:
+        backfill, diagnostics = select_backfill(root, market, base_session, directory, as_of=as_of)
+    else:
+        backfill, diagnostics = {}, ()
+        if status == 'NOT_AVAILABLE_AT_OPENING':
+            diagnostics = (dict(kind='CURRENT_REGULAR', status='UNAVAILABLE',
+                                reason='preopen_base_not_available_at_opening'),)
+    if backfill:
+        return PreopenBase(base_session, status, **backfill, selected_status='COMPLETE',
+            selected_kind='REGULAR_BACKFILL', selection_reason='CURRENT_REGISTERED_BACKFILL_COMPLETE',
+            selection_diagnostics=diagnostics)
+    if result:
+        return PreopenBase(base_session, status, **result, selected_status=status,
+            selected_kind='REGULAR', selection_reason='CURRENT_REGULAR_PARTIAL',
+            selection_diagnostics=diagnostics)
+    lookup, provenance, lookup_diagnostics = failed_source_lookup(directory, market, base_session, as_of=as_of)
+    diagnostics += lookup_diagnostics
+    extra = dict(lookup_rows=lookup, lookup_source=provenance, selection_diagnostics=diagnostics)
+    if not allow_reference:
+        return PreopenBase(base_session, status, selection_reason='NO_ACCEPTED_CURRENT_BASE', **extra)
     older = []
     for path in root.glob(prefix + '????-??-??'):
         key = path.name.removeprefix(prefix)
@@ -191,7 +251,8 @@ def read_preopen_base(run_root: Path, market: str, base_session: date, *, allow_
             older.append(day)
     for day in sorted(older, reverse=True):
         if is_exchange_session_date(EXCHANGES[market], day):
-            _, result = _regular_result(root / (prefix + day.isoformat()), market, day)
+            prior_status, result = _regular_result(root / (prefix + day.isoformat()), market, day, as_of=as_of)
             if result:
-                return PreopenBase(base_session, status, **result)
-    return PreopenBase(base_session, status)
+                return PreopenBase(base_session, status, **result, selected_status=prior_status,
+                    selected_kind='HISTORICAL_REGULAR', selection_reason='CURRENT_BASE_UNAVAILABLE_REFERENCE_ONLY', **extra)
+    return PreopenBase(base_session, status, selection_reason='NO_ACCEPTED_BASE', **extra)

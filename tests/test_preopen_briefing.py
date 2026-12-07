@@ -20,7 +20,7 @@ SUMMARY_SECTIONS = (
 )
 
 
-def _summary_sections(text):
+def _summary_sections(text, expected=SUMMARY_SECTIONS):
     sections = {}
     for line in text.splitlines():
         if line.startswith('[') and line.endswith(']') and line[1:-1] in SUMMARY_SECTIONS:
@@ -29,7 +29,7 @@ def _summary_sections(text):
             sections[key] = []
         elif sections:
             sections[next(reversed(sections))].append(line)
-    assert tuple(sections) == SUMMARY_SECTIONS
+    assert tuple(sections) == expected
     return {key: '\n'.join(lines) for key, lines in sections.items()}
 
 
@@ -171,28 +171,34 @@ def test_scheduled_run_keeps_actual_producer_originals_and_source_failure_fallba
     preview = json.loads(Path(result['preview_path']).read_text())
     assert preview['metadata']['model_calls'] == 0
     assert preview['metadata']['base_status'] == ('PARTIAL' if partial else 'COMPLETE')
-    assert len(preview['messages']) == 3
+    assert len(preview['messages']) == (4 if partial else 3)
     assert before == (cycle / 'terminal.json').read_bytes()
-    for message, original in zip(preview['messages'], originals, strict=True):
-        assert message['message_id'] == original['message_id']
+    rendered = {message['message_id']: message for message in preview['messages']}
+    for original in originals:
+        message = rendered[original['message_id']]
         assert message['base_content_sha256'] == digest(original['text'])
-    market, summary, detail = preview['messages']
-    assert market['text'].endswith(originals[0]['text'])
-    sections = _summary_sections(summary['text'])
+        assert message['presentation_version'] == briefing.PREOPEN_COMPACT_V1
+    market, summary, detail = preview['messages'][:3]
+    assert not market['text'].endswith(originals[0]['text'])
+    sections = _summary_sections(summary['text'], SUMMARY_SECTIONS[1:])
     assert '2026-11-24' in summary['text'].splitlines()[0]
     assert '2026-11-23' in summary['text'].split('[시장 환경]', 1)[0]
     assert originals[1]['text'] not in summary['text']
     assert detail['message_id'] in (
         sections['신규 투자자 관찰'] + sections['매수 대기·회피와 보유 위험'])
-    assert preview['messages'][2]['text'].startswith('[장전 확인]\n')
-    assert preview['messages'][2]['text'].endswith(originals[2]['text'])
+    assert detail['text'].startswith('[미국 장전 종목]')
+    assert not detail['text'].endswith(originals[2]['text'])
     if partial:
         assert 'ZZZ' in sections['매수 대기·회피와 보유 위험']
         assert '본 분석 시간 초과 · 상세 미완료' in summary['text']
+        assert rendered['ZZZ']['text'].startswith('[미국 장전 종목] ZZZ')
+        assert '본 분석 시간 초과 · 상세 미완료' in rendered['ZZZ']['text']
         assert preview['metadata']['source_coverage'][-1]['status'] == (
             'LOCK_BUSY' if mode == 'busy' else 'TIMEOUT')
     assert calls == ([True, False] if mode == 'timeout' else [False])
+    frozen = Path(result['preview_path']).read_bytes()
     assert asyncio.run(job.run_preopen('us', **args))['duplicate'] is True
+    assert Path(result['preview_path']).read_bytes() == frozen
     assert calls == ([True, False] if mode == 'timeout' else [False])
 
 

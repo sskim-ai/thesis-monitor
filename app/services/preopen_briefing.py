@@ -489,7 +489,17 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
     return lines
 
 
-def render_briefing(market, window, base, sources, generated_at, *, effective=None, roster=()):
+PREOPEN_COMPACT_V1 = 'PREOPEN_COMPACT_V1'
+
+
+def render_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
+                    presentation_version=None):
+    if presentation_version == PREOPEN_COMPACT_V1:
+        from app.services.preopen_compact import render_compact_briefing
+        return render_compact_briefing(market, window, base, sources, generated_at,
+                                       effective=effective, roster=roster)
+    if presentation_version is not None:
+        raise ValueError('preopen_presentation_version_unknown')
     country = '한국' if market == 'kr' else '미국'
     zone = SEOUL if market == 'kr' else NEW_YORK
     zone_label = 'KST' if market == 'kr' else 'ET'

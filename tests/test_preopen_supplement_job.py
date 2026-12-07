@@ -45,7 +45,8 @@ def test_regular_gate_and_shared_lease(tmp_path, monkeypatch, enabled, partial, 
         events.append('pin')
         if not pin_valid:
             raise ValueError('local_schedule_clean_code_pin_required')
-    def prepare(*_):
+    def prepare(*_, now):
+        assert now == clock()
         events.append('prepare')
         return SimpleNamespace(contexts={})
     async def sources(market, *, enable_network, rows, **_):
@@ -86,7 +87,8 @@ def test_optional_io_failure_preserves_base_without_reissuing(tmp_path, monkeypa
     config = LocalScheduleConfiguration.model_validate(dict(raw, preopen_b2_completion_enabled=True))
     _terminal(root, monkeypatch, completed='2026-11-23', partial=True)
     clock = lambda: datetime.fromisoformat('2026-11-24T08:30:00-05:00')
-    def prepare(_, market, window, base, root):
+    def prepare(_, market, window, base, root, *, now):
+        assert now == clock()
         if failure == 'prepare':
             raise OSError('unavailable plan')
         return SimpleNamespace(base=base, frozen={}, contexts={})

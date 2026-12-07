@@ -69,14 +69,14 @@ def test_offline_job_attaches_primary_context_and_keeps_decision_authority(tmp_p
     reference = _capture(tmp_path / 'source')
     messages = [
         dict(message_id='MARKET_US', text='보존 시장'),
-        dict(message_id='SUMMARY_US', text='보존 요약'),
+        dict(message_id='SUMMARY_US', text='보존 요약', summary_binding={}),
         dict(message_id=TICKER, text='보존 확정 판단'),
     ]
     base = SimpleNamespace(is_current=True, status='COMPLETE', query_rows=_rows, session=date(2026, 11, 30),
         cutoff=BASE, completed_at=BASE, generation_id='fixture-regular', source_generation_id='fixture-source',
         code_commit='fixture', messages=messages, subjects=(TICKER,), messages_sha256=digest(messages),
         omitted={}, rows=(dict(ticker=TICKER, status='COMPLETE', economic='ATTRACTIVE', holder='HOLD'),))
-    monkeypatch.setattr(job, 'read_preopen_base', lambda *_: base)
+    monkeypatch.setattr(job, 'read_preopen_base', lambda *_, **_kwargs: base)
 
     args = dict(run_roots={'us': tmp_path / 'us', 'kr': tmp_path / 'kr'}, preview_root=tmp_path / 'preview',
                 clock=lambda: NOW, retained_sec_filing=reference)
@@ -99,7 +99,8 @@ def test_offline_job_attaches_primary_context_and_keeps_decision_authority(tmp_p
     assert '회사 설명 · 요지 · Revenue increased due to higher shipments' in detail['text']
     assert '중요 공식 변경 확인' not in detail['text']
     assert detail['base_content_sha256'] == digest(messages[2]['text'])
-    assert detail['text'].endswith(messages[2]['text'])
+    assert detail['presentation_version'] == 'PREOPEN_COMPACT_V1'
+    assert not detail['text'].endswith(messages[2]['text'])
     assert asyncio.run(run_preopen('us', **args))['duplicate']
 
 
