@@ -203,7 +203,9 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
         business_descriptions=descriptions,
         methods=method_registry(subject, denominators, history_status=history_status))
     from app.services.economic_review_context import VERSION
-    value['economic_review_context'] = dict(version=VERSION, chart_reference=
+    from app.services.economic_entry_review import OWNED_PRESENTATION_VERSION
+    value['economic_review_context'] = dict(version=VERSION,
+        post_selection_presentation_version=OWNED_PRESENTATION_VERSION, chart_reference=
         dict(value=view.price, session=view.price_session.isoformat(), currency=view.currency))
     return _seal(value)
 
@@ -504,7 +506,11 @@ def accept_selection(selection, model_input):
 def projection(context, output):
     if 'valuation_method_owner' not in context:
         return None
-    return accept_selection(output['method_scenario_review'], context)
+    value = accept_selection(output['method_scenario_review'], context)
+    from app.services.economic_entry_review import owned_presentation
+    if (review := owned_presentation(context, value)) is not None:
+        value['post_selection_review'] = review
+    return value
 
 
 def presentation_lines(value, *, compact=False):
@@ -574,7 +580,8 @@ def presentation_lines(value, *, compact=False):
                 parts.append(f'{labels[field]} {numeric:.2f}{unit}')
             detail.append(f"모델 가정({names[boundary]}): " + ' · '.join(parts))
         detail.append(f"가정별 산출값: {price(low)} / {price(base)} / {price(high)}")
-    return [line, *detail, *basis_lines,
+    from app.services.economic_entry_review import owned_presentation_lines
+    return [line, *detail, *basis_lines, *owned_presentation_lines(value),
         '채택 근거: ' + value['selection']['rationale'],
         *(['가정 무효 조건: ' + '; '.join(candidate['invalidators'])] if candidate['invalidators'] else []),
         '현재가·기술 조건·사업 위험은 별도 판단하며 즉시 매수 권한은 부여하지 않습니다.']
@@ -606,4 +613,9 @@ def numeric_registry(value):
                     value_kind='MODEL_ASSUMPTION', registered=True, input_kind='EXPLICIT_MODEL_ASSUMPTION',
                     raw_value=amount, raw_unit=scenario['unit'], candidate_id=candidate['candidate_id'],
                     owner_receipt_sha256=value['owner_receipt_sha256']))
-    return result
+    from app.services.economic_entry_review import owned_numeric_registry
+    derived = owned_numeric_registry(value)
+    input_keys = {v['key'] for v in result}
+    if any(not set(r['input_registry_keys']) <= input_keys for r in derived):
+        raise ValueError('economic_entry_presentation_input_registry_missing')
+    return result + derived

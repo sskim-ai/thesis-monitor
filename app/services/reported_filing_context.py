@@ -480,6 +480,17 @@ def dart_document_observations(plan, filing, parsed, provenance):
             observation['comparison_table'] = text['comparison_table']
         result.append(dict(ref_id=digest(observation), as_of=filing['receipt_date'],
                            kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', observation=observation))
+    if 'comparison_coverage' in parsed:
+        from app.services.dart_batch2_context import COVERAGE_VERSION, verify_comparison_coverage
+        coverage=verify_comparison_coverage(parsed['comparison_coverage'])
+        observation=dict(**common, source_provider='opendart', ticker=plan['ticker'],
+            issuer_id=plan['issuer'], security_id=plan['security']['canonical_security_id'],
+            raw_artifact_sha256=raw_sha, section='검증된 연결 부문·현금흐름 주석의 표 선택 범위', line=1,
+            statement_basis='consolidated', classification='SOURCE_SELECTION_DIAGNOSTIC',
+            excerpt='공시 비교표 수집 범위와 선택 제한(구조화된 진단 참조). 회사 실적의 추가 근거가 아닙니다.',
+            selection_version=COVERAGE_VERSION, comparison_coverage=coverage)
+        result.append(dict(ref_id=digest(observation), as_of=filing['receipt_date'],
+                           kind='DART_BUSINESS_EXCERPT_CONTEXT_ONLY', observation=observation))
     for cell in parsed['numbers']:
         metric, unit = cell['metric'], cell['unit']
         spec, _ = resolve_numeric_semantic('dart_business_metric', 'fields.'+metric, {'unit':unit})

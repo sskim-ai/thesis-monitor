@@ -98,7 +98,8 @@ eligibility; do not transfer a provider restriction to another source or method.
     if 'source_quality_context' in model_input:
         from app.services.source_quality_presentation import PROMPT as source_quality_prompt
         prompt += '\n' + source_quality_prompt
-        if model_input['source_quality_context'].get('contract') == 'source-quality-presentation-v2':
+        if model_input['source_quality_context'].get('contract') in (
+                'source-quality-presentation-v2', 'source-quality-presentation-v3'):
             prompt += '\nPartial missing indicators are not invalid timeframes. Distinguish MACD line zero crossings, signal crossings, histogram sign and momentum. Use only matching completed observations; do not substitute provisional bars.'
     if '-official-current' in model_input.get('prompt_version', ''):
         prompt += """
@@ -398,7 +399,9 @@ def states(model_input):
 
 def economic_refs(model_input):
     return sorted({r['claim_ref'] for r in model_input['business_context']}
-                  | {r['ref_id'] for r in model_input.get('economic_context', {}).get('observations', ())})
+                  | {r['ref_id'] for r in model_input.get('economic_context', {}).get('observations', ())
+                     if not (isinstance(r.get('observation'), dict)
+                             and r['observation'].get('classification') == 'SOURCE_SELECTION_DIAGNOSTIC')})
 
 
 def capabilities(model_input):

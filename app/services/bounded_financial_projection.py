@@ -152,13 +152,22 @@ def reported_filing_context(plan, acquisition, directory, receipts, *, report_di
                 xml, provenance = artifact
                 try:
                     parsed = parse_dart_business_report(xml, corp_code=plan['issuer'], report_code=filing['report_code'],
-                                                        revenue_periods=revenue_periods, comparison_proofs=comparison_proofs)
+                                                        revenue_periods=revenue_periods, comparison_proofs=comparison_proofs,
+                                                        comparison_diagnostics=True)
                 except ValueError:
                     # Raw acquisition may be successful while XML or the report cover is unusable.
                     reason = 'DART_REPORT_PARSE_UNAVAILABLE'
                 else:
                     business = dart_document_observations(plan, filing, parsed, provenance)
                     if business:
+                        substantive = [r for r in business if r['observation'].get('classification')
+                                       != 'SOURCE_SELECTION_DIAGNOSTIC']
+                        if not substantive and report_diagnostic is not None:
+                            # A selection receipt does not make an otherwise
+                            # unusable report eligible as business evidence.
+                            report_diagnostic.update(receipt_no=filing['receipt_no'],
+                                acquisition_status=report.get('status'), status='UNAVAILABLE',
+                                reason='DART_REPORT_NO_ELIGIBLE_OBSERVATIONS')
                         return accounts + business
                     reason = 'DART_REPORT_NO_ELIGIBLE_OBSERVATIONS'
             if report_diagnostic is not None:
