@@ -21,7 +21,7 @@ from app.macro.providers.fred import FredProvider
 from app.macro.providers.market import completed_market_read_params, normalize_market_observation
 from app.models.security import SecurityMaster
 from app.providers.filings import OpenDARTProvider, SecEdgarProvider, _dart_keywords
-from app.providers.news import GoogleNewsRSSProvider, NaverNewsProvider, clean_text, normalize_title
+from app.providers.news import GoogleNewsRSSProvider, NaverNewsProvider, clean_text, normalize_title, search_coverage
 from app.services.collection_service import _raw_event_to_model
 from app.services.event_identity import attribute_claim_actor, event_fingerprint
 from app.services.event_relevance_service import EventRelevanceService, extract_structured_flags
@@ -45,7 +45,9 @@ US_MACRO = ('DGS3', 'DGS5', 'DGS10', 'DGS30', 'DCOILWTICO', 'VIXCLS', 'DTWEXBGS'
 KR_INDICES = ('KOSPI', 'KOSDAQ')
 KR_RATES = ('BOK_BASE_RATE', 'KR_GOVT_3Y', 'KR_GOVT_5Y', 'KR_CORP_3Y_AA_MINUS')
 DART_MATERIAL = {'earnings', 'capital_raise', 'convertible_bond', 'warrant', 'supply_contract',
-                 'facility_investment', 'material_management_matter'}
+                 'facility_investment', 'material_management_matter', 'capital_allocation',
+                 'business_restructuring', 'production_change', 'treasury_stock',
+                 'disclosure_clarification', 'disclosure_inquiry'}
 SEC_REPORTS = {'10-Q', '10-K', '20-F'}
 SEC_MATERIAL_ITEMS = {'1.01', '1.02', '2.01', '2.02', '2.03', '2.04', '2.05', '2.06',
                       '3.01', '3.02', '4.02', '5.02'}
@@ -876,12 +878,10 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                 checked_through = min(received, cutoff)
                 if topic == 'news':
                     candidates, publications, capped = value
-                    times = [at for _, url, at in publications if at and url]
-                    naver_covered = provider == 'naver_news' and lower and times and min(times) <= lower
-                    if len(times) != len(publications):
-                        gaps.append('NEWS_TIMESTAMP_OR_LINK_MISSING')
-                    if capped and not naver_covered:
-                        gaps.append('NEWS_RESULTS_CAPPED')
+                    coverage = search_coverage(publications, cutoff=checked_through,
+                        lower=lower or datetime.combine(first, time.min, tzinfo=zone), capped=capped,
+                        allow_older_boundary=provider == "naver_news")
+                    gaps.extend(coverage['gaps'])
                 else:
                     candidates, incomplete_page, *outside_scope = value
                     if incomplete_page:

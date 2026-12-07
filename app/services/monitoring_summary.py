@@ -85,7 +85,8 @@ def preopen_source_context(source):
     provider = binding.get('provider')
     if provider:
         checked = (receipt.get('request_started_at') is not None and receipt.get('received_at') is not None
-                   and binding.get('denial') in (None, 'no_qualified_business_event'))
+                   and binding.get('denial') in (None, 'no_qualified_business_event')
+                   and not (binding.get('coverage') or {}).get('gaps'))
         watermarks[provider] = dict(status='CHECKED' if checked else 'UNAVAILABLE',
             acquisition_class=receipt.get('acquisition_class'),
             coverage='BOUNDED_NEWS_SEARCH', requested_at=receipt.get('request_started_at'),

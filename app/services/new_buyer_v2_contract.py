@@ -98,6 +98,8 @@ eligibility; do not transfer a provider restriction to another source or method.
     if 'source_quality_context' in model_input:
         from app.services.source_quality_presentation import PROMPT as source_quality_prompt
         prompt += '\n' + source_quality_prompt
+        if model_input['source_quality_context'].get('contract') == 'source-quality-presentation-v2':
+            prompt += '\nPartial missing indicators are not invalid timeframes. Distinguish MACD line zero crossings, signal crossings, histogram sign and momentum. Use only matching completed observations; do not substitute provisional bars.'
     if '-official-current' in model_input.get('prompt_version', ''):
         prompt += """
 An OFFICIAL_CURRENT_MULTIPLE is the bound completed-security close divided by the specified
