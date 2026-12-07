@@ -1190,16 +1190,28 @@ def _cited_filing_rows(context, output, source):
     from app.services.dart_operating_quality import VERSION as DART_ECONOMIC_VERSION
     supplemental = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_METRIC_CONTEXT_ONLY'
         and item['observation'].get('selection_version')==DART_ECONOMIC_VERSION}
-    from app.services.dart_batch2_context import VERSION as COMPARATIVE_VERSION, display_table, model_table
+    from app.services.dart_batch2_context import (VERSION as COMPARATIVE_VERSION, COVERAGE_VERSION,
+        display_table, model_table, display_comparison_coverage)
     comparative = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
                    and item['observation'].get('selection_version')==COMPARATIVE_VERSION}
-    cited.extend(ref for ref in available if ref in supplemental or ref in comparative)
+    comparison_coverage = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
+                           and item['observation'].get('selection_version')==COVERAGE_VERSION}
+    cited.extend(ref for ref in available if ref in supplemental or ref in comparative or ref in comparison_coverage)
     for ref in dict.fromkeys(cited):
         item = available.get(ref)
         if ref not in native or item is None or item['kind'] != native[ref]['kind']:
             continue
         record = native[ref]['observation']
         kind = item['kind']
+        if ref in comparison_coverage:
+            coverage = record.get('comparison_coverage')
+            if (record.get('selection_version') != COVERAGE_VERSION or digest(record) != ref
+                    or coverage != item['observation'].get('comparison_coverage')):
+                continue
+            text = display_comparison_coverage(coverage)
+            rows.append(_row('business', 'comparative-coverage-' + ref, text, facts=(ref,),
+                hashes=(ref, record['raw_artifact_sha256']), formatting='source-selection-coverage-v1'))
+            continue
         if ref in comparative:
             table = record.get('comparison_table')
             if (record.get('selection_version') != COMPARATIVE_VERSION or digest(record) != ref

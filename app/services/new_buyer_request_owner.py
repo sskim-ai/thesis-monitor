@@ -316,7 +316,9 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
     if step2_quality:
         from app.services.source_quality_presentation import attach
         attach(model_input)
-        model_input['prompt_version'] += '-source-quality-v2'
+        model_input['prompt_version'] += '-source-quality-v3'
+        from app.services.dart_batch2_context import FY1_CHRONOLOGY_VERSION
+        model_input['fy1_filing_chronology_version'] = FY1_CHRONOLOGY_VERSION
     branches = contract.capabilities(model_input)
     model_input.update(allowed_stances=sorted({r['stance'] for r in branches}),
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),
@@ -407,6 +409,8 @@ def provider_payload(request, *, expected_request_sha256):
     model_input = semantic_input(request)
     from app.services.source_quality_presentation import verify as verify_source_quality
     verify_source_quality(model_input)
+    from app.services.dart_batch2_context import verify_fy1_chronology_marker
+    verify_fy1_chronology_marker(model_input)
     if 'valuation_method_owner' in model_input:
         from app.services.valuation_method_owner import verify_semantic
         verify_semantic(model_input)

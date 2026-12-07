@@ -109,4 +109,11 @@ def filing_coverage_guidance(context):
         return False
     return '\n\n'.join(text for marker, text in (('FILING_EVIDENCE_COVERAGE_V2', FILING_RECONCILIATION_GUIDANCE),
         ('DART_ECONOMIC_CONTEXT_V1', DART_ECONOMIC_GUIDANCE),
-        ('DART_COMPARATIVE_BUSINESS_V1', DART_COMPARATIVE_GUIDANCE)) if has_marker(context, marker))
+        ('DART_COMPARATIVE_BUSINESS_V1', DART_COMPARATIVE_GUIDANCE),
+        ('DART_COMPARATIVE_COVERAGE_V1',
+         'Comparison-table selection counts describe only the verified document and the scoped parser path. '
+         'They are process diagnostics, not issuer performance or additional business evidence. '
+         'Distinguish an unpaired or unqualified period group from a byte-budget exclusion. '
+         'An omitted group is unavailable for interpretation; do not reconstruct its amounts or infer '
+         'missing business facts. Zero selected groups does not establish absence of a disclosure.'))
+        if has_marker(context, marker))

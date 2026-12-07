@@ -18,7 +18,7 @@ from tests.test_official_current_multiple_binding import source_view
 from tests.test_production_b2_execution import Transport
 
 
-def request_and_auth(tmp_path, *, explained=True):
+def request_and_auth(tmp_path, *, explained=True, reviewed=False, legacy_batch3a=False):
     data = inputs(negative=True)
     frozen, subject = data['v1_request'], data['v1_request']['subject']
     security = dict(ticker=subject['ticker'], canonical_company_id='EX', canonical_security_id=subject['security_id'],
@@ -31,6 +31,10 @@ def request_and_auth(tmp_path, *, explained=True):
             polarity='BULLISH' if r['claim_ref']=='business:p' else 'BEARISH', parent_source_refs=r['parent_source_refs'])
             for r in subject['frozen_business_claims']])
     owned = methods.build_inputs(context=context, valuation_view=view, security=security, assessment_date='2026-02-09')
+    if legacy_batch3a:
+        owned['economic_review_context'].pop('post_selection_presentation_version')
+        owned.pop('receipt_sha256')
+        owned['receipt_sha256'] = digest(owned)
     denominator, = owned['denominators']
     scenarios = {k:dict(unit='DECIMAL_FRACTION', required_return=.12, sustainable_growth=.02, sustainable_roe=v)
                  for k,v in zip(('low','base','high'),(.10,.12,.14))}
@@ -40,7 +44,10 @@ def request_and_auth(tmp_path, *, explained=True):
         basis='ECONOMIC_MECHANISM' if explained else 'ARBITRARY_SENSITIVITY', scenarios=scenarios,
         basis_refs=[], driver_refs=['business:p'], counterevidence_refs=['business:n'],
         rationale='수익 지속성과 자본 효율의 가정을 함께 검토합니다.', invalidators=['수익성의 지속 근거가 약해질 때 재검토합니다.'])
-    bundle = methods.compile_bundle(owned, [proposal], accepted_b='accepted_b', context=context)
+    if reviewed:
+        bundle = methods.compile_review_bundle(owned, {BOOK: {'proposal': proposal}}, accepted_b='accepted_b', context=context)
+    else:
+        bundle = methods.compile_bundle(owned, [proposal], accepted_b='accepted_b', context=context)
     subject['frozen_authority'] = {key:digest(key) for key in ('core','pass_a','accepted_b')}
     subject['frozen_authority']['context'] = digest(context)
     subject['valuation_method_owner'] = bundle

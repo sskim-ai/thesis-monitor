@@ -15,7 +15,9 @@ from app.services.core_business_risk_explanations import (  # noqa: F401
 
 def business_refs(economic, observed):
     financial_refs = {row['ref_id'] for row in economic['observations']
-                      if row.get('kind') != 'REPORTED_EVENT_CONTEXT_ONLY'}
+                      if row.get('kind') != 'REPORTED_EVENT_CONTEXT_ONLY'
+                      and not (isinstance(row.get('observation'), dict)
+                               and row['observation'].get('classification') == 'SOURCE_SELECTION_DIAGNOSTIC')}
     return financial_refs | {o['source_ref'] for o in observed.values()}
 
 

@@ -13,6 +13,8 @@ from app.services.dart_business_tables import _header_rows, _numeric, _unit, com
 from app.services.unified_snapshot_contract import encoded
 
 VERSION = 'DART_COMPARATIVE_BUSINESS_V1'
+COVERAGE_VERSION = 'DART_COMPARATIVE_COVERAGE_V1'
+FY1_CHRONOLOGY_VERSION = 'FY1_FILING_CHRONOLOGY_V1'
 _CFS = '_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember'
 _CTX = re.compile(r'([CP])FY(\d{4})d(TQQ|TQA|HYQ|HYA|HQ|HA|FQ|FQA|FY|Y)' + re.escape(_CFS) + r'(.*)$')
 _SEGMENTS = '_ifrs-full_SegmentsAxis_'
@@ -284,9 +286,24 @@ def cash_candidates(grid, section, prior, first, last, term, proofs):
     return out
 
 
-def paired_groups(candidates):
+def paired_groups(candidates, *, diagnostics=None):
     """Complete matched duration groups, source-native values, not new claims."""
     grouped=defaultdict(list)
+    if diagnostics is not None:
+        diagnostics.update(candidate_period_group_count=len(candidates),
+            unpaired_period_group_count=0, eligible_paired_group_count=0,
+            selected_group_count=0, excluded_group_count=0,
+            period_candidate_exclusion_reasons={}, exclusion_reasons={})
+    def unpaired(reason, count):
+        if diagnostics is not None:
+            diagnostics['unpaired_period_group_count'] += count
+            reasons=diagnostics['period_candidate_exclusion_reasons']
+            reasons[reason]=reasons.get(reason, 0)+count
+    def omitted(reason):
+        if diagnostics is not None:
+            diagnostics['excluded_group_count'] += 1
+            reasons=diagnostics['exclusion_reasons']
+            reasons[reason]=reasons.get(reason, 0)+1
     for g in candidates:
         role,start,end=g['period']
         key=(g['kind'],g['section'],start[4:],end[4:],g['scale'])
@@ -308,9 +325,11 @@ def paired_groups(candidates):
                     best=max(map(strength,gs_role))
                     by[role]=[g for g in gs_role if strength(g)==best]
         if any(len(g)!=1 for g in by.values()):
+            unpaired('UNPAIRED_OR_AMBIGUOUS_PERIOD_GROUP', len(gs))
             continue
         p,c=(by[role][0] for role in ('prior','current'))
         if any(int(c['period'][i][:4])-int(p['period'][i][:4])!=1 for i in (1,2)):
+            unpaired('PRIOR_YEAR_PERIOD_UNMATCHED', len(gs))
             continue
         if kind=='SEGMENT':
             measures={}
@@ -330,12 +349,14 @@ def paired_groups(candidates):
                     current_duration_tag=now['rows'][0]['duration_tag'],total_proofs=[prev['proof'],now['proof']],
                     reconciliation_states=[prev['reconciliation_state'],now['reconciliation_state']])
             if not measures:
+                unpaired('COMPARABLE_MEASURE_OR_MEMBER_UNAVAILABLE', len(gs))
                 continue
             table=dict(kind='SEGMENT_COMPARISON', measures=measures)
         else:
             keys=[k for k in _CASH_METRICS.values() if k in p['metrics'] and k in c['metrics']]
             keys=list(dict.fromkeys(keys))
             if len(keys)<2:
+                unpaired('COMPARABLE_CASH_ROWS_UNAVAILABLE', len(gs))
                 continue
             rows=[]
             for k in keys:
@@ -344,6 +365,7 @@ def paired_groups(candidates):
                     continue
                 rows.append([k,q['value'],r['value'],q['line'],r['line'],q['column'],r['column'],r['concept'],r['member']])
             if len(rows)<2:
+                unpaired('COMPARABLE_CASH_ROWS_UNAVAILABLE', len(gs))
                 continue
             states=[p['reconciliation_state'],c['reconciliation_state']]
             if not _CASH_REQUIRED<={r[0] for r in rows}:
@@ -354,9 +376,14 @@ def paired_groups(candidates):
         table.update(selection_version=VERSION,currency='KRW',unit_scale=scale,statement_basis='consolidated',
             prior_period=p['period'][1:],current_period=c['period'][1:],unit_labels=[p['unit_label'],c['unit_label']],
             scope='REPORTED_COMPARATIVE_NOTE_CONTEXT_ONLY_NO_DIRECTION_OR_VALUATION_DENOMINATOR')
+        if diagnostics is not None:
+            diagnostics['eligible_paired_group_count'] += 1
+            # Equally scoped but lower-ranked alternative tables are not added.
+            unpaired('LOWER_RANKED_ALTERNATIVE_PERIOD_GROUP', len(gs)-2)
         # Row lines + source XML hash locate original amounts. Preserve all
         # rows in a selected group, never squeeze out a negative component.
         if len(encoded(table)) > _MAX_GROUP_BYTES:
+            omitted('GROUP_SOURCE_BYTE_LIMIT')
             continue
         line=min(r['line'] for g in (p,c) for v in g['metrics'].values()
                  for r in (v['rows'] if kind=='SEGMENT' else [v]))
@@ -372,12 +399,28 @@ def paired_groups(candidates):
         n=len(encoded(row)); m=len(encoded(model_table(row['comparison_table'])))
         if n+size<=_MAX_TOTAL_BYTES and m+model_size<=_MAX_MODEL_BYTES:
             selected.append(row);size+=n;model_size+=m
+        else:
+            omitted('TOTAL_SOURCE_BYTE_LIMIT' if n+size>_MAX_TOTAL_BYTES else 'TOTAL_MODEL_BYTE_LIMIT')
+    if diagnostics is not None:
+        diagnostics['selected_group_count']=len(selected)
+        # Omit zero-valued reason keys; all recorded reasons describe observed exclusions.
+        diagnostics['period_candidate_exclusion_reasons']={
+            key:value for key,value in diagnostics['period_candidate_exclusion_reasons'].items() if value}
     return selected
 
 
-def collect_groups(doc, first, last, term, lineno, proofs):
+def collect_groups(doc, first, last, term, lineno, proofs, *, diagnostics=None):
     from app.services.dart_business_report import _areas, _scoped, _blocks, _grid, plain
     candidates=[]
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics.update(version=COVERAGE_VERSION,
+            scope='VERIFIED_DOCUMENT_SCOPED_COMPARATIVE_TABLE_SELECTION',
+            numeric_or_valuation_authority=False, examined_table_count=0,
+            tables_with_period_candidates=0,
+            comparison_proof_status='AVAILABLE' if proofs else 'UNAVAILABLE',
+            selection_limits=dict(group_source_bytes=_MAX_GROUP_BYTES,
+                total_source_bytes=_MAX_TOTAL_BYTES, total_model_bytes=_MAX_MODEL_BYTES))
     for chapter, sub, start, stop in _areas(doc):
         for section, scope, a, b in _scoped(doc, chapter, sub, start, stop,
                                             economic_tables=True, comparison_tables=True):
@@ -392,14 +435,25 @@ def collect_groups(doc, first, last, term, lineno, proofs):
                     continue
                 rows=_grid(doc[x:y],x,lineno)
                 if not rows:
+                    if diagnostics is not None:
+                        diagnostics['examined_table_count'] += 1
                     prev=[];continue
                 head=' '.join(dict.fromkeys(c.text for row in rows for c in row)) if len(rows)<=2 else ''
                 if len(head)<=220 and '단위' in head and not re.search(r'\d[,.]\d{3}',head):
                     prev=(prev+[head])[-2:];continue
+                count_before=len(candidates)
                 candidates.extend(segment_candidates(rows,section,prev,first,last,term,proofs))
                 candidates.extend(cash_candidates(rows,section,prev,first,last,term,proofs))
+                if diagnostics is not None:
+                    diagnostics['examined_table_count'] += 1
+                    diagnostics['tables_with_period_candidates'] += int(len(candidates)>count_before)
                 prev=[]
-    return paired_groups(candidates)
+    groups=paired_groups(candidates, diagnostics=diagnostics)
+    if diagnostics is not None:
+        diagnostics['tables_without_period_candidates']=(diagnostics['examined_table_count']
+            - diagnostics['tables_with_period_candidates'])
+        verify_comparison_coverage(diagnostics)
+    return groups
 
 
 def model_table(table):
@@ -454,16 +508,85 @@ def display_table(table):
     return '\n'.join(lines)
 
 
+def verify_comparison_coverage(value):
+    """Validate descriptive selection counts, never a completeness or value grant."""
+    counters={'examined_table_count','tables_with_period_candidates','tables_without_period_candidates',
+        'candidate_period_group_count','unpaired_period_group_count','eligible_paired_group_count',
+        'selected_group_count','excluded_group_count'}
+    fields=counters | {'version','scope','numeric_or_valuation_authority','comparison_proof_status',
+        'selection_limits','period_candidate_exclusion_reasons','exclusion_reasons'}
+    if (not isinstance(value, dict) or set(value)!=fields or value.get('version')!=COVERAGE_VERSION
+            or value.get('scope')!='VERIFIED_DOCUMENT_SCOPED_COMPARATIVE_TABLE_SELECTION'
+            or value.get('numeric_or_valuation_authority') is not False
+            or value.get('comparison_proof_status') not in ('AVAILABLE','UNAVAILABLE')
+            or any(type(value[k]) is not int or value[k]<0 for k in counters)
+            or value.get('selection_limits')!=dict(group_source_bytes=_MAX_GROUP_BYTES,
+                total_source_bytes=_MAX_TOTAL_BYTES,total_model_bytes=_MAX_MODEL_BYTES)):
+        raise ValueError('dart_comparative_coverage_invalid')
+    permitted={
+        'period_candidate_exclusion_reasons':{'UNPAIRED_OR_AMBIGUOUS_PERIOD_GROUP',
+            'PRIOR_YEAR_PERIOD_UNMATCHED','COMPARABLE_MEASURE_OR_MEMBER_UNAVAILABLE',
+            'COMPARABLE_CASH_ROWS_UNAVAILABLE','LOWER_RANKED_ALTERNATIVE_PERIOD_GROUP'},
+        'exclusion_reasons':{'GROUP_SOURCE_BYTE_LIMIT','TOTAL_SOURCE_BYTE_LIMIT','TOTAL_MODEL_BYTE_LIMIT'},
+    }
+    for key, allowed in permitted.items():
+        reasons=value[key]
+        if (not isinstance(reasons,dict) or set(reasons)-allowed
+                or any(type(n) is not int or n<=0 for n in reasons.values())):
+            raise ValueError('dart_comparative_coverage_invalid')
+    if (value['examined_table_count']!=value['tables_with_period_candidates']+value['tables_without_period_candidates']
+            or value['candidate_period_group_count']!=2*value['eligible_paired_group_count']+value['unpaired_period_group_count']
+            or value['eligible_paired_group_count']!=value['selected_group_count']+value['excluded_group_count']
+            or value['unpaired_period_group_count']!=sum(value['period_candidate_exclusion_reasons'].values())
+            or value['excluded_group_count']!=sum(value['exclusion_reasons'].values())):
+        raise ValueError('dart_comparative_coverage_counts_changed')
+    return value
+
+
+def display_comparison_coverage(value):
+    verify_comparison_coverage(value)
+    lines=[('공시 비교표 점검 범위 · 검증된 이 문서의 연결 부문·현금흐름 주석에서 '
+        f"표 {value['examined_table_count']}개를 검사했습니다. "
+        f"기간 후보 {value['candidate_period_group_count']}개, "
+        f"당기·전기 비교 적격 그룹 {value['eligible_paired_group_count']}개 중 "
+        f"{value['selected_group_count']}개를 전달했습니다.")]
+    if value['tables_without_period_candidates']:
+        lines.append(f"검사한 표 중 {value['tables_without_period_candidates']}개는 이 선택 경로의 적격 기간 후보가 없었습니다. "
+                     '자료 부재나 전체 주석 검토 완료를 의미하지 않습니다.')
+    if value['unpaired_period_group_count']:
+        lines.append(f"기간 후보 {value['unpaired_period_group_count']}개는 대응 기간·계정·부문 대조 또는 대안 표 선택 조건에서 제외됐습니다.")
+    labels={'GROUP_SOURCE_BYTE_LIMIT':'개별 원표 크기 한도',
+            'TOTAL_SOURCE_BYTE_LIMIT':'원표 합계 크기 한도',
+            'TOTAL_MODEL_BYTE_LIMIT':'모델 전달 표 합계 크기 한도'}
+    if value['exclusion_reasons']:
+        details=' · '.join(f'{labels[key]} {n}개' for key,n in sorted(value['exclusion_reasons'].items()))
+        lines.append(f"자료 전달 제한 · 비교 적격 그룹 {value['excluded_group_count']}개 제외: {details}. "
+                     '해당 표를 부분 삭제해 재구성하거나 누락 내용을 추정하지 않았습니다.')
+    if value['comparison_proof_status']=='UNAVAILABLE':
+        lines.append('연결 재무제표에서 이 비교표에 필요한 기간·계정 대조 근거를 확정하지 못했습니다.')
+    lines.append('이 수치는 자료 선택 과정의 기록이며, 회사의 실적 수치나 사업 판단 근거가 아닙니다.')
+    return '\n'.join(lines)
+
+
+def verify_fy1_chronology_marker(context):
+    if ('fy1_filing_chronology_version' in context
+            and context['fy1_filing_chronology_version']!=FY1_CHRONOLOGY_VERSION):
+        raise ValueError('fy1_filing_chronology_version_unknown')
+
+
 def fy1_vintage_note(context):
     """Read already-qualified B2 FY1 metadata, not a new valuation source.
 
     An interim disclosure after the estimate is a chronology warning only.
     No inferred Q4, normalized earnings, fiscal-year conversion, or new PE.
-    This renderer supplement is opt-in for new Batch 2 observations only.
+    New requests opt in independently of business-table availability. Existing
+    requests without that marker retain the original Batch 2 table opt-in.
     """
+    verify_fy1_chronology_marker(context)
     try:
-        if not any(r.get('observation', {}).get('selection_version') == VERSION
-                   for r in context.get('economic_context', {}).get('observations', ())):
+        if ('fy1_filing_chronology_version' not in context
+                and not any(r.get('observation', {}).get('selection_version') == VERSION
+                   for r in context.get('economic_context', {}).get('observations', ()))):
             return None
         facts = context.get('qualified_usable_valuation_facts', {})
         items = [(ref, r) for ref, r in facts.items() if r.get('metric') == 'CURRENT_FY1_FPER'

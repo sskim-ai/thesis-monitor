@@ -138,7 +138,18 @@ def test_exact_owner_routes_to_common_model_validate_render(tmp_path, monkeypatc
         assert finding['current']['action']==action
         assert finding['review']['state']==action
         assert finding['adjudication']['output']==reviewed_output(private,action)
-        assert finding['adjudication']['request_context_sha256']==digest(private)
+        from app.services.exact_research_holder_review import enrich_context
+        from app.services.new_buyer_request_owner import semantic_input
+        request_file, = (tmp_path/'common').glob('unified-snapshot-runs/*/b2/*/request.json')
+        request = json.loads(request_file.read_bytes())
+        frozen_private = semantic_input(request)['personal_holder_context']
+        expected_private = private
+        if quantitative := frozen_private.get('quantitative_context'):
+            expected_private = enrich_context(private, quantitative['reference_price'],
+                selected_entry_scenario=quantitative['selected_entry_scenario'])
+        assert frozen_private==expected_private
+        assert finding['adjudication']['request_context_sha256']==digest(frozen_private)
+        assert finding['adjudication']['b2_request_sha256']==digest(request)
         if private['projection']['context']['future_scenarios']:
             assert '미래 가정 1:' in finding['text']
             assert '미체결·체결 전 조건 실패 시 추가 거래는 없습니다.' in finding['text']

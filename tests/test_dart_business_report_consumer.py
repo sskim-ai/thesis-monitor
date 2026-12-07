@@ -83,12 +83,23 @@ def test_original_and_business_context_mix_and_keep_separate_permissions(tmp_pat
     ref = measures['utilization_rate']['ref_id']
     output = dict(valuation_context=dict(business_evidence_refs=[reported['ref_id'], ref]))
     cited = _cited_filing_rows(dict(economic_context=model), output, stocks)
+    selection, = [r for r in rows if r['observation'].get('classification') == 'SOURCE_SELECTION_DIAGNOSTIC']
+    selection_rows = [r for r in cited if selection['ref_id'] in r.source_fact_ids]
+    assert len(selection_rows) == 1 and not selection_rows[0].numeric_registry_keys
+    assert '표 0개' in selection_rows[0].text
+    cited = [r for r in cited if selection['ref_id'] not in r.source_fact_ids]
     assert len(cited)==2
     assert '계획입니다' in cited[0].text and '전망·계획' in cited[0].text
     assert '80%' in cited[1].text and '2026-01-01~2026-06-30' in cited[1].text
     assert cited[1].numeric_registry_keys == (ref+':fields.utilization_rate',)
     assert 'KRW' not in cited[1].text
-    assert not _cited_filing_rows(dict(economic_context=model), dict(valuation_context=dict(business_evidence_refs=[])), stocks)
+    assert _cited_filing_rows(dict(economic_context=model), dict(valuation_context=dict(business_evidence_refs=[])), stocks) == selection_rows
+    # A retained Source without the new selection receipt renders exactly its
+    # two previous substantive rows and creates no diagnostic on lookup.
+    retained_stocks = view([r for r in rows if r['ref_id'] != selection['ref_id']])
+    retained_model = economic_context(retained_stocks, ctx, {})
+    assert _cited_filing_rows(dict(economic_context=retained_model), output, retained_stocks) == cited
+    assert not _cited_filing_rows(dict(economic_context=retained_model), dict(valuation_context=dict(business_evidence_refs=[])), retained_stocks)
 
 
 def test_dart_numeric_citation_requires_measured_field_same_owner_and_signed_content(tmp_path):

@@ -197,7 +197,9 @@ def _quality_judgment_schema(context: Mapping[str, object]) -> dict[str, object]
 def _archetype_context_refs(context):
     assessment = context['business_assessment']
     return sorted({ref for row in assessment['facets'] + assessment['risk_materiality']
-                   for ref in row['evidence_refs']} | {r['ref_id'] for r in context.get('filing_context_only', ())})
+                   for ref in row['evidence_refs']} | {r['ref_id'] for r in context.get('filing_context_only', ())
+                       if not (isinstance(r.get('observation'), dict)
+                               and r['observation'].get('classification') == 'SOURCE_SELECTION_DIAGNOSTIC')})
 
 
 def _pass_a_row_schema(

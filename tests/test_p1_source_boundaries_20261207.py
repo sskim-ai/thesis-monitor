@@ -105,7 +105,7 @@ def test_quality_v1_preserved_v2_partial_report_and_hash():
     context['source_quality_context']=old
     assert quality.verify(context)==old
     quality.attach(context); new=quality.verify(context)
-    assert new['contract']==quality.CONTRACT_V2 and len(quality.limitation_periods(new))==1
+    assert new['contract']==quality.CONTRACT_V3 and len(quality.limitation_periods(new))==1
     assert 'BB_300_3.33_MID' in '\n'.join(quality.presentation_lines(new))
     assert '완료봉 299개' in '\n'.join(quality.presentation_lines(new))
     quality.verify_projection(new,ticker='066570')

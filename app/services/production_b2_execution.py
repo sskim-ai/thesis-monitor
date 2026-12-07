@@ -49,12 +49,18 @@ _HANDOFF_VALIDATOR_PINS = {
 def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
+    from app.services.b2_batch3_archive_pins import has_followup_marker, reviewed_archive_pins as batch3_pins
 
-    if current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context') is not None:
+    if has_followup_marker(current):
         return set()
+    cumulative = batch3_pins(request, current)
+
+    review = current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context')
+    if review is not None:
+        return cumulative
     if 'source_quality_context' in current or '-source-quality-v1' in current.get('prompt_version', ''):
-        return reviewed_archive_pins(request)
-    baseline = reviewed_archive_pins(request)
+        return reviewed_archive_pins(request) | cumulative
+    baseline = reviewed_archive_pins(request) | cumulative
     if economic_contract.QUALITY_CONTEXT_PROMPT_SUFFIX in current.get('prompt_version', ''):
         # Pre-Q01 quality requests have their own reviewed archive pins. New
         # source-quality requests have none and must match current ownership.
@@ -139,6 +145,53 @@ def parse_authorization(value, *, execution_profile=None):
     return cls.model_validate(value)
 
 
+
+def _validator_components(request, current, *, prior_batch3a=False):
+    if prior_batch3a:
+        from app.services.b2_batch3_archive_pins import reviewed_components
+        return reviewed_components(request, current, release='BATCH3A')
+    validators = [file_sha(canonical), file_sha(economic_contract), file_sha(wire_contract)]
+    if canonical.is_compact(request):
+        from app.services import model_input_projection
+
+        validators.extend((file_sha(compact), file_sha(model_input_projection)))
+    if 'valuation_method_owner' in current or 'valuation_method_catalog' in current:
+        from app.services import valuation_method_owner, valuation_method_scenarios, valuation_history_windows
+
+        validators.extend((file_sha(valuation_method_owner),
+                           file_sha(valuation_method_scenarios), file_sha(valuation_history_windows)))
+        from app.services import economic_review_context
+        if current.get('valuation_method_owner', {}).get('inputs', {}).get(
+                'economic_review_context', {}).get('version') == economic_review_context.VERSION:
+            validators.append(file_sha(economic_review_context))
+        from app.services import economic_entry_review
+        review_context = current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context') or {}
+        if 'post_selection_presentation_version' in review_context:
+            marker = economic_entry_review.presentation_version(current['valuation_method_owner']['inputs'])
+            if marker not in economic_entry_review.SUPPORTED_OWNED_PRESENTATION_VERSIONS:
+                raise ValueError('economic_entry_presentation_version_invalid')
+            validators.append(file_sha(economic_entry_review))
+    if 'fy1_filing_chronology_version' in current:
+        from app.services import dart_batch2_context
+        validators.append(file_sha(dart_batch2_context))
+    if (current.get('source_quality_context') or {}).get('contract') == 'source-quality-presentation-v3':
+        from app.services import source_quality_presentation
+        validators.append(file_sha(source_quality_presentation))
+    if 'personal_holder_context' in current:
+        from app.services import exact_research_holder_review
+
+        validators.append(file_sha(exact_research_holder_review))
+        if 'quantitative_context' in current['personal_holder_context']:
+            from app.services import exact_research_holder_quantitative, research_holder_math
+
+            validators.extend(file_sha(module) for module in (
+                exact_research_holder_quantitative, research_holder_math))
+    if 'entry_execution_context' in current:
+        from app.services import entry_execution_context
+
+        validators.append(file_sha(entry_execution_context))
+    return validators
+
 def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256,
                  core_sha256, pass_a_sha256, pass_b_sha256, retries=None, source_generation_id=None,
                  execution_profile=None):
@@ -158,33 +211,7 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
             or authority.get("pass_a") != pass_a_sha256
             or authority.get("accepted_b") != pass_b_sha256):
         raise ValueError("production_b2_current_authority_mismatch")
-    validators = [file_sha(canonical), file_sha(economic_contract), file_sha(wire_contract)]
-    if canonical.is_compact(request):
-        from app.services import model_input_projection
-
-        validators.extend((file_sha(compact), file_sha(model_input_projection)))
-    if 'valuation_method_owner' in current or 'valuation_method_catalog' in current:
-        from app.services import valuation_method_owner, valuation_method_scenarios, valuation_history_windows
-
-        validators.extend(file_sha(module) for module in (
-            valuation_method_owner, valuation_method_scenarios, valuation_history_windows))
-        from app.services import economic_review_context
-        if current.get('valuation_method_owner', {}).get('inputs', {}).get(
-                'economic_review_context', {}).get('version') == economic_review_context.VERSION:
-            validators.append(file_sha(economic_review_context))
-    if 'personal_holder_context' in current:
-        from app.services import exact_research_holder_review
-
-        validators.append(file_sha(exact_research_holder_review))
-        if 'quantitative_context' in current['personal_holder_context']:
-            from app.services import exact_research_holder_quantitative, research_holder_math
-
-            validators.extend(file_sha(module) for module in (
-                exact_research_holder_quantitative, research_holder_math))
-    if 'entry_execution_context' in current:
-        from app.services import entry_execution_context
-
-        validators.append(file_sha(entry_execution_context))
+    validators = _validator_components(request, current)
     return cls(
         generation_id=generation_id, source_generation_id=source_generation_id,
         ticker=current["ticker"], security_id=current["security_id"],

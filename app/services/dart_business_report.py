@@ -388,7 +388,8 @@ def _select(candidates, limit):
     return selected
 
 
-def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, revenue_periods=None, comparison_proofs=None) -> dict:
+def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, revenue_periods=None,
+                               comparison_proofs=None, comparison_diagnostics=False) -> dict:
     doc = xml.decode("utf-8-sig")
     if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", doc, re.I):
         raise ValueError("dart_report_doctype")
@@ -517,9 +518,12 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
             used += cost
     result = dict(period_start=start, period_end=end, sections=sections,
                   texts=_select(texts, 8), numbers=selected)
-    if comparison_proofs:
+    if comparison_proofs or comparison_diagnostics:
         from app.services.dart_batch2_context import collect_groups
-        groups = collect_groups(doc, start, end, term, lineno, comparison_proofs)
+        diagnostic = {} if comparison_diagnostics else None
+        groups = collect_groups(doc, start, end, term, lineno, comparison_proofs or {}, diagnostics=diagnostic)
         if groups:
             result['texts'].extend(groups)
+        if diagnostic is not None:
+            result['comparison_coverage'] = diagnostic
     return result
