@@ -48,9 +48,10 @@ _HANDOFF_VALIDATOR_PINS = {
 
 def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
-    if 'source_quality_context' in current or '-source-quality-v1' in current.get('prompt_version', ''):
-        return set()
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
+
+    if 'source_quality_context' in current or '-source-quality-v1' in current.get('prompt_version', ''):
+        return reviewed_archive_pins(request)
     baseline = reviewed_archive_pins(request)
     if economic_contract.QUALITY_CONTEXT_PROMPT_SUFFIX in current.get('prompt_version', ''):
         # Pre-Q01 quality requests have their own reviewed archive pins. New
