@@ -202,6 +202,9 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
         context_authority_sha256=digest(context['source_evidence_binding']),
         business_descriptions=descriptions,
         methods=method_registry(subject, denominators, history_status=history_status))
+    from app.services.economic_review_context import VERSION
+    value['economic_review_context'] = dict(version=VERSION, chart_reference=
+        dict(value=view.price, session=view.price_session.isoformat(), currency=view.currency))
     return _seal(value)
 
 
@@ -224,7 +227,19 @@ def model_inputs(inputs):
         for row in value['evidence']:
             if row['ref_id'].startswith('economic-assessment:'):
                 row['statement'] = descriptions[row['ref_id']]['statement']
+    review = _quote_review(inputs, inputs['denominators'])
+    if review is not None:
+        value['economic_review_context'] = review
     return value
+
+
+def _quote_review(inputs, denominators):
+    from app.services.economic_review_context import VERSION, quote_diagnostics
+    review = inputs.get('economic_review_context') or {}
+    if review.get('version') != VERSION:
+        return None
+    return dict(version=VERSION, quote_diagnostics=quote_diagnostics(inputs['subject'], denominators,
+        inputs['current_prices'], review['chart_reference']))
 
 
 def _typed(inputs):
@@ -412,6 +427,21 @@ def _visible_review_audit(bundle, typed, catalog):
     return rows
 
 
+def _visible_economic_review(bundle, typed, catalog):
+    from app.services.economic_review_context import assumption_diagnostics
+    review = _quote_review(bundle['inputs'], [r.model_dump(mode='json') for r in typed['denominators']])
+    if review is None:
+        return None
+    rows = review['quote_diagnostics']
+    quotes = {r['denominator_ref']: r for r in rows}
+    scenarios = []
+    for candidate in catalog['candidates']:
+        result = assumption_diagnostics(candidate, quotes.get(candidate['denominator']['ref_id'], {}))
+        if result is not None:
+            scenarios.append(result)
+    return dict(version=review['version'], quote_diagnostics=rows, assumption_diagnostics=scenarios)
+
+
 def attach_semantic(model_input, bundle):
     verify_bundle(bundle, authority=model_input['authority_digests'])
     if (bundle['ticker'], bundle['source_generation'], bundle['inputs']['subject']['security_id']) != (
@@ -422,6 +452,8 @@ def attach_semantic(model_input, bundle):
     model_input['valuation_method_catalog'] = catalog
     if bundle.get('method_review_version') == REVIEW_VERSION:
         catalog['method_review_audit'] = _visible_review_audit(bundle, typed, catalog)
+    if (review := _visible_economic_review(bundle, typed, catalog)) is not None:
+        catalog['economic_review_diagnostics'] = review
     model_input['prompt_version'] += '-economic-method-v1'
     model_input['schema_version'] += '-economic-method-v1'
 
@@ -431,6 +463,8 @@ def verify_semantic(model_input):
     typed, catalog = _b2_catalog(bundle, model_input)
     if bundle.get('method_review_version') == REVIEW_VERSION:
         catalog['method_review_audit'] = _visible_review_audit(bundle, typed, catalog)
+    if (review := _visible_economic_review(bundle, typed, catalog)) is not None:
+        catalog['economic_review_diagnostics'] = review
     if model_input['valuation_method_catalog'] != catalog:
         raise ValueError('valuation_method_visible_catalog_changed')
     return typed
@@ -440,7 +474,7 @@ def accept_selection(selection, model_input):
     typed = verify_semantic(model_input)
     bundle = model_input['valuation_method_owner']
     selected = Selection.model_validate(selection)
-    catalog = {k: v for k, v in model_input['valuation_method_catalog'].items() if k != 'method_review_audit'}
+    catalog = {k: v for k, v in model_input['valuation_method_catalog'].items() if k not in ('method_review_audit', 'economic_review_diagnostics')}
     candidate = next((r for r in catalog['candidates'] if r['candidate_id'] == selected.candidate_id), None)
     quote = (bundle['inputs']['current_prices'].get(candidate['denominator']['ref_id']) if candidate else None)
     result = accept_method_selection(selected, catalog,
@@ -454,6 +488,16 @@ def accept_selection(selection, model_input):
         selection=selected.model_dump(mode='json'), action_authority=False)
     if bundle.get('method_review_version') == REVIEW_VERSION:
         result['method_review_audit'] = deepcopy(model_input['valuation_method_catalog']['method_review_audit'])
+    review = model_input['valuation_method_catalog'].get('economic_review_diagnostics')
+    if review is not None:
+        different = {r['denominator_ref'] for r in review['quote_diagnostics']
+                     if r['chart_relationship'] == 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED'}
+        result['economic_review_context'] = dict(version=review['version'],
+            quote_diagnostics=deepcopy(review['quote_diagnostics']),
+            basis_evidence_refs=sorted({ref for r in typed['denominators'] if r.ref_id in different
+                                        for ref in r.evidence_refs}),
+            assumption_diagnostics=[deepcopy(r) for r in review['assumption_diagnostics']
+                                    if result['candidate'] and r['candidate_id'] == selected.candidate_id])
     return result
 
 
@@ -467,6 +511,17 @@ def presentation_lines(value, *, compact=False):
     if value is None:
         return []
     candidate = value['candidate']
+    diagnostics = value.get('economic_review_context', {}).get('quote_diagnostics', ())
+    basis_lines = []
+    for row in value.get('economic_review_context', {}).get('assumption_diagnostics', ()):
+        if row.get('growth_funding_question') == 'FULL_PAYOUT_POSITIVE_GROWTH_REQUIRES_SEPARATE_SUPPORT' and not compact:
+            basis_lines.append('모델 가정 점검 · 전액 배당 가정과 양의 성장률은 별도의 성장 재원 근거가 필요합니다.')
+        if row.get('exceeds_one') and row.get('implied_parameter') == 'PAYOUT_FRACTION' and not compact:
+            basis_lines.append('모델 가정 점검 · 기준 요구수익률·성장률에서 현재 가치평가용 가격을 설명하려면 '
+                '추정 이익 전액을 초과하는 배당 가정이 필요합니다. 실제 배당 예측은 아닙니다.')
+    if not compact and any(r['chart_relationship'] == 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED' for r in diagnostics):
+        basis_lines.append('가격 기준 제한 · 가치평가용 적격 종가와 차트 가격이 다릅니다. '
+            '세션·조정 기준 동등성은 이 진단으로 확인되지 않으므로 이 수치만으로 직접 결합할 수 없습니다.')
     if candidate is None:
         if not value.get('method_review_audit'):
             return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
@@ -483,7 +538,7 @@ def presentation_lines(value, *, compact=False):
                     lines.append(f"{labels[row['method_id']]}: 제안의 근거·가정 검증 미통과")
                 elif row['state'] == 'REVIEW_SOURCE_RESTRICTED':
                     lines.append(f"{labels[row['method_id']]}: 허용된 근거 범위에서 설명 재검토 필요")
-        return lines
+        return lines + basis_lines
     from app.services.price_structure_v3_renderer_service import _price_display
     currency = candidate['subject']['currency']
     def price(v):
@@ -519,7 +574,7 @@ def presentation_lines(value, *, compact=False):
                 parts.append(f'{labels[field]} {numeric:.2f}{unit}')
             detail.append(f"모델 가정({names[boundary]}): " + ' · '.join(parts))
         detail.append(f"가정별 산출값: {price(low)} / {price(base)} / {price(high)}")
-    return [line, *detail,
+    return [line, *detail, *basis_lines,
         '채택 근거: ' + value['selection']['rationale'],
         *(['가정 무효 조건: ' + '; '.join(candidate['invalidators'])] if candidate['invalidators'] else []),
         '현재가·기술 조건·사업 위험은 별도 판단하며 즉시 매수 권한은 부여하지 않습니다.']

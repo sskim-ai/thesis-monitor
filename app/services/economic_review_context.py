@@ -1,0 +1,172 @@
+"""Batch 3A: bounded, read-only diagnostics over existing owned operands."""
+from decimal import Decimal, InvalidOperation, localcontext
+import math
+
+VERSION = 'ECONOMIC_REVIEW_CONTEXT_V1'
+B_GUIDANCE = """For economic_review_context V1, separately consider representative earnings,
+forecast vintage, cyclicality, business changes, margins, cash conversion and capital
+allocation. Use the same-period, same-security evidence, including the actual reported
+EPS comparisons and segment/cash notes when present. A very low forward multiple may
+reflect peak earnings rather than sustainable earning power. Do not synthesize normal
+EPS from FY1, multiply a cumulative EPS into an annual estimate, assume a stable ROE,
+or manufacture missing payout, discount or growth assumptions. If using the existing
+FY1 payout or common-book ROE method, explain which observed economic evidence supports
+each model assumption, how reinvestment could fund growth and why adverse evidence does
+not invalidate the range. If evidence is insufficient, keep the reasoned nonproposal.
+Owned quote multiples below are arithmetic reference only; not normalized multiples,
+new facts, or evidence IDs. Do not infer equivalence of adjusted chart and economic
+quote even if their numbers coincide. Never combine an economic boundary and chart RR
+without an existing authorized price-basis comparison. Distinguish assumption-derived
+ranges from historical reference and preferred entry; no new decision authority."""
+B2_GUIDANCE = """For economic review V1, distinguish a structurally sustainable earning base from
+cyclical, unusual, or not-yet-realized earnings. Explain why the supported valuation
+method and its assumptions fit or why it should be declined; a low FY1 multiple alone
+is not a conclusion. Do not upgrade a missing denominator or choose a target multiple
+just to obtain a price. Keep the current chart scenario, intervening role-unconfirmed
+barriers, and hypothetical support-entry scenario distinct. Explain why the farther
+eligible target is appropriate, the intermediate path and what would change it. A
+nearer observed barrier is not automatically an ENTRY resistance. Do not invent a new
+stop, target, ATR or price basis, or combine a different-session/adjustment quote with
+chart entry. Deterministic presentation owns intermediate barrier sensitivity numbers;
+do not repeat or invent those numbers in prose. economic_review_diagnostics contains
+only eligible source-bound arithmetic and model-assumption sensitivity. When an implied
+payout exceeds all estimated earnings under the chosen base return/growth assumption,
+explain its limitation; the assumed required ROE is not observed ROE. Positive growth
+with full payout requires a separate funding explanation. These checks are not vetoes,
+new facts, or additional price targets. No automatic change in timing, holder
+or action authority."""
+
+
+def _positive(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        return None
+    try:
+        d = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return d if d.is_finite() and d > 0 else None
+
+
+def _rounded(value):
+    # A context-only diagnostic must never fail an otherwise qualified source
+    # due to extreme magnitudes or JSON-inexpressible arithmetic.
+    try:
+        amount = float(value)
+        return round(amount, 4) if math.isfinite(amount) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def quote_diagnostics(subject, denominators, prices, chart):
+    """Only arithmetic on matching, positive, method-owned completed quotes.
+
+    The chart comparison is an observation, never evidence of equivalent basis.
+    """
+    rows = []
+    for d in denominators:
+        if d.get('subject') != subject or d.get('kind') not in ('FY1_EPS', 'BPS'):
+            continue
+        if (not d.get('observed_on') or d['observed_on'] > subject['assessment_date']
+                or (d['kind'] == 'FY1_EPS') != (d.get('origin') == 'REPORTED_ESTIMATE')):
+            continue
+        denominator = _positive(d.get('value'))
+        if denominator is None:
+            continue
+        quote = prices.get(d['ref_id']) or {}
+        price = _positive(quote.get('value'))
+        same_scope = quote.get('subject') == subject and quote.get('observed_on') == subject['completed_session']
+        row = dict(denominator_ref=d['ref_id'], kind=d['kind'],
+                   quote_state='CONFLICT' if same_scope and quote.get('status') == 'CONFLICT' else 'UNAVAILABLE',
+                   chart_relationship='UNAVAILABLE', combined_price_authority=False)
+        if (quote.get('subject') == subject and quote.get('status') == 'QUALIFIED_COMPLETED_CLOSE'
+                and quote.get('observed_on') == subject['completed_session'] and price is not None):
+            with localcontext() as ctx:
+                ctx.prec = 50
+                row.update(quote_state='QUALIFIED_COMPLETED_CLOSE', quote_value=float(price),
+                           arithmetic_multiple=_rounded(price/denominator))
+            chart_price = _positive(chart.get('value'))
+            if (chart_price is not None and chart.get('session') == subject['completed_session']
+                    and chart.get('currency') == subject['currency']):
+                row['chart_relationship'] = ('SAME_NUMBER_NOT_BASIS_PROOF' if chart_price == price
+                                             else 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED')
+        rows.append(row)
+    return rows
+
+
+def barrier_sensitivity(scenario):
+    """Fixed-stop sensitivity for a distinct, still unconfirmed intermediate obstacle.
+
+    Caller must first validate all five operands against its exact chart registry.
+    Never promotes a barrier to eligible resistance or changes the original scenario.
+    """
+    basis = scenario.get('possible_current_barrier_basis')
+    if (not isinstance(basis, dict) or basis.get('timeframe') not in ('daily', 'weekly', 'monthly')
+            or basis.get('role_basis') != 'ROLE_TRANSITION_UNCONFIRMED'):
+        return None
+    p, stop, target, low, high = map(_positive, (scenario.get('reference_price'),
+        scenario.get('invalidation'), scenario.get('current_target'), basis.get('zone_low'), basis.get('zone_high')))
+    if any(v is None for v in (p, stop, target, low, high)) or _positive(scenario.get('possible_current_barrier')) != low or not stop < p < low <= high < target:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 50
+        return dict(rr_low=(low-p)/(p-stop), rr_high=(high-p)/(p-stop),
+                    timeframe=basis['timeframe'])
+
+
+def rr_display(value):
+    # The UI must not round a sub-two result into a qualifying signal.
+    return '2배 미만(반올림 경계)' if value < 2 and f'{value:.2f}' == '2.00' else f'{value:.2f}배'
+
+
+def assumption_diagnostics(candidate, quote):
+    """Reverse check of the existing *base model assumption*, not a valuation model.
+
+    P/E × (r−g) is the payout implied by the method's owned quote.
+    g + P/B × (r−g) is the ROE implied by that quote. No inference when
+    current quote is unavailable; no use of adjusted chart price.
+    """
+    assumptions = candidate.get('assumptions') or {}
+    if assumptions.get('basis') != 'ECONOMIC_MECHANISM':
+        return None
+    base = (assumptions.get('scenarios') or {}).get('base') or {}
+    if base.get('unit') != 'DECIMAL_FRACTION':
+        return None
+    method = candidate.get('method_id')
+    denominator = candidate.get('denominator') or {}
+    if method not in ('FY1_EPS_MULTIPLE', 'BOOK_VALUE_MULTIPLE') or not candidate.get('candidate_id'):
+        return None
+    try:
+        r, g = (Decimal(str(base[k])) for k in ('required_return','sustainable_growth'))
+        if not r.is_finite() or not g.is_finite() or not 0 < r < 1 or not -1 < g < r:
+            return None
+    except (KeyError, InvalidOperation, ValueError):
+        return None
+    row = dict(candidate_id=candidate['candidate_id'], denominator_ref=denominator['ref_id'],
+               assumption_basis='BASE_MODEL_ASSUMPTION_ONLY', price_target_authority=False)
+    if method == 'FY1_EPS_MULTIPLE':
+        payout = _positive(base.get('payout_fraction'))
+        if payout is None or payout > 1:
+            return None
+        row['growth_funding_question'] = ('FULL_PAYOUT_POSITIVE_GROWTH_REQUIRES_SEPARATE_SUPPORT'
+                                          if payout == 1 and g > 0 else 'REINVESTMENT_SUPPORT_NOT_PROVEN')
+    else:
+        roe = _positive(base.get('sustainable_roe'))
+        if roe is None or roe >= 1 or roe <= g:
+            return None
+    if (quote.get('denominator_ref') != denominator['ref_id']
+            or quote.get('quote_state') != 'QUALIFIED_COMPLETED_CLOSE'):
+        return row
+    price, value = _positive(quote.get('quote_value')), _positive(denominator.get('value'))
+    if price is None or value is None:
+        return row
+    with localcontext() as ctx:
+        ctx.prec = 50
+        multiple = price/value
+        implied = multiple*(r-g) if method == 'FY1_EPS_MULTIPLE' else g+multiple*(r-g)
+        output = _rounded(implied)
+        if output is None:
+            return row
+        row.update(implied_parameter=('PAYOUT_FRACTION' if method == 'FY1_EPS_MULTIPLE' else 'ROE'),
+                   implied_value=output, value_kind='DERIVED_FROM_FACT_AND_BASE_ASSUMPTION',
+                   exceeds_one=(implied > 1))
+    return row

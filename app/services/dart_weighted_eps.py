@@ -6,7 +6,7 @@ import re
 from app.services.dart_business_report import _ATTR, _CELL, _ROW, _grid, plain
 from app.services.dart_business_tables import amount_digits, compact
 from app.services.dart_eps_evidence import _LINKED_RATIO, _ORDINARY, _table_header
-from app.services.dart_ttm_eps import _available
+from app.services.dart_filing_availability import _available
 
 
 METHOD = 'DART_TRAILING_WEIGHTED_ORDINARY_BASIC_EPS'

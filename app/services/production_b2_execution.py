@@ -50,6 +50,8 @@ def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
 
+    if current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context') is not None:
+        return set()
     if 'source_quality_context' in current or '-source-quality-v1' in current.get('prompt_version', ''):
         return reviewed_archive_pins(request)
     baseline = reviewed_archive_pins(request)
@@ -166,6 +168,10 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
 
         validators.extend(file_sha(module) for module in (
             valuation_method_owner, valuation_method_scenarios, valuation_history_windows))
+        from app.services import economic_review_context
+        if current.get('valuation_method_owner', {}).get('inputs', {}).get(
+                'economic_review_context', {}).get('version') == economic_review_context.VERSION:
+            validators.append(file_sha(economic_review_context))
     if 'personal_holder_context' in current:
         from app.services import exact_research_holder_review
 

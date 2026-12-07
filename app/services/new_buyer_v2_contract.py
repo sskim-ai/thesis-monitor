@@ -261,6 +261,10 @@ A denominator display alone neither selects a value scenario nor proves cheapnes
         if 'method_review_audit' in model_input.get('valuation_method_catalog', {}):
             from app.services.valuation_method_owner import B2_REVIEW_PROMPT
             prompt += '\n' + B2_REVIEW_PROMPT
+        from app.services.economic_review_context import VERSION, B2_GUIDANCE
+        if model_input['valuation_method_owner'].get('inputs', {}).get(
+                'economic_review_context', {}).get('version') == VERSION:
+            prompt += '\n' + B2_GUIDANCE
     if 'entry_execution_context' in model_input:
         prompt += '''
 The backend entry_execution_context uses the same selected candidate, target, stop,
