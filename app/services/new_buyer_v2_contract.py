@@ -12,6 +12,18 @@ SCHEMA_VERSION = 'newbuyer-b2-v2-closed-output-v1'
 BUSINESS_METHOD_PROMPT_SUFFIX = '-business-method-link-v1'
 DART_CONTRACT_CLAUSES_SUFFIX = '-dart-contract-clauses-v2'
 QUALITY_CONTEXT_PROMPT_SUFFIX = '-business-quality-v2'
+ECONOMIC_REASON_SUFFIX = '-economic-reason-v2'
+ECONOMIC_REASON_FORMAT = '''Write economic_reason as 3-4 complete Korean sentences, aiming for
+350-450 characters within its 600-character maximum; shorter is fine. State the
+current valuation judgment and NewBuyer stance first. Support them with the most
+material operating driver and its effect on earnings, cash or per-share value,
+then the strongest evidenced counterpoint and the condition that would change
+the economic judgment. Keep issuer attribution and period scope where material.
+Put method-by-method assumptions and limitations in the existing method review
+fields, not a second inventory in economic_reason. Use only supplied evidence;
+do not fill a missing driver or condition with invented facts. Prioritize a
+complete conclusion over covering every accounting caveat. Rewrite and shorten
+whole sentences before returning; never cut a sentence to meet the limit.'''
 PROMPT = '''Judge only the NewBuyer fundamental/valuation attractiveness in this frozen shadow request.
 Use only the provided qualified usable valuation facts. SUPPORTIVE, NEUTRAL and
 BURDENSOME are economic MODEL_JUDGED interpretations, not source facts.
@@ -78,6 +90,12 @@ changes the frozen economics, selected candidate, or backend price relation."""
 
 def c60_technical_input(model_input):
     return model_input.get('native_technical_context', {}).get('comparison_version') == 1
+
+
+def _economic_reason_v2(model_input):
+    return (model_input.get('step2_quality_version') == 1
+            and ECONOMIC_REASON_SUFFIX in model_input.get('prompt_version', '')
+            and ECONOMIC_REASON_SUFFIX in model_input.get('schema_version', ''))
 
 
 def prompt_for(model_input):
@@ -232,6 +250,9 @@ economic reason in economic_reason. If none is selectable, do not repeat
 backend source-availability or selection-restriction notices.
 Finish complete, concise Korean sentences well below the character limit.
 """
+        if _economic_reason_v2(model_input):
+            prompt = prompt.replace('Finish complete, concise Korean sentences well below the character limit.',
+                                    ECONOMIC_REASON_FORMAT)
     if BUSINESS_METHOD_PROMPT_SUFFIX in model_input.get('prompt_version', ''):
         prompt += '''
 Start economic_reason with a concrete operating driver and any evidenced counterpoint.
@@ -247,6 +268,9 @@ explain that limit without inventing a basis or repeating backend availability n
 Separate the current price judgment, any adopted historical scenario and the condition that
 would change the economic action. Keep Holder and technical timing independent.
 '''
+        if _economic_reason_v2(model_input):
+            prompt = prompt.replace('Start economic_reason with a concrete operating driver and any evidenced counterpoint.',
+                'Support economic_reason with a concrete operating driver and any evidenced counterpoint.')
     if QUALITY_CONTEXT_PROMPT_SUFFIX in model_input.get('prompt_version', ''):
         from app.services.business_quality_guidance import BUSINESS_QUALITY_GUIDANCE
         prompt += '\n' + BUSINESS_QUALITY_GUIDANCE + '''
@@ -516,6 +540,8 @@ def output_schema(model_input):
         if current:
             fields['economic_reason'] = dict(type='string', minLength=1,
                 maxLength=600 if model_input.get('step2_quality_version') == 1 else 360)
+            if _economic_reason_v2(model_input):
+                fields['economic_reason']['description'] = ECONOMIC_REASON_FORMAT
         if official_refs := official_valuation_refs(model_input):
             fields['official_valuation_refs'] = v1.obj(
                 {method: v1.refs(refs, 0) for method, refs in sorted(official_refs.items())})

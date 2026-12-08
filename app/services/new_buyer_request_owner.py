@@ -151,8 +151,8 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['schema_version'] += '-official-current'
     if step2_quality:
         model_input['step2_quality_version'] = 1
-        model_input['prompt_version'] += '-step2'
-        model_input['schema_version'] += '-step2'
+        model_input['prompt_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX
+        model_input['schema_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX
     if 'technical_flow_context' in subject:
         model_input['technical_flow_context'] = deepcopy(subject['technical_flow_context'])
     if 'native_technical_context' in subject:

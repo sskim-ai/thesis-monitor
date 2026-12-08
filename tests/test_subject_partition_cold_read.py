@@ -27,7 +27,8 @@ from tests.test_model_retry_v2 import admitted
 from tests.test_subject_partition_schedule import SUBJECTS, attempt_for, request_for
 
 
-def _cycle(tmp_path, *, retained=False, form_failure=False):
+def _cycle(tmp_path, *, retained=False, form_failure=False,
+           form_failure_raw=b'{not-json', core_output_projection=None):
     if retained:
         plan, budget, _, original = retained_fixture.admitted(tmp_path)
         rejected_stage = 'A'
@@ -44,6 +45,8 @@ def _cycle(tmp_path, *, retained=False, form_failure=False):
             continue
         inherited = slot.slot_id in budget.retained_slots
         request = requests.payload_for(plan, slot) if inherited else request_for(plan, budget, slot)
+        if slot.stage == 'CORE' and core_output_projection is not None:
+            request['output_projection'] = deepcopy(core_output_projection)
         scope = budget.bind_stage(slot.stage, request)
         batch = 1 if slot.stage == 'MARKET' else slot.batch_id
         folder = cycle/slot.stage.lower()/f'model-{batch}'
@@ -51,6 +54,8 @@ def _cycle(tmp_path, *, retained=False, form_failure=False):
         raw = encoded(output)
         row = dict(batch=batch, subjects=scope['subjects'], output=output,
                    payload_sha256=request['payload_sha256'], raw_sha256=sha256(raw).hexdigest())
+        if 'output_projection' in request:
+            row['output_projection'] = deepcopy(request['output_projection'])
         if inherited:
             retained_fixture.inherit(budget, slot, scope)
             lineage = retained_fixture.lineage(budget.retained_slots[slot.slot_id], plan.cohort.run_id)
@@ -67,7 +72,7 @@ def _cycle(tmp_path, *, retained=False, form_failure=False):
                 rejected = {t: dict(classification='RESPONSE_FORM_FAILURE' if form_failure else 'SEMANTIC_REJECT',
                                    errors=['synthetic local output rejection']) for t in scope['subjects']}
                 if form_failure:
-                    raw = b'{not-json'
+                    raw = form_failure_raw
                     row.update(output=None, raw_sha256=sha256(raw).hexdigest())
                 validation = dict(contract='subject-output-validation-v1', stage=slot.stage,
                     request_sha256=request['payload_sha256'], requested_subjects=scope['subjects'],

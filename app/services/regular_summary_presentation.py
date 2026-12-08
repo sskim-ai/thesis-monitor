@@ -224,8 +224,9 @@ def _pending_label(status, row, omission_labels):
     return status.split('_', 1)[0] + ' 타임아웃'
 
 
-def _value_line(row, review):
-    if (method := row.get('economic_method')) and method.get('candidate'):
+def _value_line(row, review, *, include_method_limits=False):
+    method = row.get('economic_method')
+    if method and method.get('candidate'):
         from app.services.valuation_method_owner import presentation_lines
         return presentation_lines(method, compact=True)[0]
     if candidate := review.get('candidate'):
@@ -242,6 +243,11 @@ def _value_line(row, review):
         if candidate.get('quote_basis_comparable') is not True and '가격기준 미확정' not in line:
             line += ' · 현재가 비교 기준 미확정'
         return line
+    if include_method_limits and method:
+        # The filing-history outcome owns only that historical method. An
+        # independent FY1/book method has its own accepted selection and limits.
+        from app.services.valuation_method_owner import presentation_lines
+        return presentation_lines(method, compact=True)[0]
     if review.get('arithmetic_count'):
         return ('경제 가치 범위 미선택' if review.get('selectable_count') else '경제 가격 후보 선택 제한')
     if review.get('archive_outcome') == 'FILING_BASIS_UNAVAILABLE':
@@ -373,7 +379,7 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
             lines.extend(limitation_lines(row['financial_limitation'], compact=True))
         if (row.get('preopen') or {}).get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
             lines.append('완료 종가 미확보 · 가격 비교 제한')
-        if value := _value_line(row, review):
+        if value := _value_line(row, review, include_method_limits=investor_conditions):
             lines.append('가치 · ' + value)
         if ((row.get('preopen') or {}).get('economics') or {}).get('price') is None:
             no_preferred += 1

@@ -545,7 +545,7 @@ def _entry_scenario_row(packet, base, assessment, session, *, economic_review=Fa
         overlap = sc.get('rr2_intersection')
         a, b = display('rr2_low'), display('rr2_high')
         note = (a + '–' + b if a and b else '표시 정밀도보다 좁음' if overlap == 'BELOW_DISPLAY_PRECISION'
-                else '교집합 없음' if overlap == 'EMPTY' else '미확인')
+                else '없음' if overlap == 'EMPTY' else '미확인')
         midpoint_rr = display('band_rr', ratio=True)
         assumed = ' (기존 저항 재접근 가정)' if sc.get('band_target_assumption') else ''
         label = '기존 구조 참고' if assessment.quality == 'BLOCKED' else '지지 접근 가정'

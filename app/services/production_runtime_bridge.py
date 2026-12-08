@@ -27,6 +27,7 @@ from app.services import new_buyer_base_contract as wire
 from app.services.production_model_profile import sol_high
 from app.services.model_timeout_retry import retry_limit
 from app.services import new_buyer_request_owner as canonical_b2
+from app.services.core_business_facets_wire import decode_response
 
 
 async def execute_stage_tail(items, issue, *, budget, allow_b2_output_rejection=False):
@@ -197,7 +198,8 @@ class ProductionRuntimeBridgeV1:
                            and getattr(self, 'child_binding', {}).get('include_summary') is True
                            and getattr(session, 'batch_local_dependencies', False))
                 try:
-                    output = json.loads(raw)
+                    output = decode_response(raw, stage=stage,
+                        output_projection=request.get('output_projection'))
                 except (ValueError, UnicodeError):
                     if isolate:
                         return self._isolated_result(session, stage, request, None, path, receipt,
@@ -223,6 +225,8 @@ class ProductionRuntimeBridgeV1:
                         durable_json(path/'receipt.json', receipt, exclusive=True)
                         return dict(batch=request['batch'], subjects=list(request['subjects']), output=output,
                             payload_sha256=digest(payload), raw_sha256=receipt['raw_sha256'],
+                            **({'output_projection': deepcopy(request['output_projection'])}
+                               if 'output_projection' in request else {}),
                             **({'wire_projection_sha256': request['wire_projection_sha256']}
                                if 'wire_projection_sha256' in request else {}))
             durable_json(path/'receipt.json', receipt, exclusive=True)
@@ -253,6 +257,8 @@ class ProductionRuntimeBridgeV1:
         result = dict(batch=request['batch'], subjects=list(request['subjects']), output=output,
             payload_sha256=request['payload_sha256'], raw_sha256=receipt['raw_sha256'],
             subject_validation_sha256=digest(report), response_form_failure=response_form_failure,
+            **({'output_projection': deepcopy(request['output_projection'])}
+               if 'output_projection' in request else {}),
             **({'wire_projection_sha256': request['wire_projection_sha256']}
                if 'wire_projection_sha256' in request else {}))
         if report['rejected']:
@@ -283,6 +289,8 @@ class ProductionRuntimeBridgeV1:
     @staticmethod
     def _restore_row(session, stage, item, row, budget, slot_id):
         from app.services.model_subject_partition import partition_omissions
+        if row.get('output_projection') != item.get('output_projection'):
+            raise ValueError('production_upstream_output_projection_drift')
         if 'subject_validation_sha256' not in row:
             if slot_id in getattr(budget, 'subject_partitions', {}):
                 raise ValueError('production_missing_subject_partition')
@@ -433,6 +441,7 @@ class ProductionRuntimeBridgeV1:
                 raise ValueError('production_upstream_batch_coverage')
             for item, row in zip(captured, rows, strict=True):
                 if (row['batch'] != item['batch'] or row['subjects'] != list(item['subjects'])
+                        or row.get('output_projection') != item.get('output_projection')
                         or row.get('wire_projection_sha256') != item.get('wire_projection_sha256')
                         or row['payload_sha256'] != digest(item['payload'])):
                     raise ValueError('production_upstream_payload_drift')
