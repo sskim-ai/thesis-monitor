@@ -1,0 +1,752 @@
+{
+  "scope": "SYNTHETIC_POST_ACCEPTANCE_DISPLAY_ONLY",
+  "baseline_module_sha256": "aaac8a8dd012ac74b0a9eee0072881624bfe9b2ff95ece987a4a5d6edc37eda1",
+  "cases": [
+    {
+      "case": "FY1_EPS_MULTIPLE",
+      "context": {
+        "ticker": "TEST",
+        "security_id": "SEC",
+        "source_generation": "GEN",
+        "selected_entry_scenario": {
+          "candidate_id": "technical",
+          "chart_only": true,
+          "currency": "KRW",
+          "as_of": "2026-12-07",
+          "low": 100,
+          "high": 110,
+          "invalidation": 90,
+          "band_target": 150,
+          "rr2_low": 100,
+          "rr2_high": 110,
+          "rr2_intersection": "DISPLAYABLE",
+          "active_obstacle": false,
+          "band_overlap": false,
+          "reference_price": 115,
+          "band_target_assumption": "HYPOTHETICAL_REAPPROACH"
+        },
+        "entry_execution_context": {
+          "scenario": {
+            "candidate_id": "technical",
+            "chart_only": true,
+            "currency": "KRW",
+            "as_of": "2026-12-07",
+            "low": 100,
+            "high": 110,
+            "invalidation": 90,
+            "band_target": 150,
+            "rr2_low": 100,
+            "rr2_high": 110,
+            "rr2_intersection": "DISPLAYABLE",
+            "active_obstacle": false,
+            "band_overlap": false,
+            "reference_price": 115,
+            "band_target_assumption": "HYPOTHETICAL_REAPPROACH"
+          },
+          "selected": "technical",
+          "price": {
+            "currency": "KRW",
+            "as_of": "2026-12-07",
+            "value": 115,
+            "basis": "adjusted_close"
+          }
+        },
+        "valuation_method_owner": {
+          "inputs": {
+            "current_prices": {
+              "DENOM": {
+                "subject": {
+                  "ticker": "TEST",
+                  "security_id": "SEC",
+                  "source_generation": "GEN",
+                  "currency": "KRW",
+                  "completed_session": "2026-12-07"
+                },
+                "observed_on": "2026-12-07",
+                "value": 115,
+                "status": "QUALIFIED_COMPLETED_CLOSE"
+              }
+            },
+            "economic_review_context": {
+              "version": "ECONOMIC_REVIEW_CONTEXT_V1",
+              "post_selection_presentation_version": "ECONOMIC_ENTRY_PRESENTATION_V1"
+            }
+          },
+          "receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "method_review_version": 2
+        }
+      },
+      "value": {
+        "state": "CONDITIONAL_PREFERRED",
+        "candidate_id": "economic",
+        "candidate": {
+          "subject": {
+            "ticker": "TEST",
+            "security_id": "SEC",
+            "source_generation": "GEN",
+            "currency": "KRW",
+            "completed_session": "2026-12-07"
+          },
+          "denominator": {
+            "ref_id": "DENOM"
+          },
+          "status": "MODEL_METHOD_REVIEW_REQUIRED",
+          "candidate_id": "economic",
+          "method_id": "FY1_EPS_MULTIPLE",
+          "calculation": {
+            "prices": {
+              "low": 95,
+              "base": 106,
+              "high": 130
+            }
+          },
+          "assumptions": {
+            "kind": "MODEL_ASSUMPTION",
+            "basis": "ECONOMIC_MECHANISM",
+            "scenarios": {
+              "low": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.04,
+                "payout_fraction": 0.6
+              },
+              "base": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "payout_fraction": 0.999999
+              },
+              "high": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.04,
+                "payout_fraction": 0.6
+              }
+            }
+          }
+        },
+        "production_authorized": true,
+        "action_authority": false,
+        "prices": {
+          "low": 95,
+          "base": 106,
+          "high": 130
+        },
+        "preferred_value": 106,
+        "comparison": {
+          "state": "CURRENT_PRICE_COMPARISON_QUALIFIED"
+        },
+        "selection": {
+          "state": "CONDITIONAL_PREFERRED",
+          "candidate_id": "economic",
+          "boundary": "base"
+        },
+        "method_review_audit": [
+          {
+            "method_id": "FY1_EPS_MULTIPLE",
+            "state": "PROPOSAL_COMPILED"
+          }
+        ],
+        "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "expected_projection": {
+        "state": "CONDITIONAL_PREFERRED",
+        "candidate_id": "economic",
+        "candidate": {
+          "subject": {
+            "ticker": "TEST",
+            "security_id": "SEC",
+            "source_generation": "GEN",
+            "currency": "KRW",
+            "completed_session": "2026-12-07"
+          },
+          "denominator": {
+            "ref_id": "DENOM"
+          },
+          "status": "MODEL_METHOD_REVIEW_REQUIRED",
+          "candidate_id": "economic",
+          "method_id": "FY1_EPS_MULTIPLE",
+          "calculation": {
+            "prices": {
+              "low": 95,
+              "base": 106,
+              "high": 130
+            }
+          },
+          "assumptions": {
+            "kind": "MODEL_ASSUMPTION",
+            "basis": "ECONOMIC_MECHANISM",
+            "scenarios": {
+              "low": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.04,
+                "payout_fraction": 0.6
+              },
+              "base": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "payout_fraction": 0.999999
+              },
+              "high": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.04,
+                "payout_fraction": 0.6
+              }
+            }
+          }
+        },
+        "production_authorized": true,
+        "action_authority": false,
+        "prices": {
+          "low": 95,
+          "base": 106,
+          "high": 130
+        },
+        "preferred_value": 106,
+        "comparison": {
+          "state": "CURRENT_PRICE_COMPARISON_QUALIFIED"
+        },
+        "selection": {
+          "state": "CONDITIONAL_PREFERRED",
+          "candidate_id": "economic",
+          "boundary": "base"
+        },
+        "method_review_audit": [
+          {
+            "method_id": "FY1_EPS_MULTIPLE",
+            "state": "PROPOSAL_COMPILED"
+          }
+        ],
+        "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "post_selection_review": {
+          "version": "ECONOMIC_ENTRY_PRESENTATION_V1",
+          "candidate_id": "economic",
+          "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+          "base": {
+            "state": "IMPLIED_RETURN_ON_RETAINED_EARNINGS",
+            "method": "FY1_EPS_MULTIPLE",
+            "registry": [
+              {
+                "key": "economic:post_selection_review.base.retention_pct",
+                "value": 0.0,
+                "unit": "%",
+                "value_kind": "DERIVED",
+                "registered": true,
+                "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+                "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+                "formula": "100*(1-payout_fraction)",
+                "input_registry_keys": [
+                  "economic:assumptions.base.payout_fraction"
+                ],
+                "input_values": {
+                  "payout_fraction": 0.999999
+                },
+                "exact_fraction": [
+                  1,
+                  1000000
+                ],
+                "display_value": "0.00",
+                "display_precision": 2,
+                "rounding": "HALF_AWAY_FROM_ZERO",
+                "formula_input_unit": "DECIMAL_FRACTION",
+                "field": "retention_pct",
+                "candidate_id": "economic",
+                "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+                "action_authority": false
+              },
+              {
+                "key": "economic:post_selection_review.base.implied_reinvestment_roe_pct",
+                "value": 2000000.0,
+                "unit": "%",
+                "value_kind": "DERIVED",
+                "registered": true,
+                "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+                "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+                "formula": "100*(sustainable_growth/(1-payout_fraction))",
+                "input_registry_keys": [
+                  "economic:assumptions.base.sustainable_growth",
+                  "economic:assumptions.base.payout_fraction"
+                ],
+                "input_values": {
+                  "sustainable_growth": 0.02,
+                  "payout_fraction": 0.999999
+                },
+                "exact_fraction": [
+                  20000,
+                  1
+                ],
+                "display_value": "2000000.00",
+                "display_precision": 2,
+                "rounding": "HALF_AWAY_FROM_ZERO",
+                "formula_input_unit": "DECIMAL_FRACTION",
+                "field": "implied_reinvestment_roe_pct",
+                "candidate_id": "economic",
+                "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+                "action_authority": false
+              }
+            ]
+          },
+          "overlap_state": "ECONOMIC_CHART_PRICE_BASIS_UNVERIFIED",
+          "cross_basis_verified": false,
+          "action_authority": false,
+          "review_sha256": "31a8ceab212757a3390fd748e58a54345fe5968a89832db7ba49ff79f255c50e"
+        }
+      },
+      "expected_projection_sha256": "fb8b41a9f87c0e872bbd73b49be2cdba1f39c28afb560390c2fe4d1df7c37700",
+      "expected_registry": [
+        {
+          "key": "economic:post_selection_review.base.retention_pct",
+          "value": 0.0,
+          "unit": "%",
+          "value_kind": "DERIVED",
+          "registered": true,
+          "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+          "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+          "formula": "100*(1-payout_fraction)",
+          "input_registry_keys": [
+            "economic:assumptions.base.payout_fraction"
+          ],
+          "input_values": {
+            "payout_fraction": 0.999999
+          },
+          "exact_fraction": [
+            1,
+            1000000
+          ],
+          "display_value": "0.00",
+          "display_precision": 2,
+          "rounding": "HALF_AWAY_FROM_ZERO",
+          "formula_input_unit": "DECIMAL_FRACTION",
+          "field": "retention_pct",
+          "candidate_id": "economic",
+          "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+          "action_authority": false
+        },
+        {
+          "key": "economic:post_selection_review.base.implied_reinvestment_roe_pct",
+          "value": 2000000.0,
+          "unit": "%",
+          "value_kind": "DERIVED",
+          "registered": true,
+          "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+          "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+          "formula": "100*(sustainable_growth/(1-payout_fraction))",
+          "input_registry_keys": [
+            "economic:assumptions.base.sustainable_growth",
+            "economic:assumptions.base.payout_fraction"
+          ],
+          "input_values": {
+            "sustainable_growth": 0.02,
+            "payout_fraction": 0.999999
+          },
+          "exact_fraction": [
+            20000,
+            1
+          ],
+          "display_value": "2000000.00",
+          "display_precision": 2,
+          "rounding": "HALF_AWAY_FROM_ZERO",
+          "formula_input_unit": "DECIMAL_FRACTION",
+          "field": "implied_reinvestment_roe_pct",
+          "candidate_id": "economic",
+          "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+          "action_authority": false
+        }
+      ],
+      "expected_lines": [
+        "기준 모델 가정 · 이익 유보율 0.00% · 내부유보 성장에 필요한 재투자 ROE 2000000.00% (일정 재투자 수익률·외부 자기자본 조달 없음 가정의 산술 진단, 실측 아님)",
+        "경제적·기술적 가격 기준 동등성 미확인: 가격 조건 결합 보류. 기존 행동 및 무효화 조건은 유지합니다."
+      ]
+    },
+    {
+      "case": "BOOK_VALUE_MULTIPLE",
+      "context": {
+        "ticker": "TEST",
+        "security_id": "SEC",
+        "source_generation": "GEN",
+        "selected_entry_scenario": {
+          "candidate_id": "technical",
+          "chart_only": true,
+          "currency": "KRW",
+          "as_of": "2026-12-07",
+          "low": 100,
+          "high": 110,
+          "invalidation": 90,
+          "band_target": 150,
+          "rr2_low": 100,
+          "rr2_high": 110,
+          "rr2_intersection": "DISPLAYABLE",
+          "active_obstacle": false,
+          "band_overlap": false,
+          "reference_price": 115,
+          "band_target_assumption": "HYPOTHETICAL_REAPPROACH"
+        },
+        "entry_execution_context": {
+          "scenario": {
+            "candidate_id": "technical",
+            "chart_only": true,
+            "currency": "KRW",
+            "as_of": "2026-12-07",
+            "low": 100,
+            "high": 110,
+            "invalidation": 90,
+            "band_target": 150,
+            "rr2_low": 100,
+            "rr2_high": 110,
+            "rr2_intersection": "DISPLAYABLE",
+            "active_obstacle": false,
+            "band_overlap": false,
+            "reference_price": 115,
+            "band_target_assumption": "HYPOTHETICAL_REAPPROACH"
+          },
+          "selected": "technical",
+          "price": {
+            "currency": "KRW",
+            "as_of": "2026-12-07",
+            "value": 115,
+            "basis": "adjusted_close"
+          }
+        },
+        "valuation_method_owner": {
+          "inputs": {
+            "current_prices": {
+              "DENOM": {
+                "subject": {
+                  "ticker": "TEST",
+                  "security_id": "SEC",
+                  "source_generation": "GEN",
+                  "currency": "KRW",
+                  "completed_session": "2026-12-07"
+                },
+                "observed_on": "2026-12-07",
+                "value": 115,
+                "status": "QUALIFIED_COMPLETED_CLOSE"
+              }
+            },
+            "economic_review_context": {
+              "version": "ECONOMIC_REVIEW_CONTEXT_V1",
+              "post_selection_presentation_version": "ECONOMIC_ENTRY_PRESENTATION_V1"
+            }
+          },
+          "receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "method_review_version": 2
+        }
+      },
+      "value": {
+        "state": "CONDITIONAL_PREFERRED",
+        "candidate_id": "economic",
+        "candidate": {
+          "subject": {
+            "ticker": "TEST",
+            "security_id": "SEC",
+            "source_generation": "GEN",
+            "currency": "KRW",
+            "completed_session": "2026-12-07"
+          },
+          "denominator": {
+            "ref_id": "DENOM"
+          },
+          "status": "MODEL_METHOD_REVIEW_REQUIRED",
+          "candidate_id": "economic",
+          "method_id": "BOOK_VALUE_MULTIPLE",
+          "calculation": {
+            "prices": {
+              "low": 95,
+              "base": 106,
+              "high": 130
+            }
+          },
+          "assumptions": {
+            "kind": "MODEL_ASSUMPTION",
+            "basis": "ECONOMIC_MECHANISM",
+            "scenarios": {
+              "low": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "sustainable_roe": 0.12
+              },
+              "base": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "sustainable_roe": 0.12
+              },
+              "high": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "sustainable_roe": 0.12
+              }
+            }
+          }
+        },
+        "production_authorized": true,
+        "action_authority": false,
+        "prices": {
+          "low": 95,
+          "base": 106,
+          "high": 130
+        },
+        "preferred_value": 106,
+        "comparison": {
+          "state": "CURRENT_PRICE_COMPARISON_QUALIFIED"
+        },
+        "selection": {
+          "state": "CONDITIONAL_PREFERRED",
+          "candidate_id": "economic",
+          "boundary": "base"
+        },
+        "method_review_audit": [
+          {
+            "method_id": "BOOK_VALUE_MULTIPLE",
+            "state": "PROPOSAL_COMPILED"
+          }
+        ],
+        "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "expected_projection": {
+        "state": "CONDITIONAL_PREFERRED",
+        "candidate_id": "economic",
+        "candidate": {
+          "subject": {
+            "ticker": "TEST",
+            "security_id": "SEC",
+            "source_generation": "GEN",
+            "currency": "KRW",
+            "completed_session": "2026-12-07"
+          },
+          "denominator": {
+            "ref_id": "DENOM"
+          },
+          "status": "MODEL_METHOD_REVIEW_REQUIRED",
+          "candidate_id": "economic",
+          "method_id": "BOOK_VALUE_MULTIPLE",
+          "calculation": {
+            "prices": {
+              "low": 95,
+              "base": 106,
+              "high": 130
+            }
+          },
+          "assumptions": {
+            "kind": "MODEL_ASSUMPTION",
+            "basis": "ECONOMIC_MECHANISM",
+            "scenarios": {
+              "low": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "sustainable_roe": 0.12
+              },
+              "base": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "sustainable_roe": 0.12
+              },
+              "high": {
+                "unit": "DECIMAL_FRACTION",
+                "required_return": 0.1,
+                "sustainable_growth": 0.02,
+                "sustainable_roe": 0.12
+              }
+            }
+          }
+        },
+        "production_authorized": true,
+        "action_authority": false,
+        "prices": {
+          "low": 95,
+          "base": 106,
+          "high": 130
+        },
+        "preferred_value": 106,
+        "comparison": {
+          "state": "CURRENT_PRICE_COMPARISON_QUALIFIED"
+        },
+        "selection": {
+          "state": "CONDITIONAL_PREFERRED",
+          "candidate_id": "economic",
+          "boundary": "base"
+        },
+        "method_review_audit": [
+          {
+            "method_id": "BOOK_VALUE_MULTIPLE",
+            "state": "PROPOSAL_COMPILED"
+          }
+        ],
+        "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "post_selection_review": {
+          "version": "ECONOMIC_ENTRY_PRESENTATION_V1",
+          "candidate_id": "economic",
+          "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+          "base": {
+            "state": "IMPLIED_RETENTION_FROM_ASSUMED_ROE",
+            "method": "BOOK_VALUE_MULTIPLE",
+            "registry": [
+              {
+                "key": "economic:post_selection_review.base.implied_retention_pct",
+                "value": 16.67,
+                "unit": "%",
+                "value_kind": "DERIVED",
+                "registered": true,
+                "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+                "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+                "formula": "100*(sustainable_growth/sustainable_roe)",
+                "input_registry_keys": [
+                  "economic:assumptions.base.sustainable_growth",
+                  "economic:assumptions.base.sustainable_roe"
+                ],
+                "input_values": {
+                  "sustainable_growth": 0.02,
+                  "sustainable_roe": 0.12
+                },
+                "exact_fraction": [
+                  1,
+                  6
+                ],
+                "display_value": "16.67",
+                "display_precision": 2,
+                "rounding": "HALF_AWAY_FROM_ZERO",
+                "formula_input_unit": "DECIMAL_FRACTION",
+                "field": "implied_retention_pct",
+                "candidate_id": "economic",
+                "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+                "action_authority": false
+              },
+              {
+                "key": "economic:post_selection_review.base.implied_payout_pct",
+                "value": 83.33,
+                "unit": "%",
+                "value_kind": "DERIVED",
+                "registered": true,
+                "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+                "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+                "formula": "100*(1-sustainable_growth/sustainable_roe)",
+                "input_registry_keys": [
+                  "economic:assumptions.base.sustainable_growth",
+                  "economic:assumptions.base.sustainable_roe"
+                ],
+                "input_values": {
+                  "sustainable_growth": 0.02,
+                  "sustainable_roe": 0.12
+                },
+                "exact_fraction": [
+                  5,
+                  6
+                ],
+                "display_value": "83.33",
+                "display_precision": 2,
+                "rounding": "HALF_AWAY_FROM_ZERO",
+                "formula_input_unit": "DECIMAL_FRACTION",
+                "field": "implied_payout_pct",
+                "candidate_id": "economic",
+                "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+                "action_authority": false
+              }
+            ]
+          },
+          "overlap_state": "ECONOMIC_CHART_PRICE_BASIS_UNVERIFIED",
+          "cross_basis_verified": false,
+          "action_authority": false,
+          "review_sha256": "c0a5296b74b55c15e5936f577fefd42d0a489a50ece14d263c70ba4017e923fe"
+        }
+      },
+      "expected_projection_sha256": "147371bcb21c85e1e824dca72ff0b032d2b6e76957a9174a497af23141d3e9f1",
+      "expected_registry": [
+        {
+          "key": "economic:post_selection_review.base.implied_retention_pct",
+          "value": 16.67,
+          "unit": "%",
+          "value_kind": "DERIVED",
+          "registered": true,
+          "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+          "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+          "formula": "100*(sustainable_growth/sustainable_roe)",
+          "input_registry_keys": [
+            "economic:assumptions.base.sustainable_growth",
+            "economic:assumptions.base.sustainable_roe"
+          ],
+          "input_values": {
+            "sustainable_growth": 0.02,
+            "sustainable_roe": 0.12
+          },
+          "exact_fraction": [
+            1,
+            6
+          ],
+          "display_value": "16.67",
+          "display_precision": 2,
+          "rounding": "HALF_AWAY_FROM_ZERO",
+          "formula_input_unit": "DECIMAL_FRACTION",
+          "field": "implied_retention_pct",
+          "candidate_id": "economic",
+          "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+          "action_authority": false
+        },
+        {
+          "key": "economic:post_selection_review.base.implied_payout_pct",
+          "value": 83.33,
+          "unit": "%",
+          "value_kind": "DERIVED",
+          "registered": true,
+          "input_kind": "EXPLICIT_MODEL_ASSUMPTION",
+          "interpretation": "STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY",
+          "formula": "100*(1-sustainable_growth/sustainable_roe)",
+          "input_registry_keys": [
+            "economic:assumptions.base.sustainable_growth",
+            "economic:assumptions.base.sustainable_roe"
+          ],
+          "input_values": {
+            "sustainable_growth": 0.02,
+            "sustainable_roe": 0.12
+          },
+          "exact_fraction": [
+            5,
+            6
+          ],
+          "display_value": "83.33",
+          "display_precision": 2,
+          "rounding": "HALF_AWAY_FROM_ZERO",
+          "formula_input_unit": "DECIMAL_FRACTION",
+          "field": "implied_payout_pct",
+          "candidate_id": "economic",
+          "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "owner_receipt_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "accepted_selection_sha256": "b72025fb5e55d507ca12cf69d4c1ca69a43d473792f8fa57d4b5771a14377211",
+          "action_authority": false
+        }
+      ],
+      "expected_lines": [
+        "기준 모델 가정 · 성장률·ROE가 요구하는 유보율 16.67% · 분배율 83.33% (일정 재투자 수익률·외부 자기자본 조달 없음 가정의 산술 진단, 실측 아님)",
+        "경제적·기술적 가격 기준 동등성 미확인: 가격 조건 결합 보류. 기존 행동 및 무효화 조건은 유지합니다."
+      ]
+    }
+  ]
+}

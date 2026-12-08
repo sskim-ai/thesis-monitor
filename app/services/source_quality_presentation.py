@@ -1,0 +1,197 @@
+"""Bound, descriptive source limitations for newly constructed B2 requests.
+
+Execution completion and source coverage are different dimensions. This owner
+does not repair bars, recalculate indicators, or grant any valuation permission.
+Requests without the explicit marker keep their original rendering and hashes.
+"""
+from app.services.unified_snapshot_contract import digest
+
+CONTRACT = 'source-quality-presentation-v1'
+CONTRACT_V2 = 'source-quality-presentation-v2'
+CONTRACT_V3 = 'source-quality-presentation-v3'
+_LABELS = {'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}
+
+
+def project(context, *, contract=CONTRACT):
+    if contract not in (CONTRACT, CONTRACT_V2, CONTRACT_V3):
+        raise ValueError('source_quality_contract_unknown')
+    native = context.get('native_technical_context')
+    technical = None
+    if native is not None:
+        periods = []
+        for timeframe in _LABELS:
+            row = native.get('periods', {}).get(timeframe)
+            if row is None:
+                continue
+            refs = row.get('evidence_refs') or {}
+            periods.append(dict(timeframe=timeframe, status=row['status'],
+                reasons=list(row.get('reasons', ())), source_sha256=row.get('source_hash'),
+                as_of=row.get('as_of'), indicator_count=len(row.get('indicators', {})),
+                usable_indicator_count=len(refs),
+                withheld_indicator_count=sum(value is None for value in row.get('indicators', {}).values())))
+            if contract in (CONTRACT_V2, CONTRACT_V3):
+                periods[-1]['completed_row_count'] = row.get('completed_row_count')
+                periods[-1]['calculation_row_count'] = row.get('calculation_row_count')
+                periods[-1]['unavailable_indicators'] = {
+                    field: row.get('indicator_quality', {}).get(field, 'UNAVAILABLE_FOR_MONITORING')
+                    for field in row.get('indicators', {}) if field not in refs}
+        technical = dict(input_sha256=digest(native), periods=periods,
+            price_structure_available=bool(context.get('technical_structure_context')),
+            price_structure_sha256=digest(context.get('technical_structure_context', [])))
+    qualification = ((context.get('provider_reference_context') or {}).get('economic_qualification')
+                     or context.get('provider_valuation_economic_qualification'))
+    result = dict(contract=contract, ticker=context['ticker'], source_generation=context['source_generation'],
+        technical=technical, valuation_qualification_sha256=digest(qualification) if qualification else None)
+    return dict(**result, sha256=digest(result))
+
+
+def attach(context):
+    context['source_quality_context'] = project(context, contract=CONTRACT_V3)
+
+
+def verify(context):
+    value = context.get('source_quality_context')
+    if value is not None and (not isinstance(value, dict) or value != project(context, contract=value.get('contract'))):
+        raise ValueError('source_quality_context_changed')
+    return value
+
+
+def verify_projection(value, *, ticker):
+    if (not isinstance(value, dict) or value.get('contract') not in (CONTRACT, CONTRACT_V2, CONTRACT_V3)
+            or value.get('ticker') != ticker
+            or value.get('sha256') != digest({k: v for k, v in value.items() if k != 'sha256'})):
+        raise ValueError('source_quality_summary_changed')
+
+
+def limitation_periods(value):
+    return [row for row in (value.get('technical') or {}).get('periods', ())
+            if row['status'] != 'AVAILABLE' or not row['usable_indicator_count']
+            or (value.get('contract') in (CONTRACT_V2, CONTRACT_V3)
+                and row['usable_indicator_count'] < row['indicator_count'])]
+
+
+def presentation_lines(value):
+    if value.get('contract') == CONTRACT_V3:
+        return _presentation_lines_v3(value)
+    technical = value.get('technical') or {}
+    limited = limitation_periods(value)
+    if not limited:
+        return []
+    lines = []
+    invalid = [row for row in limited if row['status'] == 'INVALID']
+    unavailable = [row for row in limited if row['status'] != 'INVALID'
+                   and (row['status'] != 'AVAILABLE' or not row['usable_indicator_count'])]
+    partial = [row for row in limited if row['status'] == 'AVAILABLE' and row['usable_indicator_count']]
+    if invalid:
+        labels = '·'.join(_LABELS[row['timeframe']] for row in invalid)
+        source_invalid = any('NATIVE_INDICATOR_SOURCE_ROWS_INVALID' in row['reasons'] for row in invalid)
+        lines.append(f"자료 제한 · {labels} 지표는 " +
+            ('원본 가격 자료의 오류로 사용하지 않습니다.' if source_invalid else '원본 검증을 통과하지 못해 사용하지 않습니다.'))
+    if unavailable:
+        labels = '·'.join(_LABELS[row['timeframe']] for row in unavailable)
+        lines.append(f'자료 제한 · {labels}의 적격 기술지표를 확보하지 못했습니다.')
+    for row in partial:
+        label = _LABELS[row['timeframe']]
+        names = ', '.join(sorted(row.get('unavailable_indicators', {})))
+        lines.append(f"자료 제한 · {label} 적격 지표 {row['usable_indicator_count']}/{row['indicator_count']}개"
+            + (f" · 미산출/사용 제한: {names}" if names else '')
+            + (f" · 완료봉 {row['completed_row_count']}개" if row.get('completed_row_count') is not None else '')
+            + '. 해당 지표만 사용 제한하며 나머지 적격 지표는 유지합니다.')
+    available = [row for row in technical.get('periods', ())
+                 if row['status'] == 'AVAILABLE' and row['usable_indicator_count']]
+    remaining = ['·'.join(_LABELS[row['timeframe']] for row in available) + '의 제공된 적격 지표'] if available else []
+    if technical.get('price_structure_available'):
+        remaining.append('별도 수락된 가격 구조')
+    if remaining:
+        lines.append('사용 범위 · ' + '와 '.join(remaining) + '는 각 근거 범위에서 참고합니다.')
+    return lines
+
+
+_INDICATOR_LIMIT_LABELS = {
+    'WARMUP_NOT_PROVEN': '계산에 필요한 선행 이력 확인 안 됨',
+    'INVALID_PROVIDER_VALUE': '공급자 지표 값 검증 실패',
+    'UNAVAILABLE_FOR_MONITORING': '현재 모니터링 근거로 사용 제한',
+    'UNAVAILABLE_PROVIDER_NULL_OR_MISSING': '입력 지표 값 미제공·누락, 세부 원인 미확인',
+}
+_PERIOD_LIMIT_LABELS = {
+    'NATIVE_SCOPE_NOT_MONITORING': '현재 모니터링용으로 적격화되지 않은 자료',
+    'FINALITY_OR_PERIOD_LABEL_UNPROVEN': '봉 완료 또는 기간 표기 확인 안 됨',
+    'COMPLETED_NATIVE_ROWS_UNAVAILABLE': '적격 완료봉 미확보',
+    'NATIVE_COMPLETED_ROW_INDICATORS_UNAVAILABLE': '선택 완료봉의 지표 미확보',
+    'NATIVE_INDICATOR_ARTIFACT_UNAVAILABLE': '원본 지표 자료 미확보',
+    'NATIVE_INDICATORS_UNAVAILABLE': '원본 지표 자료 사용 불가',
+    'NO_ELIGIBLE_NATIVE_INDICATOR_EVIDENCE': '현재 판단에 사용할 적격 지표 근거 없음',
+}
+
+
+def _collection_limit_line(row):
+    """Describe recorded collection boundaries without inferring them from counts."""
+    reasons = set(row.get('reasons', ()))
+    provider_end = 'PROVIDER_END' in reasons
+    page_budget = 'PAGE_BUDGET_REACHED' in reasons
+    if provider_end and page_budget:
+        return ('수집 종료 사유 · 공급자 반환 종료와 조회 페이지 상한 도달이 함께 기록돼 '
+                '하나의 종료 원인으로 확정하지 않습니다.')
+    if provider_end:
+        return ('수집 종료 사유 · 공급자 반환 종료가 기록됐습니다. '
+                '상장 이후 이력을 모두 확보했다는 뜻은 아닙니다.')
+    if page_budget:
+        return ('수집 종료 사유 · 조회 페이지 상한 도달이 기록됐습니다. '
+                '공급자에 추가 이력이 없는지는 확인되지 않았습니다.')
+    return '수집 종료 사유 · 현재 입력만으로 확인할 수 없습니다.'
+
+
+def _presentation_lines_v3(value):
+    """Explain only bound field/period reasons; no indicator recalculation or admission."""
+    limited = limitation_periods(value)
+    if not limited:
+        return []
+    lines = []
+    unavailable = [row for row in limited if row['status'] != 'INVALID'
+                   and (row['status'] != 'AVAILABLE' or not row['usable_indicator_count'])]
+    if unavailable:
+        labels = '·'.join(_LABELS[row['timeframe']] for row in unavailable)
+        lines.append(f'자료 제한 · {labels}의 적격 기술지표를 확보하지 못했습니다.')
+    for row in limited:
+        label = _LABELS[row['timeframe']]
+        count = (f" · 완료봉 {row['completed_row_count']}개"
+                 if row.get('completed_row_count') is not None else '')
+        if row['status'] == 'INVALID':
+            reason = ('원본 가격 자료의 오류로 사용하지 않습니다.'
+                      if 'NATIVE_INDICATOR_SOURCE_ROWS_INVALID' in row.get('reasons', ())
+                      else '원본 검증을 통과하지 못해 사용하지 않습니다.')
+            lines.append(f'자료 제한 · {label} 지표는 {reason}' + count)
+        else:
+            lines.append(f"자료 제한 · {label} 적격 지표 "
+                         f"{row['usable_indicator_count']}/{row['indicator_count']}개" + count)
+            period_reasons = [_PERIOD_LIMIT_LABELS[code] for code in dict.fromkeys(row.get('reasons', ()))
+                              if code in _PERIOD_LIMIT_LABELS]
+            if period_reasons:
+                lines.append('기간 제한 사유 · ' + ' · '.join(period_reasons))
+            groups = {}
+            for field, code in sorted(row.get('unavailable_indicators', {}).items()):
+                reason = _INDICATOR_LIMIT_LABELS.get(code, '사용 제한의 세부 원인 미확인')
+                groups.setdefault(reason, []).append(field)
+            for reason, names in groups.items():
+                lines.append(f"지표 제한 사유 · {reason}: {', '.join(names)}")
+            if not groups and row['status'] != 'AVAILABLE':
+                lines.append('지표 제한 사유 · 해당 기간의 적격 기술지표를 확보하지 못했습니다.')
+        lines.append(_collection_limit_line(row))
+    technical = value.get('technical') or {}
+    available = [row for row in technical.get('periods', ())
+                 if row['status'] == 'AVAILABLE' and row['usable_indicator_count']]
+    remaining = ['·'.join(_LABELS[row['timeframe']] for row in available) + '의 제공된 적격 지표'] if available else []
+    if technical.get('price_structure_available'):
+        remaining.append('별도 수락된 가격 구조')
+    if remaining:
+        lines.append('사용 범위 · ' + '와 '.join(remaining) + '는 각 근거 범위에서 참고합니다.')
+    return lines
+
+
+PROMPT = '''The source_quality_context describes source availability independently of execution
+completion and investment opinion. Invalid or unavailable native periods supply
+no indicator evidence. Do not infer daily or weekly momentum from monthly data.
+Independently supplied qualified price-structure evidence retains its own scope.
+The renderer will disclose these source limits; explain only the actual material
+interpretive gap in your qualitative reason. A successful run does not prove
+complete news, indicator, or valuation coverage.'''

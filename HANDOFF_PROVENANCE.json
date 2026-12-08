@@ -1,0 +1,5375 @@
+{
+  "phase": "operating-source",
+  "role": "regular",
+  "original_commit": "284717aa1d99f5a0e6da95ad06f80689ef228f28",
+  "original_tree": "e83bed18e889cce15713e5799755c31ced4fe082",
+  "no_public_operating_values": true,
+  "original_history_not_published": true,
+  "counts": {
+    "omitted": 643,
+    "byte_identical": 2394,
+    "redacted": 122
+  },
+  "excluded_or_redacted": [
+    {
+      "path": ".github/workflows/public-owner-smoke.yml",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": ".github/workflows/test.yml",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "README.md",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label",
+        "non_public_network_endpoint"
+      ]
+    },
+    {
+      "path": "app/action_schema.py",
+      "outcome": "redacted",
+      "reasons": [
+        "non_public_network_endpoint"
+      ]
+    },
+    {
+      "path": "app/fixtures/rebuild_cohort_v1.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "app/jobs/accepted_decision_v2_runtime.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "app/resources/v2_accepted_migration_baseline.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "app/services/canonical_source_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/kr_stock_flow_source.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/provider_native_valuation_acquisition.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/registered_identity_source_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/registered_valuation_source_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/scoped_source_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/sealed_financial_slots.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/unified_scheduler_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "docs/BRANCH_DEPENDENCY.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C10R_SOL_HIGH_MIGRATION_20261106.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C11_RETAINED_REFERENCE_REVIEW.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C12_PENDING_COMPLETED_CLOSE_REVIEW.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C13_FULL22_MARKET_GATE_AUDIT.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C14_MARKET_LIVE_AND_TRANSITION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C15_VALUATION_PARENT_CONNECTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C21R_NATIVE_INPUT.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C21S_NATIVE_BOUNDARIES.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C21T_COMPLETED_FLOW.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C21U_NATIVE_SOURCE_V2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C21V_SERVICE_BRIDGE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C3R_MARKET_COMPONENT_AND_INDICATOR_REUSE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C44_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C45_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C46_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C47_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C48_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C49_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C4_MARKET_COMPONENT_EXECUTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C50_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C51_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C52_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C53_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C54_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C55_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C56R1_KR_ONESHOT_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C56_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C57_ARTIFACT_SCAN_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C58_CODEX_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/C58_NATIVE_INDICATOR_INTEGRATION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/CUSTOM_RUNTIME_RETIRED.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/M12DE_OFFICIAL_STANDALONE_READINESS.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/MASTER_WORKFLOW.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/NEXT_SESSION_PROMPT.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/PROJECT_HANDOFF.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/ai_review_operations.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/ai_review_project_handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12AA_BOUNDARY_BAND_APPLICATION_SCOPE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12AB_LEVERAGE_HOLD_SELL_BOUNDARY.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12AC_FINANCIAL_FRAMEWORK_SCOPE_THRESHOLD_ZONE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12AD_FINANCIAL_FRAMEWORK_NEGATION_HOLDER_STABILITY.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12DS_R5_CLEAN_HISTORY_PROVENANCE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12DS_R5_PORTABLE_HISTORICAL_BASELINES.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12F_FINANCIAL_EXCLUSION_LEVERAGE_REVIEW.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12T_TRANSPORT_REVIEW.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12U_EXCLUSION_EXPECTATION_REVIEW.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12V_RUNTIME_ARCHITECTURE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12W_SOL_RESTORATION.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12X_POSITIVE_STRONGER_BUCKET_REVIEW.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12Y_LEVERAGE_TARGET_DELTA_CONTRASTIVE_EXCLUSION.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/M12Z_BUSINESS_DELTA_ALIAS_BALANCE_CONFIDENCE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/architecture/REV47_APPROVED_TRANSPORT_POLICY_AMENDMENT.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/custom_gpt_action_schema.yaml",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/custom_gpt_action_schema_v2.yaml",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/custom_gpt_instructions_ko.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/custom_gpt_knowledge_ko.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/custom_gpt_regression_prompts.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/daily_monitoring.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/data_sources.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/C22AJ_CONSOLIDATION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/R1_CORPORATE_ACTIONS_REVIEW.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/c22aj-preserved-variants/MANIFEST.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/c22aj-preserved-variants/thesis-monitor-c22k-v2-20261110--dated_split_research_consumer.py.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/c22aj-preserved-variants/thesis-monitor-c22m-v1-20261110--dated_publication_previews.py.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/c22aj-preserved-variants/thesis-monitor-c22n-v2-20261110--confirmed_sector_taxonomy.py.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/c22aj-preserved-variants/thesis-monitor-c22u-v1-20261110--krx_dated_reference.py.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/development/c22aj-preserved-variants/thesis-monitor-c22u-v1-20261110--test_c22u_dated_reference.py.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/examples/C53_KIWOOM_NIGHT_REFERENCE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/integrated_monitoring_accuracy_report.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/knowledge/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/knowledge/archive/1-thesis_monitor_analysis_knowledge_v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/knowledge/archive/current-custom-gpt-knowledge-before-v3.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/knowledge/investment-thesis-analysis-monitoring-knowledge-v3.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/knowledge/knowledge-v3-merge-decisions.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/knowledge/stock-chart-value-analysis-knowledge-v1.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/macro_monitoring_design.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/next_patch_plan.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/AI_ASSISTED_PILOT.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/CASH_FLOW_USER_VISIBLE_KILL_SWITCH.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/COMPLETED_SESSION_CURRENT_PRICE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/LOCAL_LAUNCHD_PLIST/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/LOCAL_LAUNCHD_PLIST/kr.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/LOCAL_LAUNCHD_PLIST/us.example.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/LOCAL_LAUNCHD_PLIST/us.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/PASS_A_FAMILY_VISIBILITY.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/R2B_TYPED_QUALITY_OWNER.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/R2B_WHOLE_DECISION_LIMIT.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/R9_REV7_FRESH_DETAILED_PREFLIGHT.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/R9_REV8_OFFLINE_INTEGRATION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/SCHEDULED_TASK_CONTRACTS.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/SOURCE_COVERAGE_PIN_MIGRATION_C22AC_V1.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_ACQUISITION_CLASSES.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_CONSUMED_SOURCE_GRAPH.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_CONSUMPTION_CLOSURE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_EVENT_OWNER_INVENTORY.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_ONE_SHOT_STOCK_ACQUISITION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_OWNER_INTERFACES.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_PRODUCTION_ADAPTER_PARITY.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_SNAPSHOT_PIPELINE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_SOURCE_RECEIPT_CLOSURE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_STOCK_ANOMALY_SCOPE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_STOCK_OWNER_BINDING.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/UNIFIED_TWO_BLOCKER_PREQUALIFICATION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/WORKING_CAPITAL_USER_VISIBLE_KILL_SWITCH.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/operations/retained_regular_resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/project-state.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/providers/KIWOOM_MARKET_BRIDGE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/providers/MASSIVE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/providers/OPENDART_FINANCIALS.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/CODEX_IMPLEMENTATION_GUIDE.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/SK하이닉스_structure_analysis_auto.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/example_commands.txt",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/regression_check_sk_hynix.py",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/requirements.txt",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/reference/user-wave-engine/stock_structure_engine.py",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260820-phase-9-0d-selective-cash-flow-runtime-shadow-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-kr-investor-flow-reconciliation-attribution-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-night-futures-publication-telemetry-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-0d-1-baseline-cash-flow-consistency-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-0e-selective-cash-flow-user-visible-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-1a-working-capital-evidence-architecture.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-1b-canonical-working-capital-core.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-1c-working-capital-shadow-consumption.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-1d-selective-working-capital-runtime-shadow-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260821-phase-9-1e-working-capital-user-visible-preintegration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260822-1710-scheduled-weekend-safety-and-next-natural-inventory-proof-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260822-kr-non-trading-day-producer-guard-and-orphan-delivery-reconciliation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260822-morning-natural-evidence-extraction-and-gates.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260822-phase-9-1e-1-inventory-only-user-visible-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260822-us-ai-candidate-compatibility-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260822-xkrx-role-target-resolution-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260824-1710-scheduled-kr-natural-multi-proof-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260824-kr-shadow-cohort-activation-gate-packet-persistence-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260824-legacy-macro-temporal-rehydration-and-shadow-registry-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260824-macro-digest-temporal-wiring-audit-and-conditional-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-free-analyst-adaptive-explicit-canary-enablement-and-cross-market-natural-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-free-analyst-adaptive-production-integration-and-limited-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-free-analyst-semantic-ownership-guard-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-kiwoom-kr-market-breadth-market-wide-flow-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-kr-us-structured-data-acquisition-first-and-message-quality-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-kr-valuation-ref-repair-and-kr-us-market-adapter-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260825-us-ai-directional-binding-and-free-analyst-adapter-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-ai-swing-anchor-fibonacci-multi-timeframe-structure-shadow-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-fibonacci-anchor-sr-ownership-consensus-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-fibonacci-variable-ai-anchor-candle-context-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-kr-market-digest-prioritization-us-entity-specific-synthesis-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-kr-postdeploy-live-rehearsal-and-us-exchange-breadth-v1.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-master-us-kr-market-validation-and-price-structure-selective-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-current-data-end-to-end-shadow-message-validation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-family-consensus-stability-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-legacy-technical-detector-false-positive-micro-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-preenablement-micro-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-renderer-integration-micro-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-sr-completeness-proximity-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-v3-temporal-cycle-feedback-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-price-structure-wave-fibonacci-engine-v3.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260826-us-morning-natural-production-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-bounded-kr-local-first-and-numeric-registry-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-bounded-us-current-session-market-evidence-consumption-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-afternoon-natural-market-data-review-and-reproof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-market-preenable-test-send-and-bounded-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-price-structure-daily-1200-extension-or-degradation-policy.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-price-structure-daily-history-and-nearest-semantics-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-size-sector-message-selection-bounded-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-top3-price-structure-final-preenable-and-enable.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-kr-top3-sector-and-price-structure-selective-preenablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260827-us-morning-natural-market-data-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-kr-market-internal-linebreak-formatting-micro-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-kr-test-sink-configuration-and-final-preenable-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-price-structure-dynamic-bollinger-layer-restore-and-sndk-eligibility-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-price-structure-major-sr-reality-gate-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-price-structure-provisional-bollinger-expansion-and-price-label-clarity-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-run-now-one-shot-kr-close-live-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-run44-v3-validator-convergence-cross-market-final-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-us-macro-zero-change-wording-and-exact-payload-quality-gate-micro-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-us-market-and-price-structure-rollout-sequence.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-us-morning-natural-market-data-review-and-reproof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260828-us-night-futures-canonicalization-current-time-e2e-and-live-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-cross-market-ai-decision-engine-v1.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-cross-market-ai-decision-quality-review-before-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-cross-market-decision-engine-bounded-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-current-time-cross-market-canary-message-e2e-test.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-decision-calibration-p1-repair-before-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-decision-evidence-polarity-renderer-p1-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-us-morning-market-data-extraction-and-message-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260829-us-night-futures-friday-saturday-and-ai-validator-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260830-preconfirmation-asymmetry-decision-engine-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260830-us-market-internals-decision-korean-localization-and-identity-cleanup.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260830-v2-adjudicated-decision-ownership-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260830-v2-production-cutover-main-merge-next-live.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260831-atomic-new-stock-onboarding-and-market-scoped-readiness-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260831-pending-onboarding-auto-reconciler-and-preflight-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260831-track-a-atomic-monitoring-onboarding-state-machine.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260831-track-b-market-cohort-scoped-readiness-isolation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260831-track-c-existing-incomplete-subject-backfill-and-production-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260831-track-d-regression-test-main-merge-and-next-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260901-cpng-hut-technical-recovery-finality-feature-scope-secondary-source.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260901-malformed-ohlc-provider-integrity-root-cause-and-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260901-ohlcv-technical-context-root-cause-and-resilient-v2-pipeline-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260901-us-v2-natural-live-readonly-verification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260901-v2-natural-cli-path-and-product-identifier-provenance-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260902-four-track-stabilization-network-dailyreview-market-renderer.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260902-night-futures-previous-krx-business-day-contract-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260902-run51-live-path-with-krx-night-ohlc-history-dwm-real-yield.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260902-us-run51-runtime-state-daily-review-night-futures-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260903-directional-balance-and-dual-market-natural-live-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260903-kr-live-v2-delivery-orchestration-repair-and-live-path-e2e.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260903-packet-ai-consumability-readiness-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260904-kr-us-infra-integration-then-structured-autonomy-promotion-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260904-us-natural-tls-lease-validator-repair-after-abc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260905-us-natural-forensic-logical-condition-and-bounded-validation-production-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260905-validator-p1-night-futures-and-structured-autonomy-stability-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-bounded-validator-generalization-and-clean-abc-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-directional-core-price-timing-ownership-new-holdout.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-model-transport-revalidation-ownership-proof-continuation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-nominal-negation-scope-clean-abc-and-devset-retirement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-official-fundamental-enrichment-source-sufficiency-new-holdout.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-partial-output-forensics-and-bounded-transport-stall-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-real-holdout-runner-adapter-interface-repair-and-ownership-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-structured-actionability-renderer-ownership-unseen-coldstart.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-synthetic-canary-fixture-repair-and-ownership-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260906-unseen-source-assembly-and-coldstart-generalization-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-bounded-fictional-websocket-reconnect-observability-diagnostic.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-bounded-us-source-coverage-remediation-and-holdout-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-bounded-us-supported-universe-expansion-and-issuer-audit-reconciliation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-dual-market-source-coverage-and-new-issuer-holdout-ownership-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-fresh-issuer-ownership-proof-with-unresolved-transport-risk-carried.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-monitoring-pause-completion-and-fresh-issuer-ownership-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-new-issuer-final-freeze-and-ownership-proof-existing-data-routes.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-new-issuer-holdout-selection-and-ownership-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-new-issuer-holdout-selection-and-preexecution-readiness-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-prespawn-live-workload-guard-compatibility-and-holdout-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-runtime-identity-lock-repair-fullpath-preflight-and-new-holdout-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-scheduled-monitoring-pause-capacity-failure-and-partial-proof-closeout.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-us-price-context-gate-and-supported-universe-remediation-holdout-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260907-websocket-timeout-runtime-review-first-a-evidence-closeout.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-authoritative-result-identity-reconciliation-us-source-expansion-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-decision-evidence-packet-financial-context-domain-extension-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-directional-core-boundary-calibration-repair-and-fresh-generalization-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-existing-canonical-financial-domain-adapter-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-existing-source-env-binding-and-fresh-holdout-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-financial-lineage-and-kr-period-projection-source-mapping-subpackage.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-interest-bearing-debt-liquidity-financial-domain-mapping-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-nonproduction-integration-and-decision-message-quality-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-nonproduction-monitoring-bootstrap-and-daily-delta-lifecycle-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-runtime-namespace-isolation-repair-and-fresh-holdout-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-source-class-financial-mapping-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-source-domain-enrichment-and-directional-specificity-design-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-unknown-field-consistency-early-core-validation-offline-evidence-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260908-us-source-universe-expansion-and-fresh-generalization-proof-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-bounded-directional-financial-anchor-grounding-repair-and-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-bounded-directional-financial-context-stability-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-bounded-directional-financial-context-validator-repair-and-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-bounded-financial-context-boundary-calibration-repair-and-full-fictional-canary-gpt6-astra.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-directional-financial-context-consumption-and-specificity-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-financial-context-output-grounding-architecture-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-financial-exclusion-validator-repair-and-leverage-boundary-review-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-first-class-typed-financial-evidence-index-implementation-and-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-inventory-receivables-working-capital-financial-domain-mapping-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-materiality-scoped-working-capital-grounding-validator-repair-and-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-non-operating-financial-income-effects-financial-domain-mapping-implementation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260909-qtd-ytd-plain-korean-period-validator-repair-and-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-astra-transport-runtime-architecture-review-and-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-boundary-band-canary-policy-and-financial-framework-application-scope-full-sol-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-bounded-astra-transport-timeout-review-and-new-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-business-delta-alias-resolution-and-balance-confidence-separation-full-sol-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-financial-framework-scope-regression-and-threshold-zone-architecture-full-sol-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-financial-sector-exclusion-validator-and-market-expectation-leverage-boundary-repair-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-gpt56-sol-xhigh-restoration-and-full-fictional-financial-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-leverage-hold-sell-boundary-resolution-architecture-and-full-sol-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-positive-stronger-bucket-contract-review-and-full-sol-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260910-sol-leverage-target-delta-contract-and-contrastive-exclusion-repair-full-fictional-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-business-delta-evidence-capability-gate-fictional-reproof-full-monitored-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-business-delta-single-source-validation-convergence-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-fictional-finalization-context-batch-repair-new-whole-proof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-financial-claim-temporal-scope-risk-context-role-and-full-shadow-rerun.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-financial-framework-negation-scope-holder-stance-and-decision-material-stability-full-sol-canary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-integrated-main-monitored-shadow-diagnostic-and-boundary-delta-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-main-integration-two-stage-directional-fictional-monitored-shadow-validation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-monitoring-transition-ownership-conditional-netdebt-scope-and-full-shadow-rerun.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-ppe-only-cash-conversion-fcf-claim-polarity-and-label-safety-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-shadow-frozen-context-manifest-contract-repair-new-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-stage2-korean-lexical-contamination-boundary-repair-new-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260911-typed-financial-delta-direction-hint-propagation-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-business-delta-unchanged-configured-condition-negation-scope-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-configured-prospective-signal-directional-field-eligibility-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-fictional-case-fcf-prospective-scope-alignment-full-proof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-financial-sector-exclusion-connective-scope-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-market-expectation-economic-independence-anchor-eligibility-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-mixed-risk-context-financial-claim-clause-scope-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260912-ppe-proxy-fcf-claim-evidence-scope-binding-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-configured-fcf-prospective-support-mapping-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-fcf-claim-local-temporal-scope-negated-fulfillment-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-fictional-aggregate-context-boundary-readiness-policy-alignment-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-financial-sector-replacement-interpretation-verb-parity-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-frozen-context-input-layout-compatibility-new-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-korean-prospective-monitoring-obligation-scope-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-prospective-financial-condition-nominalization-scope-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-shadow-active-universe-count-contract-compatibility-new-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-stage2-working-capital-binding-parity-audit-coverage-validity-separation-full-proof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260913-working-capital-checkpoint-typed-ref-binding-fictional-reproof-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-bounded-semantic-single-source-convergence-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-canonical-acceptance-persistence-contract-schema-lifecycle-design.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-converged-semantic-single-source-full-monitored-shadow-policy-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-fcf-prospective-requirement-verification-scope-new-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-fresh-vs-monitored-semantic-single-source-convergence-audit-conditional-full-shadow.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-new-fresh-unseen-real-proof-canonical-integrated-pipeline.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-persistence-v2-implementation-local-ephemeral-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-production-integration-persistence-review-on-integrated-main.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260914-real-cohort-policy-validation-against-frozen-boundary-contracts.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260915-final-main-merge-controlled-deploy-manual-us-kr-message-e2e.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260915-historical-scope-fixture-reconciliation-clean-network-retry-same-frozen-fresh-cohort.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260915-kr-financial-coldstart-evidence-projection-repair-conditional-fresh-proof-retry.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260921-m12ds/m12ds-launch-context-parity-contract.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260924-kr-holiday-minimal-integration/20260924-m12ds-kr-holiday-all-scope-minimal-integration-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r1-unified-single-run-snapshot-pipeline-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2-production-adapter-parity-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2a-r2-owner-interface-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2a-r3-final-owner-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2a-r4-consumption-driven-final-source-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2a-r5-two-blocker-final-prequalification-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2a-rev1-source-receipt-acquisition-class-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2a-source-receipt-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2b0-one-shot-live-stock-source-acquisition-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2b0-r1-historical-ohlcv-anomaly-relevance-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2b0-r2-complete-stock-owner-binding-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260926-m12ds-r6-r5f-r2b0-r3-one-shot-business-evidence-acquisition-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r4-bounded-event-business-union-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev2-bounded-sec-opendart-business-evidence-owner-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev3-residual-four-subject-semantic-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev4-fpi-discovered-exhibit-phase2-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev5-tsm-wrd-semantic-skhy-second-window-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev6-skhy-issuer-level-business-evidence-bridge-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev7-full-source-composition-authority-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-m12ds-r6-r5f-r2b0-r5-rev8-live-full-source-cohort-composition-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-r2b-r1/20260927-r2b-r1-preflight-date-unknown-limit-closure-monitoring-ai-resume-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-r2b-r1/thesis-monitor-20260927-INDEPENDENT_FREEZE_RECEIPT.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-r2b-sealed-source-blind-review/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-r2b-sealed-source-blind-review/source-bindings.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-rev10-sndk-persisted-event-full-source-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260927-rev9-sealed-cohort-offline-owner-authority-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r2/20260928-r2b-r2-whole-decision-unknown-limit-and-price-rule-time-closure-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r3/20260928-r2b-r3-typed-business-quality-owner-completeness-and-monitoring-ai-resume-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r4/20260928-r2b-r4-quality-supplement-blind-freeze-monitoring-ai-execution-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r4/thesis-monitor-20260928-INDEPENDENT_FREEZE_RECEIPT_V2.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r5/20260928-r2b-r5-market-producer-consumer-adapter-closure-and-monitoring-ai-execution-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r6/20260928-r2b-r6-canonical-catalog-hash-closure-and-ab-continuation-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r7/20260928-r2b-r7-absolute-financial-direction-guard-and-post-comparison-audit-work-instruction.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev10/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev11/RESPONSE_BINDING_APPROVAL.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev11/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev6/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev7/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev8/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9-rev9/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260928-r2b-r9/WORK_INSTRUCTION.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev12-rev2/20260929-r2b-r9-rev12-rev2-dart-ecos-us-market-bridge-repair-full-fresh-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev13/20260929-r2b-r9-rev13-opendart-header-contract-full-fresh-live-24-message-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev14-kr-session-event-ecos-closure-full-fresh-24-message-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev15-fiscal-fpi-full-fresh-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev16.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev17.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev18.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev19.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev20-code-owner-registry-gc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev21-logical-exhibit-routing-gc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260929-r2b-r9-rev22-logical-cell-reference-gc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev23-json-native-slot-parity-gc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev24-market-display-binding-gc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev25-current-security-valuation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev26-valuation-authority.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev27-official-valuation-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev28-native-valuation-snapshot.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev29-native-valuation-full-fresh.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev30-authority-hash-canonical-parity-sealed-source-continuation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev31-c1-qualified-official-launch-context-sealed-source-model-completion.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev31-fresh-owner-source-only-exporter-sealed-source-completion.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-r2b-r9-rev32-r1-kis-fy1-eps-existing-credential-accepted.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20260930-rev31-c1-state-ownership-clarification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev33-kis-fy1-semantic-identity-fiscal-scale-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev34-kis-eps-wire-cross-endpoint-calibration-and-kr8-expansion.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev35-kis-research-snapshot-eps-per-scale-and-current-fy1-fper-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev36-kis-official-protocol-scale-partial-row-kr8-fy1-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev37-current-close-fy1-eps-derived-fper-owner.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev38-exact-security-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev39-kis-date-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev40-r1-kr8-live-fper.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev40-r2-frozen-kr8-continuation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev41-us-forward-eps-source-qualification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev42-businessquant-free-api-us14-fy1-eps-qualification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-r2b-r9-rev43-fmp-free-basic-us14-exact-fy1-eps-qualification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261001-rev40-r1-storage-amendment.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev44-finnhub-forwardpe.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev44-fy1-provenance-clarification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev44-inflight-semantic-clarification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev45-fy1-forwardpe-us-fresh-kr-fresh-main-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev46-us14-scoped-source-model-contract-repair-fresh-us-kr-main-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev47-kiwoom-completed-session-close-owner-repair-us-model-kr-main-resume.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-r2b-r9-rev48-hosted-ci-datetime-contract-repair-main-green-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-rev47-corz-single-request-exception.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261002-rev47-ten-minute-execution-clarification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261003-r2b-r9-rev52-newbuyer-b2-shadow-implementation-offline-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261003-r2b-r9-rev54-provider-wire-const-typing-parity-repair-refreeze.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261004-r2b-r9-rev56-b2-abstention-confidence-materiality-supersession-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261004-r2b-r9-rev56a-newbuyer-typed-veto-ownership-b2-v2-closure.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261004-r2b-r9-rev56b-current-security-basis-applicability-blocker-coverage-owner.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261004-rev56c-kis-no-estimate-owner.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261004-rev56d-b2-v2-offline-request-freeze.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261005-rev58a-fresh-shadow-prerequisite-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261005-rev58d-typed-price-state.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261006-rev59a-clean-start-controller.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261006-rev59c-native-market-scope.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261006-rev59e-live-blind-adapter.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261006-rev59e-r1-typed-unavailable-price-boundary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261006-rev59f-blind-capability-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261006-rev59g-dir-fd-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/20261007-rev59h-harness-convergence.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/phase-1/20260828-us-morning-full-message-integration-and-iterative-validation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/phase-2/20260828-us-price-structure-selective-preenablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/phase-2/tracks/20260828-track-a-us-price-structure-current-data-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/phase-2/tracks/20260828-track-b-us-price-structure-full-universe-test-sink.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/phase-2/tracks/20260828-track-c-us-only-price-structure-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/phase-2/tracks/20260828-track-d-us-price-structure-natural-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260826-track-a-us-morning-market-pipeline-repair-and-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260826-track-b-kr-afternoon-natural-market-message-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260826-track-c-price-structure-v3-selective-production-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-a-kr-daily-1200-provider-capability-audit.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-a-kr-daily-ohlcv-zero-root-cause-and-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-a-kr-dedicated-test-sink-configuration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-a-kr-local-first-digest-consumption-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-a-kr-top3-sector-market-message.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-a-us-shared-market-digest-plan-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-b-kr-daily-1200-window-chaining-or-degradation-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-b-kr-market-and-7stock-e2e-test-send.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-b-kr-nearest-proximity-renderer-validator-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-b-kr-price-structure-v3-selective-stock-message.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-b-kr-sector-breadth-numeric-registry-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-b-us-market-evidence-utilization-validator.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-c-kr-daily-1200-7ticker-replay-and-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-c-kr-dedicated-test-sink-e2e-preflight.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-c-kr-only-operating-promotion-and-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-c-kr-price-structure-7ticker-integration-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-c-kr-run40-integration-replay-and-natural-reproof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-c-us-run41-integration-replay-and-natural-reproof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260827-track-d-kr-only-bounded-enablement-and-natural-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-a-dynamic-bollinger-support-resistance-layer.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-a-major-structural-sr-semantic-reality-gate.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-a-provisional-bollinger-expansion-layer-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-a-us-night-futures-summary-canonicalization-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-b-current-quote-vs-regular-close-label-clarity-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-b-sndk-price-structure-eligibility-regression-audit.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-b-us-current-time-full-market-message-e2e-test.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-b-us13-kr7-cross-market-major-sr-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-c-cross-market-replay-test-sink-and-message-review-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-c-cross-market-test-sink-and-operating-promotion.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-c-us-current-time-full-stock-price-structure-e2e-test.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-c-us13-kr7-dynamic-layer-replay-and-test-sink.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-d-next-natural-major-sr-live-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-d-operating-promotion-and-next-natural-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-d-provisional-bollinger-operating-promotion-and-next-natural-proof-v2.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260828-track-d-us-deploy-and-next-natural-live-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-a-buy-hold-sell-taxonomy-and-hold-sell-boundary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-a-canary-subject-freeze-and-buy-positive-control.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-a-decision-evidence-polarity-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-a-night-futures-friday-saturday-session-acquisition-audit.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-a-ohlcv-multi-timeframe-feature-engine.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-b-canary-runtime-gating-and-message-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-b-cross-market-per-stock-evidence-packet.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-b-renderer-validator-polarity-ownership.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-b-timing-and-confidence-calibration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-b-us-natural-ai-full-stock-validator-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-c-bounded-production-canary-enable.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-c-canary-regression-test-sink-and-rearm.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-c-decision-change-conditions-and-hut-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-c-run45-integrated-replay-test-sink-and-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-c-very-high-reasoning-buy-hold-sell-engine.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-d-20-stock-blind-rerun-adjudication-and-test-sink.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-d-temporal-shadow-replay-and-calibration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-d-two-cycle-natural-proof-and-expansion-gate.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260829-track-e-full-universe-test-sink-and-selective-enablement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-a-decision-aware-change-condition-wording.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-a-evidence-maturity-and-pricing-expectation-model.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-a-v2-accepted-decision-canonical-ownership.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-b-scenario-asymmetry-and-confirmation-cost.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-b-v2-accepted-production-runtime-cutover.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-b-v2-summary-renderer-test-sink-authority.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-c-main-merge-preflight-and-next-live-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-c-preconfirmation-buy-reasoning-integration.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-c-v2-accepted-20-replay-and-migration-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260830-track-d-20-stock-shadow-v2-replay-and-migration-readiness.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-a-four-ticker-raw-ohlc-root-cause-forensics.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-a-hut-completed-bar-finality-and-quote-separation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-a-local-ohlcv-root-cause-and-connection-lifecycle.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-a-production-v2-cli-path-normalization.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-b-cpng-feature-dependency-scoped-validity.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-b-generic-product-identifier-numeric-provenance.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-b-ohlc-normalization-adjustment-and-integrity-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-b-packet-owned-technical-context-and-failure-isolation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-c-approved-secondary-ohlcv-recovery.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-c-cross-provider-diagnostics-cache-and-corporate-actions.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-c-numeric-provenance-validator-false-positive-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-c-run50-frozen-replay-and-validator-negative-controls.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-d-fault-injection-replay-test-sink-main-merge-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-d-regression-test-sink-main-merge-natural-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-d-run49-replay-regression-test-sink-main-merge-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260901-track-d-technical-recovery-preservation-test-sink-merge-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-a-codex-natural-runtime-state-parity-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-a-krx-night-daily-ohlc-collector-history-store.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-a-natural-codex-network-dns-transport-stability.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-a-us-morning-night-reference-date-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-b-daily-review-quality-convergence-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-b-daily-review-semantic-provenance-convergence.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-b-run51-night-futures-2of2-frozen-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-b-same-contract-night-weekly-monthly-aggregator.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-c-calendar-renderer-market-regression.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-c-market-message-night-dwm-real-yield-delta.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-c-night-futures-session-date-mapping-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-c-us-market-night-dwm-treasury-curve.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-d-common-renderer-cleanup-integration-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-d-preserve-v2-runtime-quality-merge-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-d-run51-replay-cross-market-regression-merge-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260902-track-d-run51-v2-live-path-test-recipient-actual-send.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-a-buy-sell-directional-balance-decision-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-a-fact-consumer-scope-and-shadow-readiness-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-a-run54-state-ownership-and-first-failure-map.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-b-accepted-delivery-queue-retry-fallback-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-b-run53-frozen-readiness-v2-replay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-b-same-evidence-variance-and-adjudication-stability.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-c-temporary-night-futures-suppression-and-market-message-regression.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-c-us-kr-regression-test-sink-and-natural-live-guard.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-c-v2-selector-canary-and-explicit-render-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-d-single-live-path-e2e-rehearsal-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-d-us-kr-dual-natural-live-observation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260903-track-e-late-packet-validation-ownership-audit.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-a-kr-frozen-replay-regression.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-a-wait-for-current-abc-and-production-base-isolation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-b-real-kr-test-e2e.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-b-signed-in-cli-tls-trust-and-error-classification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-c-claim-lease-renewal-backup-fencing.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-c-kr-us-repair-integration-branch.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-d-cross-market-test-main-merge-natural-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-d-us-candidate-validator-22-error-decomposition-and-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-e-real-live-path-e2e-and-natural-proof-gate.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260904-track-e-structured-autonomy-production-promotion-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-a-future-checkpoint-semantic-ownership-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-a-us-natural-readonly-v2-forensic-before-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-b-logical-leaf-schema-conformance-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-b-structured-logical-condition-ownership-or-and.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-c-bounded-validation-policy-production-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-c-krx-night-futures-session-data-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-d-fresh-uskr22-first-abc-rerun.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-d-kr-childwait-validation-integration-real-e2e-main-gate.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-e-judgment-diagnostics-and-promotion-gate.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260905-track-e-natural-proof-and-structured-autonomy-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-decision-engine-byte-freeze.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-decision-engine-freeze-and-source-assembly-boundary.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-evidence-domain-and-ownership-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-generic-nominal-negation-scope-repair.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-immutable-freeze-and-consumed-regression.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-same-severity-metric-union-ownership.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-a-structured-actionability-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-action-renderer-ownership.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-arbitrary-ticker-readonly-source-packet-assembler.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-directional-core-isolation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-model-transport-instrumentation-timeout-ownership.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-negation-hard-safety-and-anti-overfit-matrix.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-official-fundamental-source-enrichment.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-b-probability-token-boundary-and-negated-trade-semantics.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-action-wrapper-repetition-taxonomy.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-actionability-validator-simplification.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-batch-semantic-equivalence.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-framework-aware-source-sufficiency-gate.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-fresh-first-clean-abc-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-ohlcv-price-timing-overlay.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-c-preflight-fixtures-and-archive-independence.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-composer-holder-new-buyer-constraints.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-devset-retirement-and-unseen-coldstart-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-new-unseen-cohort-selection.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-prior-unseen16-enrichment-fixtures-only.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-strengthening-severity-writer-contract.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-synthetic-transport-canaries.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-d-uskr22-immediate-devset-retirement.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-current-unseen-holdout-first-continuation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-fresh-first-clean-abc-and-promotion-review.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-immutable-source-lock-and-base-message-generation.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-issuer-level-new-holdout-selection.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-night-futures-no-change-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-synthetic-and-prior-holdout-regression.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-e-unseen-ticker-coldstart-first-abc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-f-new-issuer-holdout-first-abc.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-f-new-unseen-first-abc-generalization.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-f-night-futures-independent-production-review-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-f-ownership-abc-stability-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-f-readiness-live-v2-night-futures-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-f-unseen-first-abc-generalization-proof.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-g-monitoring-bootstrap-handoff-and-production-no-change.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-g-monitoring-bootstrap-handoff-production-no-change.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-g-production-integration-readiness-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "docs/work-instructions/tracks/20260906-track-g-production-live-v2-and-night-futures-handoff.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21g-sol-high-guard/HELPER_PINS.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21g-sol-high-guard/MANIFEST.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21g-sol-high-guard/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21g-sol-high-guard/sol_task_scope.rs",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21g-sol-high-guard/task_guard.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21h-sol-high-guard/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21l-guarded-0167/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21l-guarded-0167/guard-0167.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21l-guarded-0167/offline_probe.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "maintenance/c21l-guarded-0167/smoke.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "maintenance/c21p-guarded-0167/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21p-guarded-0167/guard-c21p.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/c21q-versioned-source/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/sol-medium-guard/MANIFEST.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/sol-medium-guard/README.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/sol-medium-guard/sol_task_scope.rs",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "maintenance/sol-medium-guard/task_guard.patch",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/c44/PIN_UPDATE.json",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/c44/postrun.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.ai-review-delivery-retry.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.ai-review-fallback.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.daily.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.kr-close.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.krx-publication-telemetry.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.night-futures-publication-observer.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "ops/com.seungsoo.thesis-monitor.onboarding-reconciler.plist",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "scripts/bounded_directional_financial_context_stability_m12s.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/business_delta_evidence_capability_m12ai.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/business_delta_unchanged_negation_scope_m12as.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/business_delta_validation_convergence_m12ao.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/c22g_batch.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/c52_inspect_saved_night.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "scripts/configured_fcf_prospective_support_m12ay.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/configured_signal_field_ownership_m12at.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/current_scoped_source_worker.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/debt_liquidity_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/directional_financial_context_m12.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/directional_financial_context_m12g.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/directional_financial_context_m12r.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/existing_canonical_financial_domain_adapter_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/fcf_claim_temporal_scope_m12az.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/fictional_case_fcf_prospective_scope_m12au.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_boundary_calibration_m12e.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_claim_temporal_scope_risk_context_m12ah.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_context_output_grounding_m12a.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_exclusion_leverage_m12f.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_sector_exclusion_scope_m12aq.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_sector_replacement_verb_parity_m12ba.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/first_class_typed_financial_evidence_m12b.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/free_analyst_adaptive_production_integration_20260825.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/integrated_main_monitored_shadow_diagnostic_m12af.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/kr_afternoon_natural_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/m12dc_r2_closeout.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12dr_fresh_blind_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_launch_context.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r1_same_blind_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r2_shadow_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r3_shadow_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r4_r1_project_source.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r4_source_preflight.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/main_integration_two_stage_directional_m12ae_r2_runtime.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/market_expectation_independence_m12ap.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/materiality_scoped_working_capital_grounding_m12c.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/mixed_risk_context_clause_scope_m12av.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/monitoring_pause_completion_fresh_issuer_ownership_proof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/monitoring_transition_ownership_netdebt_m12ag.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/non_operating_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/pending_onboarding_reconciler_reports.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/phase20260826_price_structure_v3_bounded_repair.py",
+      "outcome": "redacted",
+      "reasons": [
+        "openai_token"
+      ]
+    },
+    {
+      "path": "scripts/phase20260826_price_structure_wave_fibonacci_v3.py",
+      "outcome": "redacted",
+      "reasons": [
+        "openai_token"
+      ]
+    },
+    {
+      "path": "scripts/phase8_5_3_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/phase8_5_5_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/phase9_0d_1_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/ppe_proxy_fcf_claim_scope_m12ar.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/production_integration_persistence_review_m12bl.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/prospective_condition_nominalization_m12aw.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/prospective_monitoring_obligation_m12ax.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/qtd_ytd_plain_korean_period_validator_m12d.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r2b_r5_market_proof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r2b_r6_continuation.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r2b_sealed_blind_preflight.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r9_rev11_provider_inventory.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "scripts/scheduled_monitoring_pause_capacity_closeout.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/source_class_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/websocket_timeout_runtime_review_first_a_closeout.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/working_capital_checkpoint_binding_m12bb.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/working_capital_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/fixtures/c22w_broker_night_seed.csv",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/crcl_20261208_pass_a_response.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/exact_research_full_stock_context.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/kiwoom_completed_close_official.json.gz",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/kr8_full_source_seed.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/provider_valuation_q02_20261204.json.gz",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/q03_cpng_native_context.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/run44_000660_v3_validator_incident.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/run51_night_reference.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/us_run43_bad_market_payload.txt",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/production_entrypoint_wire_fixture.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_c10r_identity_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c19_runner.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c20_analysis.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c21z_batch.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c22a_row_admission.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c22aw_us_market_page_reuse.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_c22ax_retained_sec_document.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_c41_combined_retry.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c42_kr_caller.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c44_postrun.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c51_kr_fx.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_completed_price_state.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_daily_monitor.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/test_dart_report_acquisition.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_fresh_issuer_ownership_proof_transport_risk_carried.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_health.py",
+      "outcome": "redacted",
+      "reasons": [
+        "non_public_network_endpoint"
+      ]
+    },
+    {
+      "path": "tests/test_historical_indicator_reuse.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_kiwoom_kr_market_provider.py",
+      "outcome": "omitted",
+      "reasons": [
+        "post_scrub_safety_check_rejected"
+      ]
+    },
+    {
+      "path": "tests/test_kiwoom_night_futures_probe.py",
+      "outcome": "omitted",
+      "reasons": [
+        "post_scrub_safety_check_rejected"
+      ]
+    },
+    {
+      "path": "tests/test_krx_publication_job.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/test_market_component_full_capture.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_market_component_pending.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_monitoring_worker.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_new_issuer_holdout_selection_ownership_proof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "bearer_value"
+      ]
+    },
+    {
+      "path": "tests/test_night_futures_publication_telemetry.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/test_opendart_revenue_pilot.py",
+      "outcome": "omitted",
+      "reasons": [
+        "post_scrub_safety_check_rejected"
+      ]
+    },
+    {
+      "path": "tests/test_p3d_final_wm_guard.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_p3g_pending_worker.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_pending_completed_close_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_persistence_v2_local.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng15_tsm_owner.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng16_skhy_history.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng16_tsm_history.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng17_skhy_owner.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_preopen_kis_night_rest.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_preopen_sources.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_production_source_context.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev11_response_slots.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev13_opendart_headers.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev16_fiscal_cover_slots.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev29_valuation_integration.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_registered_valuation_source.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_regular_dart_optional_transport.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_regular_financial_roster.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_scoped_source_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_sec_fpi_nomination.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_sr_us2_kr9.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_v8_mixed_retry.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_wm_chain_readback.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    }
+  ]
+}
