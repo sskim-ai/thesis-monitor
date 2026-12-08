@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+from app.services.unified_snapshot_contract import digest
 
 from app.services.model_execution_plan import CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2
 
@@ -66,12 +67,15 @@ def slot_stage(binding, slot_id):
     return 'CORE' if slot_id in binding.get('core_recovery_slots', {}) else binding['slot_stages'].get(slot_id)
 
 
-def dependency_skips(binding, exhausted, core_completed=None):
+def dependency_skips(binding, exhausted, core_completed=None, subject_partitions=None):
     if not stage_tail_retry(binding):
         return set()
     dependencies = binding['slot_dependencies']
     failed = set(exhausted)
+    from app.services.model_subject_partition import unavailable_subjects as rejected_subjects
     unavailable_subjects = set()
+    partition_unavailable = {stage: rejected_subjects(subject_partitions, before_stage=stage)
+                             for stage in ('A', 'B', 'B2')}
     if split_core_retry(binding):
         failed -= binding['core_recovery_slots'].keys()
         for parent, rows in (core_completed or {}).items():
@@ -83,21 +87,23 @@ def dependency_skips(binding, exhausted, core_completed=None):
     unavailable = set(failed)
     while True:
         added = {s for s,deps in dependencies.items() if set(deps)&unavailable
-            or (unavailable_subjects and binding['slot_stages'][s] in ('A', 'B', 'B2')
-                and set(binding['slot_subjects'][s]) <= unavailable_subjects)}
+            or ((unavailable_subjects or subject_partitions)
+                and binding['slot_stages'][s] in ('A', 'B', 'B2')
+                and set(binding['slot_subjects'][s]) <= (
+                    unavailable_subjects | partition_unavailable[binding['slot_stages'][s]]))}
         if added <= unavailable:
             return unavailable-failed
         unavailable.update(added)
 
 
-def initial_stage_done(binding, stage, used, exhausted, core_completed=None):
-    return {s for s,v in binding['slot_stages'].items() if v==stage} <= set(used)|set(exhausted)|dependency_skips(binding,exhausted,core_completed)
+def initial_stage_done(binding, stage, used, exhausted, core_completed=None, subject_partitions=None):
+    return {s for s,v in binding['slot_stages'].items() if v==stage} <= set(used)|set(exhausted)|dependency_skips(binding,exhausted,core_completed,subject_partitions)
 
 
-def earlier_stages_done(binding,stage,accepted,exhausted,core_completed=None):
+def earlier_stages_done(binding,stage,accepted,exhausted,core_completed=None,subject_partitions=None):
     order = ('MARKET','CORE','A','B','B2')
     prior = {s for s,v in binding['slot_stages'].items() if order.index(v)<order.index(stage)}
-    return prior <= set(accepted)|set(exhausted)|dependency_skips(binding,exhausted,core_completed)
+    return prior <= set(accepted)|set(exhausted)|dependency_skips(binding,exhausted,core_completed,subject_partitions)
 
 
 def validate_core_recovery_lineage(value, *, parent, subject):
@@ -131,11 +137,14 @@ def core_recovery_lineage(binding, child_id, bound, timeouts):
     return validate_core_recovery_lineage(value, parent=parent, subject=slot['subject'])
 
 
-def authorized_scope(binding, slot_id, accepted, bound, core_completed=None):
+def authorized_scope(binding, slot_id, accepted, bound, core_completed=None, subject_partitions=None):
     """Return the exact consumer subset and the accepted upstream artifact pins."""
     stage = slot_stage(binding, slot_id)
     child = binding['core_recovery_slots'].get(slot_id)
     planned = [child['subject']] if child else binding['slot_subjects'][slot_id]
+    from app.services.model_subject_partition import unavailable_subjects
+    excluded = unavailable_subjects(subject_partitions, before_stage=stage) if stage in ('A', 'B', 'B2') else set()
+    planned = [t for t in planned if t not in excluded]
     upstream = child['dependencies'] if child else binding['slot_dependencies'][slot_id]
     if stage == 'A' and upstream[0] not in accepted:
         rows = (core_completed or {})[upstream[0]]
@@ -150,9 +159,9 @@ def authorized_scope(binding, slot_id, accepted, bound, core_completed=None):
     return list(planned), {k:accepted[k] for k in upstream}
 
 
-def verify_core_scope(binding, scope, *, accepted, bound, timeouts, core_completed):
+def verify_core_scope(binding, scope, *, accepted, bound, timeouts, core_completed, subject_partitions=None):
     slot_id = scope['slot_id']
-    subjects, outputs = authorized_scope(binding, slot_id, accepted, bound, core_completed)
+    subjects, outputs = authorized_scope(binding, slot_id, accepted, bound, core_completed, subject_partitions)
     child = binding['core_recovery_slots'].get(slot_id)
     if (not scope['subjects'] == subjects or scope['dependency_outputs'] != outputs
             or (not subjects and scope['stage'] != 'MARKET')
@@ -161,7 +170,7 @@ def verify_core_scope(binding, scope, *, accepted, bound, timeouts, core_complet
         raise ValueError('core_singleton_consumer_scope_or_proof_invalid')
 
 
-def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeouts, skipped):
+def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeouts, skipped, subject_partitions=None):
     children = {key: row for key,row in binding['core_recovery_slots'].items() if row['parent_slot'] == parent}
     if (not children or parent in accepted or len(attempts.get(parent, ())) != 1
             or len(timeouts.get(parent, ())) != 1 or not set(skipped) <= children.keys()):
@@ -185,6 +194,18 @@ def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeout
             row = dict(status=skipped[child_id], attempts=1, request_sha256=bound[parent]['payload_sha256'])
         elif not 1 <= len(started) <= slot_attempt_limit(binding, child_id) or bound[child_id].get('core_recovery') != lineage:
             raise ValueError('core_singleton_unresolved_child')
+        elif child_id in (subject_partitions or {}):
+            from app.services.model_subject_partition import validate_subject_partition
+            proof = subject_partitions[child_id]
+            validate_subject_partition(proof, started[-1], payload_sha256=bound[child_id]['payload_sha256'],
+                                       subjects=[subject], stage='CORE')
+            failure = proof['rejected'][subject]
+            suffix = ('SEMANTIC_REJECTED' if failure['classification'] == 'SEMANTIC_REJECT'
+                      else failure['classification'])
+            row = dict(status='CORE_' + suffix, attempts=proof['attempts'],
+                request_sha256=proof['request_sha256'], response_sha256=proof['response_sha256'],
+                classification=failure['classification'], output_errors=failure['errors'],
+                partition_sha256=digest(proof))
         elif child_id in accepted and len(timeouts.get(child_id, ())) == len(started) - 1:
             row = dict(status='ACCEPTED', attempts=1 + len(started), output_sha256=accepted[child_id],
                        request_sha256=bound[child_id]['payload_sha256'])
@@ -202,8 +223,9 @@ def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None, 
     if ((deferred_not_attempted.keys() | not_attempted.keys()) - set(exhausted)
             or deferred_not_attempted.keys() & not_attempted.keys()):
         raise ValueError('model_deadline_omission_scope')
+    from app.services.model_subject_partition import OMISSION_STATUSES
     result = {ticker:row for rows in (core_completed or {}).values() for ticker,row in rows.items()
-              if row['status'] != 'ACCEPTED'}
+              if row['status'] != 'ACCEPTED' and row['status'] not in OMISSION_STATUSES}
     if not set(exhausted) <= {s.slot_id for s in plan.all_slots}:
         raise ValueError('timeout_slot_outside_plan')
     for slot in plan.slots:
@@ -273,13 +295,18 @@ def _b2_rejection_omissions(plan, rejected, bound, attempts, validate):
 
 
 def verify_tail_coverage(b2, plan, *, exhausted, bound, attempts, semantic_rejected=None, format_rejected=None,
-                         core_completed=None, deferred_not_attempted=None, not_attempted=None):
+                         core_completed=None, deferred_not_attempted=None, not_attempted=None, subject_partitions=None):
     expected = timeout_omissions(plan,exhausted,bound,attempts,core_completed=core_completed,
         deferred_not_attempted=deferred_not_attempted, not_attempted=not_attempted)
     rejected = b2_output_omissions(plan, semantic_rejected or {}, format_rejected or {}, bound, attempts)
     if set(expected) & set(rejected):
         raise ValueError('stage_tail_conflicting_omission_causes')
     expected.update(rejected)
+    from app.services.model_subject_partition import partition_omissions
+    partitioned = partition_omissions(plan, subject_partitions, bound, attempts)
+    if expected.keys() & partitioned.keys():
+        raise ValueError('stage_tail_conflicting_partition_causes')
+    expected.update(partitioned)
     ordinary = {s.subjects[0] for s in plan.slots if s.stage=='B2'}
     if b2.get('unissued',{})!=expected or set(b2['rows'])!=ordinary-set(expected):
         raise ValueError('stage_tail_final_coverage_drift')
@@ -577,15 +604,17 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
     skipped = set()
     semantic_rejected = journal.get('semantic_rejected', {})
     format_rejected = journal.get('format_rejected', {})
+    subject_partitions = journal.get('subject_partitions', {})
     if plan is not None and plan.batch_local_dependencies:
         verify_tail_coverage(b2,plan,exhausted=journal['exhausted'],bound=journal['bound'],attempts=journal['attempts'],
             semantic_rejected=semantic_rejected, format_rejected=format_rejected,
             core_completed=journal.get('core_completed'),
-            deferred_not_attempted=journal.get('deferred_not_attempted'), not_attempted=journal.get('not_attempted'))
+            deferred_not_attempted=journal.get('deferred_not_attempted'), not_attempted=journal.get('not_attempted'),
+            subject_partitions=subject_partitions)
         skipped = dependency_skips(b2_retry_binding(plan,policy_for_plan(plan)),journal['exhausted'],
-                                   journal.get('core_completed'))
+                                   journal.get('core_completed'), subject_partitions)
     else:
-        if semantic_rejected or format_rejected:
+        if semantic_rejected or format_rejected or subject_partitions:
             raise ValueError('b2_semantic_omissions_require_stage_tail_plan')
         verify_b2_coverage(b2, subjects=ordinary, slots=slots, exhausted=journal['exhausted'],
             bound=journal['bound'], attempts=journal['attempts'])
@@ -602,13 +631,28 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
             raise ValueError('research_telegram_partition_drift')
     unavailable = journal['exhausted'] | semantic_rejected.keys() | format_rejected.keys()
     never_called = set(journal.get('not_attempted', {}))
+    inherited = set(journal['inherited'])
+    if inherited:
+        from app.services.retained_regular_resume import LINEAGE
+        if plan is None or not include_summary or inherited & journal['used']:
+            raise ValueError('research_retained_render_scope')
+        for slot_id, lineage in journal['inherited'].items():
+            scope = journal['bound'].get(slot_id, {})
+            if (lineage.get('contract') != LINEAGE or scope.get('stage') not in ('MARKET', 'CORE')
+                    or lineage.get('new_execution_generation') != plan.cohort.run_id
+                    or lineage.get('source_generation') != plan.cohort.source_generation
+                    or lineage.get('payload_sha256') != scope.get('payload_sha256')
+                    or lineage.get('output_sha256') != journal['accepted'].get(slot_id)
+                    or lineage.get('new_model_invocations') != 0
+                    or lineage.get('current_validation') != 'PASS'):
+                raise ValueError('research_retained_render_lineage')
     required_slots = {s.slot_id for s in slots}
     if plan is not None and plan.core_timeout_retry_mode:
         required_slots.update(s.slot_id for s in plan.core_recovery_slots if s.slot_id in journal['used'])
-    if (journal['stopped'] or journal['inherited']
+    if (journal['stopped']
             or set(journal['accepted']) != required_slots-unavailable-skipped
             or set(journal['used'])&skipped
-            or journal['used'] != (set(journal['accepted']) | unavailable) - never_called
+            or journal['used'] != (set(journal['accepted']) | unavailable) - never_called - inherited
             or sorted(m['message_id'] for m in messages) != sorted(expected_ids-set(omitted))
             or digest(messages) != accepted_content_sha256
             or any(m.get('NO_SEND') is not True or not m.get('text') for m in messages)):
@@ -686,7 +730,16 @@ def read_no_send_partition(cycle, *, plan, invocation_journal, archived=False):
         expected['b2_retry_policy'] = per_ticker
     if retry_market=='kr':
         expected['timeout_retry_market']='kr'
+    retained_slots = identity.get('retained_slots', {})
+    if retained_slots:
+        from app.services.retained_regular_resume import map_retained_bindings
+        if (market != 'us' or binding.get('include_summary') is not True
+                or map_retained_bindings(plan, list(retained_slots.values())) != retained_slots):
+            raise ValueError('research_cold_retained_plan_drift')
+        expected['retained_slots'] = retained_slots
     journal = read_invocation_journal(raw, expected)
+    if set(journal['inherited']) != set(retained_slots):
+        raise ValueError('research_cold_retained_prefix_incomplete')
     verify_render_partition(messages=messages,subjects=plan.cohort.market_subjects[market],slots=plan.slots,b2=b2,
         journal=journal,accepted_content_sha256=outputs['VALIDATE']['output']['content_sha256'],plan=plan,
         include_summary=binding.get('include_summary') is True,
@@ -695,13 +748,50 @@ def read_no_send_partition(cycle, *, plan, invocation_journal, archived=False):
         folder = plain_path(cycle/'b2'/ticker)
         result = row['result']
         verify_accepted_artifact(folder, result, row['authorization'], archived=archived)
+    for slot_id, lineage in journal['inherited'].items():
+        import hashlib
+        scope = journal['bound'][slot_id]
+        batch = 1 if scope['stage'] == 'MARKET' else scope['batch_id']
+        folder = plain_path(cycle/scope['stage'].lower()/f"model-{batch}")
+        receipt = json.loads(plain_path(folder/'retained-revalidation.json').read_bytes())
+        original_raw = plain_path(folder/'retained-response.raw').read_bytes()
+        rows = outputs[scope['stage']]['output']['rows']
+        matching = [row for row in rows if row['batch'] == batch]
+        if (receipt != dict(status='RETAINED_REVALIDATED', lineage=lineage, lineage_sha256=digest(lineage),
+                            raw_sha256=lineage['output_sha256'], new_model_invocations=0)
+                or hashlib.sha256(original_raw).hexdigest() != lineage['output_sha256']
+                or len(matching) != 1 or matching[0]['output'] != json.loads(original_raw)
+                or matching[0]['raw_sha256'] != lineage['output_sha256']
+                or matching[0]['payload_sha256'] != scope['payload_sha256']):
+            raise ValueError('research_cold_retained_artifact_drift')
     if plan.batch_local_dependencies:
+        from app.services.model_subject_partition import OMISSION_STATUSES, verify_partition_files
         for stage in ('CORE','A','B'):
             expected_omissions = {t:r for t,r in omitted.items() if (r['status']==stage+'_UNISSUED_TIMEOUT' or r['status'] in
                                       {stage+'_NOT_ATTEMPTED_DEADLINE', stage+'_NOT_ATTEMPTED_BUDGET'})
-                                  or stage == 'CORE' and r['status'] in CORE_RECOVERY_NOT_ATTEMPTED}
+                                  or stage == 'CORE' and r['status'] in CORE_RECOVERY_NOT_ATTEMPTED
+                                  or r['status'] in OMISSION_STATUSES and r['status'].startswith(stage + '_')}
             if outputs[stage]['output'].get('unissued',{})!=expected_omissions:
                 raise ValueError('research_timeout_cold_upstream_omission_drift')
+        for slot_id, proof in journal.get('subject_partitions', {}).items():
+            scope = journal['bound'][slot_id]
+            folder = cycle/proof['stage'].lower()/f"model-{scope['batch_id']}"/f"attempt-{proof['attempts']}"
+            verify_partition_files(folder, proof)
+            matching = [row for row in outputs[proof['stage']]['output']['rows']
+                        if row['batch'] == scope['batch_id']]
+            try:
+                original_output = json.loads(plain_path(folder/'response.raw').read_bytes())
+                form_failure = False
+            except (ValueError, UnicodeError):
+                original_output, form_failure = None, True
+            if (len(matching) != 1 or matching[0].get('subject_partition') != proof
+                    or matching[0].get('output') != original_output
+                    or matching[0].get('raw_sha256') != proof['response_sha256']
+                    or matching[0].get('payload_sha256') != proof['request_sha256']
+                    or matching[0].get('subjects') != proof['requested_subjects']
+                    or matching[0].get('response_form_failure') is not form_failure
+                    or matching[0].get('subject_validation_sha256') != proof['validation_receipt_sha256']):
+                raise ValueError('research_cold_subject_partition_row_drift')
     for ticker, omission in omitted.items():
         if (plan.batch_local_dependencies and omission['status'] not in {'B2_UNISSUED_TIMEOUT', 'B2_NOT_ATTEMPTED_DEADLINE', 'B2_NOT_ATTEMPTED_BUDGET'}
                 and omission['status'] not in B2_OUTPUT_OMISSION_STATUSES):

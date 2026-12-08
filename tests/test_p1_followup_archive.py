@@ -44,7 +44,8 @@ def test_actual_new_request_rejects_both_retained_pins(tmp_path, monkeypatch, ar
     assert semantic['source_quality_context']['contract'] == 'source-quality-presentation-v3'
     assert semantic['valuation_method_owner']['inputs']['economic_review_context'][
         'post_selection_presentation_version'] == 'ECONOMIC_ENTRY_PRESENTATION_V2'
-    assert _archive_validator_pins(request) == set()
+    # A later reviewed release may supply its own archive pin; the two old
+    # Batch 3 compositions below must still be refused.
     # Produced by the actual retained 3A and 3B modules in independent processes
     # over this same compact economic-method validator component composition.
     for pin in ('e4ba14fe2d1b478475dba6e6635b6776951bba968920ee48ec52a0245bbfc4d3',

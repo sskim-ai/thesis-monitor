@@ -5,6 +5,8 @@ business_assessment are explanatory context, not additional directional claims.
 """
 from copy import deepcopy
 
+from app.services.qualitative_language_validation import has_unbound_business_digits
+
 BUSINESS_FACETS = ('PROFIT_ENGINE', 'GROWTH_AND_CYCLE', 'EARNINGS_QUALITY', 'CASH_AND_CAPITAL', 'PER_SHARE')
 RISK_ASSESSMENTS = ('CURRENT_MATERIAL', 'ORDINARY_BURDEN', 'UNRESOLVED')
 BUSINESS_ASSESSMENT_ERROR_CODES = frozenset({
@@ -54,7 +56,7 @@ def validate_business_assessment(assessment, *, observed, allowed, classes, adve
         if not 1 <= len(set(refs)) == len(refs) <= 4 or not set(refs) <= allowed:
             raise ValueError('core_business_context_ref')
         reason = row['reason']
-        if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 230 or any(c.isdigit() for c in reason):
+        if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 230 or has_unbound_business_digits(reason):
             raise ValueError('core_business_reason_needs_qualitative_text')
     assessments, seen, explanations = {}, set(), []
     for row in assessment['risk_materiality']:

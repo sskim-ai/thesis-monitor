@@ -1,0 +1,81 @@
+{
+  "classifications": {
+    "CORZ": {
+      "archetype": "EXECUTION_DEPENDENT_GROWTH",
+      "archetype_confidence": "MEDIUM",
+      "archetype_context_refs": [
+        "96c00b06df067d5485f62cd0c1433d23f258fc06c2001e68a40733bff61ad146",
+        "ab07428c10db14e4a469bc89700de10cabcb34cd5cdfb6fe8b8f49003e93c7d0",
+        "27611e6c2551e764809fb667acae5d04b4da5484f68679f62278166f545f27a5",
+        "88ef1a3b7fa71e79a633c9df73ce88c0541d80cfff71847b2d8d3242d32de7c8"
+      ],
+      "archetype_rationale": "회사는 코어위브 계약의 과금 전력용량 확대가 코로케이션 매출 비중과 매출총이익 상승을 이끌었다고 설명한다. 연결 분기 영업흑자는 실현된 개선이지만 누적 영업손실에는 첫 분기에 인식한 채굴설비 손상이 포함된다. 누적 설비투자는 같은 기간 영업현금 유입을 크게 웃돌며, 고객 부담 공사대금 회수 시점도 현금흐름에 작용했다. 추가 시설의 과금 개시, 가동비용, 고객 보전과 조달 조건을 확인해야 하므로 실행 의존 성장으로 분류한다.",
+      "archetype_supporting_claim_refs": [
+        "maturity-claim:80d9fa87cca69a17e9ffef43ae65c0cb51239d7a1559b89ada4a4d4e300a2db8",
+        "maturity-claim:27825515f6c8000e00b90d67c5103a92fea53d5c73a2894e0799f4b83e7a3ba2",
+        "maturity-claim:73599a56ab93dfbf3286622b46ffd6533ff3c0c85cd1aad62ccab4e4e12ff176"
+      ],
+      "classification_summary": "과금용량 확대와 사업 구성 전환이 성장을 이끌지만 투자 회수와 지속적 현금 전환의 검증이 필요한 사업이다.",
+      "directional_data_quality_judgment": {
+        "effect": "NONE",
+        "evidence_refs": [],
+        "reason": null,
+        "reason_class": "NOT_APPLICABLE"
+      },
+      "tier_rationale": "제공된 실적 비교 주장은 사업 분류에 사용할 수 있으나 평가 체계를 뒷받침하는 용도로는 허용되지 않는다. 반복 수익성과 투자 회수를 입증하는 허용 근거가 부족해 미확정으로 둔다.",
+      "tier_supporting_claim_refs": [],
+      "valuation_regime_tier": "UNRESOLVED"
+    },
+    "CPNG": {
+      "archetype": "EXECUTION_DEPENDENT_GROWTH",
+      "archetype_confidence": "MEDIUM",
+      "archetype_context_refs": [
+        "8f6a33731c1e45708394aa95cf4b63446f5bc25cf83ea6f05cd9bbb3cafff7b9",
+        "a42811b137afa40405ba4cfe2e609e4ca03e86fd876250684bec9b446bf39344",
+        "d46862632e876a584587b25f61287735d9dbd1dbbcab664049bd9202a834bc68",
+        "194235783b0d9b9a454318b7c1112be28c3ab02752c30b9dd2323104b75afe54"
+      ],
+      "archetype_rationale": "회사 설명상 주력 상품 커머스의 판매물량과 수요는 늘었지만 전 직원의 고객계정 무단접근 사건 이후 공급망 비용과 할인 확대가 수익성을 압박했고 활성고객 증가율도 둔화했다. 연결 분기 영업손실에는 별개 사건인 인천 물류센터 화재 손실이 포함된다. 개인정보보호위원회 과징금은 직전 분기에 비용으로 인식됐고 기말에도 미지급 상태였다. 누적 영업현금 유입은 같은 기간 설비투자에 못 미쳤다. 고객 성장, 할인 의존도와 원가율, 투자 후 현금 전환의 회복을 확인해야 하므로 실행 의존 성장으로 분류한다.",
+      "archetype_supporting_claim_refs": [
+        "maturity-claim:0a32d4dca76c231e6f3aa879b21c8b0f06deeaa14ee3164b67265717070b831b",
+        "maturity-claim:5157a4eff2c310e95021e68a37b57d51590a73430e8f644c1c8f7ec555f35270",
+        "maturity-claim:c4846fa3a2bfd556d4221bcdfde46c70038f5dc7a3b8df0d5f0a99d35559e4df"
+      ],
+      "classification_summary": "물량 성장에도 고객 회복과 비용 통제가 현재 수익성의 핵심 과제이며, 손실의 지속 기간은 확정되지 않았다.",
+      "directional_data_quality_judgment": {
+        "effect": "NONE",
+        "evidence_refs": [],
+        "reason": null,
+        "reason_class": "NOT_APPLICABLE"
+      },
+      "tier_rationale": "매출 증가와 영업실적 악화의 비교 주장은 사업 분류용 근거다. 평가 체계 선택에 허용된 별도 주장이 없으며, 사건 관련 항목을 일부 제외하는 것만으로 반복 수익성을 확정할 수 없어 미확정으로 둔다.",
+      "tier_supporting_claim_refs": [],
+      "valuation_regime_tier": "UNRESOLVED"
+    },
+    "CRCL": {
+      "archetype": "EXECUTION_DEPENDENT_GROWTH",
+      "archetype_confidence": "LOW",
+      "archetype_context_refs": [
+        "dcee308c3036561b111cf07eec1d122a11f0ec8bb8d114e68c33f0c6f30732b3",
+        "729cc45107498deb13bb200033b8f6fada0559b6945419caee909d0aa2a055c8",
+        "3ddc03a4b14d4e47af962fff098efb80f61debc0af6d8b38063c935408c405da",
+        "d9b48278ce97ea97d084879a2765c2a0fb56c734269928798661937fc3c37694"
+      ],
+      "archetype_rationale": "준비금 운용이 주 수익원이며 회사는 분기 평균 USDC 유통량 증가보다 운용수익률 하락의 영향이 커 준비금 수익이 감소했다고 설명한다. 총수입 증가와 연결 계속영업 영업이익 개선에는 ARC 토큰 사전판매 매출 인식이 기여했으나 반복성과 관련 비용·수금 연결은 미확인이다. 누적 영업현금 유입과 보유자 예치금 감소에 따른 재무현금 유출은 구분해야 한다. 평균 유통량, 운용수익률, 비용 차감 후 수익성과 토큰 수금의 후속 실적이 필요해 실행 의존 성장으로 잠정 분류하며 확신도는 낮다.",
+      "archetype_supporting_claim_refs": [
+        "maturity-claim:207edc74ad56f205738c8843bd678f81bac92a3ea1caa82ee11fee6976f14e15",
+        "maturity-claim:f1f00692ce9969b3498d80ba703fe7929697db63e1423bb6c79c9252073ad229"
+      ],
+      "classification_summary": "금리에 민감한 준비금 수익과 토큰 매출 인식이 함께 작용하며, 반복 가능한 성장 수익력은 추가 검증이 필요하다.",
+      "directional_data_quality_judgment": {
+        "effect": "NONE",
+        "evidence_refs": [],
+        "reason": null,
+        "reason_class": "NOT_APPLICABLE"
+      },
+      "tier_rationale": "분기 영업이익 개선 주장은 사업 분류에만 허용되며 평가 체계의 근거로 사용할 수 없다. 준비금 수익의 지속성과 토큰 매출의 반복성을 입증하는 허용 근거가 부족해 미확정으로 둔다.",
+      "tier_supporting_claim_refs": [],
+      "valuation_regime_tier": "UNRESOLVED"
+    }
+  }
+}

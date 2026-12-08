@@ -7,6 +7,21 @@ from app.services import canonical_monitoring_owner as owner
 from scripts import r2b_r2_contract as c
 from scripts import m12ds_r4_r4_market as market_owner
 from scripts.m12ds_r2_ranges import materialize_ranges
+from app.services.model_subject_partition import (
+    A_MATERIALIZATION_OUTPUT_ERRORS, B_CALIBRATION_OUTPUT_ERRORS, B_DECISION_OUTPUT_ERRORS,
+    B_METHOD_REVIEW_OUTPUT_ERRORS, B_TACTICAL_OUTPUT_ERRORS, CORE_OUTPUT_ERRORS,
+    LIMIT_OUTPUT_ERRORS, ResponseValidationError,
+)
+
+
+def _model_output_call(function, errors, *args, **kwargs):
+    """Classify exact output diagnostics at their validating call site only."""
+    try:
+        return function(*args, **kwargs)
+    except ValueError as exc:
+        if str(exc) not in errors:
+            raise
+        raise ResponseValidationError([str(exc)]) from exc
 
 def add_limits(schema, inputs, specs):
     """Compose existing limitation schema without changing ordinary row schemas."""
@@ -38,17 +53,21 @@ class CanonicalMonitoringDomain:
         p.require(set(raw.get('limits',{}))==expected, 'limit_subject_set')
         for t in expected:
             cap = {k:[] for k in c.DIRECTION_BUCKETS}
-            self.receipt(dest/(t+'-limit-validation.json'),c.validate_unknown(raw['limits'][t],mode='UNKNOWN_LIMIT',
-                recovery=self.prepared[t]['recovery'],capability=cap))
+            receipt = _model_output_call(c.validate_unknown, LIMIT_OUTPUT_ERRORS,
+                raw['limits'][t], mode='UNKNOWN_LIMIT', recovery=self.prepared[t]['recovery'], capability=cap)
+            self.receipt(dest/(t+'-limit-validation.json'),receipt)
             self.limits[stage][t] = raw['limits'][t]
 
     def core(self, spec, request):
         raw, dest = self.invoke('core',spec,request)
         self.validate_limits(raw,'core',spec,dest)
         inputs = p.read(Path(request['directory'])/'subject-context.json')
-        accepted = {t:c.policy.materialize_core(t,raw['cores'][t],inputs[t]['metadata'],inputs[t]['authority'],
-                    inputs[t]['frozen_fact_fields'], economic_context=inputs[t].get('economic_context')
-                    if inputs[t].get('business_assessment_version') == 1 else None) for t in self.partition(spec)}
+        accepted = {}
+        for t in self.partition(spec):
+            accepted[t] = _model_output_call(c.policy.materialize_core, CORE_OUTPUT_ERRORS,
+                t,raw['cores'][t],inputs[t]['metadata'],inputs[t]['authority'],
+                inputs[t]['frozen_fact_fields'], economic_context=inputs[t].get('economic_context')
+                if inputs[t].get('business_assessment_version') == 1 else None)
         p.write(dest/'accepted.json',accepted)
         self.cores.update(accepted)
 
@@ -81,7 +100,8 @@ class CanonicalMonitoringDomain:
         self.validate_limits(raw,'pass-a',spec,dest)
         evidence=self.partition(spec)
         output={'classifications':raw['classifications']}
-        rows,receipt=owner.materialize_future_pass_a(output,subjects=evidence,subject_contexts=self.actx)
+        rows,receipt=_model_output_call(owner.materialize_future_pass_a, A_MATERIALIZATION_OUTPUT_ERRORS,
+            output,subjects=evidence,subject_contexts=self.actx)
         self.receipt(dest/'materialization.json',receipt)
         identity=dict(generation_id=self.gen,packet_id=f"r2b-r5-{spec['market']}-{spec['batch']}",
             market=spec['market'],assessment_date=self.projected[spec['market']]['packet']['assessment_date'])
@@ -173,13 +193,16 @@ class CanonicalMonitoringDomain:
             snapshot_context = self.valuation_context(t)
             if snapshot_context is not None:
                 from app.services.provider_valuation_calibration_context import validate_calibration_output
-                audit = validate_calibration_output(decision, snapshot_context)
+                audit = _model_output_call(validate_calibration_output, B_CALIBRATION_OUTPUT_ERRORS,
+                    decision, snapshot_context)
                 self.receipt(dest/(t+'-valuation-use.json'), audit)
             cap=c.policy.axis_capability(self.cores[t],self.chains[t],self.catalogs[t],self.subjects[t]['decision_evidence'])
             p.require(cap==self.caps[t],'capability_drift')
-            row,receipt=c.validate_decision(decision,mode='EVIDENCE_BASED',cap=cap,valuation=self.ranges[t],recovery={})
+            row,receipt=_model_output_call(c.validate_decision, B_DECISION_OUTPUT_ERRORS,
+                decision,mode='EVIDENCE_BASED',cap=cap,valuation=self.ranges[t],recovery={})
             self.receipt(dest/(t+'-policy-validation.json'),receipt)
-            self.entries[t]=materialize_ranges(self.ranges[t],self.entries[t],row['tactical_choice'])
+            self.entries[t]=_model_output_call(materialize_ranges, B_TACTICAL_OUTPUT_ERRORS,
+                self.ranges[t],self.entries[t],row['tactical_choice'])
             accepted[t]=row
             if 'valuation_method_inputs' in self.bctx[t]:
                 from app.services import valuation_method_owner as methods
@@ -187,8 +210,8 @@ class CanonicalMonitoringDomain:
                     self.valuation_method_bundles = {}
                 inputs = self.valuation_method_inputs[t]
                 if inputs.get('method_review_version') == 2:
-                    bundle = methods.compile_review_bundle(inputs, original['valuation_method_reviews'],
-                        accepted_b=row, context=self.bctx[t])
+                    bundle = _model_output_call(methods.compile_review_bundle, B_METHOD_REVIEW_OUTPUT_ERRORS,
+                        inputs, original['valuation_method_reviews'], accepted_b=row, context=self.bctx[t])
                 else:
                     bundle = methods.compile_bundle(inputs, original['valuation_method_proposals'],
                         accepted_b=row, context=self.bctx[t])

@@ -50,10 +50,12 @@ def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
     from app.services.b2_batch3_archive_pins import has_followup_marker, reviewed_archive_pins as batch3_pins
+    from app.services.b2_dec08_archive_pins import reviewed_archive_pins as dec08_pins
 
+    reviewed_dec08 = dec08_pins(request, current)
     if has_followup_marker(current):
-        return set()
-    cumulative = batch3_pins(request, current)
+        return reviewed_dec08
+    cumulative = batch3_pins(request, current) | reviewed_dec08
 
     review = current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context')
     if review is not None:

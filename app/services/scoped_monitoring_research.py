@@ -33,6 +33,9 @@ def _acceptance(row):
     if row.get('exact_research_scope_sha256'):
         result['source_admission_purpose'] = exact.PURPOSE
         result['exact_research_scope_sha256'] = row['exact_research_scope_sha256']
+    if row.get('retained_origin_sha256'):
+        result['retained_origin_sha256'] = row['retained_origin_sha256']
+        result['purpose'] = 'RETAINED_SOURCE_NEW_MODEL_ONLY_NO_SEND'
     return result
 
 
@@ -48,6 +51,8 @@ class ScopedPreparedResearchOwner(original.CanonicalPreparedSourceOwner):
         elif (row['acceptance'] != _acceptance(row)
                 or digest(row['acceptance']) != row['acceptance_sha256']):
             raise ValueError('scoped_research_admitted_source_drift')
+        if row.get('retained_origin_sha256'):
+            registration._approval(row['retained_approval'])
         return row
 
     def acceptance(self):
@@ -107,6 +112,86 @@ def prepare_scoped_research_source(*, registration_owner, **options):
 
 def prepare_exact_research_source(*, research_owner, **options):
     return _prepare_scoped_source(source_owner=research_owner, independent=True, **options)
+
+
+def readmit_retained_regular_source(*, origin, approval, execution_generation, enabled=False):
+    """Re-admit verified old source under a new, model-only live approval.
+
+    No old grant is restored. The new execution chain is constructed by the
+    existing subject-input owner, while every collected packet and source-view
+    receipt retains its original identity, cut-off and authority limitations.
+    """
+    from app.services.retained_regular_resume import _record, verify_retained_origin
+    from app.services.canonical_monitoring_input import subject_inputs, economic_context
+    from scripts import r2b_r2_contract as c
+    from scripts.m12da_source_use_contract import model_source_use_projection
+    if enabled is not True:
+        raise ValueError('retained_resume_source_factory_disabled')
+    proof = verify_retained_origin(origin, full_source=True)
+    retained = _record(origin)
+    decision = registration._approval(approval)
+    subjects = tuple(sorted(retained['source']['stocks']))
+    if (not isinstance(execution_generation,str) or not execution_generation
+            or execution_generation in (proof['original_run_id'],proof['source_generation'])
+            or tuple(sorted(decision.subjects)) != subjects
+            or decision.routine_us_no_send_source_seconds is not None
+            or decision.manual_no_send_source_seconds is not None):
+        raise ValueError('retained_resume_fresh_model_only_scope_required')
+    source = deepcopy(retained['source'])
+    for ticker in subjects:
+        stock, previous = source['stocks'][ticker], source['prepared'][ticker]
+        verified_owned_packet_view(stock)
+        if (previous['mode'] != 'EVIDENCE_BASED' or previous['view_receipt']['raw_source_sha256'] != digest(stock)
+                or stock['fresh_run_id'] != proof['source_generation']):
+            raise ValueError('retained_resume_only_original_evidence_based_subjects')
+        view, authority, receipt = previous['view'], previous['source_authority'], previous['view_receipt']
+        cat, sub, chain = subject_inputs(view,authority,receipt,generation=execution_generation)
+        core_refs = verified_owned_packet_view(view).core_refs
+        metadata = [row for row in sub['decision_evidence'] if row['ref_id'] in core_refs]
+        fields = c.policy.frozen_fact_fields(stock['packet'],ticker,metadata)
+        observations = c.policy.observations(metadata,chain['authority'],fields)
+        mode = c.decision_mode(stock,chain['authority'],observations)
+        if mode != previous['mode']:
+            raise ValueError('retained_resume_directional_authority_changed')
+        core = dict(ticker=ticker,metadata=metadata,authority=chain['authority'],frozen_fact_fields=fields,
+            observed_propositions=observations,decision_mode=mode)
+        if view.get('contract') == 'fresh-financial-stock-owner-v1':
+            permissions = model_source_use_projection(chain['projection'],binding=chain['binding'],
+                uses=('CONTEXT','OVERALL_DIRECTION'),source_refs=[row['ref_id'] for row in metadata])
+            core['economic_context'] = economic_context(view,dict(decision_evidence=metadata,
+                source_use_projection=permissions),{})
+            if core['economic_context']['observations']:
+                core['business_assessment_version'] = 1
+        source['prepared'][ticker] = dict(previous,catalog=cat,subject=sub,initial_chain=chain,core_input=core)
+    row = dict(source=source,source_sha256=digest(source),outer_sha256=source['whole_source_sha256'],
+        generation_id=execution_generation,pid=os.getpid(),closed=False,market='us',subjects=subjects,
+        registration_sha256=proof['registration_sha256'],
+        registration_capture_receipt_sha256=proof['registration_capture_sha256'],
+        request_plan_sha256=proof['request_plan_sha256'],registration_cutoff=proof['original_child_binding']['cutoff'],
+        accepted_at=datetime.now(timezone.utc).isoformat(),retained_origin_sha256=digest(proof),
+        retained_approval=approval)
+    row['acceptance'] = _acceptance(row)
+    row['acceptance_sha256'] = digest(row['acceptance'])
+    handle = object.__new__(ScopedPreparedResearchOwner)
+    with original._LOCK:
+        original._OWNERS[handle] = row
+    try:
+        relation = handle.relationship('us')
+        cutoff = _instant(proof['original_child_binding']['cutoff'])
+        security = {ticker:identity for model in proof['models'] if model['stage']=='CORE'
+                    for ticker,identity in zip(model['subjects'],model['security_ids'],strict=True)}
+        cohort = FrozenCohort(run_id=execution_generation,source_generation=proof['source_generation'],
+            assessment_date=source['markets']['us']['packet']['assessment_date'],effective_at=cutoff,cutoff=cutoff,
+            subjects=tuple(CohortSubject('us',ticker,security[ticker],cutoff,relation['subject_sha256'][ticker])
+                for ticker in subjects),source_owner_bindings=(('us',digest(relation)),),
+            feature_scope_sha256=digest(dict(purpose='RETAINED_SOURCE_NEW_MODEL_ONLY_NO_SEND',
+                retained_origin_sha256=digest(proof),approval_sha256=digest(decision.model_dump(mode='json')))),
+            planning_only=False)
+        cohort.verify_source_owner(handle)
+        return source,handle,cohort
+    except BaseException:
+        handle.close()
+        raise
 
 
 def _prepare_scoped_source(*, enabled=False, market, subjects, source_owner, independent,

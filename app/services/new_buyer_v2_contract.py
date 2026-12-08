@@ -370,7 +370,7 @@ def technical_assessment_schema(model_input):
 
 
 def technical_reason(text, refs):
-    """Use the existing prose boundary, allowing digits only in provider names."""
+    """Keep exact indicator names and qualitative line breaks, never new values."""
     from app.services.detailed_stock_message_service import _safe_prose
     from app.services.provider_native_technical import INDICATORS
 
@@ -378,8 +378,8 @@ def technical_reason(text, refs):
     prose = re.sub(r'(?<![A-Za-z0-9_])(?:' + names + r')(?![A-Za-z0-9_])', '', text,
                    flags=re.IGNORECASE)
     _safe_prose(prose, refs)
-    if re.search(r'\d|[\r\n]', prose):
-        raise ValueError('native_technical_unbound_number_or_multiline_reason')
+    if re.search(r'\d', prose):
+        raise ValueError('native_technical_unbound_number_reason')
     return text
 
 

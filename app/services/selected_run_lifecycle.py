@@ -32,7 +32,7 @@ class SelectedRunLedger:
                  wallclock_seconds_max=None, runtime_cap=None, onboarding_subjects=None,
                  staged_markets=False, capture_max_private_export_bytes=None, timeout_retry_cap=0, b2_retry_policy=None,
                  timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
-                 exact_research_owner=None):
+                 exact_research_owner=None, retained_origin=None):
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
         from app.services.model_timeout_retry import ALL_STAGE_POLICIES, ALL_MODEL_STAGE_TWO_RETRY_V2, roster_model_ceiling
@@ -64,6 +64,14 @@ class SelectedRunLedger:
             authorized_at=decision.effective_at.isoformat(), expires_at=decision.expires_at.isoformat(),
             children=deepcopy(children), provider_caps=dict(provider_caps), max_http=max_http,
             max_models=max_models, database_identity=database_identity, retry=0, send=False)
+        if retained_origin is not None:
+            from app.services.retained_regular_resume import retained_campaign_binding
+            if (not current_single_market or exact_research_owner is not None or database_identity is not None
+                    or provider_caps or max_http or plan_http_market is not None or onboarding
+                    or capture_max_private_export_bytes is not None):
+                raise ValueError('retained_resume_model_only_campaign_required')
+            self.identity['retained_source'] = retained_campaign_binding(retained_origin, approval=approval,
+                master_id=master_id, children=children)
         if core_timeout_retry_mode is not None:
             self.identity['core_timeout_retry_mode'] = core_timeout_retry_mode
         if exact_research_owner is not None:
@@ -226,6 +234,7 @@ class SelectedRunLedger:
                 deferred_not_attempted={}, not_attempted={},
                 semantic_rejected={}, format_rejected={}, retry_used=0, core_completed={}, core_scopes={},
                 model_outputs={}, research_source_admission=None, research_source_cutoff=None)
+            state.update(subject_partitions={}, retained_models={}, retained_source=None)
             previous, count = None, 0
             for line in raw.splitlines():
                 row = json.loads(line)
@@ -254,6 +263,11 @@ class SelectedRunLedger:
         staged = self.identity.get('staged_markets', False)
         required = set(s['active_markets']) if staged else set(children)
         if event == 'OPEN': return
+        if self.identity.get('retained_source') and (
+                event.startswith(('REGISTRATION', 'DB_', 'PHYSICAL_', 'ONBOARDING'))
+                or event in {'REGISTERED_SUBJECTS', 'PREOPEN_CORRECTION', 'PLAN', 'CAPTURE', 'SOURCE', 'EXACT_RESEARCH_ADMITTED'}
+                or event == 'INTENT' and v.get('kind') != 'MODEL'):
+            raise ValueError('retained_resume_has_no_financial_or_database_authority')
         if self.identity.get('source_admission_sha256') and (
                 event.startswith('REGISTRATION') or event.startswith('DB_')
                 or event in {'REGISTERED_SUBJECTS','PREOPEN_CORRECTION'}):
@@ -317,7 +331,23 @@ class SelectedRunLedger:
             return
         if s['state'] in ('STOPPED_NO_SEND', 'RENDERED_NO_SEND'):
             raise ValueError('selected_run_terminal_no_new_work')
-        if event == 'ONBOARDING_HTTP_PLAN':
+        if event == 'RETAINED_SOURCE_ADMITTED':
+            origin = self.identity.get('retained_source')
+            market, receipt = v['market'], v['receipt']
+            if (not origin or s['state'] != 'APPROVED_FROZEN_RUN' or s['retained_source'] is not None
+                    or s['pending'] or s['used'] or s['db_intent'] or s['http_total']
+                    or market != origin['market'] or receipt['retained_origin_sha256'] != origin['origin_sha256']
+                    or receipt['generation_id'] != children[market]['execution_generation']
+                    or receipt['source_generation_id'] != children[market]['generation']
+                    or receipt['subjects'] != children[market]['subjects']
+                    or receipt['request_plan_sha256'] != origin['request_plan_sha256']):
+                raise ValueError('retained_resume_source_admission_changed')
+            s['retained_source'] = digest(receipt)
+            s['sources'][market] = digest(receipt)
+            s['plans'][market] = receipt['request_plan_sha256']
+            s['selected_subjects'][market] = list(receipt['subjects'])
+            s['state'] = 'SOURCE_OWNED'
+        elif event == 'ONBOARDING_HTTP_PLAN':
             m = v['market']
             if (not self.identity.get('onboarding') or m not in children
                     or m in s['onboarding_http_plans'] or s['http_total']
@@ -486,6 +516,23 @@ class SelectedRunLedger:
                     or v['lineage']['source_generation'] != children[m]['generation']):
                 raise ValueError('selected_market_inheritance_scope')
             s['models'][m] = dict(plan, market_lineage=v['lineage'])
+        elif event == 'MODEL_RETAINED':
+            from app.services.retained_regular_resume import validate_retained_lineage
+            market, slot, lineage = v['market'], v['slot'], v['lineage']
+            plan = s['models'].get(market, {})
+            expected = plan.get('retained_slots', {}).get(slot)
+            scope = v['slot_scope']
+            if (not self.identity.get('retained_source') or s['state'] != 'MODEL_BUDGETED' or s['pending']
+                    or v['plan'] != plan.get('sha256') or expected is None
+                    or slot in s['retained_models'] or slot in s['timeout_attempts']):
+                raise ValueError('retained_resume_campaign_slot_scope')
+            validate_retained_lineage(lineage, expected, scope)
+            if (scope['slot_id'] != slot or scope['market'] != market or scope['plan_sha256'] != v['plan']
+                    or any(s['model_outputs'].get(k) != pin for k, pin in scope['dependency_outputs'].items())):
+                raise ValueError('retained_resume_campaign_dependencies')
+            s['retained_models'][slot] = lineage
+            s['model_outputs'][slot] = lineage['output_sha256']
+            s['core_scopes'][slot] = scope
         elif event == 'INTENT':
             key, kind, m = v['key'], v['kind'], v['market']
             if s['pending'] or key in s['used'] or m not in children:
@@ -519,6 +566,8 @@ class SelectedRunLedger:
                 split_core = split_core_retry(per_ticker)
                 child = per_ticker['core_recovery_slots'].get(v['slot']) if split_core else None
                 if (s['state'] != 'MODEL_BUDGETED' or v['plan'] != s['models'][m]['sha256']
+                        or v['slot'] in s['models'][m].get('retained_slots', {})
+                        or set(s['models'][m].get('retained_slots', {})) - s['retained_models'].keys()
                         or (not child and v['slot'] not in s['models'][m]['slot_ids'])
                         or (s['models'][m].get('inherited_market_slot') and not s['models'][m].get('market_lineage'))
                         or s['model_total'] >= self.identity['max_models']):
@@ -540,18 +589,19 @@ class SelectedRunLedger:
                     if tail:
                         accepted = {call['slot'] for k,call in s['used'].items() if k in s['completed']
                                     and call.get('kind')=='MODEL' and call.get('market')==m}
+                        accepted.update(s['retained_models'])
                         parked = {sid for sid,old in s['timeout_attempts'].items()
                                   if sid not in s['timeout_exhausted'] and old[-1] in s['timed_out']}
-                        if (v['slot'] in dependency_skips(per_ticker,s['timeout_exhausted'],s['core_completed'])
+                        if (v['slot'] in dependency_skips(per_ticker,s['timeout_exhausted'],s['core_completed'],s['subject_partitions'])
                                 or not split_core and not set(per_ticker['slot_dependencies'][v['slot']])<=accepted
-                                or not earlier_stages_done(per_ticker,v['stage'],accepted,s['timeout_exhausted'],s['core_completed'])
+                                or not earlier_stages_done(per_ticker,v['stage'],accepted,s['timeout_exhausted'],s['core_completed'],s['subject_partitions'])
                                 or any(slot_stage(per_ticker,sid)!=v['stage'] or len(s['timeout_attempts'][sid]) > retry_limit(per_ticker)
                                        for sid in parked)
                                 or (bound and not initial_stage_done(per_ticker,v['stage'],
-                                    s['timeout_attempts'],s['timeout_exhausted'],s['core_completed']))
+                                    set(s['timeout_attempts'])|s['retained_models'].keys(),s['timeout_exhausted'],s['core_completed'],s['subject_partitions']))
                                 or child and (child['parent_slot'] not in parked
-                                    or not initial_stage_done(per_ticker,'CORE',s['timeout_attempts'],
-                                                               s['timeout_exhausted'],s['core_completed']))):
+                                    or not initial_stage_done(per_ticker,'CORE',set(s['timeout_attempts'])|s['retained_models'].keys(),
+                                                               s['timeout_exhausted'],s['core_completed'],s['subject_partitions']))):
                             raise ValueError('selected_stage_tail_dependency_or_order_gap')
                     if split_core:
                         scope = v['slot_scope']
@@ -561,7 +611,7 @@ class SelectedRunLedger:
                                 or bound and scope != s['core_scopes'][v['slot']]):
                             raise ValueError('selected_core_singleton_scope_changed')
                         verify_core_scope(per_ticker,scope,accepted=s['model_outputs'],bound=s['core_scopes'],
-                            timeouts=timeouts,core_completed=s['core_completed'])
+                            timeouts=timeouts,core_completed=s['core_completed'],subject_partitions=s['subject_partitions'])
                         s['core_scopes'][v['slot']] = scope
                     if (not isinstance(attempt,dict)
                             or v['stage'] != (slot_stage(per_ticker,v['slot']) if per_ticker
@@ -678,7 +728,7 @@ class SelectedRunLedger:
                 if original_scope.get('slot_id') != slot or original_scope.get('market') != v['market']:
                     raise ValueError('selected_unstarted_scope_mismatch')
                 verify_core_scope(policy, original_scope, accepted=s['model_outputs'], bound=s['core_scopes'],
-                    timeouts=timeouts, core_completed=s['core_completed'])
+                    timeouts=timeouts, core_completed=s['core_completed'],subject_partitions=s['subject_partitions'])
                 s['core_scopes'][slot] = original_scope
         elif event == 'MODEL_CORE_RECOVERY_CLOSED':
             from app.services.model_timeout_retry import core_recovery_closure, initial_stage_done, split_core_retry
@@ -686,12 +736,12 @@ class SelectedRunLedger:
             parent = v['slot']
             policy = s['models'].get(v['market'],{}).get('b2_retry_binding')
             if (not split_core_retry(policy) or s['pending'] or s['state'] != 'MODEL_BUDGETED'
-                    or parent in s['core_completed'] or not initial_stage_done(policy,'CORE',s['timeout_attempts'],
-                        s['timeout_exhausted'],s['core_completed'])):
+                    or parent in s['core_completed'] or not initial_stage_done(policy,'CORE',set(s['timeout_attempts'])|s['retained_models'].keys(),
+                        s['timeout_exhausted'],s['core_completed'],s['subject_partitions'])):
                 raise ValueError('selected_core_singleton_cannot_close')
             attempts,timeouts = _core_history(s)
             resolved = core_recovery_closure(policy,parent,bound=s['core_scopes'],accepted=s['model_outputs'],
-                attempts=attempts,timeouts=timeouts,skipped=v['skipped'])
+                attempts=attempts,timeouts=timeouts,skipped=v['skipped'],subject_partitions=s['subject_partitions'])
             s['core_completed'][parent] = resolved
             s['timeout_exhausted'].append(parent)
             s['timeout_exhausted'].extend(row['slot_id'] for row in resolved.values()
@@ -724,6 +774,26 @@ class SelectedRunLedger:
                     raise ValueError('selected_b2_format_rejection_authorization')
                 s['format_rejected'][slot] = evidence
             s['pending'] = None
+        elif event == 'MODEL_SUBJECT_PARTITION':
+            from app.services.model_subject_partition import validate_subject_partition
+            key, proof = v['key'], v['proof']
+            call = s['used'].get(key, {})
+            slot, scope = call.get('slot'), call.get('slot_scope', {})
+            attempts = s['timeout_attempts'].get(slot, ())
+            if (not staged or s['state'] != 'MODEL_BUDGETED' or s['pending'] != key
+                    or call.get('kind') != 'MODEL' or call.get('stage') not in ('CORE', 'A', 'B')
+                    or not attempts or attempts[-1] != key or key in s['timed_out'] or key in s['completed']
+                    or slot in s['subject_partitions'] or proof.get('slot_id') != slot
+                    or any(prior not in s['timed_out'] for prior in attempts[:-1])
+                    or (s['runtime'] or {}).get('pending')
+                    or (s['runtime'] or {}).get('first_external_failure') is not None):
+                raise ValueError('selected_subject_partition_not_admissible')
+            validate_subject_partition(proof, call['attempt'], payload_sha256=scope.get('payload_sha256'),
+                subjects=scope.get('subjects'), stage=call['stage'])
+            s['subject_partitions'][slot] = proof
+            s['model_outputs'][slot] = proof['response_sha256']
+            s['pending'] = None
+            s['completed'].append(key)
         elif event == 'MODEL_OUTPUT_REJECTED':
             key=v['key'];call=s['used'].get(key,{})
             if (not staged or s['pending']!=key or call.get('kind')!='MODEL'
@@ -746,6 +816,7 @@ class SelectedRunLedger:
             m = v['market']
             completed = [call['slot'] for key,call in s['used'].items() if key in s['completed']
                          and call.get('kind')=='MODEL' and call.get('market')==m]
+            completed.extend(s['retained_models'])
             required_slots = set(s['models'].get(m,{}).get('slot_ids',()))
             retry = s['models'].get(m,{}).get('b2_retry_binding')
             if self.identity.get('core_timeout_retry_mode'):
@@ -753,6 +824,8 @@ class SelectedRunLedger:
             omitted = set(v.get('timeout_slots',()))
             semantic = set(v.get('semantic_slots', ()))
             format_failures = set(v.get('format_slots', ()))
+            if set(v.get('partition_slots', ())) != set(s['subject_partitions']):
+                raise ValueError('selected_partial_render_subject_partition_binding')
             if (omitted != set(s['timeout_exhausted']) or not omitted<=required_slots):
                 raise ValueError('selected_partial_render_timeout_binding')
             if semantic != set(s['semantic_rejected']) or omitted & semantic or not semantic <= required_slots:
@@ -761,7 +834,7 @@ class SelectedRunLedger:
                     or not format_failures <= required_slots):
                 raise ValueError('selected_partial_render_format_binding')
             from app.services.model_timeout_retry import dependency_skips
-            skipped = dependency_skips(retry,omitted,s['core_completed'])
+            skipped = dependency_skips(retry,omitted,s['core_completed'],s['subject_partitions'])
             if (not staged or m not in required or m in s['rendered_markets'] or s['pending']
                     or s['state']!='MODEL_BUDGETED' or m not in s['models']
                     or (s['models'][m].get('inherited_market_slot') and not s['models'][m].get('market_lineage'))
@@ -885,6 +958,9 @@ class SelectedRunLedger:
         if self.identity.get('b2_retry_policy'):
             from app.services.model_timeout_retry import b2_retry_binding
             extra['b2_retry_binding'] = b2_retry_binding(child.plan,self.identity['b2_retry_policy'])
+        if self.identity.get('retained_source'):
+            from app.services.retained_regular_resume import map_retained_bindings
+            extra['retained_slots'] = map_retained_bindings(child.plan, self.identity['retained_source']['models'])
         if inherited_market:
             markets = [s.slot_id for s in child.plan.slots if s.stage == 'MARKET']
             if child.market != 'kr' or len(markets) != 1:
@@ -898,6 +974,20 @@ class SelectedRunLedger:
         self._external()
         self._event('MODEL_INHERIT_MARKET', market=slot['market'], plan=plan.sha256,
             slot=slot['slot_id'], lineage=lineage)
+
+    def admit_retained_source(self, child):
+        self._external()
+        child.verify()
+        self._event('RETAINED_SOURCE_ADMITTED', market=child.market, receipt=child.owner.acceptance())
+
+    def inherit_retained(self, plan, slot, lineage):
+        self._external()
+        self._event('MODEL_RETAINED', market=slot['market'], plan=plan.sha256,
+            slot=slot['slot_id'], slot_scope=slot, lineage=lineage)
+
+    def model_subject_partition(self, key, proof):
+        self._external()
+        self._event('MODEL_SUBJECT_PARTITION', key=key, proof=proof)
 
     def before_http(self, *, market, provider, logical_id, plan_sha256):
         self._external_http(require_registration=True)
@@ -990,6 +1080,8 @@ class SelectedRunLedger:
 
     def _external_http(self, *, require_registration):
         self._external()
+        if self.identity.get('retained_source'):
+            raise ValueError('retained_resume_has_no_financial_or_database_authority')
         state = self.state()
         if self.identity.get('source_admission_sha256'):
             cutoff = state['research_source_cutoff']
@@ -1074,6 +1166,7 @@ class SelectedRunLedger:
                 include_summary=child.include_summary)
         from app.services.model_timeout_retry import (B2_OUTPUT_OMISSION_STATUSES, B2_SEMANTIC_REJECTED,
             b2_rejection_status, timeout_omissions)
+        from app.services.model_subject_partition import OMISSION_STATUSES, partition_omissions
 
         b2_slots = {s.subjects[0]:s.slot_id for s in child.plan.slots if s.stage=='B2'}
         if child.plan.batch_local_dependencies:
@@ -1085,7 +1178,12 @@ class SelectedRunLedger:
             expected_rejected = {t:dict(status=b2_rejection_status(rejected[slot]), slot_id=slot,
                 **rejected[slot]) for t, slot in b2_slots.items() if slot in rejected}
             output_rejected = {t:row for t,row in omissions.items() if row.get('status') in B2_OUTPUT_OMISSION_STATUSES}
-            timed_out = {t:row for t,row in omissions.items() if t not in output_rejected}
+            partition_rejected = {t:row for t,row in omissions.items() if row.get('status') in OMISSION_STATUSES}
+            attempts,_ = _core_history(state)
+            expected_partitions = partition_omissions(child.plan,state['subject_partitions'],state['core_scopes'],attempts)
+            if partition_rejected != expected_partitions:
+                raise ValueError('selected_subject_partition_terminal_mismatch')
+            timed_out = {t:row for t,row in omissions.items() if t not in output_rejected and t not in partition_rejected}
             if child.plan.core_timeout_retry_mode:
                 attempts,_ = _core_history(state)
                 valid_omissions = output_rejected == expected_rejected and timed_out == timeout_omissions(
@@ -1122,13 +1220,16 @@ class SelectedRunLedger:
                 or [r.get('stage') for r in result.get('stage_receipts',[])]!=list(RESEARCH_STAGES)
                 or any(r.get('status')!='PASS' for r in result['stage_receipts'])):
             raise ValueError('selected_original_market_terminal_required')
-        timeout_slots = {row['slot_id'] for row in omissions.values() if row['status'] not in B2_OUTPUT_OMISSION_STATUSES}
+        timeout_slots = {row['slot_id'] for row in omissions.values()
+                         if row['status'] not in B2_OUTPUT_OMISSION_STATUSES | OMISSION_STATUSES}
         if child.plan.core_timeout_retry_mode:
             timeout_slots = roots
         semantic_slots = {row['slot_id'] for row in omissions.values() if row['status'] == B2_SEMANTIC_REJECTED}
         format_slots = {row['slot_id'] for row in omissions.values()
                         if row['status'] in B2_OUTPUT_OMISSION_STATUSES - {B2_SEMANTIC_REJECTED}}
         extra = dict(timeout_slots=sorted(timeout_slots)) if timeout_slots else {}
+        if self.state()['subject_partitions']:
+            extra['partition_slots'] = sorted(self.state()['subject_partitions'])
         if semantic_slots:
             extra['semantic_slots'] = sorted(semantic_slots)
         if format_slots:

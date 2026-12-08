@@ -147,6 +147,10 @@ class ProductionRuntimeBridgeV1:
                 if stage != 'MARKET' and len(subjects) != 1:
                     raise ValueError('sol_high_multi_subject_batch_outside_four_panel_plan')
                 scope['panel'] = session.market.upper() + '_MARKET' if stage == 'MARKET' else subjects[0]
+        if dynamic and not deferred_retry and getattr(budget, 'retained_origin', None) is not None:
+            retained = budget.replay_retained(session=session, stage=stage, request=request, directory=directory)
+            if retained is not None:
+                return retained
         retry_ordinal = (len(budget.attempts[scope['slot_scope']['slot_id']]) + 1
                          if deferred_retry and dynamic else 2)
         for index in ((retry_ordinal,) if deferred_retry else range(1, 2 if profile else 4)):
@@ -189,11 +193,20 @@ class ProductionRuntimeBridgeV1:
                     raise TypeError('production_raw_response_required')
                 durable_bytes(path/'response.raw', raw, exclusive=True)
                 receipt['raw_sha256'] = hashlib.sha256(raw).hexdigest()
+                isolate = (dynamic and getattr(budget, 'split_core', False) and stage in ('CORE', 'A', 'B')
+                           and getattr(self, 'child_binding', {}).get('include_summary') is True
+                           and getattr(session, 'batch_local_dependencies', False))
                 try:
                     output = json.loads(raw)
                 except (ValueError, UnicodeError):
+                    if isolate:
+                        return self._isolated_result(session, stage, request, None, path, receipt,
+                            budget=budget, slot_scope=scope['slot_scope'], response_form_failure=True)
                     receipt['classification'] = 'RESPONSE_FORM_FAILURE'
                 else:
+                    if isolate:
+                        return self._isolated_result(session, stage, request, output, path, receipt,
+                            budget=budget, slot_scope=scope['slot_scope'])
                     if wire.validate_json_schema(output, payload['response_schema']):
                         receipt['classification'] = 'PROVIDER_SCHEMA_FAILURE'
                     else:
@@ -218,6 +231,91 @@ class ProductionRuntimeBridgeV1:
                     raise ModelTransportError('RECONCILIATION_REQUIRED') from transport_failure
                 raise transport_failure
         raise ModelTransportError('production_transport_form_budget_exhausted')
+
+    @staticmethod
+    def _isolated_result(session, stage, request, output, path, receipt, *, budget, slot_scope,
+                         response_form_failure=False):
+        from app.services.model_subject_partition import CONTRACT as PARTITION_CONTRACT, partition_omissions
+        slot_id = slot_scope['slot_id']
+        try:
+            report = session.accept(stage, request, output, isolate_output=True,
+                                    response_form_failure=response_form_failure)
+        except Exception as exc:
+            # Preserve the first exact input/owner/runtime failure. It remains
+            # fatal; this receipt grants neither a retry nor a partial result.
+            receipt.update(classification='VALIDATION_INTEGRITY_FAILURE',
+                           error_type=type(exc).__name__, error=str(exc))
+            durable_json(path/'receipt.json', receipt, exclusive=True)
+            raise
+        if report['requested_subjects'] != list(request['subjects']):
+            raise ValueError('production_subject_validation_scope_drift')
+        durable_json(path/'partition-validation.json', report, exclusive=True)
+        result = dict(batch=request['batch'], subjects=list(request['subjects']), output=output,
+            payload_sha256=request['payload_sha256'], raw_sha256=receipt['raw_sha256'],
+            subject_validation_sha256=digest(report), response_form_failure=response_form_failure,
+            **({'wire_projection_sha256': request['wire_projection_sha256']}
+               if 'wire_projection_sha256' in request else {}))
+        if report['rejected']:
+            attempt = budget.attempts[slot_id][-1]
+            proof = dict(contract=PARTITION_CONTRACT, stage=stage, slot_id=slot_id,
+                request_sha256=request['payload_sha256'], response_sha256=receipt['raw_sha256'],
+                validation_receipt_sha256=digest(report), attempt_id=attempt['attempt_id'],
+                attempts=attempt['ordinal'], prompt_sha256=attempt['prompt_sha256'],
+                schema_sha256=attempt['schema_sha256'], requested_subjects=list(request['subjects']),
+                accepted_subjects=report['accepted_subjects'], rejected=report['rejected'])
+            durable_json(path/'subject-partition.json', proof, exclusive=True)
+            receipt.update(classification='PARTIAL_OUTPUT' if report['accepted_subjects'] else 'REJECTED_OUTPUT',
+                           subject_partition_sha256=digest(proof))
+            # Persist evidence before settling the physical attempt in the two
+            # existing ledgers. Any custody/accounting failure still aborts.
+            durable_json(path/'receipt.json', receipt, exclusive=True)
+            budget.record_subject_partition(slot_id, proof)
+            omitted = partition_omissions(budget.plan, {slot_id: proof}, budget.bound, budget.attempts)
+            session.apply_subject_partition(stage, request, proof, omitted)
+            result['subject_partition'] = proof
+        else:
+            budget.record_acceptance(slot_id, payload_sha256=request['payload_sha256'],
+                                     output_sha256=receipt['raw_sha256'])
+            receipt['classification'] = 'ACCEPTED'
+            durable_json(path/'receipt.json', receipt, exclusive=True)
+        return result
+
+    @staticmethod
+    def _restore_row(session, stage, item, row, budget, slot_id):
+        from app.services.model_subject_partition import partition_omissions
+        if 'subject_validation_sha256' not in row:
+            if slot_id in getattr(budget, 'subject_partitions', {}):
+                raise ValueError('production_missing_subject_partition')
+            session.accept(stage, item, row['output'])
+            return
+        report = session.accept(stage, item, row['output'], isolate_output=True,
+                                response_form_failure=row.get('response_form_failure', False))
+        if digest(report) != row['subject_validation_sha256']:
+            raise ValueError('production_subject_validation_changed')
+        proof = row.get('subject_partition')
+        expected = getattr(budget, 'subject_partitions', {}).get(slot_id)
+        if bool(report['rejected']) != bool(proof) or proof != expected:
+            raise ValueError('production_subject_partition_changed')
+        if proof is not None:
+            if (proof['validation_receipt_sha256'] != digest(report)
+                    or proof['response_sha256'] != row['raw_sha256']):
+                raise ValueError('production_subject_partition_response_drift')
+            omitted = partition_omissions(budget.plan, {slot_id: proof}, budget.bound, budget.attempts)
+            session.apply_subject_partition(stage, item, proof, omitted)
+
+    @staticmethod
+    def _output_omissions(budget):
+        from app.services.model_timeout_retry import timeout_omissions
+        from app.services.model_subject_partition import partition_omissions
+        omitted = timeout_omissions(budget.plan, budget.exhausted, budget.bound, budget.attempts,
+            core_completed=getattr(budget, 'core_completed', None),
+            deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
+            not_attempted=getattr(budget, 'not_attempted', None))
+        partitioned = partition_omissions(budget.plan, getattr(budget, 'subject_partitions', {}),
+                                          budget.bound, budget.attempts)
+        if omitted.keys() & partitioned.keys():
+            raise ValueError('production_conflicting_subject_omissions')
+        return {**omitted, **partitioned}
 
     def _validate_stage_source(self, request):
         child = getattr(self, 'child', None)
@@ -306,10 +404,8 @@ class ProductionRuntimeBridgeV1:
                 if getattr(budget, 'split_core', False) and stage == 'CORE':
                     self._restore_core_recovery(session, upstream, captured, budget)
                     continue
-                omitted = {t:r for t,r in timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts,
-                           core_completed=getattr(budget,'core_completed',None),
-                           deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
-                           not_attempted=getattr(budget, 'not_attempted', None)).items() if r['status'] in {stage+'_UNISSUED_TIMEOUT', stage+'_NOT_ATTEMPTED_DEADLINE', stage+'_NOT_ATTEMPTED_BUDGET'}}
+                omitted = {t:r for t,r in self._output_omissions(budget).items()
+                           if r['status'].startswith(stage + '_')}
                 if upstream.get('unissued',{})!=omitted:
                     raise ValueError('production_upstream_timeout_binding')
                 by_batch = {row['batch']:row for row in rows}
@@ -326,8 +422,9 @@ class ProductionRuntimeBridgeV1:
                             or row.get('wire_projection_sha256') != item.get('wire_projection_sha256')
                             or row['raw_sha256']!=budget.accepted.get(sid)):
                         raise ValueError('production_upstream_payload_drift')
-                    session.accept(stage,item,row['output'])
-                if by_batch or {t for _,om in failures for t in om}!=set(omitted):
+                    self._restore_row(session, stage, item, row, budget, sid)
+                rejected_here = {t for t, r in session.unissued.items() if r['status'].startswith(stage + '_')}
+                if by_batch or {t for _,om in failures for t in om} | rejected_here != set(omitted):
                     raise ValueError('production_upstream_batch_coverage')
                 for item,om in failures:
                     session.mark_batch_timeout(stage,item,om, maximum_attempts=1 + retry_limit(budget.b2_retry_policy))
@@ -356,12 +453,8 @@ class ProductionRuntimeBridgeV1:
         from app.services.model_timeout_retry import CORE_RECOVERY_NOT_ATTEMPTED, timeout_omissions
         from app.services.research_artifact_budget import artifact_role
 
-        omitted = {ticker: row for ticker, row in timeout_omissions(budget.plan, budget.exhausted, budget.bound,
-            budget.attempts, core_completed=budget.core_completed,
-            deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
-            not_attempted=getattr(budget, 'not_attempted', None)).items()
-            if row['status'] in {*CORE_RECOVERY_NOT_ATTEMPTED, 'CORE_UNISSUED_TIMEOUT',
-                                'CORE_NOT_ATTEMPTED_DEADLINE', 'CORE_NOT_ATTEMPTED_BUDGET'}}
+        omitted = {ticker: row for ticker, row in self._output_omissions(budget).items()
+            if row['status'] in CORE_RECOVERY_NOT_ATTEMPTED or row['status'].startswith('CORE_')}
         rows = {row['batch']: row for row in upstream['rows']}
         if (len(rows) != len(upstream['rows']) or upstream.get('core_completed', {}) != budget.core_completed
                 or upstream.get('unissued', {}) != omitted):
@@ -373,7 +466,7 @@ class ProductionRuntimeBridgeV1:
                     or row.get('wire_projection_sha256') != item.get('wire_projection_sha256')
                     or row['raw_sha256'] != budget.accepted[slot.slot_id]):
                 raise ValueError('production_core_recovery_restored_wire_drift')
-            session.accept('CORE', item, row['output'])
+            self._restore_row(session, 'CORE', item, row, budget, slot.slot_id)
 
         failed = []
         for parent in parents:
@@ -394,7 +487,7 @@ class ProductionRuntimeBridgeV1:
                     continue
                 with artifact_role('scratch'):
                     item = session.build_core_recovery(parent, child_batch_id=child.batch_id, ticker=ticker)
-                if completion[ticker]['status'] == 'ACCEPTED':
+                if completion[ticker]['status'] == 'ACCEPTED' or child.slot_id in getattr(budget, 'subject_partitions', {}):
                     restore(item, child)
                 elif budget.bound[child.slot_id]['payload_sha256'] != digest(item['payload']):
                     raise ValueError('production_core_recovery_restored_failed_wire_drift')
@@ -597,7 +690,8 @@ class ProductionRuntimeBridgeV1:
                 format_rejected=getattr(budget, 'format_rejected', {}),
                 core_completed=getattr(budget, 'core_completed', None),
                 deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
-                not_attempted=getattr(budget, 'not_attempted', None))
+                not_attempted=getattr(budget, 'not_attempted', None),
+                subject_partitions=getattr(budget, 'subject_partitions', None))
             if {t:r for t,r in omitted.items()
                     if r['status'] not in {'B2_UNISSUED_TIMEOUT', 'B2_NOT_ATTEMPTED_DEADLINE', 'B2_NOT_ATTEMPTED_BUDGET', *B2_OUTPUT_OMISSION_STATUSES}} != session.unissued:
                 raise ValueError('production_stage_tail_restored_omission_drift')
@@ -737,7 +831,8 @@ class ProductionRuntimeBridgeV1:
                 format_rejected=getattr(budget, 'format_rejected', {}),
                 core_completed=getattr(budget, 'core_completed', None),
                 deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
-                not_attempted=getattr(budget, 'not_attempted', None))
+                not_attempted=getattr(budget, 'not_attempted', None),
+                subject_partitions=getattr(budget, 'subject_partitions', None))
         verify_mixed_render(budget.plan, messages, receipts, omitted=binding['omissions'], include_summary=True)
         result = dict(messages=deepcopy(messages), generation_id=binding['generation_id'], finality_claim='NOT_CLAIMED')
         if 'limitation_receipts' in validated:
@@ -790,10 +885,8 @@ class ProductionRuntimeBridgeV1:
 
                     accepted = await execute_stage_tail(scheduled,issue,budget=budget)
                     rows = [accepted[s] for s,_ in scheduled if s in accepted]
-                    unissued = {t:r for t,r in timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts,
-                        core_completed=getattr(budget,'core_completed',None),
-                           deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
-                           not_attempted=getattr(budget, 'not_attempted', None)).items() if r['status'] in {stage+'_UNISSUED_TIMEOUT', stage+'_NOT_ATTEMPTED_DEADLINE', stage+'_NOT_ATTEMPTED_BUDGET'}}
+                    unissued = {t:r for t,r in self._output_omissions(budget).items()
+                                if r['status'].startswith(stage + '_')}
                     for slot,item in scheduled:
                         if slot in budget.exhausted:
                             session.mark_batch_timeout(stage,item,{t:unissued[t] for t in item['subjects']},
@@ -883,10 +976,7 @@ class ProductionRuntimeBridgeV1:
                     raise ValueError('production_stage_tail_b2_scope')
                 accepted = await execute_stage_tail(scheduled,issue,budget=budget,allow_b2_output_rejection=True)
                 rows = {t:accepted[s] for s,t in scheduled if s in accepted}
-                unissued = timeout_omissions(budget.plan,budget.exhausted,budget.bound,budget.attempts,
-                    core_completed=getattr(budget,'core_completed',None),
-                           deferred_not_attempted=getattr(budget, 'deferred_not_attempted', None),
-                           not_attempted=getattr(budget, 'not_attempted', None))
+                unissued = self._output_omissions(budget)
                 if {t:r for t,r in unissued.items() if r['status'] not in {'B2_UNISSUED_TIMEOUT', 'B2_NOT_ATTEMPTED_DEADLINE', 'B2_NOT_ATTEMPTED_BUDGET'}}!=upstream_omitted:
                     raise ValueError('production_stage_tail_upstream_omission_drift')
                 rejected = b2_output_omissions(budget.plan, budget.semantic_rejected, budget.format_rejected,

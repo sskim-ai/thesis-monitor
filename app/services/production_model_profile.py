@@ -95,10 +95,14 @@ class FourPanelSolHighCallBudgetV1:
 class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
     """Explicit plan cap, shared across markets. The old experiment stays separate."""
     def __init__(self, slots=None, *, plan=None, approved_max_invocations=None, approved_plan_sha256=None,
-                 journal_path=None, run_ledger=None, market_origin=None, timeout_retry_cap=0, b2_retry_policy=None):
+                 journal_path=None, run_ledger=None, market_origin=None, timeout_retry_cap=0, b2_retry_policy=None,
+                 retained_origin=None):
         self.plan = plan
         self.journal = None
         self.market_origin = market_origin
+        self.retained_origin = retained_origin
+        self.retained_slots = {}
+        self.subject_partitions = {}
         self.inherited, self.inherited_market_slot = {}, None
         self.run_ledger, self.run_intents = run_ledger, {}
         self.timeout_retry_cap = timeout_retry_cap
@@ -176,11 +180,17 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         self.slots = plan.slots
         self.used, self.bound, self.accepted = set(), {}, {}
         self.stopped = False
+        if retained_origin is not None:
+            from app.services.retained_regular_resume import retained_slot_bindings
+            if market_origin is not None or run_ledger is None or journal_path is None:
+                raise ValueError('retained_resume_live_model_ledger_required')
+            self.retained_slots = retained_slot_bindings(retained_origin, plan, run_ledger)
         if journal_path is not None:
             from app.services.model_invocation_journal import ModelInvocationJournal
             self.journal = ModelInvocationJournal(journal_path, plan_sha256=plan.sha256, maximum=self.maximum,
                 inherited_market_slot=self.inherited_market_slot, retry_cap=timeout_retry_cap,
-                b2_retry_policy=self.b2_retry_policy,retry_market=self.retry_market)
+                b2_retry_policy=self.b2_retry_policy,retry_market=self.retry_market,
+                retained_slots=self.retained_slots or None)
             self._journal_state('OPEN')
             if self.retry_enabled and self.physical_calls:
                 raise ValueError('model_timeout_campaign_restart_not_allowed')
@@ -196,6 +206,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.core_completed = state.get('core_completed', {})
             self.deferred_not_attempted = state.get('deferred_not_attempted', {})
             self.not_attempted = state.get('not_attempted', {})
+            self.subject_partitions = state.get('subject_partitions', {})
 
     @property
     def split_core(self):
@@ -257,7 +268,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             from app.services.model_timeout_retry import authorized_scope
 
             subjects, dependencies = authorized_scope(self.b2_retry_policy, slot.slot_id,
-                self.accepted, self.bound, self.core_completed)
+                self.accepted, self.bound, self.core_completed, self.subject_partitions)
             if subjects != list(request['subjects']):
                 raise ValueError('model_core_recovery_consumer_subset_drift')
         else:
@@ -300,7 +311,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             raise ValueError('frozen_model_slot_scope_required')
         slot_id = slot_scope.get('slot_id')
         retry = attempt is not None and attempt['ordinal'] > 1
-        if (self.bound.get(slot_id) != slot_scope or slot_scope['stage'] != stage
+        if (self.bound.get(slot_id) != slot_scope or slot_scope['stage'] != stage or slot_id in self.retained_slots
                 or (self.inherited_market_slot is not None and (
                     slot_id == self.inherited_market_slot or self.inherited_market_slot not in self.inherited))
                 or slot_scope['payload_sha256'] != payload_sha256
@@ -378,7 +389,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         from app.services.model_timeout_retry import dependency_skips
 
         self._verify_plan()
-        skipped = dependency_skips(self.b2_retry_policy, self.exhausted, self.core_completed)
+        skipped = dependency_skips(self.b2_retry_policy, self.exhausted, self.core_completed, self.subject_partitions)
         required = {s.slot_id for s in self.slots} - self.used - self.inherited.keys() - skipped
         return self.maximum - self.physical_calls > len(required)
 
@@ -452,6 +463,41 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.run_ledger.result(self.run_intents[slot_id], ok=True,
                 **({'model_output_sha256': output_sha256} if self.split_core else {}))
 
+    def record_subject_partition(self, slot_id, proof):
+        """Settle one physical batch; preserve its rejected subjects explicitly."""
+        self._verify_plan()
+        if (self.journal is None or self.run_ledger is None or slot_id not in self.active_attempts
+                or slot_id not in self.run_intents or self.active_attempts[slot_id] != self.attempts[slot_id][-1]):
+            raise ValueError('model_subject_partition_not_in_active_process')
+        self._journal_state('SUBJECT_PARTITION', slot_id=slot_id, proof=proof)
+        try:
+            self.run_ledger.model_subject_partition(self.run_intents[slot_id], proof)
+        except Exception:
+            self.stop()
+            raise
+
+    def replay_retained(self, *, session, stage, request, directory=None):
+        """Revalidate pinned historical bytes without consuming a model attempt."""
+        if self.retained_origin is None:
+            return None
+        self._verify_plan()
+        slot = self.request_slot(stage, request)
+        if slot.slot_id not in self.retained_slots:
+            if set(self.retained_slots) - self.inherited.keys():
+                raise ValueError('retained_resume_prefix_not_revalidated')
+            return None
+        from app.services.retained_regular_resume import replay_retained_response
+        result, lineage = replay_retained_response(self.retained_origin, session=session, stage=stage,
+            request=request, scope=self.bound[slot.slot_id], binding=self.retained_slots[slot.slot_id],
+            directory=directory)
+        self._journal_state('RETAINED_ACCEPT', slot_id=slot.slot_id, lineage=lineage)
+        try:
+            self.run_ledger.inherit_retained(self.plan, self.bound[slot.slot_id], lineage)
+        except Exception:
+            self.stop()
+            raise
+        return result
+
     def record_semantic_rejection(self, slot_id, evidence):
         self.record_b2_rejection(slot_id, evidence, format_failure=False)
 
@@ -489,11 +535,13 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             result['semantic_rejected'] = self.semantic_rejected
         if self.format_rejected:
             result['format_rejected'] = self.format_rejected
+        if self.subject_partitions:
+            result['subject_partitions'] = self.subject_partitions
         if self.b2_retry_policy:
             result['b2_retry_policy'] = self.b2_retry_policy
             from app.services.model_timeout_retry import stage_tail_retry, dependency_skips
             if stage_tail_retry(self.b2_retry_policy):
-                skipped = dependency_skips(self.b2_retry_policy,self.exhausted,self.core_completed)
+                skipped = dependency_skips(self.b2_retry_policy,self.exhausted,self.core_completed,self.subject_partitions)
                 result['dependency_skipped_slots'] = sorted(skipped)
                 result['remaining_planned_slots'] -= len(skipped)
                 result['remaining_planned_slots'] -= len(self.not_attempted)
