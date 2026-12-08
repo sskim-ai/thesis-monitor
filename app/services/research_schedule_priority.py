@@ -5,13 +5,16 @@ running process; these bounded occurrences protect a process that has not taken
 that lease yet.  Nothing in this module installs, starts or retries a job.
 """
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
+import fcntl
 import json
 import logging
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,7 +32,71 @@ _STOCK_READ_REASONS = {
     "stock_calendar_identity_unverified", "stock_calendar_pin_changed", "stock_calendar_session_unverified",
     "stock_ledger_identity_unverified", "stock_ledger_identity_changed", "stock_schedule_grace_changed",
     "UNRESOLVED_PRIOR_SLOT_NO_RESTART", "UNRESOLVED_FINANCIAL_SEND_NO_RESTART",
+    "stock_schedule_lock_identity_unverified", "stock_schedule_lock_binding_nested",
 }
+
+# Local, scoped ownership transfer only. No policy/remote-request flag may
+# designate a lock as held. The schedule lease's actual open file description
+# is inherited by the read-only Stock-Python subprocess.
+_OWNED_STOCK_SCHEDULE_LOCK = ContextVar("owned_stock_schedule_lock", default=None)
+
+
+def _stock_lock_identity(lock, fd):
+    """Check the borrowed descriptor against the named lock, not a PID or string."""
+    try:
+        path = Path(lock)
+        if (not path.is_absolute() or ".." in path.parts or type(fd) is not int
+                or fd < 3 or any(part.is_symlink() for part in (path, *path.parents))):
+            raise ValueError
+        named, held = path.lstat(), os.fstat(fd)
+        if (not stat.S_ISREG(named.st_mode) or not stat.S_ISREG(held.st_mode)
+                or named.st_uid != os.getuid() or held.st_uid != os.getuid()
+                or named.st_nlink != 1 or held.st_nlink != 1
+                or (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino)):
+            raise ValueError
+        return (str(path), held.st_dev, held.st_ino)
+    except (OSError, TypeError, ValueError) as error:
+        raise ValueError("stock_schedule_lock_identity_unverified") from error
+
+
+@contextmanager
+def owned_stock_schedule_lock(lock, fd):
+    """Bind an actual flock already acquired by the existing local lease owner.
+
+    Call inside the successful ScheduleLeases.acquire scope, while its original
+    descriptor is still open. Duplicate the *same* open file description to
+    prevent descriptor-number reuse. Reaffirm the exclusive nonblocking flock;
+    external ownership still blocks. Never unlock, close the caller's fd, open
+    a replacement lock, or grant a new Source/financial authority here.
+    """
+    if _OWNED_STOCK_SCHEDULE_LOCK.get() is not None:
+        raise ValueError("stock_schedule_lock_binding_nested")
+    identity = _stock_lock_identity(lock, fd)
+    borrowed = os.dup(fd)
+    try:
+        if _stock_lock_identity(lock, borrowed) != identity:
+            raise ValueError("stock_schedule_lock_identity_unverified")
+        fcntl.flock(borrowed, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if _stock_lock_identity(lock, borrowed) != identity:
+            raise ValueError("stock_schedule_lock_identity_unverified")
+        token = _OWNED_STOCK_SCHEDULE_LOCK.set((borrowed, identity))
+        try:
+            yield
+        finally:
+            _OWNED_STOCK_SCHEDULE_LOCK.reset(token)
+    finally:
+        os.close(borrowed)
+
+
+def _owned_stock_fd():
+    held = _OWNED_STOCK_SCHEDULE_LOCK.get()
+    if held is None:
+        return None
+    fd, identity = held
+    if _stock_lock_identity(identity[0], fd) != identity:
+        raise ValueError("stock_schedule_lock_identity_unverified")
+    return fd
+
 
 
 def _aware(value):
@@ -118,13 +185,23 @@ def _regular_finished(row, session):
 
 
 @contextmanager
-def _stock_resources(lane, lock):
+def _stock_resources(lane, lock, *, held_stock_fd=None):
     from app.services.kiwoom_global_lane import _read
     from stock_screener.kiwoom.batch_lock import check_batch_lock
 
-    stock_fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    # The usual probe owns a new descriptor. The bound route reuses the exact
+    # inherited open file description and must not acquire a separate flock.
+    borrowed = held_stock_fd is not None
+    stock_fd = held_stock_fd if borrowed else os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
+        if borrowed:
+            _stock_lock_identity(lock, stock_fd)
+        # Keep the installed Stock helper and nonblocking exclusive lock
+        # contract in both routes. Re-locking the same inherited descriptor
+        # does not contend with the parent's own flock.
         check_batch_lock(lock, stock_fd)
+        if borrowed:
+            _stock_lock_identity(lock, stock_fd)
         lane_fd = lane._open()
         try:
             if not lane._try_lock(lane_fd):
@@ -139,10 +216,13 @@ def _stock_resources(lane, lock):
         finally:
             os.close(lane_fd)
     finally:
-        os.close(stock_fd)
+        # A borrowed descriptor belongs to the enclosing caller. Its own
+        # scope (or subprocess exit) releases it; never issue LOCK_UN here.
+        if not borrowed:
+            os.close(stock_fd)
 
 
-def _stock_read(row, start, end):
+def _stock_read(row, start, end, *, held_stock_fd=None):
     """Run under installed Stock Python, which owns the calendar and flock contract."""
     from app.services.kiwoom_global_lane import DEFAULT_ROOT, GlobalKiwoomLane
     from stock_screener.kiwoom.batch_budget import BatchAbort, BatchLedger, _private, kst
@@ -164,7 +244,10 @@ def _stock_read(row, start, end):
     if db_path.is_symlink() or not db_path.is_file():
         raise ValueError("stock_ledger_identity_unverified")
     _private(db_path)
-    with _stock_resources(GlobalKiwoomLane(DEFAULT_ROOT), LEASE), closing(sqlite3.connect(
+    lane = GlobalKiwoomLane(DEFAULT_ROOT)
+    resources = (_stock_resources(lane, LEASE) if held_stock_fd is None
+                 else _stock_resources(lane, LEASE, held_stock_fd=held_stock_fd))
+    with resources, closing(sqlite3.connect(
             db_path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
         db.execute("BEGIN")
         scope, grant, config = db.execute("SELECT scope,grant_id,config FROM grant_state WHERE id=1").fetchone()
@@ -213,10 +296,14 @@ def _stock_boundary(row, start, end):
         if (set(config) != required or row["timezone"] != "Asia/Seoul" or "dates" in row
                 or any(not Path(config[key]).is_absolute() for key in ("python", "stock_source", "ohlcv_source", "ledger"))):
             raise ValueError("stock_runtime_invalid")
-        result = subprocess.run([
-            config["python"], "-IB", str(Path(__file__).resolve()), "--stock-window-read",
-        ], input=json.dumps([row, start.timestamp(), end.timestamp()]), text=True, capture_output=True,
-            timeout=3, check=True, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+        command = [config["python"], "-IB", str(Path(__file__).resolve()), "--stock-window-read"]
+        inherited = {}
+        if (fd := _owned_stock_fd()) is not None:
+            command.extend(["--held-stock-fd", str(fd)])
+            inherited = {"pass_fds": (fd,)}
+        result = subprocess.run(command, input=json.dumps([row, start.timestamp(), end.timestamp()]),
+            text=True, capture_output=True, timeout=3, check=True,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}, **inherited)
         reply = json.loads(result.stdout)
         if "deny" in reply:
             raise ValueError(reply["deny"] if reply["deny"] in _STOCK_READ_REASONS else "stock_state_unverified")
@@ -272,14 +359,23 @@ def protected_boundary(policy, *, starts, ends):
     return boundary
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--stock-window-read"]:
+if __name__ == "__main__" and sys.argv[1:2] == ["--stock-window-read"]:
     row, start, end = json.load(sys.stdin)
     config = row["stock_runtime"]
     sys.path[:0] = [config["stock_source"], config["ohlcv_source"]]
     from stock_screener.kiwoom.batch_budget import BatchAbort
 
     try:
-        print(json.dumps({"boundary": _stock_read(row, start, end)}))
+        arguments = sys.argv[2:]
+        fd = None
+        if arguments:
+            if (len(arguments) != 2 or arguments[0] != "--held-stock-fd"
+                    or not arguments[1].isascii() or not arguments[1].isdigit()):
+                raise ValueError("stock_schedule_lock_identity_unverified")
+            fd = int(arguments[1])
+            if fd < 3:
+                raise ValueError("stock_schedule_lock_identity_unverified")
+        print(json.dumps({"boundary": _stock_read(row, start, end, held_stock_fd=fd)}))
     except (BatchAbort, OSError, ValueError, KeyError, RuntimeError, sqlite3.Error) as error:
         reason = str(error)
         print(json.dumps({"deny": reason if reason in _STOCK_READ_REASONS else "stock_state_unverified"}))
