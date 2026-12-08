@@ -1,0 +1,28 @@
+--- a/maintain.py
++++ b/maintain.py
+@@ -30,6 +30,15 @@
+ 
+ def print_result(**record):
+     print(json.dumps({"time_KST": datetime.now(KST).isoformat(), **record}, sort_keys=True), flush=True)
++
++
++def scheduled_financial_entry_open(initial, current):
++    # Public subprocess can take up to 65s after a valid 20:00-20:10 start.
++    # A delayed acquisition after that bounded envelope cannot start finance.
++    # Once acquired, existing pair lease/flock protect the admitted stage.
++    return (initial.date() == current.date() and initial.weekday() < 5
++            and time(20) <= initial.time() < time(20, 10)
++            and initial <= current and current.time() < time(20, 11, 5))
+ 
+ 
+ def main():
+@@ -80,6 +89,9 @@
+ 
+     request_id = "us-provider-master-" + now.strftime("%Y%m%d")
+     with thesis_idle(), standing.hold_batch_lock(standing.LEASE):
++        if args.scheduled and not scheduled_financial_entry_open(now, datetime.now(KST)):
++            print_result(status="SKIPPED_FINANCIAL_ADMISSION_WINDOW_CLOSED", financial_calls=0)
++            return 0
+         job_state()
+         bound = standing_environment()
+         before = standing.ledger_snapshot()
