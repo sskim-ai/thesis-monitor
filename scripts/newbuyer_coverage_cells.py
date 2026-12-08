@@ -295,6 +295,23 @@ def business_cell(ticker, source):
         requirement_owner_contract=CONTRACT, requirement_proof_kind='TYPED_METRIC_CONTRACT',
         requirement_reason='Independent selected reported-business gate; never a valuation metric denominator.',
         requirement_contract_refs=[BUSINESS], necessity_derived_from_legacy=False)
+    from app.services.reported_financial_limitation import bound_quality
+    stale = bound_quality(source['projection'], quality) if fact is None else None
+    if stale is not None:
+        if fact is not None or stale['ticker'] != ticker or source['financial_state']['status'] != 'STALE_REPORTED_FINANCIAL_LIMITATION':
+            raise ValueError('stale_business_coverage_scope')
+        ref = 'unavailable-business:' + ticker + ':' + receipt['receipt_sha256']
+        cell = base_cell(req, ticker, ref, view['run_id'], view['security_id'], receipt)
+        cell.update(scope_level='BUSINESS_GLOBAL', owner_state='DENIED',
+            owner_decision_version=stale['contract'],
+            owner_field_eligibility={'directional_use_allowed': False, 'valuation_denominator_allowed': False,
+                                     'security_valuation_transfer': False},
+            owner_as_of=stale['cutoff'], owner_effective_at=stale['market_date'],
+            owner_temporal_scope={'source_period': stale['selected_period'], 'filing_date': stale['filing_date'],
+                                  'age_days': stale['age_days'], 'cadence_days': stale['cadence_days']},
+            input_refs=[receipt['receipt_sha256'], receipt['projection_sha256'], stale['receipt_sha256']],
+            denial_reason_codes=[stale['reason']])
+        return finish(cell)
     cell = base_cell(req, ticker, receipt['canonical_ref'], view['run_id'], view['security_id'], receipt)
     fields = [field for out in receipt['owner_outputs'] for field in out['quality']['fields'].values()]
     cell.update(scope_level='BUSINESS_GLOBAL', owner_state='DENIED' if any(r['state'] == 'denied' for r in fields) else 'QUALIFIED',

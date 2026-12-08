@@ -203,7 +203,8 @@ def _prepare_scoped_source(*, enabled=False, market, subjects, source_owner, ind
     subjects = tuple(sorted(subjects))
     execution_generation=generation if execution_generation is None else execution_generation
     if type(mixed_limitations) is not bool or mixed_limitations and (
-            market != 'us' or allow_partial_evidence is not True or execution_generation == generation):
+            (market != 'us' and (market != 'kr' or independent))
+            or allow_partial_evidence is not True or execution_generation == generation):
         raise ValueError('scoped_mixed_limitations_requires_new_selected_us_execution')
     if not isinstance(execution_generation,str) or not execution_generation:
         raise ValueError('scoped_explicit_execution_generation_required')
@@ -261,6 +262,16 @@ def _prepare_scoped_source(*, enabled=False, market, subjects, source_owner, ind
             and prepared['initial_chain']['execution_generation_id'] == execution_generation
             and prepared['view_receipt']['raw_source_sha256'] == digest(stock), 'original_subject_scope_required')
     limits = tuple(t for t in subjects if source['prepared'][t]['mode'] == 'UNKNOWN_LIMIT') if mixed_limitations else ()
+    if market == 'kr' and mixed_limitations:
+        from app.services.reported_financial_limitation import bound_quality
+        if independent or not any(s.get('financial_state', {}).get('status') == 'STALE_REPORTED_FINANCIAL_LIMITATION'
+                                 for s in source['stocks'].values()):
+            raise ValueError('scoped_kr_stale_limitation_required')
+        for t in limits:
+            stock = source['stocks'][t]
+            if (stock.get('financial_state', {}).get('status') != 'STALE_REPORTED_FINANCIAL_LIMITATION'
+                    or not bound_quality(stock['projection'], stock['quality_view'])):
+                raise ValueError('scoped_kr_other_limitation_not_authorized')
     # Admission still requires the original live registration at this instant.
     exact.require_source_generation(source_owner, generation, purpose=purpose)
     if digest(exact.source_state(source_owner)[1]) != digest(reg):
