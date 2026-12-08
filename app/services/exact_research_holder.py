@@ -3,7 +3,38 @@
 from app.services.unified_snapshot_contract import digest
 
 
-def project_holder(projection, stock, *, packet, plan, entry_context, company_text_sha256):
+def _evidence_use_lines(context, adjudicated):
+    """Display the model's recorded dispositions, never infer adoption."""
+    labels = {'user_inputs': '보유정보', 'independent_analysis': '독립 기술 해석',
+              'current_choices': '현재 선택지', 'future_scenarios': '미래 가정'}
+    states = {'USED': '반영', 'CONDITIONAL': '조건부 반영',
+              'NOT_USED': '미반영', 'UNSUPPORTED': '근거 부족'}
+    uses = {row['item']: row for row in adjudicated['review']['uses']}
+    lines = []
+    for key, label in labels.items():
+        payload = context['projection']['context'][key]
+        supplied = any(value is not None for value in payload.values()) if key == 'user_inputs' else bool(payload)
+        if supplied:
+            use = uses[key]
+            if not lines:
+                lines.append('문맥 활용')
+            lines.append(f"{label} · {states[use['state']]} · {use['reason']}")
+    evidence = context['stock_reference']['evidence']
+    if evidence:
+        dispositions = {'ADOPT': '해석 채택', 'CONDITIONAL': '조건부 활용', 'REJECT': '불채택'}
+        reviews = {row['evidence_id']: row for row in adjudicated['stock_evidence_reviews']}
+        lines.append('Stock 원본 근거 활용')
+        for index, item in enumerate(evidence, 1):
+            row = reviews.get(item['evidence_id'])
+            if row is None:
+                lines.append(f'Stock 근거 {index} · 개별 채택 판단 미제시')
+            else:
+                lines.append(f"Stock 근거 {index} · {dispositions[row['disposition']]} · {row['reason']}")
+    return lines
+
+
+def project_holder(projection, stock, *, packet, plan, entry_context, company_text_sha256,
+                   include_evidence_use=False):
     from app.services import new_buyer_request_owner as owner
     from app.services.exact_research_holder_review import CONTRACT, build_context, enrich_context, validate_output
     from app.services.kr_forward_valuation_message import KrForwardMessagePlan
@@ -63,6 +94,8 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
     lines = [f'개인 보유 관점 · {labels[action]} 검토', review['statement'], adjudicated['rationale']]
     lines.extend('반대 근거·한계: ' + item for item in adjudicated['counterevidence'])
     lines.extend('확인 조건: ' + item for item in review['conditions'])
+    if include_evidence_use:
+        lines.extend(_evidence_use_lines(private_input, adjudicated))
     for scenario in adjudicated['future_scenario_reviews']:
         lines.append(f"미래 가정 {scenario['scenario_index'] + 1}: {scenario['statement']}")
         lines.append('가정 체결은 현재 보유에 포함하지 않습니다. 미체결·체결 전 조건 실패 시 추가 거래는 없습니다.')
@@ -71,7 +104,7 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
 
         lines.extend(render_quantitative_context(quantitative))
     lines.append(execution_text)
-    return dict(contract='tm-common-private-holder-v1', state='CONSUMED',
+    finding = dict(contract='tm-common-private-holder-v1', state='CONSUMED',
         context_sha256=projection['sha256'], projection_sha256=digest(projection),
         canonical_plan_sha256=plan.acceptance_sha256, canonical_b2_sha256=digest(plan.b2_result),
         company_text_sha256=company_text_sha256, ticker=packet.ticker, review=review,
@@ -92,3 +125,6 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
         input_status={key: value['status'] for key, value in context['user_inputs'].items() if value is not None},
         calculations=projection['calculations'], text='\n'.join(lines),
         **({'quantitative_context': quantitative} if quantitative is not None else {}))
+    if include_evidence_use:
+        finding['presentation_version'] = 'holder-evidence-use-v1'
+    return finding

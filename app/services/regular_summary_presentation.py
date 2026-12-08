@@ -8,7 +8,9 @@ from app.services.unified_snapshot_contract import digest
 
 REGULAR_ACTION_SUMMARY = 'regular-action-summary-v1'
 REGULAR_ACTION_SUMMARY_V2 = 'regular-action-summary-v2'
-REGULAR_ACTION_SUMMARIES = {REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2}
+REGULAR_ACTION_SUMMARY_V3 = 'regular-action-summary-v3'
+REGULAR_ACTION_SUMMARIES = {REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3}
+_QUALITY_PRESENTATIONS = {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3}
 _MARKET_REGIME = {
     'BROAD_RISK_ON': '시장 전반 위험 선호', 'NARROW_LEADERSHIP': '일부 업종 주도',
     'MIXED': '방향 혼재', 'BROAD_RISK_OFF': '시장 전반 위험 회피', 'DATA_INSUFFICIENT': '판단 자료 부족',
@@ -32,7 +34,7 @@ def _quote(value, path, refs, limit):
     return None
 
 
-def _stock_context(ticker, core, decision, b2, limit, *, quality=False):
+def _stock_context(ticker, core, decision, b2, limit, *, quality=False, investor_conditions=False):
     assessment = core.get('business_assessment') or {}
     b2_decision = (b2.get('result', {}).get('output') or {}).get('new_buyer_shadow') or {}
     refs = set(b2_decision.get('valuation_context', {}).get('business_evidence_refs', ()))
@@ -74,6 +76,14 @@ def _stock_context(ticker, core, decision, b2, limit, *, quality=False):
                 and (quote := _quote(row['reason'], f'{prefix}/facets/{i}/reason',
                                     row['evidence_refs'], 230)) and quote != business), None)
         result['economic_check'] = counter
+    if investor_conditions:
+        # Preserve a whole accepted cash/per-share explanation when the compact
+        # business and risk quotations do not already show it.
+        shown = {quote['text'] for quote in result.values() if quote}
+        result['cash_and_share'] = next((quote for i, row in facets
+            if row['facet'] in {'CASH_AND_CAPITAL', 'PER_SHARE'}
+            and (quote := _quote(row['reason'], f'{prefix}/facets/{i}/reason',
+                                row['evidence_refs'], 230)) and quote['text'] not in shown), None)
     return result
 
 
@@ -100,10 +110,11 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
                        market_decision.get('macro_context_refs', ()), 140))
     # When the cohort grows, keep the accepted action/condition lines and refer to detail
     # rather than chopping a rationale mid-statement to fit a transport target.
-    quality = presentation_version == REGULAR_ACTION_SUMMARY_V2
+    quality = presentation_version in _QUALITY_PRESENTATIONS
     limit = 230 if quality else max(100, min(150, 1500 // max(len(b2_rows), 1)))
     stocks = {ticker: _stock_context(ticker, cores.get(ticker, {}), decisions.get(ticker, {}), b2_rows[ticker], limit,
-                                    quality=quality)
+                                    quality=quality,
+                                    investor_conditions=presentation_version == REGULAR_ACTION_SUMMARY_V3)
               for ticker in subjects if ticker in b2_rows}
     result = dict(market=market, generation=generation, roster_sha256=roster['sha256'], names=names,
                   market_view=market_view, stocks=stocks)
@@ -118,13 +129,13 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
                 decision_sha256=digest(decision) if decision else None,
                 business=_stock_context(ticker, core, decision, {}, 230, quality=True)['business'],
                 final_judgment=False)
-        result.update(projection_version=REGULAR_ACTION_SUMMARY_V2, partials=partials)
+        result.update(projection_version=presentation_version, partials=partials)
     return result
 
 
 def verify_regular_context(context, *, market, generation, subjects, rows,
                            presentation_version=REGULAR_ACTION_SUMMARY):
-    quality = presentation_version == REGULAR_ACTION_SUMMARY_V2
+    quality = presentation_version in _QUALITY_PRESENTATIONS
     fields = {'market', 'generation', 'roster_sha256', 'names', 'market_view', 'stocks'}
     if quality:
         fields.update(('projection_version', 'partials'))
@@ -159,7 +170,7 @@ def verify_regular_context(context, *, market, generation, subjects, rows,
 
 def supplement_regular_context(context, completed):
     """Project successful B2 supplements without rewriting the retained base."""
-    if not context or context.get('projection_version') != REGULAR_ACTION_SUMMARY_V2:
+    if not context or context.get('projection_version') not in _QUALITY_PRESENTATIONS:
         return context
     from copy import deepcopy
 
@@ -249,6 +260,28 @@ def _technical_line(row):
     return ' · '.join(fields)
 
 
+def _investor_technical_lines(row):
+    """Show the already accepted conditions; no price or RR recalculation."""
+    fields = []
+    if state := _text(row.get('technical')):
+        fields.append(state)
+    if technical := _technical_line(row):
+        fields.append(technical)
+        if row.get('rr2') == '교집합 없음' and 'RR2 교집합 없음' not in technical:
+            fields.append('지지 진입 가정 RR2 교집합 없음')
+    if (row.get('rr') not in {None, '', '미산출', '구조 재검토'}
+            and (basis := _text(row.get('rr_basis')))):
+        fields.append(basis)
+    lines = ['기술 · ' + ' · '.join(fields)] if fields else []
+    support = _text(row.get('support'))
+    if (row.get('entry_quality') != 'BLOCKED' and support
+            and support not in {'미산출', '구조 재검토'} and support != row.get('rr2')):
+        lines.append('관찰 지지 · ' + support)
+    if invalidation := _text(row.get('invalidation')):
+        lines.append(invalidation)
+    return lines
+
+
 def _action_line(row):
     action = _text(row['action']).removeprefix('신규 ')
     if _units(action) <= 62 or row['action_class'] in {'REVIEW_NOW', 'CONDITIONAL'}:
@@ -271,6 +304,7 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
     counts = {state: sum(row['action_class'] == state for row in done)
               for state in ('REVIEW_NOW', 'CONDITIONAL', 'WAIT', 'AVOID')}
     view = context['market_view']
+    investor_conditions = context.get('projection_version') == REGULAR_ACTION_SUMMARY_V3
     from app.services.source_quality_presentation import limitation_periods, presentation_lines
     quality_marked = [row for row in done if 'source_quality' in row]
     quality_rows = [row for row in quality_marked
@@ -313,7 +347,8 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
         label = _label(row, names)
         action, shorter = _action_line(row)
         condensed |= shorter
-        lines.append(f"{label} · 기업 평가 {row['overall']} · 신규 {action}"
+        quoted_price = f" · 기준가격 {row['price']}" if investor_conditions and row.get('price') else ''
+        lines.append(f"{label}{quoted_price} · 기업 평가 {row['overall']} · 신규 {action}"
                      f"{' · 보유 ' + row['holder'] if row['holder'] not in _RISK_DISPOSITIONS else ''}")
         business = (stocks.get(ticker) or {}).get('business')
         review = row.get('price_review') or {}
@@ -325,10 +360,17 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
         check = stock.get('economic_check')
         if check and check not in (business, stock.get('holder_risk')):
             lines.append('점검 · ' + check['text'])
-        if technical := _technical_line(row):
+        if investor_conditions and stock.get('cash_and_share'):
+            lines.append('현금·주당가치 · ' + stock['cash_and_share']['text'])
+        if investor_conditions:
+            lines.extend(_investor_technical_lines(row))
+        elif technical := _technical_line(row):
             lines.append('기술 · ' + technical)
         if 'source_quality' in row:
             lines.extend(presentation_lines(row['source_quality']))
+        if investor_conditions and row.get('financial_limitation'):
+            from app.services.financial_limitation_presentation import limitation_lines
+            lines.extend(limitation_lines(row['financial_limitation'], compact=True))
         if (row.get('preopen') or {}).get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
             lines.append('완료 종가 미확보 · 가격 비교 제한')
         if value := _value_line(row, review):
@@ -347,7 +389,13 @@ def render_regular_summary(*, market, completed, cutoff, rows, context, market_m
     if pending := [row for row in rows if row['status'] != 'COMPLETE']:
         lines.extend(('', '미완료·제한'))
         for row in pending:
-            lines.append(f"{_label(row, names)} — {_pending_label(row['status'], row, omission_labels)}")
+            pending_label = _pending_label(row['status'], row, omission_labels)
+            if investor_conditions and row['status'] == 'UNKNOWN_LIMIT':
+                pending_label = '판단 자료 부족 (OBSERVE) · 신규·보유 판단 미확정 · ' + row.get('price', '가격 미확보')
+            lines.append(f"{_label(row, names)} — {pending_label}")
+            if investor_conditions and row.get('financial_limitation'):
+                from app.services.financial_limitation_presentation import limitation_lines
+                lines.extend(limitation_lines(row['financial_limitation'], compact=True))
             deferred = row.get('retry_not_attempted')
             if deferred in {'NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET'}:
                 reason = ('보호 일정·실행 마감' if deferred == 'NOT_ATTEMPTED_DEADLINE' else '실행 계획 호출 한도')
