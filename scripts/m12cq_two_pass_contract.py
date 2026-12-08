@@ -345,7 +345,8 @@ def _forbidden_content_paths(
             errors.append(".".join(path) + ":forbidden_text")
         # The accepted assessment facet and reported denominator phrases are
         # distinct from a price-to-earnings multiple.
-        multiple_text = re.sub(r"\bper[- ]shares?\b", "", value, flags=re.IGNORECASE)
+        from app.services.qualitative_language_validation import without_business_per_phrases
+        multiple_text = without_business_per_phrases(value)
         if path[-1:] == ('excerpt',):
             multiple_text = re.sub(r"\bper\s+(?:units?|(?:[A-Z][A-Za-z0-9-]*\s+){0,5}(?i:active customers?))\b",
                                    "", multiple_text)

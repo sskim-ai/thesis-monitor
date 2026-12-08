@@ -16,7 +16,7 @@ from app.services.unified_snapshot_contract import digest
 
 
 SUMMARY_SECTIONS = (
-    '시장 환경', '신규 투자자 관찰', '매수 대기·회피와 보유 위험', '중요 신규 변경', '오늘 할 일',
+    '시장 환경', '신규 투자자 관찰', '매수 대기·회피와 보유 위험', '공시·뉴스 확인 사항', '오늘 할 일',
 )
 
 
@@ -241,7 +241,7 @@ def test_official_filing_precedes_news_in_the_summary(market, at, published, exp
         filing.update(evidence_scope='FILING_DOCUMENT', document_checked=True)
     market_message, summary, detail = briefing.render_briefing(market, briefing.preopen_window(market, now),
         base, dict(market=[], events={'AAA': [*news, filing]}, coverage=[]), now)
-    changes = _summary_sections(summary['text'])['중요 신규 변경']
+    changes = _summary_sections(summary['text'])['공시·뉴스 확인 사항']
     assert changes.index(f'{expected} · 공급계약 공시') < changes.index('보도 내용 확인 필요 · 언론 보도 1')
     assert '외 2건' in changes and '언론 보도 2' not in changes
     assert detail['text'].index(f'{expected} · 공급계약 공시') < detail['text'].index('언론 보도 1')
@@ -280,7 +280,7 @@ def test_kr_summary_uses_bound_names_and_keeps_news_for_missing_detail():
     assert with_names[0] == without_roster[0] and with_names[2:] == without_roster[2:]
     assert with_names[2]['text'].endswith('보존 상세')
     sections = _summary_sections(with_names[1]['text'])
-    changes = sections['중요 신규 변경']
+    changes = sections['공시·뉴스 확인 사항']
     assert 'LS일렉트릭(010120) · 보도 내용 확인 필요 · 공급계약 관련 보도' in changes
     assert '신규 여부 미확인 보도' not in changes
     for title in ('설비투자 보도', '신규 제품 보도'):
@@ -315,10 +315,10 @@ def test_summary_keeps_bound_holder_reason_and_qualified_price_constraints():
     _, summary, original = briefing.render_briefing('us', window, base, sources, now)
     sections = _summary_sections(summary['text'])
     assert '조건부 PER 가치 범위 $247.31–$297.64 · 선호가 미선택 · 현재가 비교 기준 미확정' in sections['신규 투자자 관찰']
-    assert '기술 구조 약세 · 현재 RR 2.85배 · 중간 장벽 $57.23–$59.27 역할 미확정' in sections['매수 대기·회피와 보유 위험']
+    assert '기술 구조 약세 · 기준본 당시 RR 2.85배 · 중간 장벽 $57.23–$59.27 역할 미확정' in sections['매수 대기·회피와 보유 위험']
     assert '보유 재검토 · 장기 수요 회복 여부를 재확인한다.' in summary['text']
     assert '본 분석 위험 요지 · 계약 종료로 매출과 현금흐름이 줄었다. 신규 계약은 완충 근거다.' in summary['text']
-    assert '장전 공시·뉴스 추가 관측 미확보' in sections['중요 신규 변경']
+    assert '장전 공시·뉴스 추가 관측 미확보' in sections['공시·뉴스 확인 사항']
     assert original['text'].endswith(risk_text)
     base.messages = (dict(detail, content_sha256='invalid'),)
     _, unbound, _ = briefing.render_briefing('us', window, base, sources, now)
@@ -337,7 +337,7 @@ def test_opening_does_not_treat_sec_metadata_as_document_findings():
     market, summary = briefing.render_briefing('us', briefing.preopen_window('us', now), base,
         dict(market=[], events={'AAA': [filing]}, coverage=[]), now)
     assert 'AAA 중요 유형 공시 접수 · 본문 확인 필요' in market['text'] and '공식 변경' not in market['text']
-    changes = _summary_sections(summary['text'])['중요 신규 변경']
+    changes = _summary_sections(summary['text'])['공시·뉴스 확인 사항']
     assert '공식 변경 확인' not in changes
     assert '중요 유형 공시 접수' in changes and '본문 확인' in changes
     assert '0000123456-26-000001' in changes and filing['url'] in changes
@@ -361,7 +361,7 @@ def test_opening_summary_keeps_richer_duplicate_and_filing_beyond_detail_limit()
     receipt = dict(first, document_checked=False, evidence_scope='FILING_METADATA')
     sources = dict(market=[], events={'AAA': [receipt, first, second, third, fourth]}, coverage=[])
     _, summary, detail = briefing.render_briefing('us', window, base, sources, now)
-    changes = _summary_sections(summary['text'])['중요 신규 변경']
+    changes = _summary_sections(summary['text'])['공시·뉴스 확인 사항']
     assert changes.count(first['id']) == 1
     assert any(first['id'] in line and '중요 공식 변경 확인' in line for line in changes.splitlines())
     assert all(row['id'] in changes for row in (second, third, fourth))
@@ -411,10 +411,10 @@ def test_opening_summary_keeps_all_subjects_and_utf16_parts(size, monkeypatch):
         effective=effective)
     summary = messages[1]
     sections = _summary_sections(summary['text'])
-    assert '중요 공식 변경' in sections['중요 신규 변경']
-    assert official_subject in sections['중요 신규 변경']
+    assert '중요 공식 변경' in sections['공시·뉴스 확인 사항']
+    assert official_subject in sections['공시·뉴스 확인 사항']
     assert quote_subject in summary['text'] and '무효화선' in summary['text']
-    assert '기존 판단 적용 재검토' in sections['중요 신규 변경']
+    assert '기존 판단 적용 재검토' in sections['공시·뉴스 확인 사항']
     assert all(ticker in summary['text'] for ticker in subjects)
     assert '장전 보충 · B2 시간 초과' in summary['text']
     assert summary['base_content_sha256'] == digest('기존 요약')
@@ -471,7 +471,7 @@ def test_opening_summary_indexes_critical_updates_and_stocks_without_details():
     market, summary, *rendered_details = messages
     assert '장전 요약 참조' in market['text']
     sections = _summary_sections(summary['text'])
-    changes = sections['중요 신규 변경']
+    changes = sections['공시·뉴스 확인 사항']
     assert all(ticker(i) in changes for i in (*range(6), 60, 98, 99))
     assert changes.count('0001000000-26-000005') <= 1
     assert '0001000000-26-000098' in changes and '0001000000-26-000099' in changes

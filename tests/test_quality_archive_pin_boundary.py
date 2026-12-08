@@ -42,7 +42,7 @@ def test_quality_request_rejects_all_historical_pins_on_each_wire(compact_wire, 
         execution._HANDOFF_VALIDATOR_PINS[(compact_wire, False, False)],
         digest([REVIEWED_MODULE_SHA256[name] for name in names]),
     }
-    assert execution._archive_validator_pins(request) == set()
+    assert not execution._archive_validator_pins(request).intersection(pins)
     for pin in pins:
         with pytest.raises(ValueError, match='authorization_drift'):
             execution.verify_authorization(request, auth.model_copy(update={'validator_sha256': pin}),

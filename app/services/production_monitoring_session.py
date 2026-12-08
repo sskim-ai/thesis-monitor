@@ -369,11 +369,14 @@ class ProductionMonitoringSession:
 
     def mark_core_recovery(self, parent, rows):
         from app.services.model_timeout_retry import CORE_RECOVERY_NOT_ATTEMPTED
+        from app.services.model_subject_partition import OMISSION_STATUSES
 
         parent_key = ('CORE', parent['batch'])
         if (not self.core_recovery_enabled or parent not in self.captured.get('CORE', ())
                 or parent_key in self._accepted_batches | self._failed_batches
-                or set(rows) != set(parent['subjects']) or set(rows) & set(self.unissued)):
+                or set(rows) != set(parent['subjects'])
+                or any(rows[t] != self.unissued[t] or rows[t]['status'] not in OMISSION_STATUSES
+                       for t in set(rows) & set(self.unissued))):
             raise ValueError('production_core_recovery_parent_scope')
         children = {ticker: batch for batch, (original, ticker) in self._core_recovery_specs.items()
                     if original == parent['batch']}
@@ -382,6 +385,8 @@ class ProductionMonitoringSession:
             child_key = ('CORE', children.get(ticker))
             status = row['status']
             if status == 'ACCEPTED' and child_key in self._accepted_batches:
+                continue
+            if status in OMISSION_STATUSES and child_key in self._accepted_batches and rows[ticker] == self.unissued.get(ticker):
                 continue
             if status in CORE_RECOVERY_NOT_ATTEMPTED and child_key not in self._accepted_batches:
                 if child_key[-1] is not None:
@@ -448,7 +453,15 @@ class ProductionMonitoringSession:
     def receipt(self, path, value):
         durable_json(path, value, exclusive=True)
         if value.get("status") != "PASS":
-            raise ValueError("production_canonical_semantic_reject")
+            from app.services.model_subject_partition import (
+                ResponseValidationError, response_errors, response_receipt_is_subject_error,
+            )
+            pending = getattr(self, '_pending_output', None)
+            stage = pending[0] if pending is not None else None
+            errors = response_errors(value)
+            if response_receipt_is_subject_error(value, stage=stage):
+                raise ResponseValidationError(errors)
+            raise ValueError('; '.join(errors))
 
     def freeze_stage(self, stage, requests):
         self._verify_native_source()
@@ -554,7 +567,7 @@ class ProductionMonitoringSession:
             raise ValueError("production_canonical_accept_scope")
         return deepcopy(output), destination
 
-    def accept(self, stage, request, output):
+    def accept(self, stage, request, output, *, isolate_output=False, response_form_failure=False):
         self._verify_native_source()
         if self._manual_source_owner is not None and stage != "MARKET":
             raise ValueError("MANUAL_NATIVE_ECONOMIC_CONSUMER_CONTRACT_PENDING")
@@ -564,12 +577,18 @@ class ProductionMonitoringSession:
         destination = Path(request["directory"])
         schema = json.loads((destination / "internal-semantic-schema.json").read_bytes())
         if (digest(schema) != request["internal_schema_sha256"]
-                or digest(request["payload"]) != request["payload_sha256"]
-                or domain.owner.validate_json_schema(output, schema)):
+                or digest(request["payload"]) != request["payload_sha256"]):
             raise ValueError("production_internal_schema_or_request_drift")
         verify_model_input_files(destination, request, schema)
         spec = {k: request[k] for k in ("market", "batch", "subjects")}
         validated = self.sealed / "validated" / stage / str(request["batch"])
+        if isolate_output:
+            if not self.batch_local_dependencies or stage not in ('CORE', 'A', 'B'):
+                raise ValueError('subject_partition_not_authorized_for_stage')
+            return self._accept_subjects(stage, request, output, schema, spec, validated,
+                                         response_form_failure=response_form_failure)
+        if domain.owner.validate_json_schema(output, schema):
+            raise ValueError("production_internal_schema_or_request_drift")
         self._pending_output = (STAGE_NAMES[stage], spec, request, output, validated)
         try:
             getattr(domain.CanonicalMonitoringDomain, STAGE_NAMES[stage].replace("-", "_"))(self, spec, request)
@@ -579,6 +598,54 @@ class ProductionMonitoringSession:
         if stage == "MARKET" and self._manual_source_owner is not None:
             from app.services.manual_native_owner import record_original_market_acceptance
             record_original_market_acceptance(self, request, output)
+
+    def _accept_subjects(self, stage, request, output, schema, spec, destination, *, response_form_failure=False):
+        from app.services.model_subject_partition import ResponseValidationError, split_subject_output
+        ready, rejected = split_subject_output(stage, output, schema, request['subjects'],
+                                               domain.owner.validate_json_schema)
+        if response_form_failure:
+            if output is not None or ready:
+                raise ValueError('subject_partition_invalid_form_failure')
+            rejected = {t: dict(classification='RESPONSE_FORM_FAILURE', errors=['response_json_invalid'])
+                        for t in request['subjects']}
+        accepted = []
+        for ticker in request['subjects']:
+            if ticker not in ready:
+                continue
+            singleton = dict(spec, subjects=[ticker])
+            self._pending_output = (STAGE_NAMES[stage], singleton, request,
+                                    ready[ticker], destination/'subjects'/ticker)
+            try:
+                getattr(domain.CanonicalMonitoringDomain, STAGE_NAMES[stage].replace('-', '_'))(
+                    self, singleton, request)
+            except ResponseValidationError as exc:
+                rejected[ticker] = dict(classification='SEMANTIC_REJECT', errors=exc.errors)
+                # No failed row can survive in downstream domain stores.
+                for field in ('cores', 'arows', 'brows', 'valuation_method_bundles'):
+                    getattr(self, field, {}).pop(ticker, None)
+                for rows in self.limits.values():
+                    rows.pop(ticker, None)
+            else:
+                accepted.append(ticker)
+            finally:
+                self._pending_output = None
+        report = dict(contract='subject-output-validation-v1', stage=stage, batch=request['batch'],
+            request_sha256=request['payload_sha256'], requested_subjects=list(request['subjects']),
+            accepted_subjects=accepted, rejected=rejected)
+        durable_json(destination/'subject-validation.json', report, exclusive=True)
+        self._accepted_batches.add((stage, request['batch']))
+        return report
+
+    def apply_subject_partition(self, stage, request, proof, omissions):
+        from app.services.model_subject_partition import CONTRACT
+        key = (stage, request['batch'])
+        if (not self.batch_local_dependencies or key not in self._accepted_batches
+                or request not in self.captured.get(stage, ()) or proof.get('contract') != CONTRACT
+                or proof['stage'] != stage or proof['request_sha256'] != request['payload_sha256']
+                or proof['requested_subjects'] != list(request['subjects'])
+                or set(omissions) != set(proof['rejected']) or set(omissions) & set(self.unissued)):
+            raise ValueError('production_subject_partition_scope_drift')
+        self.unissued.update(deepcopy(omissions))
 
     def b2_request(self, ticker):
         self._verify_native_source()

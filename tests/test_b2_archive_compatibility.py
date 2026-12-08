@@ -106,6 +106,7 @@ def test_new_personal_context_requires_current_validator_modules(monkeypatch):
 
 def test_new_single_evidence_wire_cannot_borrow_an_archived_validator():
     request, auth, binding = request_and_auth()
+    assert request['contract'] == compact.CONTRACT
     for pin in (execution._LEGACY_COMPACT_VALIDATOR_SHA256,
                 execution._HANDOFF_VALIDATOR_PINS[(True, False, False)]):
         with pytest.raises(ValueError, match='authorization_drift'):

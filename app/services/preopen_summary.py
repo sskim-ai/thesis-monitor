@@ -139,7 +139,7 @@ def _conditions(row):
                 unresolved = (barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
                               or scenario.get('reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED')
                 if unresolved and number(current.get('rr')) is not None and row.get('rr'):
-                    conditions.append(f"현재 RR {row['rr']}")
+                    conditions.append(f"기준본 당시 RR {row['rr']}")
                 conditions.append(f'중간 장벽 {span}' + (' 역할 미확정' if unresolved else ''))
         elif current.get('possible_barrier') is not None or scenario.get('assumption'):
             conditions.append('중간 장벽의 역할 확인')
@@ -312,7 +312,7 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
                                            as_of=min(window.collection_end, generated_at)), '적격 시장 관측 미확보'),
         ('신규 투자자 관찰', observations, '관찰할 경제적 매력·장전 가격 조건 없음 또는 미확인'),
         ('매수 대기·회피와 보유 위험', disposition, '현재 적용 가능한 구조화 판단 미확보'),
-        ('중요 신규 변경', changes, changes_fallback),
+        ('공시·뉴스 확인 사항', changes, changes_fallback),
         ('오늘 할 일', today, ''),
     )
     if compact:

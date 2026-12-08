@@ -305,7 +305,7 @@ class PreparedResearchBridge(ProductionRuntimeBridgeV1):
 def build_research_no_send_adapter(*, enabled=False, child, settings, binding, runtime_root,
                                    journal_path, approved_max_invocations, approved_plan_sha256, clock, run_ledger=None,
                                    market_origin=None, artifact_budget=None, retained_kr_ecos_body=None,
-                                   timeout_retry_cap=0, b2_retry_policy=None):
+                                   timeout_retry_cap=0, b2_retry_policy=None, retained_origin=None):
     if enabled is not True:
         raise ValueError('research_no_send_factory_disabled')
     child.verify()
@@ -315,7 +315,8 @@ def build_research_no_send_adapter(*, enabled=False, child, settings, binding, r
     with artifact_scope(artifact_budget):
         budget = SolHighCallBudget(plan=child.plan, approved_max_invocations=approved_max_invocations,
             approved_plan_sha256=approved_plan_sha256, journal_path=journal_path, run_ledger=run_ledger,
-            market_origin=market_origin, timeout_retry_cap=timeout_retry_cap, b2_retry_policy=b2_retry_policy)
+            market_origin=market_origin, timeout_retry_cap=timeout_retry_cap, b2_retry_policy=b2_retry_policy,
+            retained_origin=retained_origin)
     secrets = tuple(v.get_secret_value() if hasattr(v,'get_secret_value') else str(v)
         for k,v in settings.model_dump().items() if v and SECRET_KEY.search(k))
     model = OfficialProductionModelTransport(binding=binding, runtime_root=runtime_root,
@@ -461,18 +462,21 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             )
             tail = stage_tail_retry(getattr(calls,'b2_retry_policy',None))
             core_completed = getattr(calls, 'core_completed', {})
-            skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted,core_completed)
+            from app.services.model_subject_partition import OMISSION_STATUSES as SUBJECT_OMISSIONS
+            partitions = getattr(calls, 'subject_partitions', {})
+            skipped = dependency_skips(getattr(calls,'b2_retry_policy',None),exhausted,core_completed,partitions)
             required_slots = {slot.slot_id for slot in bridge.child.plan.slots}
             if bridge.child.plan.core_timeout_retry_mode:
                 required_slots.update(slot.slot_id for slot in bridge.child.plan.core_recovery_slots if slot.slot_id in calls.used)
             timeout_slots = {row['slot_id'] for row in omitted.values() if row['status'] not in
-                {B2_SEMANTIC_REJECTED, *B2_FORMAT_OMISSION_BY_CLASSIFICATION.values()}}
+                {B2_SEMANTIC_REJECTED, *B2_FORMAT_OMISSION_BY_CLASSIFICATION.values(), *SUBJECT_OMISSIONS}}
             # A timed-out CORE parent can close a child without dispatching it.
             # Its omission is proven by the parent closure, not a nonexistent
             # child attempt. Keep the physical-call accounting below unchanged.
             expected_timeout_slots = (exhausted - core_completed.keys()) | {
                 row['slot_id'] for rows in core_completed.values() for row in rows.values()
-                if row['status'] != 'ACCEPTED'}
+                if row['status'] != 'ACCEPTED' and row['status'] not in SUBJECT_OMISSIONS}
+            partition_slots = {row['slot_id'] for row in omitted.values() if row['status'] in SUBJECT_OMISSIONS}
             semantic_slots = {row['slot_id'] for row in omitted.values() if row['status'] == B2_SEMANTIC_REJECTED}
             format_slots = {row['slot_id'] for row in omitted.values()
                             if row['status'] in B2_FORMAT_OMISSION_BY_CLASSIFICATION.values()}
@@ -482,6 +486,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     or digest(messages) != outputs['VALIDATE']['output']['content_sha256']
                     or expected_timeout_slots != timeout_slots
                     or semantic_rejected != semantic_slots or format_rejected != format_slots
+                    or set(partitions) != partition_slots
                     or accepted != required_slots-failed-skipped
                     or set(calls.used)&skipped
                     or calls.used & inherited or accepted != (calls.used-failed) | inherited

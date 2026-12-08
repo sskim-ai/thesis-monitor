@@ -107,8 +107,8 @@ def _price_conditions(row):
     target = number(current.get('target'))
     if currency and current.get('target_basis') and target is not None and target > 0:
         line = '기준가 시나리오 적격 저항 ' + _price_display(target, currency)
-        if row.get('rr'):
-            line += ' · 당시 RR ' + row['rr']
+        if row.get('rr') and not any(item.startswith('기준본 당시 RR ') for item in lines):
+            line += ' · 기준본 당시 RR ' + row['rr']
         lines.append(line)
     if row.get('invalidation') and not any(line.startswith('무효화 ') for line in lines):
         lines.append(row['invalidation'])
@@ -131,6 +131,14 @@ def _coverage_lines(coverage):
                         'naver_news': '네이버 뉴스'}.get(record.get('provider'), record.get('provider'))
             lines.append(label + ' · ' + text + (' · ' + provider if provider else ''))
     return list(dict.fromkeys(lines))
+
+
+def _coverage_state(state, coverage):
+    """Describe each checked scope without changing applicability or its action."""
+    prefix = '공시·뉴스 변경 범위 미확인'
+    if not state.startswith(prefix + ' · '):
+        return state
+    return ' / '.join(_coverage_lines(coverage)) + state[len(prefix):]
 
 
 def _base_reference(base, original):
@@ -235,7 +243,8 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
             prior.append('기존 신규 조건 · ' + row['action'])
         if conditions := _price_conditions(row):
             prior.append('기존 가격 조건 · ' + ' · '.join(conditions))
-        update = ['장전 확인 · ' + result.state, '오늘 · ' + result.action]
+        update = ['장전 확인 · ' + _coverage_state(result.state, by_ticker[ticker]),
+                  '오늘 · ' + result.action]
         update.append(price_line or '장전 현재가 미확인 · 기존 가격 조건 충족 여부 미확인')
         if supplement:
             update.append(supplement)

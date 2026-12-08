@@ -18,7 +18,8 @@ from app.services.model_timeout_retry import (
 def _empty():
     return dict(bound={}, used=set(), accepted={}, inherited={}, stopped=False,
                 attempts={}, timeouts={}, exhausted=set(), semantic_rejected={}, format_rejected={},
-                retry_used=0, physical_calls=0, core_completed={}, deferred_not_attempted={}, not_attempted={})
+                retry_used=0, physical_calls=0, core_completed={}, deferred_not_attempted={}, not_attempted={},
+                subject_partitions={})
 
 
 def running_slots(state, policy):
@@ -73,7 +74,7 @@ def read_invocation_journal(raw, identity=None):
 
 class ModelInvocationJournal:
     def __init__(self, path, *, plan_sha256, maximum, inherited_market_slot=None, retry_cap=0, b2_retry_policy=None,
-                 retry_market='us'):
+                 retry_market='us', retained_slots=None):
         self.path = Path(path)
         if any(p.is_symlink() for p in (self.path, *self.path.parents)):
             raise ValueError('model_journal_symlink')
@@ -81,6 +82,12 @@ class ModelInvocationJournal:
         self.identity = dict(contract='model-invocation-journal-v1', plan_sha256=plan_sha256, maximum=maximum)
         if inherited_market_slot is not None:
             self.identity['inherited_market_slot'] = inherited_market_slot
+        if retained_slots is not None:
+            from app.services.retained_regular_resume import validate_retained_slots
+            validate_retained_slots(retained_slots)
+            if inherited_market_slot is not None:
+                raise ValueError('retained_resume_legacy_market_inheritance_conflict')
+            self.identity['retained_slots'] = retained_slots
         if type(retry_cap) is not int or retry_cap not in (0, 1, 2) or (retry_cap and inherited_market_slot):
             raise ValueError('model_timeout_retry_cap_invalid')
         if retry_cap:
@@ -131,6 +138,10 @@ def _apply(state, event, value, identity):
                 or identity.get('inherited_market_slot')):
             raise ValueError('model_kr_market_retry_journal_scope')
         policy = identity.get('b2_retry_policy')
+        retained = identity.get('retained_slots', {})
+        if retained:
+            from app.services.retained_regular_resume import validate_retained_slots
+            validate_retained_slots(retained)
         if policy is not None:
             validate_b2_retry_binding(policy)
             cap=identity.get('timeout_retry_cap',0)
@@ -157,6 +168,8 @@ def _apply(state, event, value, identity):
         split_core = split_core_retry(policy)
         child = policy['core_recovery_slots'].get(slot) if split_core else None
         core_completed = state['core_completed']
+        partitions = state['subject_partitions']
+        initial_used = state['used'] | state['inherited'].keys()
         running = running_slots(state,policy)
         parked = unresolved-running
         if event == 'BIND':
@@ -166,16 +179,16 @@ def _apply(state, event, value, identity):
                     or policy and (scope['stage'] != slot_stage(policy, slot)
                         or scope.get('market')!=identity.get('timeout_retry_market','us')
                         or scope['stage'] == 'B2' and scope.get('subjects') != [policy['b2_slots'][slot]])
-                    or (tail and (slot in dependency_skips(policy,state['exhausted'],core_completed)
-                        or not earlier_stages_done(policy,scope['stage'],state['accepted'],state['exhausted'],core_completed)
+                    or (tail and (slot in dependency_skips(policy,state['exhausted'],core_completed,partitions)
+                        or not earlier_stages_done(policy,scope['stage'],state['accepted'],state['exhausted'],core_completed,partitions)
                         or not split_core and set(scope['dependency_outputs'])!=set(policy['slot_dependencies'][slot])))
                     or (child and (child['parent_slot'] not in parked or running
-                        or not initial_stage_done(policy,'CORE',state['used'],state['exhausted'],core_completed)))
+                        or not initial_stage_done(policy,'CORE',initial_used,state['exhausted'],core_completed,partitions)))
                     or any(state['accepted'].get(k) != v for k,v in scope['dependency_outputs'].items())):
                 raise ValueError('model_journal_binding_or_dependency_gap')
             if split_core:
                 verify_core_scope(policy, scope, accepted=state['accepted'], bound=state['bound'],
-                    timeouts=state['timeouts'], core_completed=core_completed)
+                    timeouts=state['timeouts'], core_completed=core_completed, subject_partitions=partitions)
             state['bound'][slot] = scope
         elif event == 'INHERIT_MARKET':
             scope = state['bound'].get(slot, {})
@@ -186,15 +199,24 @@ def _apply(state, event, value, identity):
                 raise ValueError('model_journal_market_inheritance_gap')
             state['inherited'][slot] = lineage
             state['accepted'][slot] = lineage['output_sha256']
+        elif event == 'RETAINED_ACCEPT':
+            from app.services.retained_regular_resume import validate_retained_lineage
+            scope = state['bound'].get(slot, {})
+            lineage = value['lineage']
+            if slot in state['used'] or slot in state['accepted'] or running or slot not in retained:
+                raise ValueError('retained_resume_slot_not_unused')
+            validate_retained_lineage(lineage, retained[slot], scope)
+            state['inherited'][slot] = lineage
+            state['accepted'][slot] = lineage['output_sha256']
         elif event == 'CONSUME':
             used_primary = state['used'] - policy['core_recovery_slots'].keys() if split_core else state['used']
-            if (slot not in state['bound'] or slot in state['used']
+            if (slot not in state['bound'] or slot in state['used'] or slot in retained
                     or slot == identity.get('inherited_market_slot')
                     or running or (tail and any(
                         slot_stage(policy, other)!=slot_stage(policy, slot)
                         or len(state['attempts'][other])!=1 for other in parked))
                     or (child and (child['parent_slot'] not in parked
-                        or not initial_stage_done(policy,'CORE',state['used'],state['exhausted'],core_completed)))
+                        or not initial_stage_done(policy,'CORE',initial_used,state['exhausted'],core_completed,partitions)))
                     or (not child and len(used_primary) >= (policy['base_slots'] if policy else identity['maximum'] - cap))
                     or state['physical_calls'] >= identity['maximum']):
                 raise ValueError('model_journal_used_parallel_or_exhausted')
@@ -218,7 +240,7 @@ def _apply(state, event, value, identity):
             market_retry = state['bound'][slot]['stage']=='MARKET' and market_timeout_retry_cap(
                 policy,retry_cap=cap,retry_market=identity.get('timeout_retry_market','us'))
             if (not retry_enabled or (running or slot not in parked
-                    or not initial_stage_done(policy,state['bound'][slot]['stage'],state['used'],state['exhausted'],core_completed)
+                    or not initial_stage_done(policy,state['bound'][slot]['stage'],initial_used,state['exhausted'],core_completed,partitions)
                     or any(slot_stage(policy,other)!=slot_stage(policy,slot) for other in parked)
                     if tail else unresolved != {slot}) or not 1 <= len(state['attempts'].get(slot, ())) < (slot_attempt_limit(policy, slot) if policy else 2)
                     or len(state['timeouts'].get(slot, ())) != len(state['attempts'].get(slot, ()))
@@ -263,10 +285,10 @@ def _apply(state, event, value, identity):
             state['exhausted'].add(slot)
         elif event == 'CORE_RECOVERY_CLOSED':
             if (not split_core or running or slot in core_completed or slot not in parked
-                    or not initial_stage_done(policy,'CORE',state['used'],state['exhausted'],core_completed)):
+                    or not initial_stage_done(policy,'CORE',initial_used,state['exhausted'],core_completed,partitions)):
                 raise ValueError('model_journal_core_recovery_cannot_close')
             resolved = core_recovery_closure(policy,slot,bound=state['bound'],accepted=state['accepted'],
-                attempts=state['attempts'],timeouts=state['timeouts'],skipped=value['skipped'])
+                attempts=state['attempts'],timeouts=state['timeouts'],skipped=value['skipped'],subject_partitions=partitions)
             core_completed[slot] = resolved
             state['exhausted'].add(slot)
             state['exhausted'].update(row['slot_id'] for row in resolved.values()
@@ -287,6 +309,21 @@ def _apply(state, event, value, identity):
                 if evidence['authorization_sha256'] != scope.get('original_authorization_sha256'):
                     raise ValueError('model_journal_format_rejection_authorization')
                 state['format_rejected'][slot] = evidence
+        elif event == 'SUBJECT_PARTITION':
+            from app.services.model_subject_partition import validate_subject_partition
+            scope = state['bound'].get(slot, {})
+            attempts = state['attempts'].get(slot, ())
+            proof = value['proof']
+            if (not tail or running != {slot} or scope.get('stage') not in ('CORE', 'A', 'B')
+                    or not attempts or slot in state['subject_partitions']
+                    or len(state['timeouts'].get(slot, ())) != len(attempts)-1):
+                raise ValueError('model_journal_subject_partition_scope')
+            validate_subject_partition(proof, attempts[-1], payload_sha256=scope['payload_sha256'],
+                subjects=scope['subjects'], stage=scope['stage'])
+            if proof['slot_id'] != slot:
+                raise ValueError('model_journal_subject_partition_slot')
+            state['subject_partitions'][slot] = proof
+            state['accepted'][slot] = proof['response_sha256']
         elif event == 'ACCEPT':
             if (slot not in running or retry_enabled and (
                     len(state['timeouts'].get(slot, ())) == len(state['attempts'][slot])

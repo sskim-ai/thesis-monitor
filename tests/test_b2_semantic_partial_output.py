@@ -157,6 +157,9 @@ def test_opening_reuses_peers_and_timeout_supplement_without_replacing_rejected_
     assert 'REJECTED' not in view.supplements
     _, summary, *_ = render_briefing('us', preopen_window('us', now), base,
         dict(market=[], events={}, coverage=[]), now, effective=view)
-    assert 'REJECTED · 본 분석 B2 응답 의미 검증 거절 · 상세 미완료' in summary['text']
-    assert 'REJECTED · 본 분석 시간 초과' not in summary['text']
+    # Compact opening summaries group the same immutable omission by reason;
+    # test the classification, not the previous presentation's word order.
+    rejected_lines = [line for line in summary['text'].splitlines() if 'REJECTED' in line]
+    assert any('B2 응답 의미 검증 거절' in line for line in rejected_lines)
+    assert not any('시간 초과' in line for line in rejected_lines)
     assert (cycle/'terminal.json').read_bytes() == old_bytes
