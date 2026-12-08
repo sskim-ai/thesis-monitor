@@ -22,7 +22,8 @@ from app.services.unified_snapshot_contract import digest
 
 PRESENTATION = 'PREOPEN_COMPACT_V1'
 _BASE_LABELS = {'REGULAR': '정기 분석', 'REGULAR_BACKFILL': '정기 보충 분석',
-                'HISTORICAL_REGULAR': '이전 정기 분석', 'NONE': '본 분석 미확보'}
+                'HISTORICAL_REGULAR': '이전 정기 분석',
+                'HISTORICAL_REGULAR_BACKFILL': '이전 정기 보충 분석', 'NONE': '본 분석 미확보'}
 _STATUS_LABELS = {'COMPLETE': '완료', 'PARTIAL': '일부 미완료', 'FAILED': '실패',
                   'MISSING': '결과 없음', 'IN_PROGRESS': '진행·종료 미확인',
                   'CORRUPT': '저장 결과 확인 실패'}

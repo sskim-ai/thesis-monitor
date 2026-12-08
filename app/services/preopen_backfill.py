@@ -129,6 +129,35 @@ def _candidate(directory, market, session, expected_subjects, *, as_of):
     return dict(**verified, terminal=result, consumer_dir=consumer_dir)
 
 
+def historical_backfill_sessions(root, market, base_session, *, as_of=None):
+    """Discover dates only; select_backfill still owns every admission check."""
+    try:
+        once_root = plain_path(root / 'one-shot')
+    except (OSError, ValueError):
+        return set()
+    if not once_root.exists():
+        return set()
+    sessions = set()
+    for day_dir in sorted(once_root.glob('????-??-??')):
+        try:
+            scheduled = date.fromisoformat(day_dir.name)
+            if as_of is not None and scheduled > as_of.astimezone(_KST).date():
+                continue
+            plain_path(day_dir)
+        except (OSError, ValueError):
+            continue
+        for directory in sorted(day_dir.glob(f'{market}-*')):
+            try:
+                intent = load_json(plain_path(directory / 'intent.json'))
+                day = date.fromisoformat(intent['session'])
+                if day < base_session and day <= scheduled:
+                    _local_intent(intent, market, day)
+                    sessions.add(day)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                continue
+    return sessions
+
+
 def select_backfill(root, market, session, expected_directory, *, as_of=None):
     candidates, diagnostics = [], []
     try:

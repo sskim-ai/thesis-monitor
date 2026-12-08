@@ -219,7 +219,7 @@ def read_preopen_base(run_root: Path, market: str, base_session: date, *, allow_
     if status == 'COMPLETE' and result:
         return PreopenBase(base_session, status, **result, selected_status=status,
                            selected_kind='REGULAR', selection_reason='CURRENT_REGULAR_COMPLETE')
-    from app.services.preopen_backfill import select_backfill, failed_source_lookup
+    from app.services.preopen_backfill import select_backfill, failed_source_lookup, historical_backfill_sessions
     if status in {'FAILED', 'PARTIAL', 'MISSING'}:
         backfill, diagnostics = select_backfill(root, market, base_session, directory, as_of=as_of)
     else:
@@ -240,7 +240,7 @@ def read_preopen_base(run_root: Path, market: str, base_session: date, *, allow_
     extra = dict(lookup_rows=lookup, lookup_source=provenance, selection_diagnostics=diagnostics)
     if not allow_reference:
         return PreopenBase(base_session, status, selection_reason='NO_ACCEPTED_CURRENT_BASE', **extra)
-    older = []
+    older = set()
     for path in root.glob(prefix + '????-??-??'):
         key = path.name.removeprefix(prefix)
         try:
@@ -248,11 +248,24 @@ def read_preopen_base(run_root: Path, market: str, base_session: date, *, allow_
         except ValueError:
             continue
         if day < base_session and day.isoformat() == key:
-            older.append(day)
+            older.add(day)
+    older.update(historical_backfill_sessions(root, market, base_session, as_of=as_of))
     for day in sorted(older, reverse=True):
-        if is_exchange_session_date(EXCHANGES[market], day):
-            prior_status, result = _regular_result(root / (prefix + day.isoformat()), market, day, as_of=as_of)
-            if result:
-                return PreopenBase(base_session, status, **result, selected_status=prior_status,
-                    selected_kind='HISTORICAL_REGULAR', selection_reason='CURRENT_BASE_UNAVAILABLE_REFERENCE_ONLY', **extra)
+        if not is_exchange_session_date(EXCHANGES[market], day):
+            continue
+        prior_directory = root / (prefix + day.isoformat())
+        prior_status, result = _regular_result(prior_directory, market, day, as_of=as_of)
+        if prior_status in {'FAILED', 'PARTIAL', 'MISSING'}:
+            prior_backfill, prior_diagnostics = select_backfill(root, market, day, prior_directory, as_of=as_of)
+            extra['selection_diagnostics'] += tuple(dict(d, reference_session=day.isoformat())
+                                                     for d in prior_diagnostics)
+            if prior_backfill:
+                # Historical decisions are reference only. Never pass their
+                # roster into lookup_rows or make is_current true.
+                return PreopenBase(base_session, status, **prior_backfill, selected_status='COMPLETE',
+                    selected_kind='HISTORICAL_REGULAR_BACKFILL',
+                    selection_reason='CURRENT_BASE_UNAVAILABLE_REFERENCE_ONLY', **extra)
+        if result:
+            return PreopenBase(base_session, status, **result, selected_status=prior_status,
+                selected_kind='HISTORICAL_REGULAR', selection_reason='CURRENT_BASE_UNAVAILABLE_REFERENCE_ONLY', **extra)
     return PreopenBase(base_session, status, selection_reason='NO_ACCEPTED_BASE', **extra)
