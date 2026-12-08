@@ -1,0 +1,299 @@
+"""Prepare one opening briefing from a verified regular result. Delivery is always NO_SEND."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import subprocess
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from os.path import abspath
+from pathlib import Path
+
+from app.jobs.unified_market_snapshot import (
+    _local_lock, _local_model_binding, _local_model_runtime, _local_execution_profile, _verify_local_code_pin, read_local_configuration,
+)
+from app.services.kis_night_collection import KisNightCustodyError, record_kis_night_custody_failure
+from app.services.preopen_base import read_preopen_base
+from app.services.preopen_briefing import effective_view, preopen_window, render_briefing
+from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
+from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
+from app.services.preopen_retained_filing import RetainedSecFiling, attach_retained_sec_filing
+from app.services.preopen_retained_kis import RetainedKisOpening, attach_retained_kis_opening
+from app.services.preopen_sources import collect_preopen_sources
+from app.services.production_delivery import destination_fingerprint
+from app.services.research_artifact_budget import plain_path
+from app.services.unified_run_artifacts import SECRET_KEY
+from app.services.unified_snapshot_contract import digest
+
+
+LOCAL_PREVIEW_FINGERPRINT = digest({'destination': 'PREOPEN_LOCAL_NO_SEND'})
+KIS_CUSTODY_STOP = 'kis-night-custody-failure.json'
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+async def run_preopen(
+    market, *, run_roots, preview_root, clock=utc_now, collect=False,
+    shared_lease_path=None, settings=None, recipient_fingerprint=LOCAL_PREVIEW_FINGERPRINT, configuration=None,
+    retained_sec_filing=None,
+    retained_kis_opening=None,
+):
+    if retained_sec_filing is not None and (market != 'us' or collect):
+        raise ValueError('opening_retained_filing_requires_offline_us')
+    if retained_kis_opening is not None and (
+            market != 'us' or collect or not 1 <= len(retained_kis_opening.receipt_sha256) <= 2):
+        raise ValueError('opening_retained_kis_requires_bounded_offline_us')
+    window = preopen_window(market, clock())
+    if window is None:
+        return {'status': 'NO_RUN', 'reason': 'OUTSIDE_PREOPEN_WINDOW', 'normal_messages_sent': False}
+
+    delivery_scope = dict(
+        root=preview_root, market=market, opening_session=window.opening_session,
+        recipient_fingerprint=recipient_fingerprint,
+    )
+    with opening_guard(root=preview_root, market=market, opening_session=window.opening_session) as opening:
+        if opening is None:
+            return {'status': 'ALREADY_RUNNING', 'normal_messages_sent': False}
+        prior = await reconcile_opening(opening=opening, **delivery_scope)
+        if prior is not None:
+            return prior
+        if plain_path(opening / KIS_CUSTODY_STOP).exists():
+            return dict(status='STOPPED_NO_SEND', reason='KIS_NIGHT_LOCAL_CUSTODY_FAILURE',
+                        normal_messages_sent=False, model_calls=0)
+        return await _prepare_opening(
+            opening, market, window, run_roots, delivery_scope, clock=clock, collect=collect,
+            shared_lease_path=shared_lease_path, settings=settings, configuration=configuration,
+            retained_sec_filing=retained_sec_filing,
+            retained_kis_opening=retained_kis_opening,
+        )
+
+
+def _supplement_runtime(config, settings, plan, clock):
+    if not plan.contexts:
+        return None, None
+    required = max(ctx.authorization.timeout_seconds + 30 for ctx in plan.contexts.values())
+    if (plan.window.collection_end - clock()).total_seconds() < required:
+        return None, 'INSUFFICIENT_PREPARATION_WINDOW'
+    if settings is None:
+        return None, 'MODEL_BINDING_UNAVAILABLE'
+    if any(ctx.authorization.execution_profile != _local_execution_profile(config).contract
+           for ctx in plan.contexts.values()):
+        return None, 'BASE_REQUEST_EXECUTION_POLICY_MISMATCH'
+    try:
+        binding = _local_model_binding(config)
+        secrets = tuple(v.get_secret_value() if hasattr(v, 'get_secret_value') else str(v)
+                        for k, v in settings.model_dump().items() if v and SECRET_KEY.search(k))
+        root = _local_model_runtime(plan.frozen['invocation_run_id'], reuse_invocation=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None, 'MODEL_BINDING_UNAVAILABLE'
+    return dict(binding=binding, runtime_root=root, spacing_root=root.parent / 'model-call-pacing', secrets=secrets), None
+
+
+def _recovery_root(plan):
+    if plan.contexts:
+        try:
+            return _local_model_runtime(plan.frozen['invocation_run_id'], reuse_invocation=True, existing=True)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _unavailable_supplements(base, status):
+    return {ticker: {'status': status} for ticker, row in base.omitted.items()
+            if row.get('status') == 'B2_UNISSUED_TIMEOUT'}
+
+
+def _stop_for_kis_custody(opening, error):
+    record_kis_night_custody_failure(opening / KIS_CUSTODY_STOP, error)
+    return dict(status='STOPPED_NO_SEND', reason='KIS_NIGHT_LOCAL_CUSTODY_FAILURE',
+                custody=error.receipt, normal_messages_sent=False, model_calls=0)
+
+
+async def _complete_plan(plan, *, clock, runtime, unavailable):
+    try:
+        return await complete_supplement(
+            plan, clock=clock, runtime=runtime, unavailable=unavailable,
+            recovery_root=_recovery_root(plan) if runtime is None else runtime['runtime_root'],
+        )
+    except (OSError, ValueError):
+        # An intent may already exist. Freeze the regular text; never re-enter
+        # dispatch to discover whether this opening consumed its chance.
+        rows = _unavailable_supplements(plan.base, 'OUTCOME_UNKNOWN')
+        return rows, dict(worker_dispatched=None, statuses={t:r['status'] for t,r in rows.items()},
+                          unknown=len(rows), invocation_run_id=plan.frozen.get('invocation_run_id'))
+
+
+async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *, clock, collect,
+                           shared_lease_path, settings, configuration, retained_sec_filing=None,
+                           retained_kis_opening=None):
+    base = read_preopen_base(run_roots[market], market, window.base_session)
+    roster = base.query_rows()
+    plan = None
+    supplements = {}
+    report = {}
+    supplement_status = None
+    enabled = (collect and clock is utc_now and configuration is not None and configuration.enabled
+               and configuration.preopen_b2_completion_enabled and configuration.one_shot is None
+               and configuration.market == market and Path(configuration.run_root) == run_roots[market])
+    if enabled and base.is_current and base.status == 'PARTIAL':
+        try:
+            _verify_local_code_pin(configuration)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            supplement_status = 'CODE_PIN_UNAVAILABLE'
+        else:
+            try:
+                plan = prepare_supplement(opening, market, window, base, run_roots[market], now=clock())
+            except (OSError, ValueError):
+                supplement_status = 'BASE_RENDER_INPUT_UNAVAILABLE'
+        if supplement_status:
+            supplements = _unavailable_supplements(base, supplement_status)
+    source_scope = dict(
+        opening_session=window.opening_session, rows=roster,
+        cutoff=window.collection_end, run_roots=run_roots, clock=clock,
+        base_cutoff=base.cutoff if base.is_current else None, settings=settings,
+    )
+    sources = None
+    source_status = None
+    if collect and clock() < window.collection_end:
+        with ExitStack() as lease:
+            try:
+                if shared_lease_path is None:
+                    raise FileNotFoundError
+                lease.enter_context(_local_lock(shared_lease_path, existing=True))
+            except BlockingIOError:
+                source_status = 'LOCK_BUSY'
+            except OSError:
+                source_status = 'UNAVAILABLE'
+            else:
+                try:
+                    # Each request uses the collector's shared deadline. Completed
+                    # observations survive a later source's cutoff or timeout.
+                    prior_news = read_prior_news_coverage(**delivery_scope, before=clock())
+                    sources = await collect_preopen_sources(market, **source_scope, enable_network=True,
+                        capture_directory=opening / 'source', prior_news_coverage=prior_news)
+                except KisNightCustodyError as exc:
+                    return _stop_for_kis_custody(opening, exc)
+                except TimeoutError:
+                    source_status = 'TIMEOUT'
+                except (ImportError, OSError, ValueError):
+                    source_status = 'UNAVAILABLE'
+                if plan is not None:
+                    runtime, unavailable = _supplement_runtime(configuration, settings, plan, clock)
+                    supplements, report = await _complete_plan(plan, clock=clock, runtime=runtime,
+                                                               unavailable=unavailable)
+                    plan = None
+    elif collect:
+        source_status = 'TIMEOUT'
+
+    if plan is not None:
+        supplements, report = await _complete_plan(
+            plan, clock=clock, runtime=None,
+            unavailable='INSUFFICIENT_PREPARATION_WINDOW' if source_status == 'TIMEOUT' else source_status,
+        )
+    if sources is None:
+        try:
+            sources = await collect_preopen_sources(market, **source_scope, enable_network=False)
+        except KisNightCustodyError as exc:
+            return _stop_for_kis_custody(opening, exc)
+    if source_status:
+        sources['coverage'].append({'topic': 'market', 'provider': 'preopen', 'status': source_status})
+
+    generated_at = clock()
+    if retained_sec_filing is not None:
+        attach_retained_sec_filing(sources, roster, retained_sec_filing,
+            base_cutoff=source_scope['base_cutoff'], cutoff=min(window.collection_end, generated_at))
+    if retained_kis_opening is not None:
+        attach_retained_kis_opening(sources, roster, retained_kis_opening, opening / 'source',
+            session=window.opening_session, start=window.collection_start,
+            cutoff=min(window.collection_end, generated_at))
+    view = effective_view(market, base, supplements)
+    messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster)
+    return await freeze_opening(
+        opening=opening, **delivery_scope, messages=messages,
+        metadata=dict(
+            expected_base_session=window.base_session.isoformat(),
+            base_session=base.session.isoformat() if base.session else None,
+            base_status=base.status, base_generation_id=base.generation_id,
+            base_source_generation_id=base.source_generation_id, base_code_commit=base.code_commit,
+            subjects=list(base.subjects),
+            base_messages_sha256=base.messages_sha256,
+            base_cutoff=base.cutoff.isoformat() if base.cutoff else None,
+            base_completed_at=base.completed_at.isoformat() if base.completed_at else None,
+            generated_at=generated_at.isoformat(), collection_end=window.collection_end.isoformat(),
+            delivery_end=window.delivery_end.isoformat(), within_delivery_window=generated_at < window.delivery_end,
+            source_coverage=sources['coverage'], source_requests=sources.get('requests', {}),
+            source_receipts=sources.get('source_receipts', []),
+            **({'night_futures': sources['night_futures']} if 'night_futures' in sources else {}),
+            market_observations=[{k: v for k, v in row.items() if k != 'source_url'}
+                                 for row in sources['market']],
+            event_references={ticker: [{k: v for k, v in event.items() if k != 'url' or event.get('official')}
+                                       for event in events]
+                              for ticker, events in sources['events'].items()},
+            model_calls=report.get('worker_dispatched', 0), supplement=report,
+            supplement_status=supplement_status, query_subjects=[row['ticker'] for row in roster],
+            **view.metadata,
+        ),
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--market', choices=('kr', 'us'), required=True)
+    parser.add_argument('--kr-run-root', type=Path, required=True)
+    parser.add_argument('--us-run-root', type=Path, required=True)
+    parser.add_argument('--preview-root', type=Path, required=True)
+    parser.add_argument('--at', type=datetime.fromisoformat, help='Offline replay clock with offset')
+    parser.add_argument('--collect', action='store_true', help='Enable existing incremental sources')
+    parser.add_argument('--configuration', type=Path, help='Existing regular config for this market')
+    parser.add_argument('--retained-sec-filing', nargs=3, metavar=('SOURCE_DIR', 'SUBMISSIONS_SHA', 'PRIMARY_SHA'),
+                        help='Replay one retained SEC opening filing in an offline US preview')
+    parser.add_argument('--retained-kis-opening', nargs='+', metavar='SOURCE_DIR_OR_RECEIPT_SHA',
+                        help='Replay a source directory and one or two KIS WS receipt pins in an offline US preview')
+    args = parser.parse_args()
+    if args.at and args.at.utcoffset() is None:
+        parser.error('--at requires a timezone offset')
+    if args.collect and (args.at or args.configuration is None):
+        parser.error('--collect requires the local regular --configuration and a current clock')
+    if args.retained_sec_filing and (args.market != 'us' or args.at is None or args.collect):
+        parser.error('--retained-sec-filing requires an offline US --at replay')
+    if args.retained_kis_opening and (args.market != 'us' or args.at is None or args.collect
+            or len(args.retained_kis_opening) not in {2, 3}):
+        parser.error('--retained-kis-opening requires offline US --at, source directory, and one or two receipt pins')
+
+    run_roots = {'kr': Path(abspath(args.kr_run_root)), 'us': Path(abspath(args.us_run_root))}
+    settings = lease = config = None
+    fingerprint = LOCAL_PREVIEW_FINGERPRINT
+    clock = (lambda: args.at) if args.at else utc_now
+    if args.configuration is not None and preopen_window(args.market, clock()) is not None:
+        from app.config import Settings
+
+        config = read_local_configuration(args.configuration, args.market)
+        if not config.enabled or config.one_shot or Path(config.run_root) != run_roots[args.market]:
+            parser.error('--configuration must be the enabled regular config for the selected run root')
+        lease = config.shared_lease_path
+        try:
+            settings = Settings(_env_file=config.settings_env_file)
+        except (OSError, ValueError):
+            # An optional provider credential file cannot prevent the base preview.
+            lease = None
+        if settings and settings.telegram_chat_id and settings.telegram_bot_token:
+            fingerprint = destination_fingerprint(recipient=settings.telegram_chat_id, token=settings.telegram_bot_token)
+    result = asyncio.run(run_preopen(
+        args.market, run_roots=run_roots, preview_root=Path(abspath(args.preview_root)), clock=clock,
+        collect=args.collect, shared_lease_path=lease, settings=settings, recipient_fingerprint=fingerprint,
+        configuration=config if args.collect and not args.at else None,
+        retained_sec_filing=RetainedSecFiling(Path(args.retained_sec_filing[0]), *args.retained_sec_filing[1:])
+            if args.retained_sec_filing else None,
+        retained_kis_opening=RetainedKisOpening(Path(args.retained_kis_opening[0]),
+                                               tuple(args.retained_kis_opening[1:]))
+            if args.retained_kis_opening else None,
+    ))
+    print(json.dumps(result, ensure_ascii=False, default=str))
+
+
+if __name__ == '__main__':
+    main()
