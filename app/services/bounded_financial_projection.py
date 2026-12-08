@@ -520,6 +520,14 @@ def comparison_applicability(projection):
         result['projection_sha256'] = digest(projection)
         result['receipt_sha256'] = digest(result)
         return result
+    from app.services.reported_financial_limitation import verified as verified_staleness
+    stale = verified_staleness(projection)
+    if stale is not None:
+        result.update(state='QUALITY_NOT_APPLICABLE_NO_DIRECTIONAL_COMPARISON',
+            reasons=[stale['reason']], financial_staleness_sha256=stale['receipt_sha256'])
+        result['projection_sha256'] = digest(projection)
+        result['receipt_sha256'] = digest(result)
+        return result
     if projection['comparisons']:
         result.update(state='QUALITY_RECORD_PRESENT')
     else:
@@ -1211,15 +1219,21 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
         result['financial_field_completeness'] = field_completeness(purpose_selection, purpose_documents, result['source_completeness'])
     if exact_owner:
         result['issuer_fiscal_policies'] = fiscal_policies
-    if field_semantics:
-        result['comparison_applicability'] = comparison_applicability(result)
     if statement_basis_policy is not None:
         result['statement_basis_owner']=dict(contract='sec-fpi-statement-basis-replay-v1',
             policy=statement_basis_policy,execution_generation=basis_execution_generation,
             plan_sha256=digest(plan),acquisition_sha256=digest(acquisition),
             original_receipts_sha256=digest(receipts),documents=basis_receipts,
             source_use_eligible=False,valuation_eligible=False,direction_eligible=False)
-        result['comparison_applicability']=comparison_applicability(result)
+    if field_semantics or statement_basis_policy is not None:
+        if stale:
+            from app.config import get_settings
+            from app.services.reported_financial_limitation import issue
+            limitation = issue(result, market=plan['market'], cutoff=plan['cutoff'],
+                               cadence_days=get_settings().financial_reporting_cadence_days)
+            if limitation is not None:
+                result['financial_staleness'] = limitation
+        result['comparison_applicability'] = comparison_applicability(result)
     if statement_scope_audit:
         # Applicability ignores diagnostics; whole-projection owner hashes still bind them.
         result['statement_scope_audit'] = dict(contract='foreign-statement-scope-replay-audit-v1',

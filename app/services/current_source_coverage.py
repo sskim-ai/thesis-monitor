@@ -106,27 +106,38 @@ def _source_context(ticker, owners):
     quality = stock['quality_view']
     receipt, fact = quality['receipt'], quality['fact']
     verified(receipt, business.CONTRACT)
-    require(fact is not None and receipt['inputs_complete'], 'selected_business_owner_required')
-    require(receipt['source_generation_id'] == owners.generation
-            and receipt['ticker'] == ticker and receipt['fact_sha256'] == digest(fact), 'business_binding')
-    require(fact['fields'].get('decision_version') and fact['as_of_date'], 'business_decision_time')
-    date.fromisoformat(fact['as_of_date'])
-    require(stock['input_hashes']['quality'] == digest(quality), 'business_hash_binding')
-    catalog = {f['fact_id']: f for f in stock['packet']['stocks'][0]['fact_catalog']}
-    selected = [catalog[ref] for ref in receipt['input_fact_sha256']]
     projection = owners.business_projection if owners.business_projection is not None else stock['projection']
+    from app.services.reported_financial_limitation import bound_quality
+    stale = bound_quality(projection, quality)
+    require(receipt['inputs_complete'], 'selected_business_owner_required')
+    require(receipt['source_generation_id'] == owners.generation and receipt['ticker'] == ticker,
+            'business_binding')
+    require(stock['input_hashes']['quality'] == digest(quality), 'business_hash_binding')
     require(receipt['projection_sha256'] == digest(projection), 'selected_business_projection_binding')
+    if stale is not None:
+        require(fact is None and stale['ticker'] == ticker and owners.business_projection is None
+                and stock['financial_state']['status'] == 'STALE_REPORTED_FINANCIAL_LIMITATION'
+                and receipt['canonical_ref'] is None and receipt['fact_sha256'] is None,
+                'stale_business_owner_scope')
+        selected, bridge, source_ticker = [], None, ticker
+    else:
+        require(fact is not None and receipt['fact_sha256'] == digest(fact), 'selected_business_owner_required')
+        require(fact['fields'].get('decision_version') and fact['as_of_date'], 'business_decision_time')
+        date.fromisoformat(fact['as_of_date'])
+        catalog = {f['fact_id']: f for f in stock['packet']['stocks'][0]['fact_catalog']}
+        selected = [catalog[ref] for ref in receipt['input_fact_sha256']]
+        bridge, source_ticker = fact['issuer_business_bridge'], fact['source_ticker']
+        require(all(o['metadata'].get('filing_date') and o['quality'].get('decision_version')
+                    and o['quality'].get('fields') for o in receipt['owner_outputs']), 'business_temporal_decision_provenance')
     from app.services.selected_financial_owner import validate as validate_selected_owner
     validate_selected_owner(stock['selected_financial_owner'], projection=projection,
-        facts=selected, bridge=fact['issuer_business_bridge'],
+        facts=selected, bridge=bridge,
         current_financial_parent=owners.current_financial_parent,
         current_purpose_intake=owners.current_purpose_intake)
     replay = business.derive_fresh(projection=projection, facts=selected, ticker=ticker,
         security_id=view.security_id, run_id=owners.generation,
-        source_ticker=fact['source_ticker'], bridge=fact['issuer_business_bridge'])
+        source_ticker=source_ticker, bridge=bridge)
     require(replay == quality, 'business_owner_replay')
-    require(all(o['metadata'].get('filing_date') and o['quality'].get('decision_version')
-                and o['quality'].get('fields') for o in receipt['owner_outputs']), 'business_temporal_decision_provenance')
     packet_stock = stock['packet']['stocks'][0]
     require(view.price_context_sha256 == digest(packet_stock['current_price_context']), 'price_owner_binding')
     completed = stock.get('completed_session_current_price')

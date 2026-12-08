@@ -114,6 +114,17 @@ class LocalUsOneShot(ContractModel):
     tag: str = Field(pattern=r'^(?:us|kr)-[0-9]{8}-[a-z0-9]{8}$')
     scheduled_at: datetime
     target_session: date
+    # Legacy slots retain their exact serialized shape and 4h30 cap.
+    deadline_at: datetime | None = None
+    schedule_binding: ProtocolFile | None = None
+
+    @model_serializer(mode='wrap')
+    def legacy_slot_wire(self, handler):
+        value = handler(self)
+        if self.deadline_at is None:
+            value.pop('deadline_at', None)
+            value.pop('schedule_binding', None)
+        return value
 
     @model_validator(mode='after')
     def dated_tag(self):
@@ -122,6 +133,13 @@ class LocalUsOneShot(ContractModel):
                 or self.tag in US_FULL_20261121_SLOTS
                 or self.tag in (KR_RECOVERY_20261123_TAG, KR_C42_20261123_TAG)):
             raise ValueError('local_one_shot_new_dated_slot_required')
+        if (self.deadline_at is None) != (self.schedule_binding is None):
+            raise ValueError('local_one_shot_shortened_window_binding_required')
+        if self.deadline_at is not None:
+            if self.schedule_binding.purpose != 'PROTOCOL_CONTROL':
+                raise ValueError('local_one_shot_schedule_binding_purpose')
+            from app.services.one_shot_window import validate_deadline
+            validate_deadline(self.scheduled_at, self.deadline_at)
         return self
 
 
@@ -388,7 +406,7 @@ def _local_monitoring_subjects(config):
     return current_monitoring_subjects(target,device=device,inode=inode,market=config.market)
 
 
-async def _local_registered_cycle(config, directory, session, *, one_shot_tag=None, registered_subjects=None):
+async def _local_registered_cycle(config, directory, session, *, one_shot_tag=None, registered_subjects=None, effective_deadline=None):
     from app.config import Settings
     from app.macro.providers.market import MARKET_SYMBOLS
     from app.services import prospective_class_c_owner as registration
@@ -507,11 +525,14 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
         for m in ((market,) if all_stage_retry else ('us',) if market == 'us' else ('kr', 'us'))}
     approval = ledger = None
     owners = {}
+    if effective_deadline is not None and (not one_shot_tag or effective_deadline <= now
+            or effective_deadline > _one_shot_deadline(one_shot_tag, config)):
+        raise ValueError('local_one_shot_effective_deadline_outside_window')
     try:
         approval = registration.record_backend_approval(registration.ApprovalDecision(
             event_id=master, approved=True, user_message_sha256=digest(config.model_dump(mode='json')),
             effective_at=now, expires_at=min(now+timedelta(hours=4, minutes=30),
-                _one_shot_deadline(one_shot_tag, config)) if one_shot_tag else now+timedelta(hours=4,minutes=30),
+                (effective_deadline or _one_shot_deadline(one_shot_tag, config))) if one_shot_tag else now+timedelta(hours=4,minutes=30),
             subjects=tuple(t for child in children.values() for t in child['subjects']),
             **(dict(routine_us_no_send_source_seconds=1800) if market == 'us' else {})))
         ledger = SelectedRunLedger(path=directory/'campaign.jsonl', approval=approval, master_id=master,
@@ -591,7 +612,9 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
                 financial_HTTP_before_this_receipt=0),exclusive=True)
         source = dict(registration_owner=owners[market], run_ledger=ledger, root=source_root,
             frozen=frozen, compiler=compiler, kis_plan=kis, credentials=credentials, policy=source_policy,
-            deadline=time.monotonic()+(1800 if market == 'us' else 600),
+            deadline=time.monotonic()+min(1800 if market == 'us' else 600,
+                max(0, (effective_deadline-datetime.now(timezone.utc)).total_seconds())
+                if effective_deadline is not None else 1800 if market == 'us' else 600),
             execution_generation=execution, mixed_limitations=market == 'us', native_settings=settings)
         model = dict(binding=binding, runtime_root=runtime,
             journal_path=runtime/'invocation-ledger'/execution/'events.jsonl', run_ledger=ledger,
@@ -744,15 +767,34 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
             if not registered_subjects:
                 return dict(status='NO_RUN',reason='NO_ACTIVE_MONITORING_SUBJECTS',normal_messages_sent=False)
             max_models = _local_model_cap(config,one_shot_tag,subjects=registered_subjects)
+        effective_deadline = None
+        window_receipt = None
+        slot = config.one_shot
+        if one_shot_tag and slot is not None and slot.deadline_at is not None:
+            # Inside the existing TM shared lease, before either intent or
+            # any Source/model authority. Read actual installed schedule.
+            from app.services.one_shot_window import observe_boundary, effective_window
+            started = datetime.now(KST)
+            if not window[0] <= started < window[1]:
+                return dict(status='NO_RUN', reason='ONE_SHOT_SLOT_CLOSED', normal_messages_sent=False)
+            schedule = observe_boundary(json.loads(slot.schedule_binding.read()), started, slot.deadline_at,
+                shared_lease=config.shared_lease_path)
+            effective_deadline = effective_window(scheduled=slot.scheduled_at, requested=slot.deadline_at,
+                observed=schedule, now=datetime.now(KST), market=market,
+                model_seconds=_local_execution_profile(config).timeout_seconds)
+            window_receipt = dict(schedule=schedule, effective_deadline=effective_deadline.isoformat(),
+                cleanup_seconds=30, max_seconds=16200)
         if one_shot_tag:
             once_intent = directory.parent/(one_shot_tag+'.intent.json' if window or one_shot_tag==KR_C42_20261123_TAG else 'intent.json')
             if once_intent.exists():
                 return dict(status='NO_RUN', reason='ONE_SHOT_ALREADY_CONSUMED', normal_messages_sent=False)
             durable_json(once_intent, dict(one_shot_tag=one_shot_tag, session=session.isoformat(),
-                date=local_date, code_commit=head, normal_messages_sent=False), exclusive=True)
+                date=local_date, code_commit=head, normal_messages_sent=False,
+                **(dict(shortened_window=window_receipt) if window_receipt is not None else {})), exclusive=True)
         durable_json(directory/'intent.json', dict(basis=LOCAL_BASIS, market=market,
             session=session.isoformat(), code_commit=head, configuration_sha256=digest(config.model_dump(mode='json')),
             consent_basis='LOCAL_USER_MANAGED_CONFIGURATION_NOT_EXTERNAL_OR_DAILY_HUMAN_SIGNATURE',
+            **(dict(shortened_window=window_receipt) if window_receipt is not None else {}),
             source_seconds=1800 if market == 'us' else 600, model_per_call_seconds=_local_execution_profile(config).timeout_seconds,
             **(dict(model_execution_policy=config.model_execution_policy, model_inter_call_seconds=15,
                     model_maximum_attempts_per_context=3)
@@ -776,10 +818,11 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                if config.us_night_policy != 'ORIGINAL_CURRENT_PROBE_ONLY' else {}),
             **(dict(one_shot_tag=one_shot_tag,one_shot_date=local_date) if one_shot_tag else {})), exclusive=True)
         try:
-            remaining=(_one_shot_deadline(one_shot_tag, config)-datetime.now(KST)).total_seconds() if one_shot_tag else 16200
+            remaining=((effective_deadline or _one_shot_deadline(one_shot_tag, config))-datetime.now(KST)).total_seconds() if one_shot_tag else 16200
             async with asyncio.timeout(min(16200,remaining)):
                 result = await _local_registered_cycle(config, directory, session.isoformat(),
                     **(dict(one_shot_tag=one_shot_tag) if one_shot_tag else {}),
+                    **(dict(effective_deadline=effective_deadline) if effective_deadline is not None else {}),
                     **(dict(registered_subjects=registered_subjects) if registered_subjects is not None else {}))
         except BaseException as exc:
             _record_local_failure(directory, exc, config=config, session=session.isoformat())
