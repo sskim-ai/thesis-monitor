@@ -219,13 +219,35 @@ class CurrentValuationView(ContractModel):
 
 def derive_current_valuation(*, ticker, run_id, security, price, projection, issuer_bridge=None,
                              native_input=None, unadjusted_price_binding=None, denominator_source_inputs=None,
-                             price_state=None, price_basis_series=None, retained_history=None):
+                             price_state=None, price_basis_series=None, retained_history=None,
+                             stale_selected_financial_owner=None, stale_current_financial_parent=None,
+                             stale_current_purpose_intake=None):
     if security['ticker'] != ticker or not security.get('canonical_security_id'):
         raise ValueError('valuation_security_identity_mismatch')
     unavailable = price_state is not None and price_state['state'] != 'AVAILABLE'
     if not unavailable and (price.get('contract') != 'current-price-context-v1' or not price.get('currency')
             or isinstance(price.get('current_price'), bool) or not price.get('current_price')):
         raise ValueError('valuation_current_price_missing')
+    from app.services.reported_financial_limitation import verified as verified_staleness
+    stale = verified_staleness(projection) if issuer_bridge is None else None
+    if stale is not None:
+        if (issuer_bridge is not None or stale_selected_financial_owner is None
+                or denominator_source_inputs is None or
+                denominator_source_inputs['plan']['run_id'] != run_id or
+                denominator_source_inputs['plan']['security'] != security or
+                stale['plan_sha256'] != digest(denominator_source_inputs['plan']) or
+                stale['ticker'] != ticker):
+            raise ValueError('stale_financial_valuation_original_owner_required')
+        from app.services.selected_financial_owner import validate
+        validate(stale_selected_financial_owner, projection=projection, facts=[], bridge=None,
+            current_financial_parent=stale_current_financial_parent,
+            current_purpose_intake=stale_current_purpose_intake)
+        # Independently qualified provider ratios remain as before. Stale
+        # statements cannot supply an official or reconstructed denominator.
+        denominator_source_inputs = None
+        retained_history = None
+    elif stale_selected_financial_owner is not None or stale_current_financial_parent is not None or stale_current_purpose_intake is not None:
+        raise ValueError('stale_financial_valuation_scope_mismatch')
     if issuer_bridge is not None:
         if (issuer_bridge.get('status') != 'PASS' or issuer_bridge.get('security_ticker') != ticker
                 or issuer_bridge.get('monitored_security_id') != security['canonical_security_id']
@@ -235,13 +257,13 @@ def derive_current_valuation(*, ticker, run_id, security, price, projection, iss
                 or issuer_bridge.get('receipt_sha256') != digest({k: v for k, v in issuer_bridge.items()
                                                                  if k != 'receipt_sha256'})):
             raise ValueError('valuation_issuer_bridge_scope_invalid')
-    elif not projection.get('quality_bundles') or any(
+    elif stale is None and (not projection.get('quality_bundles') or any(
         b['source_generation_id'] != run_id or b['source_inputs']['ticker'] != ticker
         for b in projection['quality_bundles']
-    ):
+    )):
         raise ValueError('valuation_financial_generation_or_security_mismatch')
     # The bridge may own issuer income, but never target-security denominators.
-    rows = [] if issuer_bridge else [FinancialSnapshot.model_validate(r) for r in projection['snapshots']]
+    rows = [] if issuer_bridge or stale is not None else [FinancialSnapshot.model_validate(r) for r in projection['snapshots']]
     if any(r.ticker != ticker for r in rows):
         raise ValueError('valuation_cross_security_denominator_denied')
     if unavailable:

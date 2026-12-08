@@ -92,6 +92,15 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
         collection_seal_sha256=digest(outcome),kis_plan=kis_plan,kis_view=kis,business_projections=projections)
     local={t:v['fresh_financial_binding']['technical_inputs']['local_seed'] for t,v in args['stock_inputs'].items()}
     independent = frozen.get('execution_purpose') == PURPOSE
+    if market == 'kr' and not independent and not mixed_limitations:
+        from app.services.reported_financial_limitation import bound_quality
+        # Only the new, verified financial-staleness denial opens this KR
+        # path; unrelated UNKNOWN_LIMIT cases retain their previous gate.
+        for stock in whole['packets'][market]['stocks'].values():
+            if stock.get('financial_state', {}).get('status') == 'STALE_REPORTED_FINANCIAL_LIMITATION':
+                if not bound_quality(stock['projection'], stock['quality_view']):
+                    raise ValueError('stale_financial_kr_limitation_binding_missing')
+                mixed_limitations = True
     prepare = prepare_exact_research_source if independent else prepare_scoped_research_source
     owner_args = {'research_owner': registration_owner} if independent else {'registration_owner': registration_owner}
     source,owner,cohort=prepare(enabled=True,market=market,subjects=tuple(local),

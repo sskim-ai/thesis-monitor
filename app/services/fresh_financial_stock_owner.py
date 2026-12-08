@@ -1,7 +1,7 @@
 """Fresh raw acquisition -> comparison/quality/valuation -> existing stock view."""
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
 import json
 
 from app.services import bounded_financial_stock_owner as financial
@@ -27,6 +27,55 @@ class BusinessMandatorySourceIncomplete(ValueError):
                 for fact_id, field_path in sorted({(row['fact_id'], row['field_path'])
                     for row in unregistered_fields})])
         super().__init__(self.code + ':' + ','.join(missing))
+
+
+def _derive_fresh_with_admission_diagnostic(*, projection, facts, fp, run_id,
+                                             source_ticker, bridge, source_plan):
+    """Preserve the exact quality gate; enrich its specific STOP for the existing recorder.
+
+    No Source re-approval, missing comparison imputation or direction grant.
+    Only the known owner-output error is translated; custody/identity errors
+    and unexpected exceptions retain their original behavior.
+    """
+    from app.services.canonical_business_quality_owner import MISSING
+    try:
+        return derive_fresh(projection=projection, facts=facts, ticker=fp['ticker'],
+            security_id=fp['security']['canonical_security_id'], run_id=run_id,
+            source_ticker=source_ticker, bridge=bridge)
+    except ValueError as exc:
+        if exc.args != (MISSING,):
+            raise
+        freshness = projection.get('freshness') or {}
+        applicability = projection.get('comparison_applicability') or {}
+        period = freshness.get('latest_full_period')
+        age = None
+        age_as_of = None
+        # Use the selected financial plan, including its own market for a
+        # verified underlying-issuer bridge. Never infer the market from ticker.
+        try:
+            from app.services.bounded_financial_projection import financial_reporting_age_date
+            age_as_of = financial_reporting_age_date(market=source_plan['market'],
+                cutoff=datetime.fromisoformat(source_plan['cutoff']))
+            age = (age_as_of - date.fromisoformat(period)).days
+        except (ValueError, TypeError, KeyError):
+            pass
+        details = dict(owner_error=MISSING, source_ticker=source_ticker,
+            source_market=source_plan.get('market'), source_cutoff=source_plan.get('cutoff'),
+            period_age_as_of=age_as_of.isoformat() if age_as_of is not None else None,
+            period_age_basis='SOURCE_MARKET_LOCAL_DATE',
+            full_financial_freshness=freshness.get('full_financial_freshness'),
+            latest_full_period=period, latest_full_filing_date=freshness.get('latest_full_filing_date'),
+            cutoff=fp.get('cutoff'), period_age_days=age,
+            comparison_applicability=applicability.get('state'),
+            facts_count=len(facts), quality_bundles_count=len(projection.get('quality_bundles', ())),
+            bridge_present=bool(bridge),
+            stale_denial_present=any(row.get('reason') == 'EXISTING_FINANCIAL_FRESHNESS_STALE'
+                                    for row in projection.get('denials', ())),
+            latest_selected_period_unavailable=bool(projection.get('latest_selected_period_unavailable')))
+        error = BusinessMandatorySourceIncomplete(market=fp['market'], ticker=fp['ticker'],
+            mandatory_missing=[MISSING], unregistered_fields=[])
+        error.source_context['business_quality_admission'] = details
+        raise error from exc
 
 
 def assemble_onboarding_financial_stock(*, financial_inputs, stock_metadata, generated_at,
@@ -220,9 +269,13 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
     selected_owner = validate_selected_owner(result['selected_financial_owner'],
         projection=projection, facts=facts, bridge=bridge,
         current_financial_parent=fin.get('current_financial_parent'), current_purpose_intake=fin.get('current_purpose_intake'))
-    quality = derive_fresh(projection=projection, facts=facts, ticker=fp['ticker'],
-        security_id=fp['security']['canonical_security_id'], run_id=plan.run_id,
-        source_ticker=source_ticker, bridge=bridge)
+    quality = _derive_fresh_with_admission_diagnostic(projection=projection, facts=facts,
+        fp=fp, run_id=plan.run_id, source_ticker=source_ticker, bridge=bridge,
+        source_plan=source_inputs['plan'] if bridge else fp)
+    from app.services.reported_financial_limitation import bound_quality
+    stale_limitation = bound_quality(projection, quality)
+    if stale_limitation is not None and (bridge or facts or result['acquisition_denials']):
+        raise ValueError('stale_financial_owner_scope_unverified')
     packet = deepcopy(result['packet'])
     if window is not None:
         packet.update(generated_at=window.business_availability_cutoff.isoformat(),
@@ -263,7 +316,11 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
         price_basis_series=weekly_price_basis(tech, filing_close=filing_close_inputs),
         retained_history=retained_history,
         issuer_bridge=bridge, native_input=valuation_inputs, unadjusted_price_binding=price_binding,
-        denominator_source_inputs=fin, price_state=(None if baseline.get('completed_bar_reference_price',{}).get('availability')=='AVAILABLE'
+        denominator_source_inputs=fin,
+        **(dict(stale_selected_financial_owner=selected_owner,
+                stale_current_financial_parent=fin.get('current_financial_parent'),
+                stale_current_purpose_intake=fin.get('current_purpose_intake')) if stale_limitation else {}),
+        price_state=(None if baseline.get('completed_bar_reference_price',{}).get('availability')=='AVAILABLE'
             else baseline.get('current_price_state')))
     valuation_denial = 'ISSUER_BRIDGE_HAS_NO_SECURITY_VALUATION_AUTHORITY' if bridge else None
     stock['current_valuation_view'] = valuation.model_dump(mode='json')
@@ -279,7 +336,7 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
         'FORMAL_FINANCIAL_SOURCE_COMPLETE_NO_QUALIFIED_FIELD' and
         quality['receipt'].get('comparison_applicability', {}).get('source_completeness_sha256') ==
         projection.get('source_completeness', {}).get('receipt_sha256'))
-    if context_facts or (event and event['facts']) or source_absent:
+    if context_facts or (event and event['facts']) or source_absent or stale_limitation is not None:
         missing = [m for m in missing if m != 'observed_business_union:eligible_reported_financial_or_event']
     if result['acquisition_denials']:
         missing.append('fresh_financial_acquisition:source_denied')
@@ -312,7 +369,7 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
             raise BusinessMandatorySourceIncomplete(market=fp['market'], ticker=fp['ticker'],
                 mandatory_missing=missing,
                 unregistered_fields=result['numeric_registry_unregistered'])
-        if not bridge and fin.get('current_financial_parent') is None:
+        if stale_limitation is None and not bridge and fin.get('current_financial_parent') is None:
             from app.services.bounded_financial_projection import reported_context_fields
             supplemental = reported_context_fields(fp, fin['acquisition'], fin['directory'], fin['receipts'],
                 expected_projection=projection, extended_sec_fields=True, business_analysis_fields=True,
@@ -341,7 +398,7 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
                 stock['reported_cash_flow_context'] = dict(cash_flow, issuer_bridge=dict(
                     legal_issuer_id=bridge['legal_issuer_id'], receipt_sha256=bridge['receipt_sha256'],
                     scope='issuer_business_only'))
-        if not bridge and fp['provider'] in ('sec_edgar', 'opendart'):
+        if stale_limitation is None and not bridge and fp['provider'] in ('sec_edgar', 'opendart'):
             from app.services.bounded_financial_projection import reported_filing_context
             diagnostic = {}
             filings = reported_filing_context(fp, fin['acquisition'], fin['directory'], fin['receipts'],
@@ -391,9 +448,15 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
         'completed_session_current_price': baseline.get('completed_session_current_price'),
         **({'current_price_state': baseline['current_price_state']} if 'current_price_state' in baseline else {}),
         **({'completed_bar_reference_price': baseline['completed_bar_reference_price']} if 'completed_bar_reference_price' in baseline else {}),
-        'financial_state': dict(status='FORMAL_FINANCIAL_SOURCE_COMPLETE_NO_QUALIFIED_FIELD' if source_absent else 'FRESH_SELECTED_SOURCE',
+        'financial_state': dict(status=('STALE_REPORTED_FINANCIAL_LIMITATION' if stale_limitation else
+            'FORMAL_FINANCIAL_SOURCE_COMPLETE_NO_QUALIFIED_FIELD' if source_absent else 'FRESH_SELECTED_SOURCE'),
             quality=quality['receipt']['state'],
-            denials=result['acquisition_denials'], receipt_sha256=quality['receipt']['receipt_sha256']),
+            denials=(result['acquisition_denials'] + [dict(field='all', reason=stale_limitation['reason'],
+                selected_period=stale_limitation['selected_period'], filing_date=stale_limitation['filing_date'],
+                market_date=stale_limitation['market_date'], age_days=stale_limitation['age_days'],
+                cadence_days=stale_limitation['cadence_days'], limitation_sha256=stale_limitation['receipt_sha256'])]
+                if stale_limitation else result['acquisition_denials']),
+            receipt_sha256=quality['receipt']['receipt_sha256']),
         'numeric_registry_graph': [dict(fact_id=r['fact_id'], field_path=r['field_path'],
             registry_entry_sha256=digest(r), source_node_sha256=digest(graph[r['fact_id']]))
             for r in stock['numeric_registry']],
@@ -441,6 +504,11 @@ def _preopen_source(financial_plan, acquisition, receipts):
 def _current_context_facts(projection, receipt):
     """Keep absolute reported values in the existing earnings fact family."""
     fields = projection['fields']
+    if not fields and receipt.get('comparison_applicability', {}).get('financial_staleness_sha256'):
+        from app.services.reported_financial_limitation import bound_quality
+        if not bound_quality(projection, {'fact': None, 'receipt': receipt}):
+            raise ValueError('stale_financial_context_binding_required')
+        return []
     if not fields and receipt.get('comparison_applicability', {}).get('source_completeness_sha256'):
         return []
     periods = {r['period_end'] for r in fields}

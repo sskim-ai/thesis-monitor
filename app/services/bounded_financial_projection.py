@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from dataclasses import asdict, replace
 import json
 import math
@@ -47,6 +48,21 @@ _ORIGINAL_PROJECT_REPLAYS = {}
 # Existing occurrence selection, lineage and quality owners remain unchanged.
 REPORTED_FIELD_SPECS = {**FIELD_SPECS, 'revenue': replace(FIELD_SPECS['revenue'],
     account_ids=(*FIELD_SPECS['revenue'].account_ids, 'ifrs-full_insurancerevenue'))}
+
+
+def financial_reporting_age_date(*, market, cutoff):
+    """Calendar age of financial reporting periods, not a publication cutoff.
+
+    Use the original frozen instant of the financial source, interpreted in
+    its market. Do not use the host clock, target session, or a later render
+    timestamp. A cross-market issuer source has its own financial plan.
+    """
+    zones = {"kr": "Asia/Seoul", "us": "America/New_York"}
+    if market not in zones:
+        raise ValueError("financial_reporting_age_market_unsupported")
+    if not isinstance(cutoff, datetime) or cutoff.utcoffset() is None:
+        raise ValueError("financial_reporting_age_aware_cutoff_required")
+    return cutoff.astimezone(ZoneInfo(zones[market])).date()
 
 
 def paired(current, prior):
@@ -504,6 +520,14 @@ def comparison_applicability(projection):
         result['projection_sha256'] = digest(projection)
         result['receipt_sha256'] = digest(result)
         return result
+    from app.services.reported_financial_limitation import verified as verified_staleness
+    stale = verified_staleness(projection)
+    if stale is not None:
+        result.update(state='QUALITY_NOT_APPLICABLE_NO_DIRECTIONAL_COMPARISON',
+            reasons=[stale['reason']], financial_staleness_sha256=stale['receipt_sha256'])
+        result['projection_sha256'] = digest(projection)
+        result['receipt_sha256'] = digest(result)
+        return result
     if projection['comparisons']:
         result.update(state='QUALITY_RECORD_PRESENT')
     else:
@@ -735,6 +759,9 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
         raise ValueError('sec_fpi_basis_execution_without_policy')
     filings = list(acquisition["selected_filings"])
     created = datetime.fromisoformat(plan["cutoff"])
+    # Only report-age evaluation uses the market calendar. The original
+    # acquisition and availability cutoffs remain unchanged everywhere else.
+    reporting_age_as_of = financial_reporting_age_date(market=plan["market"], cutoff=created)
     followup, inventory, uncaptured, second, window = None, None, [], None, None
     exact_owner = bool(plan.get('financial_owner_policy'))
     fiscal_policies = {}
@@ -945,11 +972,11 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
             snapshots.append(row)
             witnesses[row.id] = {'fields': fields, 'filing': filing_data, 'role': role}
     snapshots.sort(key=lambda r:(r.financial_period_end or date.min,r.filing_date or date.min),reverse=True)
-    freshness, _, validated = evaluate_financial_freshness_records([], snapshots, as_of=created.date())
+    freshness, _, validated = evaluate_financial_freshness_records([], snapshots, as_of=reporting_age_as_of)
     records, quality_bundles = [], []
     reported_quarters = {}
     ordered = sorted([*validated, *foreign_rows], key=lambda r: (r.financial_period_end or date.min, r.filing_date or date.min), reverse=True)
-    freshness, _, _ = evaluate_financial_freshness_records([],ordered,as_of=created.date())
+    freshness, _, _ = evaluate_financial_freshness_records([],ordered,as_of=reporting_age_as_of)
     expected_periods = [f['reportDate'] for f in filings if f.get('role')=='current' and f.get('reportDate')]
     if plan['provider']=='opendart':
         for filing in filings:
@@ -978,7 +1005,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
     if current_gap:
         denied.append({'field':'all','reason':'LATEST_SELECTED_PERIOD_UNAVAILABLE_NO_OLDER_SUBSTITUTION'})
     if exact_owner and ordered:
-        freshness, _, _ = evaluate_financial_freshness_records([], ordered, as_of=created.date())
+        freshness, _, _ = evaluate_financial_freshness_records([], ordered, as_of=reporting_age_as_of)
     stale = freshness.full_financial_freshness=='stale'
     if stale:
         denied.append({'field':'all','reason':'EXISTING_FINANCIAL_FRESHNESS_STALE'})
@@ -1192,15 +1219,21 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
         result['financial_field_completeness'] = field_completeness(purpose_selection, purpose_documents, result['source_completeness'])
     if exact_owner:
         result['issuer_fiscal_policies'] = fiscal_policies
-    if field_semantics:
-        result['comparison_applicability'] = comparison_applicability(result)
     if statement_basis_policy is not None:
         result['statement_basis_owner']=dict(contract='sec-fpi-statement-basis-replay-v1',
             policy=statement_basis_policy,execution_generation=basis_execution_generation,
             plan_sha256=digest(plan),acquisition_sha256=digest(acquisition),
             original_receipts_sha256=digest(receipts),documents=basis_receipts,
             source_use_eligible=False,valuation_eligible=False,direction_eligible=False)
-        result['comparison_applicability']=comparison_applicability(result)
+    if field_semantics or statement_basis_policy is not None:
+        if stale:
+            from app.config import get_settings
+            from app.services.reported_financial_limitation import issue
+            limitation = issue(result, market=plan['market'], cutoff=plan['cutoff'],
+                               cadence_days=get_settings().financial_reporting_cadence_days)
+            if limitation is not None:
+                result['financial_staleness'] = limitation
+        result['comparison_applicability'] = comparison_applicability(result)
     if statement_scope_audit:
         # Applicability ignores diagnostics; whole-projection owner hashes still bind them.
         result['statement_scope_audit'] = dict(contract='foreign-statement-scope-replay-audit-v1',
