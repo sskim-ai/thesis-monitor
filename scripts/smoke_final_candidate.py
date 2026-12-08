@@ -19,6 +19,8 @@ CORE_TEST = "tests/test_core_business_facets_wire.py"
 B2_TEST = "tests/test_economic_summary_scope.py"
 ONE_SHOT_TEST = "tests/test_install_local_one_shot.py"
 COMMON_CASES = (
+    "tests/test_pass_a_limit_partition.py::test_mixed_a_limit_first",
+    "tests/test_pass_a_limit_partition.py::test_all_limited_a_does_not_invent_classifications[True]",
     CORE_TEST + "::test_actual_bridge_records_original_wire_and_replays_same_contract[False]",
     B2_TEST + "::test_frozen_step2_without_new_suffix_keeps_original_prompt_and_schema",
     B2_TEST + "::test_new_step2_owner_opts_into_versioned_economic_reason_and_reads_it_back",

@@ -100,6 +100,14 @@ class CanonicalMonitoringDomain:
         self.validate_limits(raw,'pass-a',spec,dest)
         evidence=self.partition(spec)
         output={'classifications':raw['classifications']}
+        if not evidence:
+            # A valid UNKNOWN_LIMIT row has no ordinary classification. Keep the
+            # existing nonempty PassABatchOutput contract for ordinary subjects.
+            p.require(bool(spec['subjects']) and all(
+                self.prepared[t]['mode']=='UNKNOWN_LIMIT' for t in spec['subjects']
+            ) and output['classifications']=={}, 'limit_only_pass_a_scope')
+            p.write(dest/'accepted.json',[])
+            return
         rows,receipt=_model_output_call(owner.materialize_future_pass_a, A_MATERIALIZATION_OUTPUT_ERRORS,
             output,subjects=evidence,subject_contexts=self.actx)
         self.receipt(dest/'materialization.json',receipt)
