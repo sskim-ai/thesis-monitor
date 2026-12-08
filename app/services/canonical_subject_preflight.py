@@ -6,8 +6,9 @@ from app.services import canonical_monitoring_io as io
 from app.services.canonical_monitoring_input import subject_inputs, a_input, b_input
 from scripts import r2b_r2_contract as c
 
-def schema_check(schema):
-    wire, projection = owner.project_provider_wire_schema(schema)
+def schema_check(schema, *, core=False):
+    from app.services.core_business_facets_wire import project_schema
+    wire, projection = (project_schema(schema) if core else owner.project_provider_wire_schema(schema))
     check = owner.scan_provider_structured_output_schema(wire)
     c._require(check["status"] == "PASS", "provider_schema_dialect")
     return {"internal_sha256": io.digest(schema), "wire_sha256": io.digest(wire),
@@ -95,7 +96,7 @@ def preflight_subject(stock, authority, local, *, generation, cutoff, defer_b=Fa
         cap = c.policy.axis_capability(core, chain, cat, sub["decision_evidence"])
         gate = a_input(view, cat, sub, chain, authority)
         row.update(Core="PASS", A=gate["receipt"]["status"], a_preflight=gate["receipt"],
-                   core_schema=schema_check(core_schema))
+                   core_schema=schema_check(core_schema, core=True))
         c._require(gate["receipt"]["status"] == "PASS", "A_preflight:" + json.dumps(gate["receipt"]["denial_reason_counts"]))
         ctx = gate["model_context"]
         schema = owner.future_pass_a_batch_schema(subjects=[stock["ticker"]], subject_contexts={stock["ticker"]: ctx},

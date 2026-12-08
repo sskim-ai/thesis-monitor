@@ -780,7 +780,10 @@ def read_no_send_partition(cycle, *, plan, invocation_journal, archived=False):
             matching = [row for row in outputs[proof['stage']]['output']['rows']
                         if row['batch'] == scope['batch_id']]
             try:
-                original_output = json.loads(plain_path(folder/'response.raw').read_bytes())
+                from app.services.core_business_facets_wire import decode_response
+                original_output = decode_response(plain_path(folder/'response.raw').read_bytes(),
+                    stage=proof['stage'], output_projection=(matching[0].get('output_projection')
+                                                           if len(matching) == 1 else None))
                 form_failure = False
             except (ValueError, UnicodeError):
                 original_output, form_failure = None, True
