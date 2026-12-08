@@ -1,7 +1,7 @@
 """Fresh raw acquisition -> comparison/quality/valuation -> existing stock view."""
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
 import json
 
 from app.services import bounded_financial_stock_owner as financial
@@ -27,6 +27,55 @@ class BusinessMandatorySourceIncomplete(ValueError):
                 for fact_id, field_path in sorted({(row['fact_id'], row['field_path'])
                     for row in unregistered_fields})])
         super().__init__(self.code + ':' + ','.join(missing))
+
+
+def _derive_fresh_with_admission_diagnostic(*, projection, facts, fp, run_id,
+                                             source_ticker, bridge, source_plan):
+    """Preserve the exact quality gate; enrich its specific STOP for the existing recorder.
+
+    No Source re-approval, missing comparison imputation or direction grant.
+    Only the known owner-output error is translated; custody/identity errors
+    and unexpected exceptions retain their original behavior.
+    """
+    from app.services.canonical_business_quality_owner import MISSING
+    try:
+        return derive_fresh(projection=projection, facts=facts, ticker=fp['ticker'],
+            security_id=fp['security']['canonical_security_id'], run_id=run_id,
+            source_ticker=source_ticker, bridge=bridge)
+    except ValueError as exc:
+        if exc.args != (MISSING,):
+            raise
+        freshness = projection.get('freshness') or {}
+        applicability = projection.get('comparison_applicability') or {}
+        period = freshness.get('latest_full_period')
+        age = None
+        age_as_of = None
+        # Use the selected financial plan, including its own market for a
+        # verified underlying-issuer bridge. Never infer the market from ticker.
+        try:
+            from app.services.bounded_financial_projection import financial_reporting_age_date
+            age_as_of = financial_reporting_age_date(market=source_plan['market'],
+                cutoff=datetime.fromisoformat(source_plan['cutoff']))
+            age = (age_as_of - date.fromisoformat(period)).days
+        except (ValueError, TypeError, KeyError):
+            pass
+        details = dict(owner_error=MISSING, source_ticker=source_ticker,
+            source_market=source_plan.get('market'), source_cutoff=source_plan.get('cutoff'),
+            period_age_as_of=age_as_of.isoformat() if age_as_of is not None else None,
+            period_age_basis='SOURCE_MARKET_LOCAL_DATE',
+            full_financial_freshness=freshness.get('full_financial_freshness'),
+            latest_full_period=period, latest_full_filing_date=freshness.get('latest_full_filing_date'),
+            cutoff=fp.get('cutoff'), period_age_days=age,
+            comparison_applicability=applicability.get('state'),
+            facts_count=len(facts), quality_bundles_count=len(projection.get('quality_bundles', ())),
+            bridge_present=bool(bridge),
+            stale_denial_present=any(row.get('reason') == 'EXISTING_FINANCIAL_FRESHNESS_STALE'
+                                    for row in projection.get('denials', ())),
+            latest_selected_period_unavailable=bool(projection.get('latest_selected_period_unavailable')))
+        error = BusinessMandatorySourceIncomplete(market=fp['market'], ticker=fp['ticker'],
+            mandatory_missing=[MISSING], unregistered_fields=[])
+        error.source_context['business_quality_admission'] = details
+        raise error from exc
 
 
 def assemble_onboarding_financial_stock(*, financial_inputs, stock_metadata, generated_at,
@@ -220,9 +269,9 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
     selected_owner = validate_selected_owner(result['selected_financial_owner'],
         projection=projection, facts=facts, bridge=bridge,
         current_financial_parent=fin.get('current_financial_parent'), current_purpose_intake=fin.get('current_purpose_intake'))
-    quality = derive_fresh(projection=projection, facts=facts, ticker=fp['ticker'],
-        security_id=fp['security']['canonical_security_id'], run_id=plan.run_id,
-        source_ticker=source_ticker, bridge=bridge)
+    quality = _derive_fresh_with_admission_diagnostic(projection=projection, facts=facts,
+        fp=fp, run_id=plan.run_id, source_ticker=source_ticker, bridge=bridge,
+        source_plan=source_inputs['plan'] if bridge else fp)
     packet = deepcopy(result['packet'])
     if window is not None:
         packet.update(generated_at=window.business_availability_cutoff.isoformat(),
