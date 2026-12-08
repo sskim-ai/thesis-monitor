@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from app.services.provider_valuation_calibration_context import require_direction_isolation
 from app.services.model_input_projection import project_context, projection_prompt, projection_receipt
+from app.services import core_business_facets_wire as core_wire
 from app.services.unavailable_price_valuation import shadow_request_context
 from app.services.unified_run_artifacts import durable_bytes, durable_json
 from app.services.unified_snapshot_contract import digest
@@ -446,6 +447,7 @@ class ProductionMonitoringSession:
                 or (path/'prompt.txt').read_text() != request['payload']['prompt']):
             raise ValueError('production_model_build_receipt_or_source_drift')
         verify_model_input_files(path, request, schema)
+        core_wire.verify_request(stage, request, schema)
 
     def valuation_context(self, ticker):
         return deepcopy(self.source["valuation_contexts"][ticker])
@@ -496,7 +498,11 @@ class ProductionMonitoringSession:
             raise ValueError("production_pass_b_context_scope")
         if stage_name == "pass-b" and any(context[t].get("valuation_context") != self.valuation_context(t) for t in expected):
             raise ValueError("production_pass_b_valuation_visibility_drift")
-        wire, projection = domain.owner.project_provider_wire_schema(schema)
+        wire, projection = (core_wire.project_schema(schema) if stage_name == 'core'
+                            else domain.owner.project_provider_wire_schema(schema))
+        output_projection = projection.get('output_projection')
+        if output_projection is not None:
+            prompt += '\n' + core_wire.PROMPT_RULE
         scan = domain.owner.scan_provider_structured_output_schema(wire)
         if scan["status"] != "PASS":
             raise ValueError("production_provider_wire_schema_gap")
@@ -518,6 +524,8 @@ class ProductionMonitoringSession:
         request = {"directory": str(destination), **spec, "stage": stage_name,
             "execution_generation_id": self.gen, "source_generation_id": self.source_gen,
             "payload": payload, "payload_sha256": digest(payload), "internal_schema_sha256": digest(schema)}
+        if output_projection is not None:
+            request['output_projection'] = deepcopy(output_projection)
         if compact:
             receipt = projection_receipt(stage_name, spec['subjects'], context, payload, validation_schema=schema)
             durable_json(destination / 'wire-context.json', projected, exclusive=True)
@@ -580,13 +588,20 @@ class ProductionMonitoringSession:
                 or digest(request["payload"]) != request["payload_sha256"]):
             raise ValueError("production_internal_schema_or_request_drift")
         verify_model_input_files(destination, request, schema)
+        output_wire_schema = core_wire.verify_request(stage, request, schema)
         spec = {k: request[k] for k in ("market", "batch", "subjects")}
         validated = self.sealed / "validated" / stage / str(request["batch"])
         if isolate_output:
             if not self.batch_local_dependencies or stage not in ('CORE', 'A', 'B'):
                 raise ValueError('subject_partition_not_authorized_for_stage')
             return self._accept_subjects(stage, request, output, schema, spec, validated,
-                                         response_form_failure=response_form_failure)
+                                         response_form_failure=response_form_failure,
+                                         output_wire_schema=output_wire_schema)
+        if output_wire_schema is not None:
+            if domain.owner.validate_json_schema(output, output_wire_schema):
+                raise ValueError('core_facet_provider_output_schema')
+            output, proof = core_wire.expand_output(output, projection=request['output_projection'])
+            durable_json(validated/'core-output-expansion.json', proof, exclusive=True)
         if domain.owner.validate_json_schema(output, schema):
             raise ValueError("production_internal_schema_or_request_drift")
         self._pending_output = (STAGE_NAMES[stage], spec, request, output, validated)
@@ -599,10 +614,12 @@ class ProductionMonitoringSession:
             from app.services.manual_native_owner import record_original_market_acceptance
             record_original_market_acceptance(self, request, output)
 
-    def _accept_subjects(self, stage, request, output, schema, spec, destination, *, response_form_failure=False):
+    def _accept_subjects(self, stage, request, output, schema, spec, destination, *, response_form_failure=False,
+                         output_wire_schema=None):
         from app.services.model_subject_partition import ResponseValidationError, split_subject_output
-        ready, rejected = split_subject_output(stage, output, schema, request['subjects'],
-                                               domain.owner.validate_json_schema)
+        shape_schema = output_wire_schema if output_wire_schema is not None else schema
+        ready, rejected = split_subject_output(stage, output, shape_schema, request['subjects'],
+            lambda row, node: domain.owner.validate_json_schema(row, node, root=shape_schema))
         if response_form_failure:
             if output is not None or ready:
                 raise ValueError('subject_partition_invalid_form_failure')
@@ -612,6 +629,14 @@ class ProductionMonitoringSession:
         for ticker in request['subjects']:
             if ticker not in ready:
                 continue
+            if output_wire_schema is not None:
+                expanded, proof = core_wire.expand_output(ready[ticker], projection=request['output_projection'])
+                root = next(key for key, rows in expanded.items() if ticker in rows)
+                if domain.owner.validate_json_schema(expanded[root][ticker],
+                        schema['properties'][root]['properties'][ticker], root=schema):
+                    raise ValueError('core_facet_canonical_expansion_drift')
+                durable_json(destination/'subjects'/ticker/'core-output-expansion.json', proof, exclusive=True)
+                ready[ticker] = expanded
             singleton = dict(spec, subjects=[ticker])
             self._pending_output = (STAGE_NAMES[stage], singleton, request,
                                     ready[ticker], destination/'subjects'/ticker)

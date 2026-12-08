@@ -30,7 +30,10 @@ valuation denominator, tier support or trade authority.
 Keep archetype_supporting_claim_refs and valuation tier permissions separate.''' + '\n' + BUSINESS_QUALITY_GUIDANCE
 
 ASSESSMENT_RULE = """Where business_assessment is requested, write short Korean qualitative reasons,
-using exact refs from this subject. Return only evidenced facets. Explain what actually drove the
+using exact refs from this subject. Return only evidenced facets, with at most one assessment
+per facet. Synthesize different supported subtopics within that facet's single reason and
+its existing reference limit; preserve their scope distinctions and important counterevidence.
+Explain what actually drove the
 change, recurring versus cyclical economics and cash/per-share consequences where supported.
 Distinguish reporting entity, segment, period and attributed plans from realized outcomes.
 Keep reason text free of digits. Leave amounts to the registered numeric renderer. For EVERY selected adverse observation assess
