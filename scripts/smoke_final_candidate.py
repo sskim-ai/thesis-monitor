@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 
@@ -74,13 +75,10 @@ def main():
     cases = REGULAR_CASES if args.role == "regular" else COMMON_CASES
     report_path = report_dir / "result.json"
     log_path, junit_path = report_dir / "pytest.log", report_dir / "junit.xml"
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-               "--basetemp", str(report_dir / "pytest-tmp"),
-               "--junitxml", str(junit_path), *cases]
     report = dict(role=args.role, status="NOT_RUN", started_at=started.isoformat(),
                   repository=str(repo), python_executable=sys.executable,
                   python_version=sys.version, selected_cases=list(cases),
-                  expected_test_count=len(cases), command=command,
+                  expected_test_count=len(cases),
                   log=str(log_path), junit=str(junit_path),
                   scope="Offline synthetic tests; no live finance, model or launchd calls")
     exit_code = 2
@@ -95,9 +93,17 @@ def main():
             raise ValueError("commit tracked app/scripts/tests changes before running this smoke")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         report["status"] = "RUNNING"
-        with log_path.open("w", encoding="utf-8") as log:
-            result = subprocess.run(command, cwd=repo, env=env, stdout=log,
-                                    stderr=subprocess.STDOUT)
+        # Synthetic private runtime files must stay outside any enclosing Git
+        # worktree too. Resolve the system temp path for macOS symlink aliases.
+        with tempfile.TemporaryDirectory(prefix=f"tm-smoke-{args.role}-",
+                dir=Path(tempfile.gettempdir()).resolve()) as temporary:
+            basetemp = Path(temporary).resolve() / "pytest-tmp"
+            command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                       "--basetemp", str(basetemp), "--junitxml", str(junit_path), *cases]
+            report.update(command=command, pytest_basetemp=str(basetemp))
+            with log_path.open("w", encoding="utf-8") as log:
+                result = subprocess.run(command, cwd=repo, env=env, stdout=log,
+                                        stderr=subprocess.STDOUT)
         report["pytest_exit_code"] = result.returncode
         report["git_after"] = after = git_snapshot(repo)
         stable = (before["head"] == after["head"] and before["tree"] == after["tree"]
