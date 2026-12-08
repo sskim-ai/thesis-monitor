@@ -10,15 +10,40 @@ from app.services.canonical_subject_preflight import synthetic_shape_probe
 from app.services.monitoring_summary import summary_message, verify_summary_message
 from app.services.regular_summary_presentation import (
     REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
-    _value_line,
+    _value_line, project_regular_summary,
 )
 from scripts.m12cs_r1_provider_schema import (
     project_provider_wire_schema, scan_provider_structured_output_schema,
 )
 from tests.test_c61_economic_judgment import request
-from tests.test_investor_summary_v3 import fixture
 from tests.test_newbuyer_b2_v2 import inputs
 from app.services.unified_snapshot_contract import digest
+
+
+def fixture(version):
+    """Small fictional summary shared by regular and engine candidates."""
+    ticker, generation = 'ALPHA', 'economic-summary-offline'
+    row = dict(ticker=ticker, status='COMPLETE', price='$10.00', overall='HOLD', holder='HOLD',
+        economic='ATTRACTIVE', technical='혼재·개선', entry_quality='CAUTION', rr='1.00배',
+        support='$9–$10', rr2='교집합 없음', economic_preferred='미산출',
+        action='가격 조정 대기', action_class='WAIT', plan_sha256=ticker + '-plan',
+        invalidation='선택 지지 무효화선 $8.00 · 일봉 완료봉 조건',
+        rr_basis='ENTRY 적격 저항 기준 · 중간 장벽 역할 미확정')
+    detail = dict(message_id=ticker, generation_id=generation,
+                  plan_sha256=row['plan_sha256'], summary_row=row)
+    market = dict(message_id='MARKET_US', generation_id=generation, plan_sha256='market')
+    roster = dict(market='us', generation=generation, rows=[dict(ticker=ticker)])
+    roster['sha256'] = digest(roster)
+    core = dict(business_assessment=dict(facets=[dict(facet='PROFIT_ENGINE',
+        reason='수주 증가는 출하와 대금 회수의 확인이 필요합니다.', evidence_refs=['orders'])],
+        risk_materiality=[]))
+    context = project_regular_summary(market='us', generation=generation, subjects=(ticker,),
+        roster=roster, market_decision=dict(market='US', regime='MIXED'), cores={ticker: core},
+        decisions={ticker: dict(holder='HOLDABLE')}, b2_rows={ticker: {}}, presentation_version=version)
+    args = dict(market='us', generation=generation, subjects=(ticker,), omitted={},
+        completed='2026-12-07', cutoff='2026-12-08T00:00:00+00:00', market_message=market,
+        presentation_version=version, regular_context=context)
+    return [detail], market, args
 
 
 def unselected_method():
