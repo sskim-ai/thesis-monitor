@@ -1,0 +1,803 @@
+{
+  "phase": "operating-source",
+  "role": "mcp",
+  "original_commit": "d098517aff0bfb4b7aedcc861f7ce06db5487945",
+  "original_tree": "f79905434ddbfbe94ad9cc4c72c547ea7f97f052",
+  "no_public_operating_values": true,
+  "original_history_not_published": true,
+  "counts": {
+    "byte_identical": 1844,
+    "redacted": 103,
+    "omitted": 9
+  },
+  "excluded_or_redacted": [
+    {
+      "path": "app/action_schema.py",
+      "outcome": "redacted",
+      "reasons": [
+        "non_public_network_endpoint"
+      ]
+    },
+    {
+      "path": "app/jobs/accepted_decision_v2_runtime.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "app/services/canonical_source_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/provider_native_valuation_acquisition.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/registered_identity_source_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/registered_valuation_source_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/scoped_source_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/sealed_financial_slots.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "app/services/unified_scheduler_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "docs/research-schedule-priority.md",
+      "outcome": "omitted",
+      "reasons": [
+        "outside_code_scope"
+      ]
+    },
+    {
+      "path": "scripts/bounded_directional_financial_context_stability_m12s.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/business_delta_evidence_capability_m12ai.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/business_delta_unchanged_negation_scope_m12as.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/business_delta_validation_convergence_m12ao.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/c22g_batch.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/configured_fcf_prospective_support_m12ay.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/configured_signal_field_ownership_m12at.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/current_scoped_source_worker.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/debt_liquidity_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/directional_financial_context_m12.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/directional_financial_context_m12g.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/directional_financial_context_m12r.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/existing_canonical_financial_domain_adapter_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/fcf_claim_temporal_scope_m12az.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/fictional_case_fcf_prospective_scope_m12au.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_boundary_calibration_m12e.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_claim_temporal_scope_risk_context_m12ah.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_context_output_grounding_m12a.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_exclusion_leverage_m12f.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_sector_exclusion_scope_m12aq.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/financial_sector_replacement_verb_parity_m12ba.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/first_class_typed_financial_evidence_m12b.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path",
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/free_analyst_adaptive_production_integration_20260825.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/integrated_main_monitored_shadow_diagnostic_m12af.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/kr_afternoon_natural_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/m12dc_r2_closeout.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12dr_fresh_blind_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_launch_context.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r1_same_blind_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r2_shadow_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r3_shadow_reproof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r4_r1_project_source.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/m12ds_r4_source_preflight.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/main_integration_two_stage_directional_m12ae_r2_runtime.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/market_expectation_independence_m12ap.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/materiality_scoped_working_capital_grounding_m12c.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/mixed_risk_context_clause_scope_m12av.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/monitoring_pause_completion_fresh_issuer_ownership_proof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/monitoring_transition_ownership_netdebt_m12ag.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/non_operating_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/pending_onboarding_reconciler_reports.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/phase20260826_price_structure_v3_bounded_repair.py",
+      "outcome": "redacted",
+      "reasons": [
+        "openai_token"
+      ]
+    },
+    {
+      "path": "scripts/phase20260826_price_structure_wave_fibonacci_v3.py",
+      "outcome": "redacted",
+      "reasons": [
+        "openai_token"
+      ]
+    },
+    {
+      "path": "scripts/phase8_5_3_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/phase8_5_5_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/phase9_0d_1_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/ppe_proxy_fcf_claim_scope_m12ar.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/production_integration_persistence_review_m12bl.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/prospective_condition_nominalization_m12aw.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/prospective_monitoring_obligation_m12ax.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/qtd_ytd_plain_korean_period_validator_m12d.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r2b_r5_market_proof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r2b_r6_continuation.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r2b_sealed_blind_preflight.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/r9_rev11_provider_inventory.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "scripts/scheduled_monitoring_pause_capacity_closeout.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/source_class_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/websocket_timeout_runtime_review_first_a_closeout.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "scripts/working_capital_checkpoint_binding_m12bb.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "scripts/working_capital_financial_mapping_evidence.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/fixtures/c22w_broker_night_seed.csv",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/kr8_full_source_seed.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/run44_000660_v3_validator_incident.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/fixtures/run51_night_reference.json",
+      "outcome": "omitted",
+      "reasons": [
+        "retained_original_or_private_fixture"
+      ]
+    },
+    {
+      "path": "tests/production_entrypoint_wire_fixture.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_c10r_identity_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c19_runner.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c20_analysis.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c21z_batch.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_c22a_row_admission.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_completed_price_state.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_daily_monitor.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/test_fresh_issuer_ownership_proof_transport_risk_carried.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_health.py",
+      "outcome": "redacted",
+      "reasons": [
+        "non_public_network_endpoint"
+      ]
+    },
+    {
+      "path": "tests/test_historical_indicator_reuse.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_kiwoom_kr_market_provider.py",
+      "outcome": "omitted",
+      "reasons": [
+        "post_scrub_safety_check_rejected"
+      ]
+    },
+    {
+      "path": "tests/test_kiwoom_night_futures_probe.py",
+      "outcome": "omitted",
+      "reasons": [
+        "post_scrub_safety_check_rejected"
+      ]
+    },
+    {
+      "path": "tests/test_krx_publication_job.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/test_market_component_full_capture.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_market_component_pending.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_monitoring_worker.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_new_issuer_holdout_selection_ownership_proof.py",
+      "outcome": "redacted",
+      "reasons": [
+        "bearer_value"
+      ]
+    },
+    {
+      "path": "tests/test_night_futures_publication_telemetry.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_specific_service_label"
+      ]
+    },
+    {
+      "path": "tests/test_opendart_revenue_pilot.py",
+      "outcome": "omitted",
+      "reasons": [
+        "post_scrub_safety_check_rejected"
+      ]
+    },
+    {
+      "path": "tests/test_p3d_final_wm_guard.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_p3g_pending_worker.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_pending_completed_close_parent.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_persistence_v2_local.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng15_tsm_owner.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng16_skhy_history.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng16_tsm_history.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_post_r22_ng17_skhy_owner.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_production_source_context.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev11_response_slots.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev13_opendart_headers.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev16_fiscal_cover_slots.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_r9_rev29_valuation_integration.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_registered_valuation_source.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    },
+    {
+      "path": "tests/test_scoped_source_plan.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_sec_fpi_nomination.py",
+      "outcome": "redacted",
+      "reasons": [
+        "credential_like_literal"
+      ]
+    },
+    {
+      "path": "tests/test_tm_plugin09_p1i_inventory.py",
+      "outcome": "omitted",
+      "reasons": [
+        "private_runtime_reference"
+      ]
+    },
+    {
+      "path": "tests/test_wm_chain_readback.py",
+      "outcome": "redacted",
+      "reasons": [
+        "machine_account_path"
+      ]
+    }
+  ]
+}

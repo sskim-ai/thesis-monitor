@@ -1,0 +1,531 @@
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Mapping
+
+from app.services.krx_night_history_service import (
+    KRX_NIGHT_DWM_CONTRACT,
+    KrxNightAggregateBar,
+    KrxNightTimeframes,
+)
+from app.services.market_session import preceding_exchange_session_date
+
+
+from app.services.night_futures_product_scope import (
+    SERIES as NIGHT_FUTURES_SERIES,
+    LABELS as NIGHT_FUTURES_LABELS,
+    FACT_IDS as NIGHT_FUTURES_FACT_IDS,
+)
+NIGHT_FUTURES_SESSION_BASIS_CONTRACT = "night-futures-session-basis-v1"
+NIGHT_FUTURES_SUMMARY_PROJECTION_CONTRACT = "night-futures-summary-canonical-projection-v1"
+NIGHT_COMPARISON_SEMANTIC = "completed_night_close_minus_immediately_preceding_day_close"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class NightFuturesItem:
+    series_code: str
+    label: str
+    value: float
+    change_value: float | None
+    change_pct: float | None
+    session_date: date
+    contract_code: str
+    exchange: str
+    session_type: str
+    reference_session: str
+    reference_date: date
+    reference_price: float
+    comparison_semantic: str
+    as_of: str
+    source: str
+    night_source_record_id: str
+    reference_source_record_id: str
+    night_source_payload_sha256: str
+    reference_source_payload_sha256: str
+    reference_date_contract: str
+    expected_reference_date: date
+    provider_raw_bas_dd: date
+    reference_date_match: bool
+    finality_valid: bool
+    night_trade_date: date | None = None
+    regular_reference_date: date | None = None
+    observation_time_kst: str | None = None
+    contract_maturity: str | None = None
+    timeframes: KrxNightTimeframes | None = None
+
+
+@dataclass(frozen=True)
+class NightFuturesSummary:
+    items: list[NightFuturesItem] = field(default_factory=list)
+    cautions: list[str] = field(default_factory=list)
+
+    @property
+    def source_date(self) -> date | None:
+        dates = {item.session_date for item in self.items}
+        return next(iter(dates)) if len(dates) == 1 else None
+
+    @property
+    def reference_date(self) -> date | None:
+        dates = {item.reference_date for item in self.items}
+        return next(iter(dates)) if len(dates) == 1 else None
+
+
+def _date_value(value: object) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _gate_ready_products(market: object) -> tuple[set[str], date | None] | None:
+    if not isinstance(market, dict):
+        return None
+    gate = market.get("night_futures_gate")
+    if not isinstance(gate, dict):
+        return None
+    if not any(
+        key in gate for key in ("expected_session", "ready_products", "query_attempted", "state")
+    ):
+        return None
+    raw_ready = gate.get("ready_products")
+    ready_values = raw_ready if isinstance(raw_ready, list) else []
+    ready = {str(item) for item in ready_values if str(item) in NIGHT_FUTURES_SERIES}
+    return ready, _date_value(gate.get("expected_reference_date") or gate.get("expected_session"))
+
+
+def _session_is_fresh(item: dict[str, object]) -> tuple[bool, date | None]:
+    session_date = (
+        _date_value(item.get("session_date"))
+        or _date_value(item.get("trade_date"))
+        or _date_value(item.get("observed_at"))
+    )
+    expected_date = _date_value(
+        item.get("expected_reference_date") or item.get("expected_latest_session_date")
+    )
+    session_freshness = str(item.get("session_freshness") or "").lower()
+    quality_status = str(item.get("quality_status") or "").lower()
+
+    if session_freshness:
+        fresh = session_freshness in {"fresh", "revised"}
+    elif expected_date is not None and session_date is not None:
+        fresh = expected_date == session_date and quality_status in {"fresh", "revised"}
+    else:
+        # Night-futures timestamps are session-specific. Generic daily freshness is
+        # insufficient when the expected completed KRX session is not recorded.
+        fresh = False
+    if expected_date is not None and session_date != expected_date:
+        fresh = False
+    return fresh, session_date
+
+
+def _verified_session_basis(
+    item: dict[str, object],
+    *,
+    session_date: date,
+) -> tuple[bool, date | None, float | None]:
+    reference_date = _date_value(item.get("reference_date"))
+    reference_price = _number(item.get("reference_price"))
+    current_price = _number(item.get("current_session_price"))
+    value = _number(item.get("value"))
+    change_value = _number(item.get("change_value"))
+    change_pct = _number(item.get("change_pct"))
+    provider_change = _number(item.get("provider_change_point"))
+    provider_change_match = item.get("provider_change_match")
+    expected_product_reference_date = _date_value(
+        item.get("expected_reference_date") or item.get("expected_latest_session_date")
+    )
+    provider_raw_bas_dd = _date_value(
+        item.get("provider_raw_bas_dd") or item.get("trade_date") or item.get("session_date")
+    )
+    night_sha = str(item.get("night_source_payload_sha256") or "")
+    reference_sha = str(item.get("reference_source_payload_sha256") or "")
+    expected_change_pct = (
+        (current_price - reference_price) / reference_price * 100
+        if current_price is not None and reference_price is not None and reference_price != 0
+        else None
+    )
+    expected_comparison_date = preceding_exchange_session_date("XKRX", session_date)
+    provider_cross_check_valid = provider_change is None or bool(
+        provider_change_match is True
+        and change_value is not None
+        and math.isclose(
+            provider_change,
+            change_value,
+            rel_tol=0,
+            abs_tol=1e-8,
+        )
+    )
+    valid = bool(
+        item.get("session_basis_contract") == NIGHT_FUTURES_SESSION_BASIS_CONTRACT
+        and str(item.get("exchange") or "") == "XKRX"
+        and str(item.get("market_session") or "").lower() == "kr_night"
+        and str(item.get("session_type") or "").upper() == "NIGHT"
+        and str(item.get("reference_session") or "").upper() == "DAY"
+        and expected_comparison_date is not None
+        and reference_date == expected_comparison_date
+        and str(item.get("contract_code") or "").strip()
+        and str(item.get("retrieved_at") or item.get("session_close") or "").strip()
+        and str(item.get("source_url") or item.get("provider") or "").strip()
+        and str(item.get("night_source_record_id") or "").strip()
+        and str(item.get("reference_source_record_id") or "").strip()
+        and _SHA256.fullmatch(night_sha)
+        and _SHA256.fullmatch(reference_sha)
+        and item.get("comparison_semantic") == NIGHT_COMPARISON_SEMANTIC
+        and reference_price is not None
+        and current_price is not None
+        and value is not None
+        and math.isclose(value, current_price, rel_tol=0, abs_tol=1e-8)
+        and change_value is not None
+        and math.isclose(
+            change_value,
+            current_price - reference_price,
+            rel_tol=0,
+            abs_tol=1e-8,
+        )
+        and change_pct is not None
+        and expected_change_pct is not None
+        and math.isclose(
+            change_pct,
+            expected_change_pct,
+            rel_tol=0,
+            abs_tol=1e-6,
+        )
+        and provider_cross_check_valid
+        and (
+            expected_product_reference_date is None
+            or expected_product_reference_date == session_date
+        )
+        and provider_raw_bas_dd == session_date
+        and ("reference_date_match" not in item or item.get("reference_date_match") is True)
+        and ("finality_valid" not in item or item.get("finality_valid") is True)
+    )
+    return valid, reference_date, reference_price
+
+
+def _validated_timeframes(
+    value: object,
+    *,
+    series_code: str,
+    contract_code: str,
+    session_date: date,
+    close: float,
+) -> KrxNightTimeframes | None:
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        frames = KrxNightTimeframes.model_validate(value)
+    except ValueError:
+        return None
+    if (
+        frames.contract != KRX_NIGHT_DWM_CONTRACT
+        or frames.series_code != series_code
+        or frames.contract_code != contract_code
+        or frames.reference_date != session_date
+        or frames.daily.reference_date != session_date
+        or not math.isclose(frames.daily.close, close, rel_tol=0, abs_tol=1e-8)
+        or any(
+            frame.series_code != series_code
+            or frame.contract_code != contract_code
+            or frame.reference_date != session_date
+            for frame in (frames.daily, frames.weekly, frames.monthly)
+        )
+    ):
+        return None
+    return frames
+
+
+def summarize_night_futures(
+    market: object,
+    *,
+    enforce_gate: bool = True,
+) -> NightFuturesSummary:
+    observations = market.get("observations", []) if isinstance(market, dict) else []
+    rows = {
+        str(item["series_code"]): item
+        for item in observations
+        if isinstance(item, dict) and item.get("series_code") in NIGHT_FUTURES_SERIES
+    }
+    if not rows:
+        gate = market.get("night_futures_gate", {}) if isinstance(market, dict) else {}
+        if isinstance(gate, dict) and gate.get("query_attempted"):
+            return NightFuturesSummary(
+                cautions=[
+                    "한국 야간선물은 최신 완료 세션 데이터를 확인하지 못해 "
+                    "오늘 개장 전 신호에서 제외했습니다."
+                ]
+            )
+        return NightFuturesSummary()
+
+    gate_selection = _gate_ready_products(market) if enforce_gate else None
+    items: list[NightFuturesItem] = []
+    excluded: list[str] = []
+    for series_code in NIGHT_FUTURES_SERIES:
+        row = rows.get(series_code)
+        if row is None:
+            excluded.append(series_code)
+            continue
+        fresh, session_date = _session_is_fresh(row)
+        value = _number(row.get("value"))
+        if not fresh or session_date is None or value is None:
+            excluded.append(series_code)
+            continue
+        if gate_selection is not None:
+            ready_products, expected_session = gate_selection
+            if (
+                series_code not in ready_products
+                or expected_session is None
+                or session_date != expected_session
+            ):
+                excluded.append(series_code)
+                continue
+        verified, reference_date, reference_price = _verified_session_basis(
+            row,
+            session_date=session_date,
+        )
+        if not verified or reference_date is None or reference_price is None:
+            excluded.append(series_code)
+            continue
+        contract_code = str(row.get("contract_code"))
+        timeframes = _validated_timeframes(
+            row.get("night_timeframes"),
+            series_code=series_code,
+            contract_code=contract_code,
+            session_date=session_date,
+            close=value,
+        )
+        items.append(
+            NightFuturesItem(
+                series_code=series_code,
+                label=NIGHT_FUTURES_LABELS[series_code],
+                value=value,
+                change_value=_number(row.get("change_value")),
+                change_pct=_number(row.get("change_pct")),
+                session_date=session_date,
+                contract_code=contract_code,
+                exchange=str(row.get("exchange")),
+                session_type="NIGHT",
+                reference_session="DAY",
+                reference_date=reference_date,
+                reference_price=reference_price,
+                comparison_semantic=str(row.get("comparison_semantic")),
+                as_of=str(row.get("retrieved_at") or row.get("session_close") or ""),
+                source=str(row.get("source_url") or row.get("provider") or ""),
+                night_source_record_id=str(row.get("night_source_record_id")),
+                reference_source_record_id=str(row.get("reference_source_record_id")),
+                night_source_payload_sha256=str(row.get("night_source_payload_sha256")),
+                reference_source_payload_sha256=str(row.get("reference_source_payload_sha256")),
+                reference_date_contract=str(
+                    row.get("reference_date_contract") or "legacy-night-reference-date-contract"
+                ),
+                expected_reference_date=(
+                    _date_value(
+                        row.get("expected_reference_date")
+                        or row.get("expected_latest_session_date")
+                    )
+                    or session_date
+                ),
+                provider_raw_bas_dd=(
+                    _date_value(
+                        row.get("provider_raw_bas_dd")
+                        or row.get("trade_date")
+                        or row.get("session_date")
+                    )
+                    or session_date
+                ),
+                reference_date_match=(
+                    bool(row.get("reference_date_match")) if "reference_date_match" in row else True
+                ),
+                finality_valid=(
+                    bool(row.get("finality_valid")) if "finality_valid" in row else True
+                ),
+                night_trade_date=_date_value(row.get('night_trade_date')),
+                regular_reference_date=_date_value(row.get('regular_reference_date')),
+                observation_time_kst=row.get('observation_time_kst'),
+                contract_maturity=(
+                    str(row.get("contract_maturity") or row.get("expiry"))
+                    if row.get("contract_maturity") or row.get("expiry")
+                    else None
+                ),
+                timeframes=timeframes,
+            )
+        )
+
+    if not items:
+        cautions = [
+            "한국 야간선물은 최신 완료 세션 데이터를 확인하지 못해 오늘 개장 전 신호에서 제외했습니다."
+        ]
+    else:
+        cautions = [
+            f"{NIGHT_FUTURES_LABELS[series_code].replace(' 최근월물', '')} 야간선물은 "
+            "최신 세션 확인이 되지 않아 제외했습니다."
+            for series_code in excluded
+        ]
+    return NightFuturesSummary(items=items, cautions=cautions)
+
+
+def night_futures_context_row(item: NightFuturesItem) -> dict[str, object]:
+    return {
+        **{key: value for key, value in item.__dict__.items() if key != "timeframes"
+           and not (key in {'night_trade_date','regular_reference_date','observation_time_kst'} and value is None)},
+        "night_timeframes": (
+            item.timeframes.model_dump(mode="json") if item.timeframes is not None else None
+        ),
+        "fact_id": NIGHT_FUTURES_FACT_IDS[item.series_code],
+        "field_path": "fields.change_pct",
+        "state": "CURRENT_DIRECTIONAL",
+    }
+
+
+def night_futures_timeframe_facts(
+    item: NightFuturesItem,
+) -> list[dict[str, object]]:
+    if item.timeframes is None:
+        return []
+    result: list[dict[str, object]] = []
+    for frame in (
+        item.timeframes.daily,
+        item.timeframes.weekly,
+        item.timeframes.monthly,
+    ):
+        fields = frame.model_dump(mode="json")
+        fields.update(
+            {
+                "label": NIGHT_FUTURES_LABELS[item.series_code],
+                "state": "CURRENT_DIRECTIONAL",
+            }
+        )
+        result.append(
+            {
+                "fact_id": frame.fact_id,
+                "fact_type": "night_futures_timeframe",
+                "as_of_date": frame.reference_date.isoformat(),
+                "source": "official_krx_same_contract_history",
+                "fields": fields,
+            }
+        )
+    return result
+
+
+def _is_night_futures_summary_item(value: object) -> bool:
+    if isinstance(value, str):
+        return "야간선물" in value or any(
+            series_code in value for series_code in NIGHT_FUTURES_SERIES
+        )
+    if not isinstance(value, dict):
+        return False
+    return bool(
+        str(value.get("series_code") or "") in NIGHT_FUTURES_SERIES
+        or str(value.get("fact_id") or "").startswith("market:night_futures:")
+        or value.get("category") == "kr_night_futures"
+    )
+
+
+def canonicalize_night_futures_market_summary(
+    market: object,
+) -> dict[str, object]:
+    """Project gate-approved returns into summary items without a raw bypass."""
+    result = dict(market) if isinstance(market, dict) else {}
+    raw_items = result.get("items")
+    items = list(raw_items) if isinstance(raw_items, list) else []
+    retained = [item for item in items if not _is_night_futures_summary_item(item)]
+    summary = summarize_night_futures(result)
+    for item in summary.items:
+        retained.append(
+            {
+                "contract": NIGHT_FUTURES_SUMMARY_PROJECTION_CONTRACT,
+                "fact_id": NIGHT_FUTURES_FACT_IDS[item.series_code],
+                "field_path": "fields.change_pct",
+                "series_code": item.series_code,
+                "label": f"{NIGHT_FUTURES_LABELS[item.series_code]} 야간선물",
+                "value": item.change_pct,
+                "session": item.session_date.isoformat(),
+                "expected_reference_date": item.expected_reference_date.isoformat(),
+                "provider_raw_bas_dd": item.provider_raw_bas_dd.isoformat(),
+                "reference_date_match": item.reference_date_match,
+                "finality_valid": item.finality_valid,
+                "state": "CURRENT_DIRECTIONAL",
+            }
+        )
+    result["items"] = retained
+    return result
+
+
+def render_night_futures(summary: NightFuturesSummary) -> str:
+    if any(item.series_code not in NIGHT_FUTURES_SERIES for item in summary.items):
+        raise ValueError('unconfigured_night_product_in_display')
+    if not summary.items:
+        return ""
+    source_date = summary.source_date
+    reference_date = summary.reference_date
+    detailed = bool(summary.items) and all(item.timeframes for item in summary.items)
+    if detailed:
+        date_label = f" · 기준 {source_date:%m/%d}" if source_date is not None else ""
+    else:
+        date_label = (
+            f" · {source_date:%m/%d} 새벽 종료 · {reference_date:%m/%d} 주간장 대비"
+            if source_date is not None and reference_date is not None
+            else ""
+        )
+    lines: list[str] = []
+    for item in summary.items:
+        if item.timeframes is not None:
+            maturity = item.timeframes.contract_maturity.replace("-", "")
+            lines.append(f"• {item.label} ({maturity})")
+            for frame, label in (
+                (item.timeframes.daily, "일봉"),
+                (item.timeframes.weekly, "주봉"),
+                (item.timeframes.monthly, "월봉"),
+            ):
+                status = {
+                    "IN_PROGRESS": "진행중",
+                    "SAME_CONTRACT_PARTIAL_PERIOD": "동일만기 일부",
+                }.get(frame.status)
+                heading = f"{label}({status})" if status else label
+                return_text = _timeframe_return_text(frame)
+                lines.append(
+                    f"  - {heading}: O {frame.open:,.2f} · H {frame.high:,.2f} · "
+                    f"L {frame.low:,.2f} · C {frame.close:,.2f}{return_text}"
+                )
+            continue
+        line = f"• {item.label} {item.value:,.2f}"
+        if item.change_value is not None:
+            line += f" · {item.change_value:+,.2f}pt"
+        if item.change_pct is not None:
+            line += f" ({item.change_pct:+.2f}%)"
+        lines.append(line)
+    return f"🌙 한국 야간선물{date_label}\n" + "\n".join(lines)
+
+
+def _timeframe_return_text(frame: KrxNightAggregateBar) -> str:
+    if frame.return_pct is None:
+        return " · 수익률 산출 불가"
+    label = {
+        "DAILY": "주간장 대비",
+        "WEEKLY": "주간",
+        "MONTHLY": "월간",
+    }[frame.timeframe]
+    return f" · {label} {frame.return_pct:+.2f}%"
+
+
+def is_night_futures_warning(value: object) -> bool:
+    text = str(value or "").lower()
+    return "krx_night_futures" in text or "night_session" in text
