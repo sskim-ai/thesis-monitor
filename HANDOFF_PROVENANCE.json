@@ -1,8 +1,8 @@
 {
-  "phase": "operating-source",
+  "phase": "unapplied-candidate",
   "role": "mcp",
-  "original_commit": "d098517aff0bfb4b7aedcc861f7ce06db5487945",
-  "original_tree": "f79905434ddbfbe94ad9cc4c72c547ea7f97f052",
+  "original_commit": "ee47af83be7a3713220253887e6cf858b172e59d",
+  "original_tree": "061fe3d7c115abc0763db9bc6b8ff5cac063152a",
   "no_public_operating_values": true,
   "original_history_not_published": true,
   "counts": {
