@@ -240,6 +240,13 @@ def build_unknown_plan(*, source_stock, source_authority, local_seed, decision,
                 'detailed_unqualified_issuer_context')
             rows.append(_row('business', 'issuer-context', '발행사 사업 비교는 기업 참고 자료(CONTEXT)입니다. 이 증권의 판단·가치평가에는 사용하지 않았습니다.',
                 hashes=(digest(bridge),), formatting='issuer-context-not-security-evidence-v1'))
+    from app.services.financial_limitation_presentation import project as financial_limitation, limitation_lines
+    limited_financial = financial_limitation(source)
+    if limited_financial is not None:
+        rows.append(_row('business', 'financial-freshness-limit',
+            '\n'.join(limitation_lines(limited_financial)),
+            hashes=(limited_financial['receipt_sha256'],),
+            formatting='reported-financial-freshness-limitation-v1'))
     labels = {'QUALIFIED_FINANCIAL_LINEAGE': '기간·기업 기준과 출처 연결이 검증된 정식 재무 공시',
               'COMPARABLE_FINANCIAL_OBSERVATION': '기간·기업·통화·연결 기준이 일치하는 비교 재무 수치',
               'VERIFIED_BUSINESS_EVENT': '공식 원문으로 확인된 사업 성과'}
@@ -261,6 +268,8 @@ def build_unknown_plan(*, source_stock, source_authority, local_seed, decision,
         rows_sha256=digest([r.model_dump(mode='json') for r in rows]), section_coverage=section_coverage(rows))
     if context_only_display:
         receipt['context_only_display'] = True
+    if limited_financial is not None:
+        receipt['financial_limitation'] = limited_financial
     return DetailedUnknownMessagePlan(ticker=source['ticker'], source_generation_id=source['fresh_run_id'],
         execution_generation_id=execution_generation_id, source_stock=source, source_authority=source_authority,
         local_seed=local_seed, decision=decision, valuation=valuation, rows=tuple(rows),
@@ -668,6 +677,13 @@ def build_detailed_plan(*, packet, accepted, source_stock, core, pass_a, valuati
     if packet.market != 'us' and not any(r.section == 'flow' for r in rows):
         rows.append(_row('flow', 'unavailable', '자료 부족', hashes=(digest(source),),
                          formatting='explicit-unavailable-v1'))
+    from app.services.financial_limitation_presentation import project as financial_limitation, limitation_lines
+    limited_financial = financial_limitation(source)
+    if limited_financial is not None:
+        rows.append(_row('business', 'financial-freshness-limit',
+            '\n'.join(limitation_lines(limited_financial)),
+            hashes=(limited_financial['receipt_sha256'],),
+            formatting='reported-financial-freshness-limitation-v1'))
     rows.extend(_valuation_rows(valuation))
     rows.sort(key=lambda r: SECTION_ORDER.index(r.section))
     receipt = dict(contract='detailed-stock-acceptance-v1', ticker=packet.ticker,
@@ -677,6 +693,8 @@ def build_detailed_plan(*, packet, accepted, source_stock, core, pass_a, valuati
         valuation_sha256=digest(valuation.model_dump(mode='json')),
         selections_sha256=digest([r.model_dump(mode='json') for r in selections]),
         rows_sha256=digest([r.model_dump(mode='json') for r in rows]), section_coverage=section_coverage(rows))
+    if limited_financial is not None:
+        receipt['financial_limitation'] = limited_financial
     return DetailedStockMessagePlan(ticker=packet.ticker, source_generation_id=accepted.source_generation_id,
         execution_generation_id=accepted.execution_generation_id, evidence_packet_sha256=receipt['evidence_packet_sha256'],
         source_stock_sha256=receipt['source_stock_sha256'], accepted_calibration=accepted, source_stock=source,

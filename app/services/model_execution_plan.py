@@ -76,7 +76,8 @@ class FrozenCohort:
         limits = self.limitation_subjects
         if (type(limits) is not tuple or any(type(t) is not str for t in limits)
                 or tuple(sorted(set(limits))) != limits
-                or limits and ({r.market for r in rows} != {'us'} or not set(limits) <= {r.ticker for r in rows})):
+                or limits and (len({r.market for r in rows}) != 1
+                    or not set(limits) <= {r.ticker for r in rows})):
             raise ValueError('model_cohort_limitation_scope')
         bindings = tuple(sorted(self.source_owner_bindings))
         if len(dict(bindings)) != len(bindings) or set(dict(bindings)) != {r.market for r in rows}:
@@ -298,9 +299,11 @@ def verify_mixed_render(plan, messages, limitation_receipts, *, omitted=(), incl
         if limitation_receipts:
             raise ValueError('model_render_unplanned_limitations')
         return
-    subjects = set(plan.cohort.market_subjects['us'])
+    market, cohort_subjects = next(iter(plan.cohort.market_subjects.items()))
+    subjects = set(cohort_subjects)
     omitted = set(omitted)
-    ids = ['MARKET_US', *(['SUMMARY_US'] if include_summary else []), *sorted(subjects-omitted)]
+    ids = ['MARKET_' + market.upper(), *(['SUMMARY_' + market.upper()] if include_summary else []),
+           *sorted(subjects-omitted)]
     by_id = {m['message_id']: m for m in messages}
     if (not omitted <= (subjects if plan.batch_local_dependencies else subjects-limits)
             or sorted(m['message_id'] for m in messages) != sorted(ids)

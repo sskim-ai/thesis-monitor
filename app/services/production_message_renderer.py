@@ -133,7 +133,7 @@ def finish_stock_message(prepared, request, authorization, result, *, include_su
 
         projection, stock = private_holder
         message['personal_holder'] = project_holder(projection, stock, packet=packet, plan=plan,
-            entry_context=entry_context, company_text_sha256=message['content_sha256'])
+            entry_context=entry_context, company_text_sha256=message['content_sha256'], include_evidence_use=True)
     return message
 
 
@@ -171,4 +171,6 @@ def limitation_message(session, ticker, *, include_summary=False):
             plan_sha256=plan.acceptance_sha256,
             preopen=dict(version=1, market=session.market, security_id=plan.valuation.security_id,
                          **preopen_source_context(source)))
+        if limited_financial := plan.acceptance.get('financial_limitation'):
+            message['summary_row']['financial_limitation'] = limited_financial
     return disclose(message, [source.get('event_view', {})], expected_count=1,allow_partition=include_summary)

@@ -1,0 +1,10 @@
+{
+  "role": "engine",
+  "phase": "finish_candidate_not_applied",
+  "original_commit": "e36a69e99814ce3161246884e692b7aceecf13b7",
+  "original_tree": "12bdb23c6e21102503ee557006682fea76731a91",
+  "release_base": "d576c24666bca45e9e77828edca1d94341659ea0",
+  "sanitized_files": {},
+  "original_operating_values_published": false,
+  "public_parent": "handoff/unapplied-candidate-engine-20261208"
+}

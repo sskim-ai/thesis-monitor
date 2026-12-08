@@ -12,7 +12,8 @@ from app.services.model_timeout_retry import (
 )
 from app.services.night_futures import night_comparison_label
 from app.services.regular_summary_presentation import (
-    REGULAR_ACTION_SUMMARY as REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARIES,
+    REGULAR_ACTION_SUMMARY as REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
+    REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARIES,
 )
 from app.services.unified_snapshot_contract import digest
 from app.services.model_subject_partition import OMISSION_LABELS as SUBJECT_OUTPUT_OMISSION_LABELS
@@ -300,6 +301,8 @@ def accepted_stock_summary(packet, plan, entry_context):
     from app.services.source_quality_presentation import verify as source_quality
     quality = source_quality(context)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
+        **({'financial_limitation': base.acceptance['financial_limitation']}
+           if base.acceptance.get('financial_limitation') else {}),
         **({'source_quality': quality} if quality is not None else {}),
         **({'fper_basis': fper_basis} if fper_basis else {}),
         **({'action_first': True, 'summary_presentation': 'CONCISE_REASONS_V1'} if action_first else {}),
@@ -569,7 +572,7 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             if status not in OMISSION_STATUSES:
                 raise ValueError('summary_unknown_omission')
             row = dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker]))
-            if presentation_version == REGULAR_ACTION_SUMMARY_V2:
+            if presentation_version in {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3}:
                 for key in ('attempts', 'retry_not_attempted'):
                     if key in omitted[ticker]:
                         row[key] = omitted[ticker][key]

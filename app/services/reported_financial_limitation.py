@@ -22,12 +22,48 @@ def _sha(value):
     return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
 
 
+def _stale_source_denials(projection):
+    """Separate a stale source from field-level comparison diagnostics.
+
+    The bounded projector's metric-pair loop also emits PERIOD_NOT_COMPARABLE
+    when a valid field has no paired observation. That is already compatible
+    with a usable current source; it is not an acquisition or identity error.
+    Preserve those denials, and require the original field-quality diagnostics
+    before allowing them alongside a denial-only stale receipt.
+    """
+    denials = projection.get('denials')
+    stale = {'field': 'all', 'reason': REASON}
+    if not isinstance(denials, list) or denials.count(stale) != 1:
+        return False
+    diagnostics = projection.get('stale_reported_diagnostics')
+    fields = []
+    if diagnostics is not None:
+        if not isinstance(diagnostics, dict):
+            return False
+        fields = diagnostics.get('field_quality')
+        if (not isinstance(fields, list) or type(diagnostics.get('field_count')) is not int
+                or diagnostics['field_count'] != len(fields)
+                or type(diagnostics.get('comparison_candidate_count')) is not int
+                or diagnostics['comparison_candidate_count'] < 0
+                or not _sha(diagnostics.get('fields_sha256'))
+                or not _sha(diagnostics.get('comparison_candidates_sha256'))
+                or any(not isinstance(row, dict) or not _sha(row.get('normalized_hash'))
+                    or row.get('context_eligible') is not True or row.get('quality_errors') != []
+                    for row in fields)):
+            return False
+    metrics = {row.get('metric') for row in fields}
+    return all(row == stale or (
+        isinstance(row, dict) and set(row) == {'field', 'reason'}
+        and row['reason'] == 'PERIOD_NOT_COMPARABLE' and row['field'] != 'all'
+        and row['field'] in metrics) for row in denials)
+
+
 def issue(projection, *, market, cutoff, cadence_days):
     p = _body(projection)
-    # Only the actual stale-only branch. An incomplete owner or another denial
-    # cannot be converted into a successful Source admission.
+    # Only the actual stale source branch. Existing field comparison denials
+    # remain recorded; other source/quality failures retain their original gate.
     if (p.get('contract') != PROJECTION or not p.get('ticker') or not _sha(p.get('plan_sha256'))
-            or p.get('denials') != [{'field': 'all', 'reason': REASON}]
+            or not _stale_source_denials(p)
             or p.get('latest_selected_period_unavailable') is not False
             or p.get('context_eligible') is not False or p.get('direction_eligible') is not False
             or p.get('valuation_eligible') is not False or p.get('production_persistence') is not False
