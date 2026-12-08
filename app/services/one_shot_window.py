@@ -31,10 +31,13 @@ def effective_window(*, scheduled, requested, observed, now, market, model_secon
     end = datetime.fromisoformat(observed['ends_at'])
     boundary = datetime.fromisoformat(observed['boundary'])
     if (any(x.utcoffset() is None for x in (start,end,boundary,now))
-            or not start <= now or not start <= boundary <= end
+            or not start <= now or not start <= boundary <= end + timedelta(seconds=CLEANUP_SECONDS)
             or end != requested or market not in ('kr','us')
             or type(model_seconds) is not int or model_seconds <= 0):
         raise ValueError('one_shot_boundary_observation_mismatch')
+    # The installed calendar is inspected through the cleanup tail. Its
+    # no-reservation sentinel is requested + cleanup, so an earlier operator
+    # deadline remains exact; a real reservation still retains its full gap.
     # If the calendar was already blocked, do not consume the slot.
     deadline = min(requested, boundary - timedelta(seconds=CLEANUP_SECONDS))
     initial_budget = (1800 if market == 'us' else 600) + model_seconds + 30 + 1200 + 15
@@ -172,8 +175,13 @@ print(json.dumps(dict(boundary=protected_boundary(p, starts=s, ends=e).isoformat
     # Preserve the installed policy, clean commit, live process and lock guards.
     root, target = ((python_proof['venv_root'], python_proof['resolved_path'])
                     if python_proof else ('', ''))
+    # protected_boundary returns its query end when nothing is reserved.
+    # Look through the existing cleanup tail to distinguish that sentinel
+    # from an actual reservation at (or just after) the requested deadline.
+    # This only widens the read-only observation, never the execution window.
+    inspection_end = ends + timedelta(seconds=CLEANUP_SECONDS)
     result = subprocess.run([str(python),'-IB','-c',script,str(source),str(policy),
-                             starts.isoformat(),ends.isoformat(),root,target],
+                             starts.isoformat(),inspection_end.isoformat(),root,target],
         capture_output=True,text=True,check=True,timeout=20,
         env={'PATH':'/usr/bin:/bin','HOME':str(Path.home())})
     observed = json.loads(result.stdout)
@@ -188,7 +196,7 @@ print(json.dumps(dict(boundary=protected_boundary(p, starts=s, ends=e).isoformat
              and _pin(observation_path) == config['consumer_observation_sha256'],
              'installed_schedule_changed_during_check')
     boundary = datetime.fromisoformat(observed['boundary'])
-    _require(boundary.utcoffset() is not None and starts <= boundary <= ends,'installed_schedule_window_blocked')
+    _require(boundary.utcoffset() is not None and starts <= boundary <= inspection_end,'installed_schedule_window_blocked')
     receipt = dict(policy_sha256=config['policy_sha256'],module_sha256=config['module_sha256'],
         commit=head,consumer_observation_sha256=config['consumer_observation_sha256'],
         starts_at=starts.isoformat(),ends_at=ends.isoformat(),boundary=observed['boundary'])

@@ -719,11 +719,11 @@ class ProductionRuntimeBridgeV1:
                 **({'private_holder':private_holder} if private_holder is not None else {}))
             for t in subjects if t not in omitted]
         if include_summary:
-            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2, summary_message, telegram_message_parts
+            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARIES, summary_message, telegram_message_parts
             completed = session.projected[session.market]['packet']['market_context']['session']['latest_completed_regular_session_date']
             presentation = child_binding.get('summary_presentation_version')
             regular_context = None
-            if presentation in (REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2):
+            if presentation in REGULAR_ACTION_SUMMARIES:
                 from app.services.preopen_roster import roster_projection
                 from app.services.regular_summary_presentation import project_regular_summary
 
@@ -731,7 +731,7 @@ class ProductionRuntimeBridgeV1:
                 regular_context = project_regular_summary(market=session.market, generation=session.gen,
                     subjects=subjects, roster=roster, market_decision=session.markets[session.market],
                     cores=session.cores, decisions=session.brows, b2_rows=b2_rows,
-                    **({'presentation_version': presentation} if presentation == REGULAR_ACTION_SUMMARY_V2 else {}))
+                    **({'presentation_version': presentation} if presentation != REGULAR_ACTION_SUMMARY else {}))
             summary = summary_message(market=session.market, generation=session.gen,
                 subjects=subjects, messages=messages[1:], omitted=omitted,
                 completed=completed, cutoff=child_binding['cutoff'], market_message=messages[0],

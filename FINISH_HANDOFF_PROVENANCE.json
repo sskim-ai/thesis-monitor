@@ -1,0 +1,10 @@
+{
+  "role": "regular",
+  "phase": "finish_candidate_not_applied",
+  "original_commit": "df054e4c5cc5f340c7c7813fcdad4977b9dc8713",
+  "original_tree": "4d5f182ea5b471052abb21ab665add4d93634d3c",
+  "release_base": "e993339b681730e052f5241cdde86d557e2043ac",
+  "sanitized_files": {},
+  "original_operating_values_published": false,
+  "public_parent": "handoff/unapplied-candidate-regular-20261208"
+}
