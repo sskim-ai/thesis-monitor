@@ -1164,6 +1164,21 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
         'context_eligible': any(r['context_eligible'] for r in records),
         'direction_eligible': any(b['quality']['status'] == 'PASS' for b in quality_bundles),
         'valuation_eligible': False, 'production_persistence': False}
+    if stale and (records or result['comparison_candidates']):
+        # These are correctly extracted historical observations, but the
+        # selected reporting period cannot supply current numerical context.
+        # Keep the original snapshots/receipts and non-numerical diagnostics;
+        # do not manufacture a claim that the provider returned no fields.
+        result['stale_reported_diagnostics'] = dict(
+            fields_sha256=digest(records), field_count=len(records),
+            comparison_candidates_sha256=digest(result['comparison_candidates']),
+            comparison_candidate_count=len(result['comparison_candidates']),
+            field_quality=[dict(metric=r['metric'], normalized_hash=r['normalized_hash'],
+                context_eligible=r['context_eligible'], quality_errors=r['quality_errors'])
+                for r in records])
+        result['fields'] = []
+        result['comparison_candidates'] = []
+        result['context_eligible'] = False
     if foreign_purpose:
         result['fpi_purpose'] = {'documents': purpose_documents, 'selection': purpose_selection,
             'uncaptured_window': uncaptured, 'candidate_inventory': inventory}

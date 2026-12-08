@@ -231,7 +231,7 @@ def _local_lock(path, *, existing=False):
     fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -748,7 +748,7 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     locks = ExitStack()
     try:
-        locks.enter_context(_local_lock(config.shared_lease_path, existing=True))
+        shared_lease_fd = locks.enter_context(_local_lock(config.shared_lease_path, existing=True))
         locks.enter_context(_local_lock(directory/'cycle.lock'))
     except BlockingIOError:
         locks.close()
@@ -771,6 +771,11 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
         window_receipt = None
         slot = config.one_shot
         if one_shot_tag and slot is not None and slot.deadline_at is not None:
+            # Reuse the existing descriptor inheritance already supported by
+            # the model worker and CLI. A surviving local worker must retain
+            # this same lease if cancellation outlives the parent's cleanup.
+            from app.services.exact_research_lease import inherited_schedule_lease
+            locks.enter_context(inherited_schedule_lease(shared_lease_fd, config.shared_lease_path))
             # Inside the existing TM shared lease, before either intent or
             # any Source/model authority. Read actual installed schedule.
             from app.services.one_shot_window import observe_boundary, effective_window
