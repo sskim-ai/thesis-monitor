@@ -240,6 +240,23 @@ def _check_decision(raw, decision, *, snapshot):
         _require(raw.get("rank") is None, "user_query_cannot_carry_snapshot_rank")
 
 
+def _snapshot_detail_axis(payload, summary, item, dates, period):
+    """Bind the native sidecar shape to its existing bundle and input basis."""
+    source = item.data["source"]
+    facts_hash = item.data["facts_hash"]
+    basis_hash = summary.data["input_basis_hash"]
+    _require(isinstance(facts_hash, str) and re.fullmatch(r"[a-f0-9]{64}", facts_hash)
+             and isinstance(basis_hash, str) and re.fullmatch(r"[a-f0-9]{64}", basis_hash)
+             and source["input_basis_hash"] == basis_hash
+             and all(other.data.get("facts_hash") == facts_hash for other in payload.evidence
+                     if other.kind != "summary"), "snapshot_detail_bundle_mismatch")
+    _require(period in PERIODS and dates.get(period) is not None, "snapshot_detail_axis_mismatch")
+    axis = source["timeframe_status"][period]
+    _require(axis["status"] == "OBSERVED" and axis["last_input_bar_label"] == dates[period]
+             and axis["bar_completion"] in UNVERIFIED, "snapshot_detail_axis_mismatch")
+    return axis
+
+
 def _check_details(payload, summary, dates, *, snapshot):
     source, inst = payload.source, payload.instrument
     observed, ids = [], set()
@@ -289,10 +306,22 @@ def _check_details(payload, summary, dates, *, snapshot):
             _require(item.bar_as_of_label == dates[tf], "symbol_evidence_date_mismatch")
         if kind == "price_window":
             if snapshot:
-                _require(all(window["bar_completion"] in UNVERIFIED for window in item.data[kind].values()),
-                         "price_window_bar_completion_unverified")
-            windows = ({period: window["rows"] for period, window in item.data[kind].items()}
-                       if snapshot else {tf: item.data["rows"]})
+                windows = {}
+                for period, window in item.data[kind].items():
+                    if isinstance(window, list):
+                        # The native R13 sidecar keeps completion and row counts
+                        # outside the price array. Do not rewrite the source.
+                        axis = _snapshot_detail_axis(payload, summary, item, dates, period)
+                        _require(bool(window) and type(axis["returned_price_rows"]) is int
+                                 and len(window) == axis["returned_price_rows"]
+                                 and window[-1]["date"] == dates[period], "snapshot_price_window_mismatch")
+                        windows[period] = window
+                    else:
+                        _require(window["bar_completion"] in UNVERIFIED,
+                                 "price_window_bar_completion_unverified")
+                        windows[period] = window["rows"]
+            else:
+                windows = {tf: item.data["rows"]}
             for period, rows in windows.items():
                 labels = [_date(row["date"]) for row in rows]
                 _require(labels == sorted(set(labels)) and
@@ -302,11 +331,18 @@ def _check_details(payload, summary, dates, *, snapshot):
         if kind == "structure_facts":
             for fact in item.data[kind]:
                 period = fact["timeframe"] if snapshot else tf
-                evidence_id = fact["evidence_id"] if snapshot else item.evidence_id
+                evidence_id = item.evidence_id
                 if snapshot:
-                    _require(evidence_id.startswith(f"{prefix}/{period}/") and evidence_id not in ids,
-                             "structure_source_id_mismatch")
-                    ids.add(evidence_id)
+                    if "evidence_id" in fact:
+                        evidence_id = fact["evidence_id"]
+                        _require(isinstance(evidence_id, str) and evidence_id.startswith(f"{prefix}/{period}/")
+                                 and evidence_id not in ids, "structure_source_id_mismatch")
+                        ids.add(evidence_id)
+                    else:
+                        # Native facts have no per-row ID. The Stock V1 builder
+                        # already references this exact, validated evidence item
+                        # in structure_events. No generated child IDs or mutation.
+                        _snapshot_detail_axis(payload, summary, item, dates, period)
                 _require(fact.get("bar_completion") in UNVERIFIED, "structure_bar_completion_unverified")
                 day = fact.get("current_bar_label")
                 _require(day is None or day == dates[period], "structure_date_mismatch")
