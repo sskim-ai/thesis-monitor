@@ -15,7 +15,7 @@ pytest.importorskip("mcp")
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
-from app.stock_chart_research_mcp import ACCEPT, RESEARCH, create_server
+from app.stock_chart_research_mcp import ACCEPT, ACCEPT_CHUNK, RESEARCH, create_server
 from app.services.stock_chart_handoff import MAX_BYTES
 from app.services.unified_snapshot_contract import encoded
 from test_stock_chart_handoff import payload
@@ -48,7 +48,7 @@ def test_stdio_actual_catalog_snapshot_roundtrip_and_independent_readback(tmp_pa
     async def roundtrip():
         async with _session(tmp_path) as (session, initialized):
             tools = (await session.list_tools()).tools
-            assert [tool.name for tool in tools] == [ACCEPT, RESEARCH]
+            assert [tool.name for tool in tools] == [ACCEPT, RESEARCH, ACCEPT_CHUNK]
             assert tools[0].annotations.read_only_hint is False
             assert tools[1].annotations.read_only_hint is True
             assert all(tool.annotations.open_world_hint is False for tool in tools)

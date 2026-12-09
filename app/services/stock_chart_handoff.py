@@ -14,6 +14,9 @@ from sqlmodel import select
 
 from app.models.security import SecurityMaster
 from app.services.research_artifact_budget import plain_path
+from app.services.research_stock_transport_limits import (
+    STOCK_EXPORT_BYTES, STOCK_RECEIPT_BYTES, validate_stock_receipt_size,
+)
 from app.services.security_identity_service import (
     TIER_A_AUTHORITATIVE, TIER_B_DETERMINISTIC_REFERENCE, identity_source_tier,
 )
@@ -22,7 +25,8 @@ from app.services.unified_snapshot_contract import encoded
 
 VERSION = "SS_TO_TM_TECHNICAL_V1"
 PRICE_BASIS = "INPUT_DAILY_CLOSE_NOT_LIVE_QUOTE"
-MAX_BYTES = 128 * 1024
+MAX_BYTES = 128 * 1024  # Existing inline MCP and HTTP request limit.
+MAX_EXPORT_BYTES = STOCK_EXPORT_BYTES  # Bounded, losslessly assembled stored Export.
 PERIODS = ("daily", "weekly", "monthly")
 SCORES = ("technical_score", "entry_score", "risk_score", "liquidity_score",
           "supply_demand_score", "overheat_score")
@@ -419,26 +423,29 @@ def _preserve_export_text(export_json, *, artifact_dir, filename, handoff):
     except FileExistsError:
         pass
     info = path.stat()
-    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_BYTES * 6 + 256,
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_EXPORT_BYTES * 6 + 256,
              'invalid_stock_chart_export_file')
     prior = load_json(path)
     _require(isinstance(prior, dict) and set(prior) == {'export_json', 'sha256'}
              and isinstance(prior['export_json'], str), 'invalid_stock_chart_export_storage')
     raw = prior['export_json'].encode('utf-8')
     _require(sha256_bytes(raw) == prior['sha256'], 'stock_chart_export_hash_drift')
-    _exact(decode_stock_chart_export(raw), handoff, 'stock_chart_export_receipt_mismatch')
+    _exact(decode_stock_chart_export(raw, max_bytes=MAX_EXPORT_BYTES), handoff,
+           'stock_chart_export_receipt_mismatch')
 
 
 def accept_handoff(payload, *, artifact_dir, lookup=None, export_json=None):
     """Validate and preserve once in a caller-owned isolated research directory."""
-    _require(len(encoded(payload)) <= MAX_BYTES, "stock_chart_handoff_too_large")
+    _require(len(encoded(payload)) <= MAX_EXPORT_BYTES, "stock_chart_handoff_too_large")
     if export_json is not None:
-        _exact(decode_stock_chart_export(export_json.encode('utf-8')), payload, 'stock_chart_export_receipt_mismatch')
+        _exact(decode_stock_chart_export(export_json.encode('utf-8'), max_bytes=MAX_EXPORT_BYTES),
+               payload, 'stock_chart_export_receipt_mismatch')
     handoff = _validate(payload)
     identity = _resolve_identity(handoff.instrument, lookup)
     filename = _receipt_name(handoff)
     path = plain_path(Path(artifact_dir) / filename)
     record = {"handoff": payload, "identity": identity}
+    validate_stock_receipt_size(record)
     try:
         durable_json(path, record, exclusive=True)
         outcome = "STORED"
@@ -473,11 +480,12 @@ def load_handoff_receipt(artifact, *, artifact_dir):
              "invalid_stock_chart_receipt_name")
     path = plain_path(Path(artifact_dir) / artifact)
     info = path.stat()
-    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 2 * MAX_BYTES,
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= STOCK_RECEIPT_BYTES,
              "invalid_stock_chart_receipt_file")
     record = load_json(path)
     _require(isinstance(record, dict) and set(record) == {"handoff", "identity"}, "invalid_stock_chart_receipt")
-    _require(len(encoded(record["handoff"])) <= MAX_BYTES, "stock_chart_handoff_too_large")
+    validate_stock_receipt_size(record)
+    _require(len(encoded(record["handoff"])) <= MAX_EXPORT_BYTES, "stock_chart_handoff_too_large")
     handoff = _validate(record["handoff"])
     _require(artifact == _receipt_name(handoff), "stock_chart_receipt_location_mismatch")
     _receipt_identity(record, handoff)
@@ -514,9 +522,10 @@ def prepare_company_analysis_input(*, packet, stock, record, technical_context=N
     return {"company_evidence": company_evidence, **reference}
 
 
-def decode_stock_chart_export(raw):
-    """Read the existing wire JSON without coercing or discarding source fields."""
-    _require(len(raw) <= MAX_BYTES, "stock_chart_handoff_too_large")
+def decode_stock_chart_export(raw, *, max_bytes=MAX_BYTES):
+    """Read exact wire JSON; inline callers retain their existing 128 KiB limit."""
+    _require(type(max_bytes) is int and 0 < max_bytes <= MAX_EXPORT_BYTES
+             and len(raw) <= max_bytes, "stock_chart_handoff_too_large")
 
     def unique_pairs(pairs):
         result = dict(pairs)

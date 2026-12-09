@@ -11,20 +11,25 @@ from app.services.research_artifact_budget import plain_path
 from app.services.research_holder_context import bound_holder_context
 from app.services.research_valuation_v2 import apply_research_valuation
 from app.services.stock_chart_handoff import load_handoff_receipt
+from app.services.research_stock_transport_limits import (
+    STANDARD_DOCUMENT_BYTES, STOCK_RECEIPT_BYTES, validate_stock_receipt_size,
+)
 from app.services.valuation_research_preflight import replay_on_demand_research
 from app.utils.tickers import normalize_ticker
 
 NOT_READY = "RESEARCH_NOT_READY"
 
 
-def read_pinned(descriptor):
+def read_pinned(descriptor, *, max_bytes=STANDARD_DOCUMENT_BYTES):
+    if type(max_bytes) is not int or max_bytes not in (STANDARD_DOCUMENT_BYTES, STOCK_RECEIPT_BYTES):
+        raise ValueError("research_pinned_file_limit_invalid")
     path = Path(descriptor["path"])
     expected = descriptor["sha256"]
     if not path.is_absolute() or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise ValueError("research_pinned_artifact_required")
     path = plain_path(path)
     info = path.stat()
-    if not path.is_file() or info.st_nlink != 1 or info.st_size > 2 * 1024**2:
+    if not path.is_file() or info.st_nlink != 1 or info.st_size > max_bytes:
         raise ValueError("research_pinned_file_required")
     raw = path.read_bytes()
     if digest(raw) != expected:
@@ -55,7 +60,8 @@ def _load_stock(descriptor):
     if descriptor is None:
         return None
     path = Path(descriptor["path"])
-    saved = read_pinned(descriptor)
+    saved = read_pinned(descriptor, max_bytes=STOCK_RECEIPT_BYTES)
+    validate_stock_receipt_size(saved)
     handoff = load_handoff_receipt(path.name, artifact_dir=path.parent)
     if saved != handoff:
         raise ValueError("research_stock_receipt_binding_mismatch")

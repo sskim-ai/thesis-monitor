@@ -25,15 +25,19 @@ REUSED_SELECTION = ("analysis_as_of", "stock_receipt_reference", "reuse_existing
 PRIVATE_JSON_LIMIT = 2 * 1024**2
 
 
-def private_file(path):
+def private_file(path, *, max_bytes=PRIVATE_JSON_LIMIT):
+    # Larger reads are explicit at Stock transport call sites only.
+    from app.services.research_stock_transport_limits import COMMON_TRANSPORT_BYTES
+    if type(max_bytes) is not int or not 0 < max_bytes <= COMMON_TRANSPORT_BYTES:
+        raise ValueError("invalid_private_research_file_limit")
     path = plain_path(path)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
         info = os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or info.st_mode & 0o077 or not 0 < info.st_size <= PRIVATE_JSON_LIMIT):
+                or info.st_mode & 0o077 or not 0 < info.st_size <= max_bytes):
             raise ValueError("invalid_private_research_file")
-        raw = source.read(PRIVATE_JSON_LIMIT + 1)
-        if len(raw) > PRIVATE_JSON_LIMIT:
+        raw = source.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             raise ValueError("private_research_file_capacity")
         return raw
 
@@ -244,7 +248,41 @@ class ResearchJobs:
                                                         missing=["EXECUTION_WINDOW_EXPIRED"]))
         return _public_status(record, result, published_context)
 
+    def list_for_subject(self, args):
+        from app.services.research_job_discovery import list_for_subject
+
+        return list_for_subject(self, args)
+
     def request(self, args, *, authenticated_ingress=False):
+        from app.services.research_job_discovery import admission_blocker, admission_lock
+
+        selection = _selection(args)
+        # Exact Request ID follow-ups retain the existing immutable selection
+        # comparison. A different ID cannot bypass an ongoing request.
+        try:
+            self.request_record(selection["request_id"])
+        except FileNotFoundError:
+            pass
+        else:
+            return self._request(args, authenticated_ingress=authenticated_ingress)
+        config = self.policy.get("common_research")
+        profile = common_profile(config, selection["market"].lower()) if config is not None else None
+        query_only = (profile is not None and profile.get("authority") == STANDING_RESEARCH
+                      and args.get("intent", "PLAN") == "PLAN")
+        if query_only:
+            return (admission_blocker(self, selection)
+                    or self._request(args, authenticated_ingress=authenticated_ingress))
+        # This lock is held only for local check/plan/create, never for Source,
+        # model work, the shared provider lease, or a worker execution.
+        with admission_lock(self, selection):
+            try:
+                self.request_record(selection["request_id"])
+            except FileNotFoundError:
+                if blocked := admission_blocker(self, selection):
+                    return blocked
+            return self._request(args, authenticated_ingress=authenticated_ingress)
+
+    def _request(self, args, *, authenticated_ingress=False):
         selection = _selection(args)
         execute_research = authenticated_ingress and args.get("intent") == "EXECUTE_RESEARCH"
         fixed = {**selection, **{k: args.get(k) for k in REUSED_SELECTION}}

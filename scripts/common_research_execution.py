@@ -12,6 +12,10 @@ from app.services.dated_research_model import digest, encoded
 from app.services.research_artifact_budget import plain_path
 from app.services.research_holder_context import bound_common_holder_context
 from app.services.research_jobs import private_file
+from app.services.research_stock_transport_limits import (
+    STANDARD_DOCUMENT_BYTES, STOCK_RECEIPT_BYTES, COMMON_TRANSPORT_BYTES,
+    decode_common_transport, validate_common_transport_size,
+)
 from app.services.unified_run_artifacts import durable_bytes, durable_json
 
 
@@ -70,13 +74,14 @@ def common_transport(request, plan, plan_sha, lane_sequence):
                  stock_receipt_sha256=stock_sha, context_sha256=plan["research_context_sha256"],
                  identity_discovery=plan["identity_discovery"], max_model_attempts=plan["maximum_model_attempts"],
                  kiwoom_lane_start_sequence=lane_sequence)
-    return dict(contract=REQUEST_CONTRACT, request_scope=scope, approval_plan_sha256=plan_sha,
+    return validate_common_transport_size(dict(contract=REQUEST_CONTRACT, request_scope=scope, approval_plan_sha256=plan_sha,
                 request_sha256=plan["request_sha256"],
                 configuration_sha256=digest(encoded(request["common_research"])),
-                holder_context=holder, stock_reference=stock)
+                holder_context=holder, stock_reference=stock))
 
 
 def _run_common(config, transport, root, *, lease_fd):
+    validate_common_transport_size(transport)
     checkout, python, policy = _verify_release(config)
     release_policy = config["engine_policy"]["sha256"]
     command = [str(python), "-I", "-B", "-c",
@@ -124,11 +129,14 @@ def _verify_process_completion(root, transport):
             raise ValueError('common_research_process_stderr_changed')
 
 
-def _pin(path, raw):
+def _pin(path, raw, *, max_bytes=STANDARD_DOCUMENT_BYTES):
+    if (type(max_bytes) is not int or max_bytes not in (STANDARD_DOCUMENT_BYTES, STOCK_RECEIPT_BYTES)
+            or len(raw) > max_bytes):
+        raise ValueError("common_research_publication_artifact_too_large")
     try:
         durable_bytes(path, raw, exclusive=True)
     except FileExistsError:
-        if private_file(path) != raw:
+        if private_file(path, max_bytes=max_bytes) != raw:
             raise ValueError("common_research_publication_artifact_changed")
     return dict(path=str(path), sha256=digest(raw))
 
@@ -181,7 +189,8 @@ def _materialize_result(request, plan, root, transport):
         stock = transport["stock_reference"]
         entry = dict(input=_pin(root / "CANONICAL_INPUT.json", encoded(source)),
                      accepted=_pin(root / "CANONICAL_ACCEPTED.json", raw),
-                     stock=_pin(root / request["stock_receipt"], encoded(stock)) if stock is not None else None)
+                     stock=_pin(root / request["stock_receipt"], encoded(stock),
+                                max_bytes=STOCK_RECEIPT_BYTES) if stock is not None else None)
         load_saved_research(entry, request["ticker"])
         result["catalog"] = _pin(root / "CATALOG.json", encoded({"research": {request["ticker"]: {request["run_id"]: entry}}}))
     _pin(root / "RESULT.json", encoded(result))
@@ -191,7 +200,8 @@ def _materialize_result(request, plan, root, transport):
 def recover_completed_common_research(request, *, plan, root):
     if not (root / "common" / "RESULT.json").is_file():
         return None
-    transport = json.loads(private_file(root / "COMMON_TRANSPORT.json"))
+    transport = decode_common_transport(private_file(
+        root / "COMMON_TRANSPORT.json", max_bytes=COMMON_TRANSPORT_BYTES))
     observed_sequence = transport["request_scope"]["kiwoom_lane_start_sequence"]
     if transport != common_transport(request, plan, digest(encoded(plan)), observed_sequence):
         raise ValueError("common_research_transport_changed")
