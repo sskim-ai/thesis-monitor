@@ -202,9 +202,10 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
         context_authority_sha256=digest(context['source_evidence_binding']),
         business_descriptions=descriptions,
         methods=method_registry(subject, denominators, history_status=history_status))
-    from app.services.economic_review_context import VERSION
+    from app.services.economic_review_context import VERSION, SCENARIO_GUIDANCE_VERSION
     from app.services.economic_entry_review import OWNED_PRESENTATION_VERSION
     value['economic_review_context'] = dict(version=VERSION,
+        scenario_guidance_version=SCENARIO_GUIDANCE_VERSION,
         post_selection_presentation_version=OWNED_PRESENTATION_VERSION, chart_reference=
         dict(value=view.price, session=view.price_session.isoformat(), currency=view.currency))
     return _seal(value)
@@ -236,12 +237,15 @@ def model_inputs(inputs):
 
 
 def _quote_review(inputs, denominators):
-    from app.services.economic_review_context import VERSION, quote_diagnostics
+    from app.services.economic_review_context import VERSION, SCENARIO_GUIDANCE_VERSION, quote_diagnostics
     review = inputs.get('economic_review_context') or {}
     if review.get('version') != VERSION:
         return None
-    return dict(version=VERSION, quote_diagnostics=quote_diagnostics(inputs['subject'], denominators,
+    result = dict(version=VERSION, quote_diagnostics=quote_diagnostics(inputs['subject'], denominators,
         inputs['current_prices'], review['chart_reference']))
+    if review.get('scenario_guidance_version') == SCENARIO_GUIDANCE_VERSION:
+        result['scenario_guidance_version'] = SCENARIO_GUIDANCE_VERSION
+    return result
 
 
 def _typed(inputs):
@@ -441,7 +445,10 @@ def _visible_economic_review(bundle, typed, catalog):
         result = assumption_diagnostics(candidate, quotes.get(candidate['denominator']['ref_id'], {}))
         if result is not None:
             scenarios.append(result)
-    return dict(version=review['version'], quote_diagnostics=rows, assumption_diagnostics=scenarios)
+    result = dict(version=review['version'], quote_diagnostics=rows, assumption_diagnostics=scenarios)
+    if 'scenario_guidance_version' in review:
+        result['scenario_guidance_version'] = review['scenario_guidance_version']
+    return result
 
 
 def attach_semantic(model_input, bundle):

@@ -114,8 +114,8 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
         from app.services.vnext_execution_profile import SOL_HIGH_V2
         summary_version = REGULAR_ACTION_SUMMARY
         if execution_profile == SOL_HIGH_V2.contract:
-            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V3
-            summary_version = REGULAR_ACTION_SUMMARY_V3
+            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V4
+            summary_version = REGULAR_ACTION_SUMMARY_V4
         child=MarketResearchChild(compile_model_plan(cohort,topology='CANONICAL_PRODUCTION',
             batch_local_dependencies=batch_local_dependencies,core_timeout_retry_mode=core_timeout_retry_mode,
             execution_profile=execution_profile),owner,

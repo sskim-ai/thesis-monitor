@@ -9,11 +9,12 @@ from app.services.unified_snapshot_contract import digest
 CONTRACT = 'source-quality-presentation-v1'
 CONTRACT_V2 = 'source-quality-presentation-v2'
 CONTRACT_V3 = 'source-quality-presentation-v3'
+CONTRACT_V4 = 'source-quality-presentation-v4'
 _LABELS = {'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}
 
 
 def project(context, *, contract=CONTRACT):
-    if contract not in (CONTRACT, CONTRACT_V2, CONTRACT_V3):
+    if contract not in (CONTRACT, CONTRACT_V2, CONTRACT_V3, CONTRACT_V4):
         raise ValueError('source_quality_contract_unknown')
     native = context.get('native_technical_context')
     technical = None
@@ -29,7 +30,7 @@ def project(context, *, contract=CONTRACT):
                 as_of=row.get('as_of'), indicator_count=len(row.get('indicators', {})),
                 usable_indicator_count=len(refs),
                 withheld_indicator_count=sum(value is None for value in row.get('indicators', {}).values())))
-            if contract in (CONTRACT_V2, CONTRACT_V3):
+            if contract in (CONTRACT_V2, CONTRACT_V3, CONTRACT_V4):
                 periods[-1]['completed_row_count'] = row.get('completed_row_count')
                 periods[-1]['calculation_row_count'] = row.get('calculation_row_count')
                 periods[-1]['unavailable_indicators'] = {
@@ -46,7 +47,7 @@ def project(context, *, contract=CONTRACT):
 
 
 def attach(context):
-    context['source_quality_context'] = project(context, contract=CONTRACT_V3)
+    context['source_quality_context'] = project(context, contract=CONTRACT_V4)
 
 
 def verify(context):
@@ -57,7 +58,7 @@ def verify(context):
 
 
 def verify_projection(value, *, ticker):
-    if (not isinstance(value, dict) or value.get('contract') not in (CONTRACT, CONTRACT_V2, CONTRACT_V3)
+    if (not isinstance(value, dict) or value.get('contract') not in (CONTRACT, CONTRACT_V2, CONTRACT_V3, CONTRACT_V4)
             or value.get('ticker') != ticker
             or value.get('sha256') != digest({k: v for k, v in value.items() if k != 'sha256'})):
         raise ValueError('source_quality_summary_changed')
@@ -66,11 +67,13 @@ def verify_projection(value, *, ticker):
 def limitation_periods(value):
     return [row for row in (value.get('technical') or {}).get('periods', ())
             if row['status'] != 'AVAILABLE' or not row['usable_indicator_count']
-            or (value.get('contract') in (CONTRACT_V2, CONTRACT_V3)
+            or (value.get('contract') in (CONTRACT_V2, CONTRACT_V3, CONTRACT_V4)
                 and row['usable_indicator_count'] < row['indicator_count'])]
 
 
 def presentation_lines(value):
+    if value.get('contract') == CONTRACT_V4:
+        return _presentation_lines_v3(value, explain_required_history=True)
     if value.get('contract') == CONTRACT_V3:
         return _presentation_lines_v3(value)
     technical = value.get('technical') or {}
@@ -123,6 +126,42 @@ _PERIOD_LIMIT_LABELS = {
     'NO_ELIGIBLE_NATIVE_INDICATOR_EVIDENCE': '현재 판단에 사용할 적격 지표 근거 없음',
 }
 
+# Metadata from the pinned Analyst formula contract, never a calculation or a
+# second admission rule. MA/BB/Envelope require a full rolling window; RSI14
+# requires fourteen differences, and returns require their lag plus one row.
+# EMA/MACD, volume windows and drawdown deliberately have no full-window rule:
+# the pinned producer seeds EMA and uses min_periods=1 for the latter windows.
+# See tests/fixtures/ohlcv-native-f19c54b.technical.py.txt.
+_REQUIRED_INPUT_ROWS = {
+    **{f'MA{window}': window for window in (33, 111, 144, 222, 288)},
+    **{f'BB_{window}_{multiplier}_{side}': window
+       for window, multiplier in ((36, '1.541'), (50, '2.25'), (60, '1.541'),
+                                  (144, '1.541'), (288, '1.541'), (300, '3.33'))
+       for side in ('LOWER', 'MID', 'UPPER')},
+    'ENV_200_20_LOWER': 200, 'ENV_200_20_UPPER': 200,
+    'RSI14': 15, 'RETURN_20D': 21, 'RETURN_60D': 61,
+}
+
+
+def _required_history_reason(row, field, code):
+    """Explain a proven shortage without inferring why collection ended.
+
+    Calculation input count is an upper bound on the rows available at the
+    selected completed bar. A smaller display/completed-view count alone does
+    not prove a shortage. Available finite Native values retain their original
+    eligibility, including producer-seeded indicators on short histories.
+    """
+    count = row.get('calculation_row_count')
+    completed = row.get('completed_row_count')
+    required = _REQUIRED_INPUT_ROWS.get(field)
+    if (row.get('status') == 'AVAILABLE'
+            and code == 'UNAVAILABLE_PROVIDER_NULL_OR_MISSING'
+            and type(count) is int and count > 0
+            and type(completed) is int and 0 < completed <= count
+            and required is not None and count < required):
+        return f'선행 이력 부족(계산 입력 {count}개 / 필요 {required}개)'
+    return None
+
 
 def _collection_limit_line(row):
     """Describe recorded collection boundaries without inferring them from counts."""
@@ -141,7 +180,7 @@ def _collection_limit_line(row):
     return '수집 종료 사유 · 현재 입력만으로 확인할 수 없습니다.'
 
 
-def _presentation_lines_v3(value):
+def _presentation_lines_v3(value, *, explain_required_history=False):
     """Explain only bound field/period reasons; no indicator recalculation or admission."""
     limited = limitation_periods(value)
     if not limited:
@@ -170,7 +209,9 @@ def _presentation_lines_v3(value):
                 lines.append('기간 제한 사유 · ' + ' · '.join(period_reasons))
             groups = {}
             for field, code in sorted(row.get('unavailable_indicators', {}).items()):
-                reason = _INDICATOR_LIMIT_LABELS.get(code, '사용 제한의 세부 원인 미확인')
+                reason = (_required_history_reason(row, field, code)
+                          if explain_required_history else None)
+                reason = reason or _INDICATOR_LIMIT_LABELS.get(code, '사용 제한의 세부 원인 미확인')
                 groups.setdefault(reason, []).append(field)
             for reason, names in groups.items():
                 lines.append(f"지표 제한 사유 · {reason}: {', '.join(names)}")
