@@ -13,6 +13,19 @@ BUSINESS_METHOD_PROMPT_SUFFIX = '-business-method-link-v1'
 DART_CONTRACT_CLAUSES_SUFFIX = '-dart-contract-clauses-v2'
 QUALITY_CONTEXT_PROMPT_SUFFIX = '-business-quality-v2'
 ECONOMIC_REASON_SUFFIX = '-economic-reason-v2'
+METHOD_REVIEW_PROSE_SUFFIX = '-complete-method-reason-v1'
+METHOD_REASON_FORMAT = '''Write 1-2 complete Korean sentences, aiming for 100-180 characters
+within the existing 240-character maximum. Give the decisive economic reason
+for using or declining this method and its most material condition. Keep the
+method's evidence and source limits separate from other methods. Do not repeat
+the full business analysis or all inputs. Rewrite and shorten whole sentences;
+never cut a word or sentence to fill the limit.'''
+SCENARIO_REASON_FORMAT = '''Write 2-3 complete Korean sentences, aiming for 160-240 characters
+within the existing 320-character maximum. State why the supplied scenario is
+selected or declined and the main counterevidence or condition. If there are no
+candidates, distinguish unavailable inputs from B's decision not to propose a
+method. Do not list every metric or repeat economic_reason. Rewrite and shorten
+whole sentences; never cut a word or sentence to fill the limit.'''
 ECONOMIC_REASON_FORMAT = '''Write economic_reason as 3-4 complete Korean sentences, aiming for
 350-450 characters within its 600-character maximum; shorter is fine. State the
 current valuation judgment and NewBuyer stance first. Support them with the most
@@ -98,6 +111,12 @@ def _economic_reason_v2(model_input):
             and ECONOMIC_REASON_SUFFIX in model_input.get('schema_version', ''))
 
 
+def _complete_method_reason(model_input):
+    return (model_input.get('step2_quality_version') == 1
+            and METHOD_REVIEW_PROSE_SUFFIX in model_input.get('prompt_version', '')
+            and METHOD_REVIEW_PROSE_SUFFIX in model_input.get('schema_version', ''))
+
+
 def prompt_for(model_input):
     prompt = PROMPT
     from app.services.business_quality_guidance import filing_coverage_guidance
@@ -117,7 +136,8 @@ eligibility; do not transfer a provider restriction to another source or method.
         from app.services.source_quality_presentation import PROMPT as source_quality_prompt
         prompt += '\n' + source_quality_prompt
         if model_input['source_quality_context'].get('contract') in (
-                'source-quality-presentation-v2', 'source-quality-presentation-v3'):
+                'source-quality-presentation-v2', 'source-quality-presentation-v3',
+                'source-quality-presentation-v4'):
             prompt += '\nPartial missing indicators are not invalid timeframes. Distinguish MACD line zero crossings, signal crossings, histogram sign and momentum. Use only matching completed observations; do not substitute provisional bars.'
     if '-official-current' in model_input.get('prompt_version', ''):
         prompt += """
@@ -253,6 +273,9 @@ Finish complete, concise Korean sentences well below the character limit.
         if _economic_reason_v2(model_input):
             prompt = prompt.replace('Finish complete, concise Korean sentences well below the character limit.',
                                     ECONOMIC_REASON_FORMAT)
+        if _complete_method_reason(model_input):
+            prompt += ('\nFor economic_price_review.method_reviews.*.reason:\n' + METHOD_REASON_FORMAT
+                       + '\nFor method_scenario_review.rationale:\n' + SCENARIO_REASON_FORMAT)
     if BUSINESS_METHOD_PROMPT_SUFFIX in model_input.get('prompt_version', ''):
         prompt += '''
 Start economic_reason with a concrete operating driver and any evidenced counterpoint.
@@ -290,6 +313,12 @@ A denominator display alone neither selects a value scenario nor proves cheapnes
         if model_input['valuation_method_owner'].get('inputs', {}).get(
                 'economic_review_context', {}).get('version') == VERSION:
             prompt += '\n' + B2_GUIDANCE
+        from app.services.economic_review_context import (
+            SCENARIO_GUIDANCE_VERSION, B2_CONDITIONAL_GUIDANCE,
+        )
+        if model_input['valuation_method_owner'].get('inputs', {}).get(
+                'economic_review_context', {}).get('scenario_guidance_version') == SCENARIO_GUIDANCE_VERSION:
+            prompt += '\n' + B2_CONDITIONAL_GUIDANCE
     if 'entry_execution_context' in model_input:
         prompt += '''
 The backend entry_execution_context uses the same selected candidate, target, stop,
@@ -507,6 +536,8 @@ def _method_reviews_schema(model_input):
         methods[method] = v1.obj(dict(
             suitability=dict(type='string', enum=['PRIMARY', 'SUPPORTING', 'UNSUITABLE', 'INSUFFICIENT']),
             reason=dict(type='string', minLength=1, maxLength=240), evidence_refs=refs))
+        if _complete_method_reason(model_input):
+            methods[method]['properties']['reason']['description'] = METHOD_REASON_FORMAT
     return v1.obj(methods)
 
 
@@ -561,6 +592,9 @@ def output_schema(model_input):
             from app.services.valuation_method_scenarios import selection_schema
             verify_semantic(model_input)
             fields['method_scenario_review'] = selection_schema(model_input['valuation_method_catalog'])
+            if _complete_method_reason(model_input):
+                for branch in fields['method_scenario_review']['anyOf']:
+                    branch['properties']['rationale']['description'] = SCENARIO_REASON_FORMAT
         if 'personal_holder_context' in model_input:
             from app.services.exact_research_holder_review import schema, validate_context
             validate_context(model_input['personal_holder_context'])

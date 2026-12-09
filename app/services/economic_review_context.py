@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 import math
 
 VERSION = 'ECONOMIC_REVIEW_CONTEXT_V1'
+SCENARIO_GUIDANCE_VERSION = 'CONDITIONAL_SCENARIO_ASSUMPTIONS_V1'
 B_GUIDANCE = """For economic_review_context V1, separately consider representative earnings,
 forecast vintage, cyclicality, business changes, margins, cash conversion and capital
 allocation. Use the same-period, same-security evidence, including the actual reported
@@ -18,6 +19,27 @@ new facts, or evidence IDs. Do not infer equivalence of adjusted chart and econo
 quote even if their numbers coincide. Never combine an economic boundary and chart RR
 without an existing authorized price-basis comparison. Distinguish assumption-derived
 ranges from historical reference and preferred entry; no new decision authority."""
+B_CONDITIONAL_GUIDANCE = """For economic_review_context V1 with conditional scenario guidance, separately
+consider representative earnings, forecast vintage, cyclicality, business changes,
+margins, cash conversion and capital allocation. Use the supplied same-period,
+same-security EPS comparisons and segment/cash evidence. A low forward multiple can
+reflect peak earnings; do not replace FY1 with invented normalized EPS or annualize
+cumulative EPS. Keep factual denominators separate from MODEL_ASSUMPTION parameters.
+Future required return, growth, payout or ROE need not be observed facts. They may be
+explicit conditional low/base/high assumptions when their economic mechanism, business
+support, adverse evidence and invalidation can be explained. Do not require a complete
+financial dataset, a historical multiple distribution, or an observed exact future
+rate as a universal prerequisite. Explain the reinvestment or funding needed for the
+assumed growth. Do not choose parameters merely to obtain a desired price, apply a
+generic sector grid, or claim unsupported assumptions are facts. If the evidence cannot
+support even a conditional mechanism, keep the reasoned nonproposal; an unexplained
+target multiple remains ARBITRARY_SENSITIVITY. A proposal is optional, not a quota.
+A missing or conflicting current quote restricts price comparison and any combination
+with chart entry; it does not by itself invalidate an independently owned denominator
+or a conditional value range. The backend owns calculation and B2 reviews usefulness.
+Quote multiples are arithmetic reference, not new evidence. Equal chart/economic
+numbers do not prove matching basis. Do not combine an economic boundary with chart RR
+without the existing authorized basis comparison. No new decision authority."""
 B2_GUIDANCE = """For economic review V1, distinguish a structurally sustainable earning base from
 cyclical, unusual, or not-yet-realized earnings. Explain why the supported valuation
 method and its assumptions fit or why it should be declined; a low FY1 multiple alone
@@ -35,6 +57,26 @@ explain its limitation; the assumed required ROE is not observed ROE. Positive g
 with full payout requires a separate funding explanation. These checks are not vetoes,
 new facts, or additional price targets. No automatic change in timing, holder
 or action authority."""
+B2_CONDITIONAL_GUIDANCE = """For conditional scenario guidance, assess an explained model assumption as an
+assumption, without requiring it to be an observed future fact. Check the business
+mechanism, adverse evidence, funding and invalidation; do not waive a missing factual
+denominator. An independently useful conditional value range may be VALUE_RANGE_ONLY
+when a preferred boundary or current-price comparison is unresolved. Quote conflicts
+still prevent unsupported current-price conclusions or combining economic and technical
+entry prices. A reasoned decline remains valid; do not force a proposal, a target price
+or a BUY verdict. Explain the specific remaining limitation in complete sentences."""
+
+
+def b_guidance_for(contexts):
+    """New input marker opts into guidance; preserved requests retain their old text."""
+    reviews = [context.get('valuation_method_inputs', {}).get('economic_review_context', {})
+               for context in contexts.values()]
+    supported = [review for review in reviews if review.get('version') == VERSION]
+    if not supported:
+        return None
+    if any(review.get('scenario_guidance_version') == SCENARIO_GUIDANCE_VERSION for review in supported):
+        return B_CONDITIONAL_GUIDANCE
+    return B_GUIDANCE
 
 
 def _positive(value):

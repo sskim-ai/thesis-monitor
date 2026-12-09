@@ -24,6 +24,12 @@ COMMON_CASES = (
     CORE_TEST + "::test_actual_bridge_records_original_wire_and_replays_same_contract[False]",
     B2_TEST + "::test_frozen_step2_without_new_suffix_keeps_original_prompt_and_schema",
     B2_TEST + "::test_new_step2_owner_opts_into_versioned_economic_reason_and_reads_it_back",
+    "tests/test_conditional_scenario_guidance.py::test_new_owned_inputs_propagate_guidance_without_changing_method_operands",
+    "tests/test_complete_method_prose.py::test_historical_method_guidance_keeps_original_acceptance_limits",
+    "tests/test_complete_method_prose.py::test_reviewed_prechange_validator_only_permits_archived_read",
+    "tests/test_p1_followup_archive.py::test_nonstep2_research_guidance_cannot_borrow_dec08_or_dec09_pin",
+    "tests/test_source_quality_history_explanation.py::test_display_window_or_seeded_indicator_names_do_not_prove_missing_history",
+    "tests/test_regular_summary_v4.py::test_mixed_completion_count_preserves_unknown_and_exhausted_timeout_without_decisions",
 )
 REGULAR_CASES = COMMON_CASES + (
     CORE_TEST + "::test_one_bad_keyed_subject_keeps_good_peers_and_original_guards"
@@ -31,6 +37,7 @@ REGULAR_CASES = COMMON_CASES + (
     B2_TEST + "::test_v3_uses_accepted_independent_method_reason_instead_of_historical_denominator_gap",
     ONE_SHOT_TEST + "::test_only_one_attempt_reaches_existing_gate_without_a_substituted_clock[busy]",
     ONE_SHOT_TEST + "::test_execute_rejects_early_late_and_later_year_without_entrypoint[60]",
+    "tests/test_regular_summary_v4.py::test_v4_is_prepared_once_for_validate_and_render_with_the_same_details",
 )
 
 
