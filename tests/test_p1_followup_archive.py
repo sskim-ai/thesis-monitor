@@ -41,7 +41,7 @@ def test_actual_new_request_rejects_both_retained_pins(tmp_path, monkeypatch, ar
     request, auth, binding = request_and_auth(tmp_path, reviewed=True)
     semantic = b2.semantic_input(request)
     assert semantic['fy1_filing_chronology_version'] == 'FY1_FILING_CHRONOLOGY_V1'
-    assert semantic['source_quality_context']['contract'] == 'source-quality-presentation-v3'
+    assert semantic['source_quality_context']['contract'] == 'source-quality-presentation-v4'
     assert semantic['valuation_method_owner']['inputs']['economic_review_context'][
         'post_selection_presentation_version'] == 'ECONOMIC_ENTRY_PRESENTATION_V2'
     # A later reviewed release may supply its own archive pin; the two old
@@ -54,3 +54,44 @@ def test_actual_new_request_rejects_both_retained_pins(tmp_path, monkeypatch, ar
         with pytest.raises(ValueError, match='production_b2_detached_authorization_drift'):
             verify_authorization(request, old, **binding, archived=archived)
     verify_authorization(request, auth, **binding, archived=archived)
+
+
+@pytest.mark.parametrize('marker', ['scenario', 'prose_prompt', 'prose_schema', 'quality', 'quality_prompt'])
+def test_each_dec09_marker_alone_closes_all_older_archive_compositions(tmp_path, marker):
+    from app.services.new_buyer_v2_contract import METHOD_REVIEW_PROSE_SUFFIX
+    request, _, _ = request_and_auth(tmp_path, reviewed=True, legacy_batch3a=True)
+    assert _archive_validator_pins(request)
+    request = deepcopy(request)
+    current = b2.semantic_input(request)
+    if marker == 'scenario':
+        current['valuation_method_owner']['inputs']['economic_review_context'][
+            'scenario_guidance_version'] = 'CONDITIONAL_SCENARIO_ASSUMPTIONS_V1'
+    elif marker.startswith('prose_'):
+        current['prompt_version' if marker == 'prose_prompt' else 'schema_version'] += METHOD_REVIEW_PROSE_SUFFIX
+    elif marker == 'quality':
+        current['source_quality_context'] = {'contract': 'source-quality-presentation-v4'}
+    else:
+        current['prompt_version'] += '-source-quality-v4'
+    # This directly checks archive composition selection; the deliberately
+    # unsealed synthetic mutation is never dispatched or treated as a request.
+    assert _archive_validator_pins(request) == set()
+
+
+def test_nonstep2_research_guidance_cannot_borrow_dec08_or_dec09_pin(tmp_path):
+    from app.services import b2_dec08_archive_pins, b2_dec09_archive_pins
+    request, auth, binding = request_and_auth(tmp_path, reviewed=True)
+    current = b2.semantic_input(request)
+    assert 'source_quality_context' not in current
+    assert current.get('step2_quality_version') != 1
+    assert 'scenario_guidance_version' in current['valuation_method_owner']['inputs']['economic_review_context']
+    # Dec 8's historical shape checker predates the additional marker. The
+    # combined resolver must nevertheless deny all historical code pins.
+    old_pins = b2_dec08_archive_pins.reviewed_archive_pins(request, current)
+    assert old_pins
+    assert not b2_dec09_archive_pins.reviewed_archive_pins(request, current)
+    assert _archive_validator_pins(request) == set()
+    verify_authorization(request, auth, **binding, archived=True)
+    for old_pin in old_pins:
+        with pytest.raises(ValueError, match='production_b2_detached_authorization_drift'):
+            verify_authorization(request, auth.model_copy(update={'validator_sha256': old_pin}),
+                                 **binding, archived=True)

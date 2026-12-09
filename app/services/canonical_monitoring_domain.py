@@ -182,10 +182,9 @@ class CanonicalMonitoringDomain:
                 from app.services.valuation_method_owner import PROMPT, REVIEW_PROMPT
                 extra += '\n' + (REVIEW_PROMPT if any(ctx.get('valuation_method_inputs', {}).get(
                     'method_review_version') == 2 for ctx in contexts.values()) else PROMPT)
-                from app.services.economic_review_context import VERSION, B_GUIDANCE
-                if any(ctx.get('valuation_method_inputs', {}).get('economic_review_context', {}).get('version')
-                       == VERSION for ctx in contexts.values()):
-                    extra += '\n' + B_GUIDANCE
+                from app.services.economic_review_context import b_guidance_for
+                if guidance := b_guidance_for(contexts):
+                    extra += '\n' + guidance
             requests.append(self.capture('pass-b',spec,contexts,schema,c.schemas.B_PROMPT+'\n'+c.LIMIT_PROMPT+extra))
         self.freeze_stage('pass-b',requests)
         return requests

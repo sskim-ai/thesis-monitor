@@ -151,8 +151,8 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['schema_version'] += '-official-current'
     if step2_quality:
         model_input['step2_quality_version'] = 1
-        model_input['prompt_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX
-        model_input['schema_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX
+        model_input['prompt_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX + contract.METHOD_REVIEW_PROSE_SUFFIX
+        model_input['schema_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX + contract.METHOD_REVIEW_PROSE_SUFFIX
     if 'technical_flow_context' in subject:
         model_input['technical_flow_context'] = deepcopy(subject['technical_flow_context'])
     if 'native_technical_context' in subject:
@@ -316,7 +316,7 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
     if step2_quality:
         from app.services.source_quality_presentation import attach
         attach(model_input)
-        model_input['prompt_version'] += '-source-quality-v3'
+        model_input['prompt_version'] += '-source-quality-v4'
         from app.services.dart_batch2_context import FY1_CHRONOLOGY_VERSION
         model_input['fy1_filing_chronology_version'] = FY1_CHRONOLOGY_VERSION
     branches = contract.capabilities(model_input)
