@@ -33,6 +33,7 @@ def request_and_auth(tmp_path, *, explained=True, reviewed=False, legacy_batch3a
     owned = methods.build_inputs(context=context, valuation_view=view, security=security, assessment_date='2026-02-09')
     if legacy_batch3a:
         owned['economic_review_context'].pop('post_selection_presentation_version')
+        owned['economic_review_context'].pop('scenario_guidance_version', None)
         owned.pop('receipt_sha256')
         owned['receipt_sha256'] = digest(owned)
     denominator, = owned['denominators']

@@ -48,11 +48,23 @@ _HANDOFF_VALIDATOR_PINS = {
 
 def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
+    review = current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context') or {}
+    quality = current.get('source_quality_context') or {}
+    if ('scenario_guidance_version' in review
+            or any(economic_contract.METHOD_REVIEW_PROSE_SUFFIX in current.get(key, '')
+                   for key in ('prompt_version', 'schema_version'))
+            or quality.get('contract') == 'source-quality-presentation-v4'
+            or '-source-quality-v4' in current.get('prompt_version', '')):
+        # These generations postdate every frozen composition below. In
+        # particular, a non-step2 research request may carry only the new
+        # scenario marker; absence of a v4 display marker is not old authority.
+        return set()
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
     from app.services.b2_batch3_archive_pins import has_followup_marker, reviewed_archive_pins as batch3_pins
     from app.services.b2_dec08_archive_pins import reviewed_archive_pins as dec08_pins
+    from app.services.b2_dec09_archive_pins import reviewed_archive_pins as dec09_pins
 
-    reviewed_dec08 = dec08_pins(request, current)
+    reviewed_dec08 = dec08_pins(request, current) | dec09_pins(request, current)
     if has_followup_marker(current):
         return reviewed_dec08
     cumulative = batch3_pins(request, current) | reviewed_dec08
@@ -176,7 +188,8 @@ def _validator_components(request, current, *, prior_batch3a=False):
     if 'fy1_filing_chronology_version' in current:
         from app.services import dart_batch2_context
         validators.append(file_sha(dart_batch2_context))
-    if (current.get('source_quality_context') or {}).get('contract') == 'source-quality-presentation-v3':
+    if (current.get('source_quality_context') or {}).get('contract') in (
+            'source-quality-presentation-v3', 'source-quality-presentation-v4'):
         from app.services import source_quality_presentation
         validators.append(file_sha(source_quality_presentation))
     if 'personal_holder_context' in current:

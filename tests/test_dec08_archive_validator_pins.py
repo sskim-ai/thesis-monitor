@@ -47,11 +47,43 @@ def build_case(tmp_path, monkeypatch, kind):
                 return original(**kwargs, personal_holder_context=context)
             patch.setattr(owner, 'build_request', with_holder)
             return compact_request()
-    if kind == 'methods':
-        return method_request(tmp_path, reviewed=True)
     with monkeypatch.context() as patch:
+        # Build synthetic Dec 8 inputs explicitly. A current builder now opts
+        # into later guidance, so its output is not an old archive fixture.
+        from app.services import valuation_method_owner as methods
+        from app.services import source_quality_presentation as quality
+        from app.services import new_buyer_v2_contract as contract
+        from scripts.m12cs_r1_provider_schema import scan_provider_structured_output_schema
+        original_inputs = methods.build_inputs
+        def old_inputs(**kwargs):
+            value = original_inputs(**kwargs)
+            value['economic_review_context'].pop('scenario_guidance_version', None)
+            value.pop('receipt_sha256')
+            value['receipt_sha256'] = digest(value)
+            return value
+        patch.setattr(methods, 'build_inputs', old_inputs)
         original = owner.build_request
-        patch.setattr(owner, 'build_request', lambda **kwargs: original(**kwargs, step2_quality=True))
+        def old_request(**kwargs):
+            request = original(**kwargs, step2_quality=kind == 'followup')
+            if kind != 'followup':
+                return request
+            current = request['semantic_input']
+            for key in ('prompt_version', 'schema_version'):
+                current[key] = current[key].replace(contract.ECONOMIC_REASON_SUFFIX, '').replace(
+                    contract.METHOD_REVIEW_PROSE_SUFFIX, '')
+            current['prompt_version'] = current['prompt_version'].replace(
+                '-source-quality-v4', '-source-quality-v3')
+            current['source_quality_context'] = quality.project(current, contract=quality.CONTRACT_V3)
+            schema = contract.output_schema(current)
+            provider, projection, wire_receipt = owner._compact_provider(
+                current, schema, wire_contract=request['contract'])
+            request.update(semantic_input_sha256=digest(current), output_schema=schema,
+                provider_request=provider, request_sha256=digest(provider), input_projection=projection,
+                provider_wire_receipt=wire_receipt,
+                provider_dialect_validation=scan_provider_structured_output_schema(provider['response_schema']))
+            request.pop('receipt_sha256')
+            return owner.sealed(request)
+        patch.setattr(owner, 'build_request', old_request)
         return method_request(tmp_path, reviewed=True)
 
 
