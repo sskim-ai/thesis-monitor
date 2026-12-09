@@ -28,6 +28,9 @@ from app.services.research_no_send_run import (
     PARTIAL, RESEARCH_STAGES, TERMINAL, _first_failure, _persist_first_failure, run_prepared_research,
 )
 from app.services.research_request_storage import load_stage_request, load_stage_response
+from app.services.research_stock_transport_limits import (
+    COMMON_TRANSPORT_BYTES, decode_common_transport, validate_common_transport_size,
+)
 from app.services.unified_run_artifacts import durable_json, sha256_bytes
 from app.services.unified_snapshot_contract import digest
 
@@ -52,16 +55,17 @@ def _when(value):
     return instant
 
 
-def _read_private(path):
+def _read_private(path, *, stock_transport=False):
+    limit = COMMON_TRANSPORT_BYTES if stock_transport else MAX_REQUEST_BYTES
     with os.fdopen(os.open(plain_path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as file:
         info = os.fstat(file.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or info.st_mode & 0o077 or not 0 < info.st_size <= MAX_REQUEST_BYTES):
+                or info.st_mode & 0o077 or not 0 < info.st_size <= limit):
             raise ValueError('exact_research_private_dispatch_file_required')
-        raw = file.read(MAX_REQUEST_BYTES + 1)
-        if len(raw) > MAX_REQUEST_BYTES:
+        raw = file.read(limit + 1)
+        if len(raw) > limit:
             raise ValueError('exact_research_private_dispatch_file_oversized')
-        return json.loads(raw)
+        return decode_common_transport(raw) if stock_transport else json.loads(raw)
 
 
 def verify_operator_dispatch(transport, *, policy, policy_path, policy_sha256, directory):
@@ -90,7 +94,7 @@ def verify_operator_dispatch(transport, *, policy, policy_path, policy_sha256, d
             or plan['request_sha256'] != request_pin or plan['NO_SEND'] is not True
             or digest(configuration) != transport['configuration_sha256']
             or configuration['engine_policy'] != dict(path=str(policy_path), sha256=policy_sha256)
-            or _read_private(run / 'COMMON_TRANSPORT.json') != transport
+            or _read_private(run / 'COMMON_TRANSPORT.json', stock_transport=True) != transport
             or tuple(scope[key] for key in ('request_id','run_id','ticker','market','exchange','analysis_as_of'))
                != tuple(execution[key] for key in ('request_id','run_id','ticker','market','exchange','analysis_as_of'))
             or scope['execution_window'] != plan['execution_window']
@@ -116,6 +120,7 @@ def verify_operator_dispatch(transport, *, policy, policy_path, policy_sha256, d
 
 
 def verify_transport(transport, *, configuration_sha256):
+    validate_common_transport_size(transport)
     if (set(transport) != _INPUT_KEYS or transport['contract'] != REQUEST
             or transport['configuration_sha256'] != configuration_sha256
             or not all(_SHA.fullmatch(transport[key]) for key in ('configuration_sha256',
@@ -428,10 +433,8 @@ def main():
     if sha256_bytes(raw) != args.policy_sha256 or len(raw) > MAX_REQUEST_BYTES:
         raise ValueError('exact_research_worker_configuration_pin_changed')
     policy = json.loads(raw)
-    encoded_request = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
-    if len(encoded_request) > MAX_REQUEST_BYTES:
-        raise ValueError('exact_research_approved_transport_too_large')
-    transport = json.loads(encoded_request)
+    encoded_request = sys.stdin.buffer.read(COMMON_TRANSPORT_BYTES + 1)
+    transport = decode_common_transport(encoded_request)
     with inherited_schedule_lease(args.lease_fd, policy['schedule_lease']):
         verify_operator_dispatch(transport, policy=policy, policy_path=args.policy,
                                  policy_sha256=args.policy_sha256, directory=args.output)
