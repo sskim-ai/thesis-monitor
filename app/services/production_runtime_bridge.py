@@ -28,6 +28,7 @@ from app.services.production_model_profile import sol_high
 from app.services.model_timeout_retry import retry_limit
 from app.services import new_buyer_request_owner as canonical_b2
 from app.services.core_business_facets_wire import decode_response
+from app.services.analysis_topology import (INTEGRATED, BUSINESS, DECISION, is_business, request_topology, business_stage)
 
 
 async def execute_stage_tail(items, issue, *, budget, allow_b2_output_rejection=False):
@@ -187,15 +188,16 @@ class ProductionRuntimeBridgeV1:
                 for key in ('cli_returncode','worker_returncode'):
                     if hasattr(exc,key):
                         receipt[key]=getattr(exc,key)
-                if getattr(exc, 'confirmed_timeout', None) is not None and getattr(budget, 'split_core', False) and stage == 'CORE':
+                if getattr(exc, 'confirmed_timeout', None) is not None and getattr(budget, 'split_core', False) and is_business(stage):
                     receipt['confirmed_timeout'] = exc.confirmed_timeout
             else:
                 if not isinstance(raw, bytes):
                     raise TypeError('production_raw_response_required')
                 durable_bytes(path/'response.raw', raw, exclusive=True)
                 receipt['raw_sha256'] = hashlib.sha256(raw).hexdigest()
-                isolate = (dynamic and getattr(budget, 'split_core', False) and stage in ('CORE', 'A', 'B')
-                           and getattr(self, 'child_binding', {}).get('include_summary') is True
+                isolate = (dynamic and getattr(budget, 'split_core', False) and stage in ('CORE', 'A', 'B', BUSINESS, DECISION)
+                           and (getattr(self, 'child_binding', {}).get('include_summary') is True
+                                or stage in (BUSINESS, DECISION))
                            and getattr(session, 'batch_local_dependencies', False))
                 try:
                     output = decode_response(raw, stage=stage,
@@ -361,7 +363,11 @@ class ProductionRuntimeBridgeV1:
                 private_context = build_context(*private_holder, ticker=approved_scope['ticker'],
                     completed_session=approved_scope['execution_window']['completed_session'],
                     analysis_as_of=approved_scope['analysis_as_of'])
-            session = ProductionMonitoringSession(directory/'canonical', market=child.market,
+            session_type = ProductionMonitoringSession
+            if child.plan.topology == INTEGRATED:
+                from app.services.integrated_monitoring_session import IntegratedMonitoringSession
+                session_type = IntegratedMonitoringSession
+            session = session_type(directory/'canonical', market=child.market,
                 generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
                 source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
                 compact_model_input=child.plan.batch_local_dependencies and (
@@ -409,7 +415,7 @@ class ProductionRuntimeBridgeV1:
             if getattr(session,'batch_local_dependencies',False):
                 from app.services.model_timeout_retry import timeout_omissions
                 budget = self.model.call_budget
-                if getattr(budget, 'split_core', False) and stage == 'CORE':
+                if getattr(budget, 'split_core', False) and is_business(stage):
                     self._restore_core_recovery(session, upstream, captured, budget)
                     continue
                 omitted = {t:r for t,r in self._output_omissions(budget).items()
@@ -505,6 +511,7 @@ class ProductionRuntimeBridgeV1:
             raise ValueError('production_core_recovery_restored_extra_rows')
 
     async def _run_core_recovery(self, session, parents, budget, directory):
+        core_stage = business_stage(budget.b2_retry_policy)
         from app.services.model_timeout_retry import retry_limit
         if retry_limit(getattr(budget, 'b2_retry_policy', None)) == 2:
             return await self._run_core_recovery_v2(session, parents, budget, directory)
@@ -520,10 +527,10 @@ class ProductionRuntimeBridgeV1:
                     and budget.timeouts.get(slot.slot_id) == [proof])
 
         async def invoke(item):
-            return await self._invoke(session, 'CORE', item, directory / f"model-{item['batch']}")
+            return await self._invoke(session, core_stage, item, directory / f"model-{item['batch']}")
 
         for parent in parents:
-            slot = self._stage_slot(budget, 'CORE', parent)
+            slot = self._stage_slot(budget, core_stage, parent)
             try:
                 rows.append(await invoke(parent))
             except ModelTransportError as exc:
@@ -577,6 +584,7 @@ class ProductionRuntimeBridgeV1:
         return rows
 
     async def _run_core_recovery_v2(self, session, parents, budget, directory):
+        core_stage = business_stage(budget.b2_retry_policy)
         """Freeze parent input; split once; retry only timed-out children in FIFO order."""
         from app.services.production_model_transport import CoreRecoveryDeadlineBeforeDispatch
         from app.services.research_artifact_budget import artifact_role
@@ -591,11 +599,11 @@ class ProductionRuntimeBridgeV1:
                     and budget.timeouts.get(slot.slot_id, [None])[-1] == proof)
 
         async def invoke(item, retry=False):
-            return await self._invoke(session, 'CORE', item, directory / f"model-{item['batch']}",
+            return await self._invoke(session, core_stage, item, directory / f"model-{item['batch']}",
                                       deferred_retry=retry)
 
         for parent in parents:
-            slot = self._stage_slot(budget, 'CORE', parent)
+            slot = self._stage_slot(budget, core_stage, parent)
             try:
                 rows.append(await invoke(parent))
             except CoreRecoveryDeadlineBeforeDispatch:
@@ -604,7 +612,7 @@ class ProductionRuntimeBridgeV1:
                 omitted = timeout_omissions(budget.plan, budget.exhausted, budget.bound, budget.attempts,
                     core_completed=budget.core_completed, not_attempted=budget.not_attempted,
                     deferred_not_attempted=budget.deferred_not_attempted)
-                session.mark_batch_timeout('CORE', parent, {t: omitted[t] for t in parent['subjects']},
+                session.mark_batch_timeout(core_stage, parent, {t: omitted[t] for t in parent['subjects']},
                     maximum_attempts=3)
             except ModelTransportError as exc:
                 if not proved_timeout(exc, slot) or getattr(exc, 'deferred_retry_pending', False) is not True:
@@ -850,6 +858,9 @@ class ProductionRuntimeBridgeV1:
 
     async def stage(self, request, directory):
         reject_test_only_production(request)
+        if request_topology(request) == INTEGRATED:
+            from app.services.integrated_runtime import stage as integrated_stage
+            return await integrated_stage(self, request, directory)
         if self.execution_profile is not None and request['stage'] == 'DELIVER':
             raise ValueError('sol_high_no_send_delivery_forbidden')
         if self._native_owner_parents:

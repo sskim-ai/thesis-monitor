@@ -1,6 +1,7 @@
 """Append-only local invocation accounting. An interrupted intent is never retried."""
 import fcntl
 import json
+from app.services.analysis_topology import BUSINESS, DECISION, business_stage, is_business, is_decision
 import os
 from pathlib import Path
 import re
@@ -183,7 +184,7 @@ def _apply(state, event, value, identity):
                         or not earlier_stages_done(policy,scope['stage'],state['accepted'],state['exhausted'],core_completed,partitions)
                         or not split_core and set(scope['dependency_outputs'])!=set(policy['slot_dependencies'][slot])))
                     or (child and (child['parent_slot'] not in parked or running
-                        or not initial_stage_done(policy,'CORE',initial_used,state['exhausted'],core_completed,partitions)))
+                        or not initial_stage_done(policy,business_stage(policy),initial_used,state['exhausted'],core_completed,partitions)))
                     or any(state['accepted'].get(k) != v for k,v in scope['dependency_outputs'].items())):
                 raise ValueError('model_journal_binding_or_dependency_gap')
             if split_core:
@@ -216,7 +217,7 @@ def _apply(state, event, value, identity):
                         slot_stage(policy, other)!=slot_stage(policy, slot)
                         or len(state['attempts'][other])!=1 for other in parked))
                     or (child and (child['parent_slot'] not in parked
-                        or not initial_stage_done(policy,'CORE',initial_used,state['exhausted'],core_completed,partitions)))
+                        or not initial_stage_done(policy,business_stage(policy),initial_used,state['exhausted'],core_completed,partitions)))
                     or (not child and len(used_primary) >= (policy['base_slots'] if policy else identity['maximum'] - cap))
                     or state['physical_calls'] >= identity['maximum']):
                 raise ValueError('model_journal_used_parallel_or_exhausted')
@@ -246,7 +247,7 @@ def _apply(state, event, value, identity):
                     or len(state['timeouts'].get(slot, ())) != len(state['attempts'].get(slot, ()))
                     or (tail and retry_limit(policy) == 2 and any(
                         other != slot and slot_stage(policy, other) == slot_stage(policy, slot)
-                        and not (split_core and other in policy['slot_stages'] and slot_stage(policy, other) == 'CORE')
+                        and not (split_core and other in policy['slot_stages'] and is_business(slot_stage(policy, other)))
                         and len(state['attempts'][other]) < len(state['attempts'][slot])
                         for other in parked))
                     or (not (stock_retry or market_retry) if policy else state['retry_used'] >= cap)
@@ -260,7 +261,7 @@ def _apply(state, event, value, identity):
         elif event == 'RETRY_EXHAUSTED':
             attempts = state['attempts'].get(slot, ())
             if (not retry_enabled or (running or slot not in parked
-                    or state['bound'][slot]['stage'] not in ('CORE','A','B','B2')
+                    or state['bound'][slot]['stage'] not in ('CORE','A','B','B2',BUSINESS,DECISION)
                     if tail else unresolved != {slot} or state['bound'][slot]['stage']!='B2'
                     or identity.get('timeout_retry_market')=='kr')
                     or policy and cap
@@ -274,7 +275,7 @@ def _apply(state, event, value, identity):
             scope = state['bound'].get(slot, {})
             retry = event == 'RETRY_NOT_ATTEMPTED'
             if (not tail or retry_limit(policy) != 2 or child or running
-                    or scope.get('stage') not in ('CORE', 'A', 'B', 'B2')
+                    or scope.get('stage') not in ('CORE', 'A', 'B', 'B2', BUSINESS, DECISION)
                     or reason not in ('NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET')
                     or slot in state['exhausted'] or slot in state['accepted']
                     or (retry and (slot not in parked or not 1 <= count < slot_attempt_limit(policy, slot)
@@ -285,14 +286,14 @@ def _apply(state, event, value, identity):
             state['exhausted'].add(slot)
         elif event == 'CORE_RECOVERY_CLOSED':
             if (not split_core or running or slot in core_completed or slot not in parked
-                    or not initial_stage_done(policy,'CORE',initial_used,state['exhausted'],core_completed,partitions)):
+                    or not initial_stage_done(policy,business_stage(policy),initial_used,state['exhausted'],core_completed,partitions)):
                 raise ValueError('model_journal_core_recovery_cannot_close')
             resolved = core_recovery_closure(policy,slot,bound=state['bound'],accepted=state['accepted'],
                 attempts=state['attempts'],timeouts=state['timeouts'],skipped=value['skipped'],subject_partitions=partitions)
             core_completed[slot] = resolved
             state['exhausted'].add(slot)
             state['exhausted'].update(row['slot_id'] for row in resolved.values()
-                                      if row['status'] == 'CORE_UNISSUED_TIMEOUT')
+                                      if row['status'] == business_stage(policy)+'_UNISSUED_TIMEOUT')
         elif event in ('B2_SEMANTIC_REJECTED', 'B2_FORMAT_REJECTED'):
             scope = state['bound'].get(slot, {})
             attempts = state['attempts'].get(slot, ())
@@ -314,7 +315,7 @@ def _apply(state, event, value, identity):
             scope = state['bound'].get(slot, {})
             attempts = state['attempts'].get(slot, ())
             proof = value['proof']
-            if (not tail or running != {slot} or scope.get('stage') not in ('CORE', 'A', 'B')
+            if (not tail or running != {slot} or scope.get('stage') not in ('CORE', 'A', 'B', BUSINESS, DECISION)
                     or not attempts or slot in state['subject_partitions']
                     or len(state['timeouts'].get(slot, ())) != len(attempts)-1):
                 raise ValueError('model_journal_subject_partition_scope')

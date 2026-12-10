@@ -609,14 +609,19 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
                     raise ValueError('shadow_frozen_business_reason_refs')
                 economic['business_reason_refs'] = deepcopy(selected)
         subject['economic_context']['overall_reason_class'] = accepted.get('overall_reason_class')
-        historical = historical_price_context(context)
+        from app.services.integrated_valuation_policy import history_enabled, CURRENT_ONLY
+        use_history = history_enabled(context)
+        historical = historical_price_context(context) if use_history else None
+        if not use_history:
+            subject['valuation_history_policy'] = CURRENT_ONLY
         if 'official_price_diagnostics' in context:
             subject['official_price_diagnostics'] = deepcopy(context['official_price_diagnostics'])
         reference = native_reference_for_b2(context, valuation_view, forward_view)
         if reference is not None:
             subject['provider_reference_context'] = reference
-            historical = append_native_reference_candidates(historical,reference,context)
-        if 'official_price_diagnostics' in context:
+            if use_history:
+                historical = append_native_reference_candidates(historical,reference,context)
+        if 'official_price_diagnostics' in context and use_history:
             from app.services.historical_valuation_service import append_official_history_candidates
             historical = append_official_history_candidates(historical, valuation_view, context)
         if historical is not None:

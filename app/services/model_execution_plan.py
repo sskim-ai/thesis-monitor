@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, profile_from_contract
+from app.services.analysis_topology import LEGACY, INTEGRATED, TOPOLOGIES, BUSINESS, DECISION, is_business, is_decision
 
 CONTRACT = 'dynamic-cohort-model-execution-plan-v1'
 CORE_SINGLETON_RETRY = 'SPLIT_SINGLETON_V1'
@@ -225,16 +226,16 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
     profile = profile_from_contract(execution_profile)
     if profile not in (SOL_HIGH_V1, SOL_HIGH_V2):
         raise ValueError('model_plan_sol_high_profile_required')
-    if type(batch_local_dependencies) is not bool or (batch_local_dependencies and topology!='CANONICAL_PRODUCTION'):
+    if type(batch_local_dependencies) is not bool or (batch_local_dependencies and topology not in TOPOLOGIES):
         raise ValueError('batch_local_dependency_scope')
-    if type(cohort) is not FrozenCohort or topology not in ('CANONICAL_PRODUCTION', 'SPLIT_RESEARCH'):
+    if type(cohort) is not FrozenCohort or topology not in (*TOPOLOGIES, 'SPLIT_RESEARCH'):
         raise ValueError('explicit_frozen_cohort_and_topology_required')
     if core_timeout_retry_mode is not None and (core_timeout_retry_mode != (
             CORE_SINGLETON_RETRY_V2 if profile == SOL_HIGH_V2 else CORE_SINGLETON_RETRY)
             or not batch_local_dependencies or len(cohort.market_subjects) != 1):
         raise ValueError('core_singleton_retry_requires_single_market_batch_local_plan')
     from app.services.canonical_monitoring_helpers import _batch_topology
-    if cohort.limitation_subjects and topology != 'CANONICAL_PRODUCTION':
+    if cohort.limitation_subjects and topology not in TOPOLOGIES:
         raise ValueError('mixed_limitation_canonical_topology_required')
     limits = set(cohort.limitation_subjects)
     slots = []
@@ -253,6 +254,13 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
             for ticker in subjects:
                 blind = add(market, 'BLIND', None, (ticker,), (market_id,))
                 add(market, 'ADJUDICATION', None, (ticker,), (blind,))
+        elif topology == INTEGRATED:
+            by_subject = {}
+            for spec in (r for r in batches if r['market'] == market):
+                slot = add(market, BUSINESS, spec['batch'], spec['subjects'], (market_id,))
+                by_subject.update({ticker: slot for ticker in spec['subjects']})
+            for ticker in (t for t in subjects if t not in limits):
+                add(market, DECISION, None, (ticker,), (by_subject[ticker],))
         else:
             previous = (market_id,)
             by_batch = {}
@@ -275,10 +283,10 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
                 add(market,'B2',None,(ticker,),deps)
     recovery = []
     if core_timeout_retry_mode is not None:
-        parents = [s for s in slots if s.stage == 'CORE']
+        parents = [s for s in slots if is_business(s.stage)]
         for parent in parents:
             for subject, security_id in zip(parent.subjects, parent.security_ids, strict=True):
-                row = dict(market=parent.market, stage='CORE', batch_id=len(parents) + len(recovery) + 1, subjects=(subject,),
+                row = dict(market=parent.market, stage=parent.stage, batch_id=len(parents) + len(recovery) + 1, subjects=(subject,),
                     security_ids=(security_id,), source_generation=parent.source_generation,
                     cohort_sha256=parent.cohort_sha256, execution_profile=parent.execution_profile,
                     dependencies=parent.dependencies, retry_of_slot=parent.slot_id)
@@ -289,6 +297,9 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
     if (topology == 'CANONICAL_PRODUCTION'
             and len(slots) != len(cohort.market_subjects) + 2*len(batches) + b_batches + len(cohort.subjects) - len(limits)):
         raise ValueError('model_plan_formula_registry_mismatch')
+    if topology == INTEGRATED and (not batch_local_dependencies or
+            len(slots) != len(cohort.market_subjects) + len(batches) + len(cohort.subjects) - len(limits)):
+        raise ValueError('integrated_plan_formula_or_dependency_mismatch')
     return result
 
 
@@ -308,8 +319,8 @@ def verify_mixed_render(plan, messages, limitation_receipts, *, omitted=(), incl
     if (not omitted <= (subjects if plan.batch_local_dependencies else subjects-limits)
             or sorted(m['message_id'] for m in messages) != sorted(ids)
             or set(limitation_receipts) != limits-omitted
-            or {s.subjects[0] for s in plan.slots if s.stage == 'B2'} != subjects-limits
-            or {t for s in plan.slots if s.stage == 'B' for t in s.subjects} != subjects-limits):
+            or {s.subjects[0] for s in plan.slots if is_decision(s.stage)} != subjects-limits
+            or {t for s in plan.slots if s.stage in ('B', DECISION) for t in s.subjects} != subjects-limits):
         raise ValueError('model_render_mixed_census')
     for ticker, message in by_id.items():
         if (message.get('NO_SEND') is not True or message.get('generation_id') != plan.cohort.run_id
@@ -329,11 +340,11 @@ def validate_slot_scope(plan, scope):
     slot = plan.slot(scope['slot_id'])
     subjects = list(slot.subjects)
     dependencies = set(slot.dependencies)
-    if plan.core_timeout_retry_mode and slot.stage in ('A', 'B'):
+    if plan.core_timeout_retry_mode and slot.stage in ('A', 'B', DECISION):
         subjects = [t for t in slot.subjects if t in scope['subjects']]
         if not subjects:
             raise ValueError('model_worker_empty_recovered_subset')
-    if plan.core_timeout_retry_mode and slot.stage == 'A':
+    if plan.core_timeout_retry_mode and slot.stage in ('A', DECISION):
         children = {s.subjects[0]: s.slot_id for s in plan.core_recovery_slots
                     if s.retry_of_slot in slot.dependencies}
         if set(scope['dependency_outputs']) != dependencies:

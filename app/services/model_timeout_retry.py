@@ -4,6 +4,8 @@ import json
 import os
 import re
 from app.services.unified_snapshot_contract import digest
+from app.services.analysis_topology import (TOPOLOGIES, INTEGRATED, BUSINESS, DECISION,
+    model_stages, binding_topology, business_stage, decision_stage, is_business, is_decision)
 
 from app.services.model_execution_plan import CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2
 
@@ -48,7 +50,7 @@ def retry_limit(binding):
 
 
 def slot_attempt_limit(binding, slot_id):
-    if split_core_retry(binding) and slot_stage(binding, slot_id) == 'CORE':
+    if split_core_retry(binding) and is_business(slot_stage(binding, slot_id)):
         return retry_limit(binding) if slot_id in binding['core_recovery_slots'] else 1
     return 1 + retry_limit(binding)
 
@@ -64,7 +66,7 @@ def timeout_seconds_for_binding(binding):
 
 
 def slot_stage(binding, slot_id):
-    return 'CORE' if slot_id in binding.get('core_recovery_slots', {}) else binding['slot_stages'].get(slot_id)
+    return business_stage(binding) if slot_id in binding.get('core_recovery_slots', {}) else binding['slot_stages'].get(slot_id)
 
 
 def dependency_skips(binding, exhausted, core_completed=None, subject_partitions=None):
@@ -75,7 +77,7 @@ def dependency_skips(binding, exhausted, core_completed=None, subject_partitions
     from app.services.model_subject_partition import unavailable_subjects as rejected_subjects
     unavailable_subjects = set()
     partition_unavailable = {stage: rejected_subjects(subject_partitions, before_stage=stage)
-                             for stage in ('A', 'B', 'B2')}
+                             for stage in ('A', 'B', 'B2', DECISION)}
     if split_core_retry(binding):
         failed -= binding['core_recovery_slots'].keys()
         for parent, rows in (core_completed or {}).items():
@@ -88,7 +90,7 @@ def dependency_skips(binding, exhausted, core_completed=None, subject_partitions
     while True:
         added = {s for s,deps in dependencies.items() if set(deps)&unavailable
             or ((unavailable_subjects or subject_partitions)
-                and binding['slot_stages'][s] in ('A', 'B', 'B2')
+                and binding['slot_stages'][s] in ('A', 'B', 'B2', DECISION)
                 and set(binding['slot_subjects'][s]) <= (
                     unavailable_subjects | partition_unavailable[binding['slot_stages'][s]]))}
         if added <= unavailable:
@@ -101,7 +103,7 @@ def initial_stage_done(binding, stage, used, exhausted, core_completed=None, sub
 
 
 def earlier_stages_done(binding,stage,accepted,exhausted,core_completed=None,subject_partitions=None):
-    order = ('MARKET','CORE','A','B','B2')
+    order = model_stages(binding_topology(binding))
     prior = {s for s,v in binding['slot_stages'].items() if order.index(v)<order.index(stage)}
     return prior <= set(accepted)|set(exhausted)|dependency_skips(binding,exhausted,core_completed,subject_partitions)
 
@@ -143,17 +145,17 @@ def authorized_scope(binding, slot_id, accepted, bound, core_completed=None, sub
     child = binding['core_recovery_slots'].get(slot_id)
     planned = [child['subject']] if child else binding['slot_subjects'][slot_id]
     from app.services.model_subject_partition import unavailable_subjects
-    excluded = unavailable_subjects(subject_partitions, before_stage=stage) if stage in ('A', 'B', 'B2') else set()
+    excluded = unavailable_subjects(subject_partitions, before_stage=stage) if stage in ('A', 'B', 'B2', DECISION) else set()
     planned = [t for t in planned if t not in excluded]
     upstream = child['dependencies'] if child else binding['slot_dependencies'][slot_id]
-    if stage == 'A' and upstream[0] not in accepted:
+    if stage in ('A', DECISION) and upstream[0] not in accepted:
         rows = (core_completed or {})[upstream[0]]
         subjects = [t for t in planned if rows[t]['status'] == 'ACCEPTED']
         owners = {rows[t]['slot_id']: rows[t]['output_sha256'] for t in subjects}
         if any(accepted.get(k) != v for k,v in owners.items()):
             raise ValueError('core_singleton_accepted_output_changed')
         return subjects, owners
-    if stage in ('B','B2'):
+    if stage in ('B','B2',DECISION) and upstream[0] in bound:
         completed = bound[upstream[0]]['subjects']
         planned = [t for t in planned if t in completed]
     return list(planned), {k:accepted[k] for k in upstream}
@@ -186,7 +188,7 @@ def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeout
                     or len(started) != 1 or len(timeouts.get(child_id, ())) != 1
                     or child_id in accepted or bound[child_id].get('core_recovery') != lineage):
                 raise ValueError('core_singleton_retry_skip_unproven')
-            row = dict(status='CORE_UNISSUED_TIMEOUT', attempts=2,
+            row = dict(status=business_stage(binding)+'_UNISSUED_TIMEOUT', attempts=2,
                        request_sha256=bound[child_id]['payload_sha256'], retry_not_attempted=reason)
         elif child_id in skipped:
             if skipped[child_id] not in CORE_RECOVERY_NOT_ATTEMPTED or started:
@@ -198,11 +200,11 @@ def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeout
             from app.services.model_subject_partition import validate_subject_partition
             proof = subject_partitions[child_id]
             validate_subject_partition(proof, started[-1], payload_sha256=bound[child_id]['payload_sha256'],
-                                       subjects=[subject], stage='CORE')
+                                       subjects=[subject], stage=business_stage(binding))
             failure = proof['rejected'][subject]
             suffix = ('SEMANTIC_REJECTED' if failure['classification'] == 'SEMANTIC_REJECT'
                       else failure['classification'])
-            row = dict(status='CORE_' + suffix, attempts=proof['attempts'],
+            row = dict(status=business_stage(binding) + '_' + suffix, attempts=proof['attempts'],
                 request_sha256=proof['request_sha256'], response_sha256=proof['response_sha256'],
                 classification=failure['classification'], output_errors=failure['errors'],
                 partition_sha256=digest(proof))
@@ -210,7 +212,7 @@ def core_recovery_closure(binding, parent, *, bound, accepted, attempts, timeout
             row = dict(status='ACCEPTED', attempts=1 + len(started), output_sha256=accepted[child_id],
                        request_sha256=bound[child_id]['payload_sha256'])
         elif len(timeouts.get(child_id, ())) == len(started) == slot_attempt_limit(binding, child_id) and child_id not in accepted:
-            row = dict(status='CORE_UNISSUED_TIMEOUT', attempts=1 + len(started), request_sha256=bound[child_id]['payload_sha256'])
+            row = dict(status=business_stage(binding)+'_UNISSUED_TIMEOUT', attempts=1 + len(started), request_sha256=bound[child_id]['payload_sha256'])
         else:
             raise ValueError('core_singleton_unresolved_child')
         resolved[subject] = dict(row, slot_id=child_id)
@@ -235,7 +237,7 @@ def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None, 
         limit = 1 + retry_limit({'policy': policy_for_plan(plan)})
         not_called = not_attempted.get(slot.slot_id)
         paused = deferred_not_attempted.get(slot.slot_id)
-        if (slot.stage not in ('CORE','A','B','B2')
+        if (slot.stage not in ('CORE','A','B','B2', BUSINESS, DECISION)
                 or (not_called and (count != 0 or not_called not in CORE_RECOVERY_NOT_ATTEMPTED))
                 or (paused and (not 1 <= count < limit or paused not in CORE_RECOVERY_NOT_ATTEMPTED))
                 or (not not_called and not paused and count != limit)):
@@ -243,7 +245,7 @@ def timeout_omissions(plan, exhausted, bound, attempts, *, core_completed=None, 
         scope = bound[slot.slot_id]
         subjects = tuple(scope['subjects'])
         if (scope['stage']!=slot.stage or subjects != (tuple(t for t in slot.subjects if t in subjects)
-                if plan.core_timeout_retry_mode and slot.stage in ('A','B') else slot.subjects)):
+                if plan.core_timeout_retry_mode and slot.stage in ('A','B',DECISION) else slot.subjects)):
             raise ValueError('stage_tail_timeout_scope_drift')
         for ticker in subjects:
             if ticker in result:
@@ -282,7 +284,7 @@ def _b2_rejection_omissions(plan, rejected, bound, attempts, validate):
         slot = planned[slot_id]
         scope = bound.get(slot_id, {})
         active = attempts.get(slot_id, ())
-        if (slot.stage != 'B2' or len(slot.subjects) != 1
+        if (not is_decision(slot.stage) or len(slot.subjects) != 1
                 or scope.get('slot_id') != slot.slot_id or scope.get('stage') != slot.stage
                 or tuple(scope.get('subjects', ())) != slot.subjects or not 1 <= len(active) <= 1 + retry_limit({'policy': policy_for_plan(plan)})):
             raise ValueError('b2_semantic_omission_scope_drift')
@@ -307,20 +309,20 @@ def verify_tail_coverage(b2, plan, *, exhausted, bound, attempts, semantic_rejec
     if expected.keys() & partitioned.keys():
         raise ValueError('stage_tail_conflicting_partition_causes')
     expected.update(partitioned)
-    ordinary = {s.subjects[0] for s in plan.slots if s.stage=='B2'}
+    ordinary = {s.subjects[0] for s in plan.slots if is_decision(s.stage)}
     if b2.get('unissued',{})!=expected or set(b2['rows'])!=ordinary-set(expected):
         raise ValueError('stage_tail_final_coverage_drift')
     return expected
 
 
 def stock_slot_retry(binding, slot_id):
-    if split_core_retry(binding) and slot_stage(binding, slot_id) == 'CORE':
+    if split_core_retry(binding) and is_business(slot_stage(binding, slot_id)):
         return slot_id in binding['core_recovery_slots'] and retry_limit(binding) == 2
     return bool(binding and (slot_id in binding['b2_slots'] or all_stage_retry(binding)
-        and binding['slot_stages'].get(slot_id) in ('CORE', 'A', 'B', 'B2')))
+        and binding['slot_stages'].get(slot_id) in ('CORE', 'A', 'B', 'B2', BUSINESS, DECISION)))
 
 
-def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None, retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1):
+def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None, retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1, topology='CANONICAL_PRODUCTION'):
     """Pre-Source upper bound; actual frozen slots can only reduce this."""
     policy = retry_policy
     n = len(subjects)
@@ -334,25 +336,26 @@ def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None, retry_policy
     retries = retry_limit({'policy': policy})
     if (core_timeout_retry_mode == CORE_SINGLETON_RETRY_V2) != (policy == ALL_MODEL_STAGE_TWO_RETRY_V2 and core_timeout_retry_mode is not None):
         raise ValueError('core_retry_policy_version_mismatch')
-    return (1 + retries) * (1 + 3 * batches + n) + (retries * (n-batches) if core_timeout_retry_mode else 0)
+    model_stages(topology)  # Reject unknown topology before authorizing a budget.
+    return (1 + retries) * (1 + (batches if topology == INTEGRATED else 3 * batches) + n) + (retries * (n-batches) if core_timeout_retry_mode else 0)
 
 
 def retry_policy_limits(policy, *, plan=None):
     if policy in FULL_RETRY_POLICIES:
         if plan is not None:
             plan.validate()
-            if (plan.topology != 'CANONICAL_PRODUCTION'
+            if (plan.topology not in TOPOLOGIES
                     or len(plan.cohort.market_subjects) != 1
                     or next(iter(plan.cohort.market_subjects)) not in ('kr','us')
                     or sum(s.stage=='MARKET' for s in plan.slots)!=1
-                    or any(len(s.subjects)!=1 or len(s.security_ids)!=1 for s in plan.slots if s.stage=='B2')):
+                    or any(len(s.subjects)!=1 or len(s.security_ids)!=1 for s in plan.slots if is_decision(s.stage))):
                 raise ValueError('model_b2_retry_single_market_plan_required')
             base = len(plan.slots)
             reserves = retry_limit({'policy': policy}) * base if policy in ALL_STAGE_POLICIES else sum(s.stage=='B2' for s in plan.slots)
             if plan.core_timeout_retry_mode:
                 if policy not in ALL_STAGE_POLICIES:
                     raise ValueError('core_singleton_requires_existing_all_stage_budget')
-                reserves += retry_limit({'policy': policy}) * (len(plan.core_recovery_slots) - sum(s.stage == 'CORE' for s in plan.slots))
+                reserves += retry_limit({'policy': policy}) * (len(plan.core_recovery_slots) - sum(is_business(s.stage) for s in plan.slots))
             return base,reserves,base+reserves
         if policy in ALL_STAGE_POLICIES:
             # No fixed population or call count exists for this policy.
@@ -370,7 +373,7 @@ def b2_retry_binding(plan, policy=B2_PER_TICKER_ONE_RETRY_V1):
     plan.validate()
     if policy in ALL_STAGE_POLICIES and policy != policy_for_plan(plan):
         raise ValueError('model_retry_execution_profile_mismatch')
-    if (plan.topology != 'CANONICAL_PRODUCTION' or len(plan.cohort.market_subjects)!=1
+    if (plan.topology not in TOPOLOGIES or len(plan.cohort.market_subjects)!=1
             or (policy not in FULL_RETRY_POLICIES and list(plan.cohort.market_subjects)!=['us'])):
         raise ValueError('model_b2_retry_original_us_plan_required')
     if policy == B2_US2_DIAGNOSTIC_V1 and tuple(plan.cohort.market_subjects['us']) != ('GOOGL','MU'):
@@ -383,7 +386,7 @@ def b2_retry_binding(plan, policy=B2_PER_TICKER_ONE_RETRY_V1):
     value = dict(policy=policy, plan_sha256=plan.sha256,
         base_slots=base, maximum=maximum,
         slot_stages={s.slot_id:s.stage for s in plan.slots},
-        b2_slots={s.slot_id:s.subjects[0] for s in plan.slots if s.stage == 'B2' and len(s.subjects) == 1})
+        b2_slots={s.slot_id:s.subjects[0] for s in plan.slots if is_decision(s.stage) and len(s.subjects) == 1})
     if getattr(plan,'batch_local_dependencies',False):
         if policy not in ALL_STAGE_POLICIES:
             raise ValueError('stage_tail_requires_existing_all_stage_budget')
@@ -404,9 +407,9 @@ def validate_b2_retry_binding(value):
         base = len(value.get('slot_stages',{}))
         reserves = retry_limit({'policy': policy}) * base if policy in ALL_STAGE_POLICIES else len(value.get('b2_slots',{}))
         if split_core_retry(value):
-            reserves += retry_limit(value) * (len(value['core_recovery_slots']) - list(value['slot_stages'].values()).count('CORE'))
+            reserves += retry_limit(value) * (len(value['core_recovery_slots']) - list(value['slot_stages'].values()).count(business_stage(value)))
         maximum = base + reserves
-    b2_count = list(value.get('slot_stages',{}).values()).count('B2') if policy in ALL_STAGE_POLICIES else reserves
+    b2_count = list(value.get('slot_stages',{}).values()).count(decision_stage(value)) if policy in ALL_STAGE_POLICIES else reserves
     required = {'policy','plan_sha256','base_slots','maximum','slot_stages','b2_slots'}
     if stage_tail_retry(value):
         required.add('slot_dependencies')
@@ -418,17 +421,18 @@ def validate_b2_retry_binding(value):
             or type(value['maximum']) is not int or value['maximum'] != maximum
             or len(value['slot_stages']) != base or len(value['b2_slots']) != b2_count
             or base<1 or list(value['slot_stages'].values()).count('MARKET')!=1
-            or any(stage not in {'MARKET','CORE','A','B','B2'} for stage in value['slot_stages'].values())
+            or any(stage not in set(model_stages(binding_topology(value))) for stage in value['slot_stages'].values())
             or len(set(value['b2_slots'].values())) != b2_count
             or value['policy'] == B2_US2_DIAGNOSTIC_V1 and set(value['b2_slots'].values()) != {'GOOGL','MU'}
             or value['policy'] == B2_SR5_DIAGNOSTIC_V1 and set(value['b2_slots'].values()) != {'CRCL','HUT','TSM','WULF'}
-            or set(value['b2_slots']) != {s for s,stage in value['slot_stages'].items() if stage == 'B2'}
+            or set(value['b2_slots']) != {s for s,stage in value['slot_stages'].items() if is_decision(stage)}
             or any(not s or not t for s,t in value['b2_slots'].items())):
         raise ValueError('model_b2_per_ticker_retry_binding_invalid')
     if stage_tail_retry(value):
         stages = value['slot_stages']
         deps = value['slot_dependencies']
-        previous = {'CORE':'MARKET','A':'CORE','B':'A','B2':'B'}
+        previous = ({BUSINESS:'MARKET', DECISION:BUSINESS} if binding_topology(value) == INTEGRATED
+                    else {'CORE':'MARKET','A':'CORE','B':'A','B2':'B'})
         if (not isinstance(deps,dict) or set(deps)!=set(stages)
                 or any(not isinstance(ds,list) or
                     (ds!=[] if stages[s]=='MARKET' else
@@ -448,10 +452,10 @@ def verify_core_binding(value):
     if (set(subjects) != set(stages) or set(children) & set(stages)
             or any(len(ts) != len(set(ts)) or bool(ts) == (stages[s] == 'MARKET') for s,ts in subjects.items())
             or any(set(row) != {'parent_slot','subject','security_id','dependencies'}
-                   or stages.get(row['parent_slot']) != 'CORE' or not row['security_id']
+                   or not is_business(stages.get(row['parent_slot'])) or not row['security_id']
                    or row['dependencies'] != deps[row['parent_slot']] for row in children.values())):
         raise ValueError('core_singleton_plan_binding_invalid')
-    expected = [(s,t) for s,ts in subjects.items() if stages[s] == 'CORE' for t in ts]
+    expected = [(s,t) for s,ts in subjects.items() if is_business(stages[s]) for t in ts]
     if sorted(expected) != sorted((row['parent_slot'], row['subject']) for row in children.values()):
         raise ValueError('core_singleton_plan_subject_coverage_invalid')
 
@@ -572,7 +576,7 @@ def validate_timeout(proof, *, expected_timeout_seconds=None):
 def verify_b2_coverage(output, *, subjects, slots, exhausted, bound, attempts):
     omissions = output.get('unissued',{})
     rows = output['rows']
-    scope = {s.subjects[0]:s.slot_id for s in slots if s.stage == 'B2'}
+    scope = {s.subjects[0]:s.slot_id for s in slots if is_decision(s.stage)}
     if (set(scope) != set(subjects) or set(rows)&set(omissions) or set(rows)|set(omissions) != set(subjects)
             or set(exhausted) != {scope[t] for t in omissions}):
         raise ValueError('production_partial_b2_original_coverage_gap')
@@ -657,9 +661,26 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
             or digest(messages) != accepted_content_sha256
             or any(m.get('NO_SEND') is not True or not m.get('text') for m in messages)):
         raise ValueError('research_timeout_render_partition_drift')
-    for slot in (s for s in slots if s.stage == 'B2' and s.subjects[0] not in omitted):
+    for slot in (s for s in slots if is_decision(s.stage) and s.subjects[0] not in omitted):
         row = b2['rows'][slot.subjects[0]]
         result = row['result']
+        if slot.stage == DECISION:
+            receipt = row.get('render_receipt', {})
+            expected = dict(slot_id=slot.slot_id,
+                payload_sha256=journal['bound'][slot.slot_id]['payload_sha256'],
+                raw_sha256=journal['accepted'][slot.slot_id])
+            if (result['status'] != 'PASS' or result['ticker'] != slot.subjects[0]
+                    or result.get('integrated_execution') != expected
+                    or receipt.get('model_stage') != DECISION
+                    or receipt.get('model_dispatch_authority') is not False
+                    or receipt.get('separate_b2_model_call') is not False
+                    or receipt.get('integrated_slot_id') != expected['slot_id']
+                    or receipt.get('integrated_payload_sha256') != expected['payload_sha256']
+                    or receipt.get('integrated_raw_sha256') != expected['raw_sha256']
+                    or result.get('render_receipt_sha256') != digest(receipt)
+                    or result['request_sha256'] != receipt.get('request_sha256')):
+                raise ValueError('research_integrated_accepted_decision_drift')
+            continue
         if (result['status'] != 'PASS' or result['ticker'] != slot.subjects[0]
                 or result['request_sha256'] != journal['bound'][slot.slot_id]['payload_sha256']
                 or result['attempts'][-1]['raw_sha256'] != journal['accepted'][slot.slot_id]):
@@ -668,6 +689,9 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
 
 def read_no_send_partition(cycle, *, plan, invocation_journal, archived=False):
     """Cold integrity readback of validated stage artifacts; no live Owner is issued."""
+    if plan.topology == INTEGRATED:
+        from app.services.integrated_readback import read_integrated_partition
+        return read_integrated_partition(cycle, plan=plan, invocation_journal=invocation_journal)
     from app.services.model_invocation_journal import read_invocation_journal
     from app.services.production_b2_execution import verify_accepted_artifact
     from app.services.research_artifact_budget import plain_path

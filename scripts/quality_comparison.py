@@ -35,7 +35,9 @@ def parser():
     prepare.add_argument('--consumer-wrapper-observation',
                          help='Existing operator readback of the installed wrapper queue binding')
     prepare.add_argument('--mode',choices=('FULL','STAGE'),default='FULL')
-    prepare.add_argument('--through-stage',choices=run.MODEL_STAGES)
+    prepare.add_argument('--analysis-topology', choices=('CANONICAL_PRODUCTION','INTEGRATED_ANALYSIS_V1'),
+                         default='CANONICAL_PRODUCTION')
+    prepare.add_argument('--through-stage',choices=(*run.MODEL_STAGES,'BUSINESS_CORE','INVESTMENT_DECISION'))
     prepare.add_argument('--subjects',nargs='+',dest='selected_subjects')
     for action in ('preflight','execute'):
         command = sub.add_parser(action, help=('Observe Mac gates without a model call' if action == 'preflight'
@@ -52,6 +54,9 @@ def parser():
     for name in ('baseline-root','candidate-root','output-root'):
         compare.add_argument('--'+name,required=True)
     compare.add_argument('--metadata',required=True,help='JSON metadata file including mode and execution_kind')
+    readback = sub.add_parser('readback', help='Verify recorded stage and physical-call evidence without execution')
+    for name in ('cycle', 'comparison-plan', 'invocation-journal', 'output'):
+        readback.add_argument('--'+name, required=True)
     return p
 
 
@@ -76,6 +81,18 @@ def main(argv=None):
         args.pop('enable_model_calls',None)
         result = asyncio.run(run.execute(args['configuration'],
             expected_configuration_sha256=args['configuration_sha256'],preflight_only=action == 'preflight'))
+    elif action == 'readback':
+        from app.services.model_execution_plan import ModelExecutionPlan
+        from app.services.model_timeout_retry import read_no_send_partition
+        cycle = run._path(args['cycle'])
+        journal = run._path(args['invocation_journal'])
+        saved = run._json(args['comparison_plan'])
+        plan = ModelExecutionPlan.from_dict(saved['model_plan'])
+        output = run._isolation(args['output'], originals=(cycle, journal.parent))
+        result = read_no_send_partition(cycle, plan=plan, invocation_journal=journal, archived=True)
+        result.update(read_only=True, model_calls_during_readback=0, financial_calls_during_readback=0,
+            plan_sha256=plan.sha256, NO_SEND=True)
+        durable_json(output, result, exclusive=True)
     elif action == 'render':
         from app.services.quality_comparison_render import render_preserved
         from app.services.quality_comparison_origin import origin_record
