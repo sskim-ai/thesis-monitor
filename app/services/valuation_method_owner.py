@@ -404,9 +404,12 @@ def _b2_catalog(bundle, model_input):
     claims.update(r['claim_ref'] for r in model_input.get('active_risk_context', ()))
     observations = {r['ref_id'] for r in model_input.get('economic_context', {}).get('observations', ())}
     descriptions = {r['ref_id']: r for r in bundle['inputs']['business_descriptions']}
+    integrated_source = (bundle['inputs'].get('assumption_stage') == 'BUSINESS_CORE'
+        and bundle['inputs'].get('source_business_evidence_version') == 'business-source-observations-v1')
     typed['evidence'] = [row for row in typed['evidence'] if row.ref_id in claims or (
-        row.ref_id.startswith('economic-assessment:') and row.ref_id in descriptions
-        and set(descriptions[row.ref_id]['source_refs']) <= observations)]
+        (row.ref_id.startswith('economic-assessment:')
+         or integrated_source and row.ref_id.startswith('source-business:'))
+        and row.ref_id in descriptions and set(descriptions[row.ref_id]['source_refs']) <= observations)]
     blocked = {ref for row in model_input.get('typed_current_blockers', ())
                for ref in row.get('affected_metric_refs', ())}
     typed['denominators'] = [row for row in typed['denominators']

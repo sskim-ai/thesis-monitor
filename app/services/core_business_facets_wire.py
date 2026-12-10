@@ -73,7 +73,7 @@ def verify_request(stage, request, internal):
     projection = request.get('output_projection')
     if projection is None:
         return None
-    if stage != 'CORE' or not isinstance(projection, dict) or projection.get('contract') != CONTRACT:
+    if stage not in ('CORE', 'BUSINESS_CORE') or not isinstance(projection, dict) or projection.get('contract') != CONTRACT:
         raise ValueError('core_facet_output_projection_contract')
     wire, receipt = project_schema(internal)
     if (projection != receipt.get('output_projection')

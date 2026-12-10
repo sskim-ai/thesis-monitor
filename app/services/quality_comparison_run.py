@@ -234,19 +234,21 @@ finally:
     return observed
 
 
-def prepare_live(*, manifest_path, configuration_path, regular_configuration, output_root,
+def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, configuration_path, regular_configuration, output_root,
                  test_id, not_before, deadline, mode='FULL', through_stage=None, selected_subjects=None,
                  mcp_source, mcp_python, policy, consumer_pid, job_root, base_catalog,
                  consumer_wrapper_observation=None):
     """Prepare a concrete opt-in local plan. This never executes a model."""
     from app.jobs.unified_market_snapshot import read_local_configuration
+    from app.services.analysis_topology import model_stages, INTEGRATED
+    stages = model_stages(analysis_topology)
     manifest_path = _path(manifest_path)
     manifest = _json(manifest_path)
     _require(manifest.get('contract') == CONTRACT and manifest.get('model_dispatch_authority') is False,
              'verified_inspection_required')
     market = manifest['origin']['market']
     config = read_local_configuration(regular_configuration, market)
-    _require(mode in ('FULL', 'STAGE') and ((mode == 'STAGE' and through_stage in MODEL_STAGES)
+    _require(mode in ('FULL', 'STAGE') and ((mode == 'STAGE' and through_stage in stages)
              or (mode == 'FULL' and through_stage is None)), 'mode_stage_mismatch')
     _require(re.fullmatch(r'qc-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}', test_id) is not None,
              'new_qc_test_id_required')
@@ -271,6 +273,8 @@ def prepare_live(*, manifest_path, configuration_path, regular_configuration, ou
         regular_configuration_sha256=_pin(regular_configuration), candidate=candidate,
         output_root=str(output), not_before=not_before, deadline=deadline,
         selected_subjects=selected_subjects, schedule=schedule, queue=queue, NO_SEND=True)
+    if analysis_topology == INTEGRATED:
+        document['analysis_topology'] = analysis_topology
     durable_json(path, document, exclusive=True)
     return dict(status='PREPARED_NOT_EXECUTED', configuration=str(path),
         configuration_sha256=_pin(path), mode=mode, through_stage=through_stage,
@@ -283,10 +287,15 @@ def _read_live(configuration, expected_configuration_sha256):
     keys = {'contract','enabled','mode','through_stage','manifest','manifest_sha256','test_id',
         'regular_configuration','regular_configuration_sha256','candidate','output_root','not_before',
         'deadline','selected_subjects','schedule','queue','NO_SEND'}
+    from app.services.analysis_topology import model_stages, INTEGRATED
+    stages = model_stages(cfg.get('analysis_topology', 'CANONICAL_PRODUCTION'))
+    if 'analysis_topology' in cfg:
+        _require(cfg['analysis_topology'] == INTEGRATED, 'explicit_integrated_topology_required')
+        keys.add('analysis_topology')
     _require(set(cfg) == keys and cfg['contract'] == CONTRACT and cfg['enabled'] is True
              and cfg['NO_SEND'] is True and _pin(configuration) == expected_configuration_sha256,
              'explicit_current_execution_configuration_required')
-    _require(cfg['mode'] in ('FULL','STAGE') and ((cfg['mode'] == 'STAGE' and cfg['through_stage'] in MODEL_STAGES)
+    _require(cfg['mode'] in ('FULL','STAGE') and ((cfg['mode'] == 'STAGE' and cfg['through_stage'] in stages)
              or (cfg['mode'] == 'FULL' and cfg['through_stage'] is None)), 'mode_stage_mismatch')
     _require(re.fullmatch(r'qc-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}', cfg['test_id']) is not None,
              'new_qc_test_id_required')
@@ -366,7 +375,7 @@ def _prepared_source(cfg, config, origin, deadline, configuration_sha256):
         with archived_owned_read(origin, subjects=selected, approval=approval, execution_generation=execution):
             source, owner, cohort = admit_quality_comparison_source(origin=origin,approval=approval,
                 execution_generation=execution,selected_subjects=cfg['selected_subjects'],enabled=True)
-            plan = compile_model_plan(cohort,topology='CANONICAL_PRODUCTION',batch_local_dependencies=True,
+            plan = compile_model_plan(cohort,topology=cfg.get('analysis_topology','CANONICAL_PRODUCTION'),batch_local_dependencies=True,
                 core_timeout_retry_mode=config.core_timeout_retry_mode,execution_profile='SOL_61_HIGH_EXECUTION_V2')
             yield source, owner, cohort, plan, approval
     finally:
@@ -505,7 +514,7 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
             child = MarketResearchChild(plan,owner,include_summary=not research,
                 summary_presentation_version='regular-action-summary-v6' if not research else None)
             maximum = roster_model_ceiling(selected,core_timeout_retry_mode=config.core_timeout_retry_mode,
-                retry_policy=config.model_execution_policy)
+                retry_policy=config.model_execution_policy,topology=plan.topology)
             ledger = SelectedRunLedger(path=output/'campaign.jsonl',approval=approval,master_id=master,
                 children={market:dict(generation=cohort.source_generation,execution_generation=execution,subjects=selected)},
                 provider_caps={},max_http=0,max_models=maximum,database_identity=None,staged_markets=True,
@@ -513,7 +522,8 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 b2_retry_policy=config.model_execution_policy,core_timeout_retry_mode=config.core_timeout_retry_mode,
                 runtime_cap=dict(endpoints=json.loads(config.endpoint_rules.read()),market_subjects={'us':[],'kr':[]},
                                  stop_on_first_external_failure=True),quality_origin=origin,
-                quality_selected_subjects=cfg['selected_subjects'],quality_through_stage=cfg['through_stage'])
+                quality_selected_subjects=cfg['selected_subjects'],quality_through_stage=cfg['through_stage'],
+                analysis_topology=plan.topology)
             ledger.admit_quality_source(child)
             ledger.bind_model_plan(child)
             runtime = output/'model-runtime'

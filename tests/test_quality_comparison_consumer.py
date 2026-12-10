@@ -58,6 +58,35 @@ def test_wrapper_route(tmp_path):
     assert verify_consumer_binding(command, **args) == args['wrapper']
 
 
+@pytest.mark.parametrize('drift', [None, 'foreign_launcher', 'extra_argument'])
+def test_framework_launcher_requires_same_version_and_exact_tail(tmp_path, drift):
+    command, args, *_ = fixture(tmp_path)
+    version = tmp_path / 'Python.framework/Versions/3.11'
+    target = version / 'bin/python3.11'
+    target.parent.mkdir(parents=True)
+    target.touch()
+    python = Path(args['python'])
+    python.parent.mkdir(parents=True)
+    python.symlink_to(target)
+    launcher = version / 'Resources/Python.app/Contents/MacOS/Python'
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    if drift == 'foreign_launcher':
+        launcher = tmp_path / 'Python.framework/Versions/3.12' / launcher.relative_to(version)
+        launcher.parent.mkdir(parents=True)
+        launcher.touch()
+    command = str(launcher).encode() + command[len(str(python)):]
+    if drift == 'extra_argument':
+        command = command.rstrip() + b' --unobserved\n'
+    args['expected']['command_sha256'] = sha256(command).hexdigest()
+    args['wrapper']['command_sha256'] = args['expected']['command_sha256']
+    if drift is None:
+        assert verify_consumer_binding(command, **args) == args['wrapper']
+    else:
+        with pytest.raises(ValueError, match='consumer_wrapper_live_command_mismatch'):
+            verify_consumer_binding(command, **args)
+
+
 @pytest.mark.parametrize('field', ['pid', 'command_sha256', 'shared_lease_path', 'policy_path',
                                     'policy_sha256', 'job_root', 'base_catalog', 'base_catalog_sha256'])
 def test_wrong_wrapper_binding_denied(tmp_path, field):
