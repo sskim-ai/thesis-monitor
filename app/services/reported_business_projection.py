@@ -155,9 +155,13 @@ def projection_for_fact(stock, fact, *, ticker, packet_id, assessment_date, mark
     _require(isinstance(envelope, dict) and set(envelope) == {"payload", "signature"},
              "business_projection_envelope_shape")
     payload = envelope["payload"]
-    _require(os.getpid() == _PID and isinstance(envelope["signature"], str)
-             and hmac.compare_digest(envelope["signature"], _signature(payload)),
-             "business_projection_unissued_or_changed")
+    live = (os.getpid() == _PID and isinstance(envelope["signature"], str)
+            and hmac.compare_digest(envelope["signature"], _signature(payload)))
+    if not live:
+        from app.services.quality_comparison_owned_read import permits_archived_envelope
+        _require(permits_archived_envelope(stock, fact, kind='business', ticker=ticker,
+            packet_id=packet_id, assessment_date=assessment_date, market=market),
+            "business_projection_unissued_or_changed")
     _require(payload["contract"] in {CONTRACT, ISSUER_CONTRACT} and payload["stock_sha256"] == _stock_hash(stock)
              and payload["packet_id"] == packet_id and payload["assessment_date"] == assessment_date,
              "business_projection_native_binding")

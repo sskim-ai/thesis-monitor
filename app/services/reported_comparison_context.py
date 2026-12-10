@@ -330,9 +330,13 @@ def context_for_fact(stock, fact, *, ticker, packet_id, assessment_date):
     _require(isinstance(envelope, dict) and set(envelope) == {"payload", "signature"},
              "comparison_envelope_closed_shape")
     payload = envelope["payload"]
-    _require(os.getpid() == _PID and isinstance(envelope["signature"], str)
-             and hmac.compare_digest(envelope["signature"], _signature(payload)),
-             "comparison_unissued_or_changed_context")
+    live = (os.getpid() == _PID and isinstance(envelope["signature"], str)
+            and hmac.compare_digest(envelope["signature"], _signature(payload)))
+    if not live:
+        from app.services.quality_comparison_owned_read import permits_archived_envelope
+        _require(permits_archived_envelope(stock, fact, kind='comparison', ticker=ticker,
+            packet_id=packet_id, assessment_date=assessment_date),
+            "comparison_unissued_or_changed_context")
     _require(payload["contract"] == CONTRACT and payload["ticker"] == ticker
              and payload["packet_id"] == packet_id and payload["assessment_date"] == assessment_date
              and payload["stock_sha256"] == _stock_identity(stock),
