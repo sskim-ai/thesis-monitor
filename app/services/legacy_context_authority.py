@@ -90,7 +90,12 @@ def verify_legacy_context(context: BaseModel, *, scope="CORE_CONTEXT", fixture_c
     if contains_fixture_provenance(context):
         raise ValueError("test_only_fixture_not_production_authority")
     if isinstance(seal, OwnedEvidenceDerivativeSeal):
-        verify_owned_derivative(context, scope=scope)
+        try:
+            verify_owned_derivative(context, scope=scope)
+        except ValueError:
+            from app.services.quality_comparison_owned_read import permits_archived_owned
+            if not permits_archived_owned(context, scope=scope):
+                raise
         return
     if not isinstance(seal, LegacyContextSeal):
         raise ValueError("legacy_context_backend_seal_required")
@@ -98,4 +103,6 @@ def verify_legacy_context(context: BaseModel, *, scope="CORE_CONTEXT", fixture_c
     if (seal.owner_lifetime != _OWNER_LIFETIME or seal.scope != scope
             or not hmac.compare_digest(seal.payload_sha256, identity)
             or not hmac.compare_digest(seal.signature, _signature(identity, scope))):
-        raise ValueError("legacy_context_backend_seal_mismatch")
+        from app.services.quality_comparison_owned_read import permits_archived_owned
+        if not permits_archived_owned(context, scope=scope):
+            raise ValueError("legacy_context_backend_seal_mismatch")
