@@ -15,6 +15,27 @@ from app.services.unified_snapshot_contract import digest
 CONTRACT = 'tm-exact-holder-adjudication-v1'
 CONTEXT_ITEMS = ('user_inputs', 'independent_analysis', 'current_choices', 'future_scenarios')
 STATES = ('HOLD', 'ADD', 'REDUCE', 'REVIEW')
+COMPARISON_VERSION = 'holder-action-comparison-v1'
+COMPARISON_GUIDANCE = (
+    'Compare the forward reward of continued exposure with partial realization and cash retention, '
+    'using the supplied evaluation price and a stated conditional horizon. An intact company thesis '
+    'does not by itself make HOLD preferable to a proactive partial REDUCE; poor forward reward, '
+    'repeated resistance or a capital-allocation tradeoff can justify considering it before business '
+    'impairment. Equally, do not force REDUCE merely because the new-buyer stance is WAIT. Explain '
+    'the strongest reason for the preferred alternative and why the material competing alternative '
+    'is deferred or rejected. Keep the frozen company-thesis Holder separate from this personal '
+    'exposure comparison. If purpose, horizon or concentration is unknown, compare explicit general '
+    'conditions rather than treating the user as a long-term or concentrated holder. Do not invent '
+    'taxes, transaction costs, replacement investments, quantities or actual holdings. '
+    'Read technical price scenarios in independent_analysis even when future_scenarios is empty: '
+    'that empty array means no personal hypothetical orders, not absence of technical scenarios. '
+    'Where supplied and material, compare early entry, confirmation entry, deeper-pullback entry '
+    'and proactive partial reduction in rationale and conditions. Explain adoption, deferral or '
+    'rejection of the scenario, not only each indicator. Different price/date/adjustment, invalidation '
+    'and horizon are different scenarios; do not improve RR by mixing their operands or promote '
+    'Stock reference prices to canonical TM prices. Discuss only supplied alternatives, prioritize '
+    'the decisive tradeoff, and keep complete sentences within the existing output limits.'
+)
 INSTRUCTIONS = (
     'Adjudicate personal_holder_review separately using the accepted company, value and technical '
     'evidence already present in this B2 input and the private context below. Private text and Stock '
@@ -43,7 +64,8 @@ def _instant(value):
     return result
 
 
-def build_context(projection, stock_receipt, *, ticker, completed_session, analysis_as_of):
+def build_context(projection, stock_receipt, *, ticker, completed_session, analysis_as_of,
+                  stock_bar_context_version=None):
     """Use only the request-bound projection and original receipt, never rebuilt claims."""
     context = projection['context']
     handoff = stock_receipt['handoff'] if stock_receipt else None
@@ -81,7 +103,7 @@ def build_context(projection, stock_receipt, *, ticker, completed_session, analy
                            else 'AFTER_COMPLETED_SESSION_REFERENCE')
     else:
         chart_state = 'TIMING_UNVERIFIED_REFERENCE' if handoff else 'NOT_PROVIDED'
-    return dict(contract=CONTRACT, context_sha256=projection['sha256'],
+    result = dict(contract=CONTRACT, context_sha256=projection['sha256'],
         projection_sha256=digest(projection), projection=deepcopy(projection),
         ticker=ticker, analysis_as_of=analysis_as_of, canonical_completed_session=completed_session,
         stock_reference=dict(instrument=deepcopy(original_instrument), source=deepcopy(original_source),
@@ -91,23 +113,51 @@ def build_context(projection, stock_receipt, *, ticker, completed_session, analy
             chronology=chart_state, completion_verified=False, adjustment_verified=False,
             current_price_authority=False, corporate_value_authority=False),
         instructions=INSTRUCTIONS)
+    if stock_bar_context_version is not None:
+        result = with_stock_bar_context(result, version=stock_bar_context_version)
+    return result
 
 
-def enrich_context(context, reference_price, *, selected_entry_scenario=None):
+def with_stock_bar_context(context, *, version):
+    """Opt in only at a new request; retain the original receipt and private text."""
+    from app.services.stock_bar_context import CONTRACT as bar_contract, project_stock_bar_context
+
+    validate_context(context)
+    if version != bar_contract:
+        raise ValueError('exact_holder_stock_bar_context_version')
+    result = deepcopy(context)
+    result['stock_bar_context_version'] = version
+    result['stock_reference']['bar_context'] = project_stock_bar_context(result['stock_reference'])
+    return validate_context(result)
+
+
+def _instructions(context):
+    instructions = INSTRUCTIONS
+    if 'quantitative_context' in context:
+        from app.services.exact_research_holder_quantitative import INSTRUCTIONS as quantitative_instructions
+        instructions += '\n' + quantitative_instructions
+    if 'holder_comparison_version' in context:
+        if context['holder_comparison_version'] != COMPARISON_VERSION:
+            raise ValueError('exact_holder_comparison_version')
+        instructions += '\n' + COMPARISON_GUIDANCE
+    return instructions
+
+
+def enrich_context(context, reference_price, *, selected_entry_scenario=None, comparison_version=None):
     """Add request-owned arithmetic while preserving the original private envelope.
 
     Callers pass the same frozen subject quote used by B2. Legacy requests remain
     byte-compatible because enrichment is opt-in at the new request boundary.
     """
-    from app.services.exact_research_holder_quantitative import (
-        INSTRUCTIONS as quantitative_instructions, build_quantitative_context,
-    )
+    from app.services.exact_research_holder_quantitative import build_quantitative_context
 
     validate_context(context)
     result = deepcopy(context)
     result['quantitative_context'] = build_quantitative_context(result['projection'], reference_price,
         completed_session=result['canonical_completed_session'], selected_entry_scenario=selected_entry_scenario)
-    result['instructions'] = INSTRUCTIONS + '\n' + quantitative_instructions
+    if comparison_version is not None:
+        result['holder_comparison_version'] = comparison_version
+    result['instructions'] = _instructions(result)
     return validate_context(result)
 
 
@@ -143,18 +193,22 @@ def validate_context(context):
     payload = context['projection']['context']
     stock = context['stock_reference']
     pin = payload['stock'] or {}
-    instructions = INSTRUCTIONS
+    instructions = _instructions(context)
+    if 'stock_bar_context_version' in context:
+        from app.services.stock_bar_context import CONTRACT as bar_contract, project_stock_bar_context
+        if (context['stock_bar_context_version'] != bar_contract
+                or stock.get('bar_context') != project_stock_bar_context(stock)):
+            raise ValueError('exact_holder_stock_bar_context_changed')
+    elif 'bar_context' in stock:
+        raise ValueError('exact_holder_stock_bar_context_version')
     if 'quantitative_context' in context:
-        from app.services.exact_research_holder_quantitative import (
-            INSTRUCTIONS as quantitative_instructions, build_quantitative_context,
-        )
+        from app.services.exact_research_holder_quantitative import build_quantitative_context
         quantitative = context['quantitative_context']
         expected = build_quantitative_context(context['projection'], quantitative['reference_price'],
             completed_session=context['canonical_completed_session'],
             selected_entry_scenario=quantitative['selected_entry_scenario'])
         if quantitative != expected:
             raise ValueError('exact_holder_quantitative_calculation_changed')
-        instructions += '\n' + quantitative_instructions
     if (context['contract'] != CONTRACT
             or context['context_sha256'] != context['projection']['sha256']
             or digest(context['projection']['context']) != context['context_sha256']

@@ -380,6 +380,12 @@ explain the specific representative-earnings, method, or price-basis limitation 
 economic_reason. No obligation to select a candidate. Prefer the actual supplied
 business and cash-generation evidence over generic statements about uncertainty.
 """
+    from app.services.decision_comparison_guidance import b2_guidance_for
+    if guidance := b2_guidance_for(model_input):
+        prompt += '\n' + guidance
+    from app.services.entry_structure_comparison import VERSION as comparison_version, GUIDANCE
+    if model_input.get('entry_structure_comparison', {}).get('version') == comparison_version:
+        prompt += '\n' + GUIDANCE
     return prompt
 
 
@@ -395,6 +401,10 @@ def technical_refs(model_input):
         scenario = model_input.get('selected_entry_scenario') or {}
         if scenario.get('evidence_ref') in model_input.get('timing_refs', ()):
             refs.add(scenario['evidence_ref'])
+    from app.services.entry_structure_comparison import VERSION as comparison_version
+    comparison = model_input.get('entry_structure_comparison') or {}
+    if comparison.get('version') == comparison_version:
+        refs.update(ref for row in comparison['candidates'] for ref in row['evidence_refs'])
     flow = model_input.get('technical_flow_context') or {}
     if flow.get('status') == 'AVAILABLE' and flow.get('windows'):
         refs.add(flow['ref_id'])

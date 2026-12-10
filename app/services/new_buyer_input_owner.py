@@ -581,6 +581,8 @@ def build_request(*, settings, context, accepted, core, pass_a, source_generatio
     subject['entry_execution_context'] = bind_subject(subject, context)
     if subject.get('native_technical_context', {}).get('comparison_version') == 1:
         subject['technical_structure_context'] = technical_structure_context(context, selected, scenario)
+        from app.services.entry_structure_comparison import build_context as compare_structures
+        subject['entry_structure_comparison'] = compare_structures(context, subject)
     if 'economic_context' in context:
         subject['economic_context'] = deepcopy(context['economic_context'])
         economic = subject['economic_context']
