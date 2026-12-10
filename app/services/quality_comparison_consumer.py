@@ -21,6 +21,24 @@ def _pair(command, flag, value):
     return re.search(pattern, command) is not None
 
 
+def _same_wrapper_command(command, argv):
+    actual = command.strip()
+    if actual == ' '.join(argv).encode():
+        return True
+    # The macOS framework shim can exec its app binary without changing argv[1:].
+    try:
+        interpreter = Path(argv[0]).resolve(strict=True)
+        version = interpreter.parent.parent
+        if (interpreter.parent.name != 'bin' or version.parent.name != 'Versions'
+                or version.parent.parent.name != 'Python.framework'
+                or interpreter.name != 'python' + version.name):
+            return False
+        launcher = version / 'Resources/Python.app/Contents/MacOS/Python'
+        return launcher.is_file() and actual == ' '.join([str(launcher), *argv[1:]]).encode()
+    except (OSError, RuntimeError):
+        return False
+
+
 def verify_consumer_binding(command, *, expected, source, python, wrapper, pin, plain_path):
     """Use real process args, or the existing operator's resolved wrapper readback.
 
@@ -55,7 +73,7 @@ def verify_consumer_binding(command, *, expected, source, python, wrapper, pin, 
              and definition_path.name == str(spec.get('Label')) + '.plist',
              'consumer_wrapper_definition_mismatch')
     # Match the full installed wrapper invocation, not just a script basename.
-    _require(command.strip() == ' '.join(argv).encode(), 'consumer_wrapper_live_command_mismatch')
+    _require(_same_wrapper_command(command, argv), 'consumer_wrapper_live_command_mismatch')
     _require(argv.count('--serve') == 1 and all(argv.count(k) == 1 and
              argv.index(k) + 1 < len(argv) and argv[argv.index(k) + 1] == str(v)
              for k, v in common.items()), 'consumer_wrapper_definition_mismatch')
