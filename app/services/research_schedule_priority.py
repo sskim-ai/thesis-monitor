@@ -112,6 +112,7 @@ def _calendar(row, starts):
         days = row["weekdays"]
         hour, minute = row["hour"], row["minute"]
         duration = row.get("reservation_seconds", DEFAULT_RESERVATION_SECONDS)
+        lead = row.get("reservation_lead_seconds", 0)
         kind, market = row.get("kind"), row.get("market")
         if (not isinstance(days, list) or not days
                 or any(type(day) is not int or not 0 <= day <= 6 for day in days)
@@ -119,6 +120,8 @@ def _calendar(row, starts):
                 or type(minute) is not int or not 0 <= minute < 60
                 or type(duration) is not int or duration <= 0
                 or kind not in {None, "regular", "preopen", "stock_screener", "us_listing_master"}
+                or ("reservation_lead_seconds" in row
+                    and (kind != "preopen" or type(lead) is not int or not 0 <= lead < 86400))
                 or kind in {"regular", "preopen"} and market not in {"kr", "us"}
                 or "run_root" in row and (kind != "regular" or not isinstance(row["run_root"], str)
                     or not Path(row["run_root"]).is_absolute() or ".." in Path(row["run_root"]).parts)):
@@ -357,18 +360,20 @@ def protected_boundary(policy, *, starts, ends):
         if row.get("kind") == "stock_screener" and "stock_runtime" in row:
             boundary = min(boundary, _stock_boundary(row, starts, boundary))
             continue
+        lead = timedelta(seconds=row.get("reservation_lead_seconds", 0))
         for trigger in triggers:
+            begin = trigger - lead
             finish = trigger + duration
-            if finish <= starts or trigger >= boundary:
+            if finish <= starts or begin >= boundary:
                 continue
             session = _session(row, trigger)
             if session is None:
                 continue
-            if trigger <= starts:
+            if begin <= starts:
                 if not _regular_finished(row, session):
                     boundary = starts
             else:
-                boundary = min(boundary, trigger)
+                boundary = min(boundary, begin)
     for row in windows:
         try:
             begin, finish = (_aware(row[key]) for key in ("starts_at", "ends_at"))

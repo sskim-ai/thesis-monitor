@@ -105,6 +105,44 @@ def test_new_york_preopen_follows_dst_and_actual_duration(due):
     assert _boundary(row, end) == end + timedelta(hours=6)
 
 
+@pytest.mark.parametrize("market,zone,hour,due", [
+    ("kr", "Asia/Seoul", 7, "2026-12-11T07:30:00+09:00"),
+    ("us", "America/New_York", 8, "2026-07-07T12:30:00+00:00"),
+    ("us", "America/New_York", 8, "2026-12-04T13:30:00+00:00"),
+])
+def test_preopen_five_minute_lead_and_trailing_protection(market, zone, hour, due):
+    row = dict(timezone=zone, weekdays=[0, 1, 2, 3, 4], hour=hour, minute=30,
+               kind="preopen", market=market, reservation_seconds=300, reservation_lead_seconds=300)
+    trigger = _time(due)
+    begin, finish = trigger - timedelta(minutes=5), trigger + timedelta(minutes=5)
+    second = timedelta(seconds=1)
+    assert _boundary(row, begin - second) == begin
+    for now in (begin, trigger - second, trigger, finish - second):
+        assert _boundary(row, now) == now
+    assert _boundary(row, finish) == finish + timedelta(hours=6)
+
+
+def test_preopen_lead_does_not_reserve_market_holiday():
+    row = dict(timezone="America/New_York", weekdays=[0, 1, 2, 3, 4], hour=8, minute=30,
+               kind="preopen", market="us", reservation_seconds=300, reservation_lead_seconds=300)
+    closed = _time("2026-11-26T08:25:00-05:00")
+    assert _boundary(row, closed) == closed + timedelta(hours=6)
+
+
+@pytest.mark.parametrize("lead", [-1, True, 300.0, "300", 86400])
+def test_invalid_preopen_lead_rejected(lead):
+    row = dict(_regular(), kind="preopen", reservation_seconds=300, reservation_lead_seconds=lead)
+    with pytest.raises(ValueError, match="protected_calendar_invalid"):
+        _boundary(row, "2026-12-04T08:10:01+09:00")
+
+
+@pytest.mark.parametrize("kind", [None, "regular", "stock_screener", "us_listing_master"])
+def test_preopen_lead_not_accepted_on_other_calendars(kind):
+    row = dict(_regular(), kind=kind, reservation_lead_seconds=300)
+    with pytest.raises(ValueError, match="protected_calendar_invalid"):
+        _boundary(row, "2026-12-04T08:10:01+09:00")
+
+
 def test_previous_day_reservation_survives_midnight_and_stock_dates_do_not_recur():
     row = dict(timezone="Asia/Seoul", weekdays=[4], hour=23, minute=0,
                kind="stock_screener", dates=["2026-12-04"], reservation_seconds=7200)
@@ -161,6 +199,34 @@ def test_latest_queue_waits_past_due_and_freezes_after_terminal(request_fixture,
     assert len(called) == 1
     assert _time(called[0]["analysis_as_of"]) == queue_clock.value + timedelta(seconds=STANDING_IDENTITY_SECONDS)
     assert jobs.request_record("after-due")["execution"] == called[0]
+
+
+def test_preopen_calendar_end_does_not_release_active_shared_lease(request_fixture, queue_clock, monkeypatch):
+    jobs, _, _, lease = request_fixture
+    jobs.policy["common_research"]["markets"]["us"] = {
+        "providers": ["kiwoom", "sec_edgar"], "identity_discovery": True}
+    jobs.policy["protected_calendar"] = [dict(
+        timezone="Asia/Seoul", weekdays=[0, 1, 2, 3, 4], hour=7, minute=30,
+        kind="preopen", market="kr", reservation_seconds=300, reservation_lead_seconds=300)]
+    monkeypatch.setattr("app.services.research_jobs.datetime", worker.datetime)
+    queue_clock.value = _time("2026-12-11T07:34:59+09:00")
+    subject = dict(ticker="TEST", market="US", exchange="NASDAQ", request_id="active-preopen",
+                   intent="EXECUTE_RESEARCH")
+    assert jobs.request(subject, authenticated_ingress=True)["status"] == "QUEUED"
+    original = jobs.request_record("active-preopen")
+    calls = []
+
+    def run(request, **_kwargs):
+        calls.append(request)
+        return {"status": "PARTIAL", "missing": ["SYNTHETIC_SOURCE"]}
+
+    assert worker.drain_queue_once(jobs, shared_lease=lease, executor=run) is None
+    queue_clock.value += timedelta(seconds=1)
+    with lease.acquire():
+        assert worker.drain_queue_once(jobs, shared_lease=lease, executor=run) is None
+        assert jobs.request_record("active-preopen") == original and not calls
+    worker.drain_queue_once(jobs, shared_lease=lease, executor=run)
+    assert len(calls) == 1
 
 
 def test_dispatch_boundary_recheck_defers_without_freezing_latest(request_fixture, queue_clock, monkeypatch):
