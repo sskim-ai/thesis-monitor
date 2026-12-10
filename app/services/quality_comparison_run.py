@@ -142,7 +142,7 @@ def _origin(manifest):
 
 
 def capture_schedule(*, mcp_source, mcp_python, policy, consumer_pid, shared_lease,
-                     job_root, base_catalog, observation_path):
+                     job_root, base_catalog, observation_path, consumer_wrapper_observation=None):
     """Read the actual consumer's arguments; no launchctl or service mutation.
 
     This supports the already-running Terminal consumer as well as launchd.
@@ -154,14 +154,20 @@ def capture_schedule(*, mcp_source, mcp_python, policy, consumer_pid, shared_lea
     _require(type(consumer_pid) is int and consumer_pid > 1, 'live_consumer_pid_required')
     command = subprocess.check_output(['/bin/ps', '-p', str(consumer_pid), '-o', 'command='])
     policy_pin, catalog_pin = _pin(policy), _pin(catalog)
-    required = ('--serve', '--policy', str(policy), '--policy-sha256', policy_pin,
-                '--shared-lease', str(shared_lease), '--job-root', str(root),
-                '--base-catalog', str(catalog), '--base-catalog-sha256', catalog_pin)
-    _require(all(value.encode() in command for value in required), 'consumer_actual_arguments_mismatch')
+    from app.services.quality_comparison_consumer import verify_consumer_binding
+    expected = dict(pid=consumer_pid, command_sha256=sha256(command).hexdigest(),
+        shared_lease_path=str(shared_lease), policy_path=str(policy), policy_sha256=policy_pin,
+        job_root=str(root), base_catalog=str(catalog), base_catalog_sha256=catalog_pin)
+    wrapper = (_private(consumer_wrapper_observation)
+               if consumer_wrapper_observation is not None else None)
+    resolved_wrapper = verify_consumer_binding(command, expected=expected, source=source,
+        python=mcp_python, wrapper=wrapper, pin=_pin, plain_path=_path)
     identity = _git_identity(source)
     observation = dict(contract='tm-consumer-runtime-observation-v1', pid=consumer_pid,
         shared_lease_path=str(shared_lease), policy_path=str(policy), policy_sha256=policy_pin,
         command_sha256=sha256(command).hexdigest())
+    if resolved_wrapper is not None:
+        observation['wrapper_binding'] = resolved_wrapper
     observation_path = _path(observation_path)
     durable_json(observation_path, observation, exclusive=True)
     schedule = dict(source=str(source), commit=identity['commit'], python=str(mcp_python),
@@ -182,6 +188,20 @@ def _queue_idle(schedule, queue):
              and _pin(source/'app/services/research_jobs.py') == queue['jobs_sha256']
              and _pin(queue['base_catalog']) == queue['base_catalog_sha256'], 'installed_queue_code_changed')
     _schedule_python(schedule['python'])
+    observation_path = _path(schedule['consumer_observation'])
+    _require(_pin(observation_path) == schedule['consumer_observation_sha256'],
+             'consumer_observation_pin_changed')
+    observation = _private(observation_path)
+    if 'wrapper_binding' in observation:
+        from app.services.quality_comparison_consumer import verify_consumer_binding
+        command = subprocess.check_output(['/bin/ps', '-p', str(observation['pid']), '-o', 'command='])
+        expected = dict(pid=observation['pid'], command_sha256=observation['command_sha256'],
+            shared_lease_path=observation['shared_lease_path'], policy_path=schedule['policy'],
+            policy_sha256=schedule['policy_sha256'], job_root=str(root),
+            base_catalog=queue['base_catalog'], base_catalog_sha256=queue['base_catalog_sha256'])
+        _require(verify_consumer_binding(command, expected=expected, source=source,
+            python=schedule['python'], wrapper=observation['wrapper_binding'],
+            pin=_pin, plain_path=_path) is not None, 'consumer_wrapper_binding_changed')
     script = r'''
 import fcntl,json,os,sys
 from pathlib import Path
@@ -216,7 +236,8 @@ finally:
 
 def prepare_live(*, manifest_path, configuration_path, regular_configuration, output_root,
                  test_id, not_before, deadline, mode='FULL', through_stage=None, selected_subjects=None,
-                 mcp_source, mcp_python, policy, consumer_pid, job_root, base_catalog):
+                 mcp_source, mcp_python, policy, consumer_pid, job_root, base_catalog,
+                 consumer_wrapper_observation=None):
     """Prepare a concrete opt-in local plan. This never executes a model."""
     from app.jobs.unified_market_snapshot import read_local_configuration
     manifest_path = _path(manifest_path)
@@ -242,7 +263,8 @@ def prepare_live(*, manifest_path, configuration_path, regular_configuration, ou
     candidate = _git_identity()
     schedule, queue = capture_schedule(mcp_source=mcp_source, mcp_python=mcp_python, policy=policy,
         consumer_pid=consumer_pid, shared_lease=config.shared_lease_path, job_root=job_root,
-        base_catalog=base_catalog, observation_path=observation_path)
+        base_catalog=base_catalog, observation_path=observation_path,
+        consumer_wrapper_observation=consumer_wrapper_observation)
     document = dict(contract=CONTRACT, enabled=True, mode=mode, through_stage=through_stage,
         manifest=str(manifest_path), manifest_sha256=_pin(manifest_path), test_id=test_id,
         regular_configuration=str(_path(regular_configuration)),
