@@ -150,9 +150,12 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['prompt_version'] += '-official-current'
         model_input['schema_version'] += '-official-current'
     if step2_quality:
+        from app.services.decision_comparison_guidance import MARKER, VERSION
+        model_input[MARKER] = VERSION
         model_input['step2_quality_version'] = 1
         model_input['prompt_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX + contract.METHOD_REVIEW_PROSE_SUFFIX
         model_input['schema_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX + contract.METHOD_REVIEW_PROSE_SUFFIX
+        model_input['prompt_version'] += '-decision-comparison-v1'
     if 'technical_flow_context' in subject:
         model_input['technical_flow_context'] = deepcopy(subject['technical_flow_context'])
     if 'native_technical_context' in subject:
@@ -176,6 +179,19 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['technical_structure_context'] = deepcopy(subject['technical_structure_context'])
         model_input['prompt_version'] += '-entry-structure'
         model_input['schema_version'] += '-entry-structure-refs'
+    if step2_quality and 'entry_structure_comparison' in subject:
+        from app.services.entry_structure_comparison import VERSION as comparison_version
+        comparison = subject['entry_structure_comparison']
+        if (comparison.get('version') != comparison_version
+                or comparison.get('ticker') != subject['ticker']
+                or comparison.get('security_id') != subject['security_id']
+                or comparison.get('source_generation_id') != subject['source_generation_id']
+                or comparison.get('context_sha256') != subject['frozen_authority']['context']
+                or comparison.get('reference_price') != subject['current_price']
+                or comparison.get('selected_candidate_id') != subject['selected_tactical_candidate']):
+            raise ValueError('v2_entry_structure_comparison_binding')
+        model_input['entry_structure_comparison'] = deepcopy(comparison)
+        model_input['prompt_version'] += '-entry-comparison-v1'
     if 'economic_context' in subject:
         # A context-only observation may inform interpretation, never create
         # an eligible positive business claim or bypass an exact quality block.
@@ -287,10 +303,15 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         attach_semantic(model_input, subject['valuation_method_owner'])
     if personal_holder_context is not None:
         from app.services.exact_research_holder_review import validate_context
+        if step2_quality:
+            from app.services.exact_research_holder_review import with_stock_bar_context
+            from app.services.stock_bar_context import CONTRACT as bar_context_version
+            personal_holder_context = with_stock_bar_context(personal_holder_context, version=bar_context_version)
         if compact_wire and compact_wire_contract == compact.CONTRACT:
-            from app.services.exact_research_holder_review import enrich_context
+            from app.services.exact_research_holder_review import COMPARISON_VERSION, enrich_context
             personal_holder_context = enrich_context(personal_holder_context, subject['current_price'],
-                selected_entry_scenario=subject.get('selected_entry_scenario'))
+                selected_entry_scenario=subject.get('selected_entry_scenario'),
+                comparison_version=COMPARISON_VERSION if step2_quality else None)
         validate_context(personal_holder_context)
         if personal_holder_context['ticker'] != model_input['ticker']:
             raise ValueError('personal_holder_b2_subject_changed')

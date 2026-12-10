@@ -475,6 +475,20 @@ class ProductionMonitoringSession:
 
     def capture(self, stage_name, spec, context, schema, prompt):
         self._verify_native_source()
+        if stage_name in {'core', 'pass-b'}:
+            from app.services.decision_comparison_guidance import (
+                MARKER, VERSION, financial_guidance_for, b_guidance_for,
+            )
+            # A new prompt view only. Original source contexts and preserved
+            # request files are not rewritten or given new evidence authority.
+            context = deepcopy(context)
+            for row in context.values():
+                if isinstance(row, dict) and row.get('economic_context'):
+                    row[MARKER] = VERSION
+            if guidance := financial_guidance_for(context):
+                prompt += '\n' + guidance
+            if stage_name == 'pass-b' and (guidance := b_guidance_for(context)):
+                prompt += '\n' + guidance
         if stage_name in {'core', 'pass-a', 'pass-b'}:
             from app.services.business_quality_guidance import filing_coverage_guidance
             if guidance := filing_coverage_guidance(context):
