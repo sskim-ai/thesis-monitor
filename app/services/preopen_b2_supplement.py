@@ -77,17 +77,23 @@ def prepare_supplement(opening, market, window, base, run_root, *, now=None):
             or not base.terminal.get("child_binding", {}).get("include_summary")):
         return plan
     from app.services.preopen_recovery_plan import (
-        CONTINUATION_UNAVAILABLE, NO_SAVED_REQUEST, recovery_eligibility,
+        CONTINUATION_UNAVAILABLE, INTEGRATED_CONTINUATION_UNAVAILABLE, NO_SAVED_REQUEST, recovery_eligibility,
     )
+    from app.services.analysis_topology import INTEGRATED, LEGACY
+    integrated = base.terminal['child_binding'].get('analysis_topology', LEGACY) == INTEGRATED
     plan.recovery = recovery_eligibility(base, window, now=now)
     for ticker, row in plan.recovery['subjects'].items():
-        if row['earliest_missing_stage'] != 'B2':
+        if integrated:
+            plan.statuses[ticker] = INTEGRATED_CONTINUATION_UNAVAILABLE
+        elif row['earliest_missing_stage'] != 'B2':
             plan.statuses[ticker] = CONTINUATION_UNAVAILABLE
         elif row['original_status'] != 'B2_UNISSUED_TIMEOUT':
             plan.statuses[ticker] = NO_SAVED_REQUEST
     # A diagnostic does not become part of the immutable B2 authorization or
     # consume an opening reservation. It can be refreshed after a later read.
     durable_json(plain_path(opening/'recovery-eligibility.json'), plan.recovery)
+    if integrated:
+        return plan  # A derived B2 view never enters the saved B2 executor.
     limited = set(base.terminal["child_binding"].get("limitation_subjects", ()))
     tickers = [t for t in base.subjects if t not in limited and base.omitted.get(t, {}).get("status") == "B2_UNISSUED_TIMEOUT"]
     if not tickers:

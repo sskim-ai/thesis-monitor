@@ -221,7 +221,9 @@ class CanonicalProductionSourceBackend:
             execution_generation=execution_generation, mixed_limitations=mixed_limitations,
             batch_local_dependencies=run_ledger.identity.get('b2_retry_policy') in (
                 'ALL_MODEL_STAGE_ONE_RETRY_V1', 'ALL_MODEL_STAGE_TWO_RETRY_V2'),
-            execution_profile=('SOL_61_HIGH_EXECUTION_V2' if run_ledger.identity.get('b2_retry_policy')
+            analysis_topology=run_ledger.identity.get('analysis_topology', 'CANONICAL_PRODUCTION'),
+            execution_profile=(run_ledger.identity.get('runtime_policy') or {}).get('execution_profile') or (
+                'SOL_61_HIGH_EXECUTION_V2' if run_ledger.identity.get('b2_retry_policy')
                 == 'ALL_MODEL_STAGE_TWO_RETRY_V2' else 'SOL_61_HIGH_EXECUTION_V1'),
             **(dict(core_timeout_retry_mode=run_ledger.identity['core_timeout_retry_mode'])
                if run_ledger.identity.get('core_timeout_retry_mode') else {}),

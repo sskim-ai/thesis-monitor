@@ -295,8 +295,10 @@ class EffectiveView:
 
 def validate_supplement_detail(market, base, ticker, detail):
     from app.services.monitoring_summary import summary_message
+    from app.services.analysis_topology import LEGACY
 
     if (not base.is_current or base.status != 'PARTIAL'
+            or base.terminal.get('child_binding', {}).get('analysis_topology', LEGACY) != LEGACY
             or base.omitted.get(ticker, {}).get('status') != 'B2_UNISSUED_TIMEOUT'
             or detail.get('message_id') != ticker or detail.get('generation_id') != base.generation_id
             or detail.get('status') != 'PASS' or detail.get('NO_SEND') is not True
@@ -311,10 +313,11 @@ def validate_supplement_detail(market, base, ticker, detail):
 
 def effective_view(market, base, supplements):
     from app.services.monitoring_summary import (
-        RECOVERY_OMISSION_LABELS, TIMEOUT_OMISSION_STATUSES,
+        OMISSION_STATUSES, RECOVERY_OMISSION_LABELS, TIMEOUT_OMISSION_STATUSES,
         summary_message, summary_presentation, telegram_message_parts, verify_summary_message,
     )
     from app.services.preopen_base import _eligible_projection
+    from app.services.analysis_topology import INTEGRATED, LEGACY
 
     messages, rows = base.messages, base.rows
     originals = {m['message_id']: m for m in messages}
@@ -323,17 +326,20 @@ def effective_view(market, base, supplements):
     omitted = dict(base.omitted)
     accepted = {}
     statuses = {}
+    integrated = base.terminal.get('child_binding', {}).get('analysis_topology', LEGACY) == INTEGRATED
+    display_omissions = (OMISSION_STATUSES if integrated else
+                        TIMEOUT_OMISSION_STATUSES | RECOVERY_OMISSION_LABELS.keys())
     for ticker, item in (supplements or {}).items():
-        recoverable_omissions = TIMEOUT_OMISSION_STATUSES | RECOVERY_OMISSION_LABELS.keys()
         if (not base.is_current or not prior
-                or omitted.get(ticker, {}).get('status') not in recoverable_omissions):
+                or omitted.get(ticker, {}).get('status') not in display_omissions
+                or integrated and item.get('status') == 'RENDERED_COMPLETED'):
             continue
         statuses[ticker] = {k: item[k] for k in ('status', 'completed_at') if k in item}
         if isinstance(item.get('recovery'), dict):
             # Display only stage names; filesystem paths and backend execution
             # details are neither useful nor appropriate in a briefing.
             stage = item['recovery'].get('earliest_missing_stage')
-            if stage in {'CORE', 'A', 'B', 'B2'}:
+            if stage in {'CORE', 'A', 'B', 'B2', 'BUSINESS_CORE', 'INVESTMENT_DECISION'}:
                 statuses[ticker]['earliest_missing_stage'] = stage
         if item.get('status') != 'RENDERED_COMPLETED':
             continue
@@ -403,6 +409,8 @@ _SUPPLEMENT_STATUS = {
     'SEMANTIC_REJECT': 'B2 응답 검증 실패',
     'EARLIER_STAGE_CONTINUATION_UNAVAILABLE': '선행 분석부터 이어갈 실행 경로 미연결 · 보충 미실행',
     'B2_CONTINUATION_ADMISSION_UNAVAILABLE': '미실행 B2의 이어가기 조건 미확정 · 보충 미실행',
+    'INTEGRATED_CONTINUATION_UNAVAILABLE': '통합 분석 미완료 · 장전 자동 보충 미실행',
+    'BASE_REQUEST_EXECUTION_POLICY_MISMATCH': '기준본 모델의 실행 조건 미확보 · 보충 미실행',
 }
 
 
@@ -410,8 +418,10 @@ def _supplement_line(info, base, zone, zone_label):
     status = info['status']
     label = _SUPPLEMENT_STATUS.get(status, '처리 보류 또는 실패 (' + status + ')')
     text = '장전 보충 · ' + label
-    if info.get('earliest_missing_stage') in {'CORE', 'A', 'B', 'B2'}:
-        text += ' · 첫 미완료 ' + info['earliest_missing_stage']
+    stage_labels = {'CORE': '기업 분석', 'A': '기업 분류', 'B': '가치·가격 판단', 'B2': '최종 판단',
+                    'BUSINESS_CORE': '기업 분석', 'INVESTMENT_DECISION': '투자 판단'}
+    if info.get('earliest_missing_stage') in stage_labels:
+        text += ' · 첫 미완료 ' + stage_labels[info['earliest_missing_stage']]
     if status == 'RENDERED_COMPLETED':
         completed = datetime.fromisoformat(info['completed_at']).astimezone(zone)
         text += (f" · 완료 {completed:%m-%d %H:%M} {zone_label}"

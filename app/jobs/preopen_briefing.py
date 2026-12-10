@@ -80,11 +80,21 @@ def _supplement_runtime(config, settings, plan, clock):
         return None, 'INSUFFICIENT_PREPARATION_WINDOW'
     if settings is None:
         return None, 'MODEL_BINDING_UNAVAILABLE'
-    if any(ctx.authorization.execution_profile != _local_execution_profile(config).contract
-           for ctx in plan.contexts.values()):
+    profiles = {ctx.authorization.execution_profile for ctx in plan.contexts.values()}
+    if len(profiles) != 1:
         return None, 'BASE_REQUEST_EXECUTION_POLICY_MISMATCH'
+    contract, = profiles
+    profile = _local_execution_profile(config)
+    binding_pin = None
+    if contract != profile.contract:
+        binding_pin = getattr(config, 'preopen_model_bindings', {}).get(contract)
+        if binding_pin is None:
+            return None, 'BASE_REQUEST_EXECUTION_POLICY_MISMATCH'
+        from app.services.vnext_execution_profile import profile_from_contract
+        profile = profile_from_contract(contract)
     try:
-        binding = _local_model_binding(config)
+        binding = (_local_model_binding(config) if binding_pin is None else
+                   _local_model_binding(config, execution_profile=profile, model_binding=binding_pin))
         secrets = tuple(v.get_secret_value() if hasattr(v, 'get_secret_value') else str(v)
                         for k, v in settings.model_dump().items() if v and SECRET_KEY.search(k))
         root = _local_model_runtime(plan.frozen['invocation_run_id'], reuse_invocation=True)

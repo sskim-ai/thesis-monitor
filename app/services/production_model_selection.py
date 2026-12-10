@@ -10,6 +10,7 @@ from app.services.production_source_configuration import ProtocolFile
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import ContractModel, digest
 from app.services.vnext_execution_profile import SOL_HIGH_V1
+from app.services.analysis_execution_policy import runtime_policy_for_profile
 
 
 SelectionPolicy = Literal['PINNED', 'FOLLOW_RECOMMENDED_AT_RUN_START']
@@ -93,7 +94,7 @@ class RunModelSelection(ContractModel):
     run_binding_sha256: str = Field(pattern=SHA)
 
 
-def _inspect_recommended(configuration, *, cli_version, now):
+def _inspect_recommended(configuration, *, cli_version, now, execution_profile=SOL_HIGH_V1):
     catalog_pin = configuration.catalog
     if catalog_pin is None:
         return {}, 'MODEL_CATALOG_UNAVAILABLE'
@@ -110,7 +111,7 @@ def _inspect_recommended(configuration, *, cli_version, now):
     models = catalog.result.data
     observed.update(catalog_observed_order=tuple(row.model for row in models),
         catalog_explicit_priorities={row.model: row.priority for row in models if row.priority is not None},
-        catalog_high_supported=tuple(row.model for row in models if SOL_HIGH_V1.effort in {
+        catalog_high_supported=tuple(row.model for row in models if execution_profile.effort in {
             effort.reasoningEffort for effort in row.supportedReasoningEfforts}),
         catalog_default_flag_present=any(row.isDefault is not None for row in models))
     if catalog.source != 'APP_SERVER_MODEL_LIST':
@@ -135,21 +136,22 @@ def _inspect_recommended(configuration, *, cli_version, now):
     if recommended.model == 'latest':
         return observed, 'CONCRETE_RECOMMENDED_MODEL_REQUIRED'
     observed['catalog_candidate'] = recommended.model
-    if SOL_HIGH_V1.effort not in {effort.reasoningEffort for effort in recommended.supportedReasoningEfforts}:
+    if execution_profile.effort not in {effort.reasoningEffort for effort in recommended.supportedReasoningEfforts}:
         return observed, 'RECOMMENDED_MODEL_HIGH_UNSUPPORTED'
     if 'text' not in recommended.inputModalities:
         return observed, 'RECOMMENDED_MODEL_TEXT_UNSUPPORTED'
     # model/list doesn't qualify strict JSON Schema or the specific CLI worker.
-    if recommended.model != SOL_HIGH_V1.model:
+    if recommended.model != execution_profile.model:
         return observed, 'RECOMMENDED_MODEL_NATIVE_QUALIFICATION_MISSING'
     return observed, None
 
 
-def resolve_model_selection(run_id, binding, *, now, configuration=None):
+def resolve_model_selection(run_id, binding, *, now, configuration=None, execution_profile=SOL_HIGH_V1):
     """Use the existing validated worker binding and issue no model or metadata request."""
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}', run_id) or now.utcoffset() is None:
         raise ValueError('model_selection_run_scope_invalid')
     now = now.astimezone(timezone.utc)
+    execution_profile = runtime_policy_for_profile(execution_profile).profile
     configuration = configuration or ModelSelectionConfiguration()
     cli_version = binding['version']
     if not isinstance(cli_version, str) or not cli_version.strip():
@@ -157,12 +159,13 @@ def resolve_model_selection(run_id, binding, *, now, configuration=None):
     observed, fallback_reason = {}, None
     capability = 'QUALIFIED_PINNED_HIGH_STRICT_SCHEMA'
     if configuration.policy == 'FOLLOW_RECOMMENDED_AT_RUN_START':
-        observed, fallback_reason = _inspect_recommended(configuration, cli_version=cli_version, now=now)
+        observed, fallback_reason = _inspect_recommended(configuration, cli_version=cli_version, now=now,
+                                                        execution_profile=execution_profile)
         if fallback_reason is None:
             capability = 'RECOMMENDED_AND_QUALIFIED_HIGH_STRICT_SCHEMA'
     values = dict(run_id=run_id, selected_at=now, selection_policy=configuration.policy,
-                  configured_model=SOL_HIGH_V1.model, effective_requested_model=SOL_HIGH_V1.model,
-                  reasoning_effort=SOL_HIGH_V1.effort, cli_version=cli_version, capability_check=capability,
+                  configured_model=execution_profile.model, effective_requested_model=execution_profile.model,
+                  reasoning_effort=execution_profile.effort, cli_version=cli_version, capability_check=capability,
                   account_provider_sha256=configuration.account_provider_sha256, fallback_reason=fallback_reason,
                   **observed)
     binding_sha256 = digest(binding)
