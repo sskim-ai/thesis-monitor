@@ -1,9 +1,10 @@
-"""Version 4 Summary: concise accepted decisions, with detailed records retained.
+"""Versioned compact Summary from accepted decisions and retained method reasons.
 
 This display has no collection, model, source-admission or price-calculation role.
 Older Summary versions remain rendered by their original implementation.
 """
 from datetime import datetime
+from math import isfinite
 import re
 from zoneinfo import ZoneInfo
 
@@ -22,7 +23,7 @@ def _lead(quote, limit=170):
     return sentence if sentence.endswith(('.', '!', '?', '。', '！', '？')) and _units(sentence) <= limit else None
 
 
-def _method_line(row):
+def _method_line(row, *, method_coverage=False):
     method = row.get('economic_method') or {}
     review = row.get('price_review') or {}
     # Selected, accepted prices keep their existing display and comparison limits.
@@ -34,11 +35,73 @@ def _method_line(row):
               'PROPOSAL_EXCLUDED': '제안 검증 미통과',
               'REVIEW_SOURCE_RESTRICTED': '사용 가능한 근거 제한',
               'PROPOSAL_COMPILED': '검토 후보 미선택'}
-    reasons = [f"{names[item['method_id']]}: {states.get(item['state'], '검토 상태는 상세 참조')}"
-               for item in method.get('method_review_audit', ()) if item['method_id'] in names]
+    reasons = []
+    for item in method.get('method_review_audit', ()):
+        name = item['method_id']
+        if name not in names:
+            continue
+        state = states.get(item['state'], '검토 상태는 상세 참조')
+        if method_coverage and item['state'] == 'SOURCE_UNAVAILABLE':
+            state = '적격 FY1 EPS 미확보' if name == 'FY1_EPS_MULTIPLE' else '적격 공시 BPS 미확보'
+        reasons.append(f'{names[name]}: {state}')
     if reasons:
         return ' · '.join(reasons)
     return _value_line(row, review) or '경제 가격 미선택 · 사유는 종목 상세 참조'
+
+
+def _method_reviews(row):
+    """Quote each accepted method explanation; one unavailable family hides none.
+
+    These are already accepted reasons, not new model choices or inferred
+    suitability. Whole passages survive, including counterevidence and conditions.
+    """
+    labels = {'PRIMARY': '주 방법', 'SUPPORTING': '보조 방법',
+              'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
+    reviews = (row.get('price_review') or {}).get('methods') or {}
+    lines = []
+    for family in ('PER', 'PBR'):
+        review = reviews.get(family) or {}
+        reason = _text(review.get('reason'))
+        if reason and review.get('evidence_refs') and review.get('suitability') in labels:
+            lines.append(f"{family} 가격법 · {labels[review['suitability']]} · {reason}")
+    for review in (row.get('economic_method') or {}).get('method_review_audit', ()):
+        if review.get('state') not in {'NOT_SUITABLE', 'INSUFFICIENT_EVIDENCE'}:
+            continue
+        reason = _text(review.get('rationale'))
+        label = {'FY1_EPS_MULTIPLE': 'FY1 이익법',
+                 'BOOK_VALUE_MULTIPLE': '장부가법'}.get(review.get('method_id'))
+        if label and reason and review.get('evidence_refs'):
+            lines.append(f'{label} 미제안 근거 · {reason}')
+    return lines
+
+
+def _coverage_lines(rows):
+    """Count typed observations separately from completed model processing."""
+    count = len(rows)
+    if not count:
+        return []
+    prices = [row.get('preopen') or {} for row in rows]
+    confirmed = sum(isinstance(p.get('close'), (int, float)) and not isinstance(p['close'], bool)
+                    and isfinite(p['close']) and p['close'] > 0
+                    and bool(p.get('close_ref')) and bool(p.get('close_session'))
+                    for p in prices)
+    denied = sum(p.get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE' for p in prices)
+    lines = [f'완료가격 확인 {confirmed}/{count} · 가격 사용 제한 {denied}/{count}'
+             + (f' · 가격 범위 미확인 {count - confirmed - denied}/{count}'
+                if confirmed + denied < count else '')]
+    periods = [((row.get('source_quality') or {}).get('technical') or {}).get('periods')
+               for row in rows]
+    observed = [value for value in periods if value]
+    limited = sum(any(p['status'] != 'AVAILABLE' or not p['usable_indicator_count']
+                      or p['usable_indicator_count'] < p['indicator_count']
+                      for p in value) for value in observed)
+    if observed:
+        lines.append(f'기술지표 일부 또는 전체 제한 {limited}/{len(observed)}'
+                     + (f' · 지표 범위 미확인 {count - len(observed)}' if len(observed) < count else '')
+                     + ' · 처리 완료와 자료 범위는 별도')
+    else:
+        lines.append(f'기술지표 범위 미확인 {count}/{count} · 처리 완료와 자료 범위는 별도')
+    return lines
 
 
 def _technical(row):
@@ -75,7 +138,8 @@ def _technical_limits(row):
     return ' · '.join(parts) if parts else None
 
 
-def render(*, market, completed, cutoff, rows, context, market_message, omission_labels):
+def render(*, market, completed, cutoff, rows, context, market_message, omission_labels,
+           method_coverage=False):
     stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
     done = [row for row in rows if row['status'] == 'COMPLETE']
     limited = [row for row in rows if row['status'] == 'UNKNOWN_LIMIT']
@@ -88,6 +152,8 @@ def render(*, market, completed, cutoff, rows, context, market_message, omission
         f'일반 분석 완료 {len(done)} · 제한 분석 {len(limited)} · 미발행 {len(pending)} / 전체 {len(rows)}',
         f"신규 검토 {counts['REVIEW_NOW']} · 조건부 {counts['CONDITIONAL']} · 대기 {counts['WAIT']} · 회피 {counts['AVOID']}",
         f'경제적 매력 있음 {attractive}종목 · 실제 진입 조건과 별도 판단', '']
+    if method_coverage:
+        lines[3:3] = _coverage_lines(done)
     view = context['market_view']
     market_line = '시장 · ' + _MARKET_REGIME[view['regime']]
     if breadth := _lead(view.get('breadth')):
@@ -112,7 +178,9 @@ def render(*, market, completed, cutoff, rows, context, market_message, omission
             lines.append('판단 · ' + lead)
         if technical := _technical(row):
             lines.append('가격 조건 · ' + technical)
-        lines.append('가치 · ' + _method_line(row))
+        lines.append('가치 · ' + _method_line(row, method_coverage=method_coverage))
+        if method_coverage:
+            lines.extend(_method_reviews(row))
         if limits := _technical_limits(row):
             lines.append('자료 제한 · ' + limits + ' · 상세 참조')
         if row.get('financial_limitation'):

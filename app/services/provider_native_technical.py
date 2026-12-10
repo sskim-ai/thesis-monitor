@@ -28,6 +28,7 @@ INDICATORS = ('MA33','MA111','MA144','MA222','MA288',
     'MACD_OSC_20_40_9','MACD_OSC_40_80_9','MACD_OSC_80_160_9','MACD_OSC_320_640_9',
     'VOLUME_MA20','VOLUME_RATIO_20','RETURN_20D','RETURN_60D','DRAWDOWN_52W')
 FORMULA_VERSION = 'ohlcv-analyst-native-38-v1'
+DEPENDENCY_SCOPE = 'owned-native-dependency-scope-v1'
 FORMULAS = dict(RSI14='rolling-simple-gain-loss-14; NOT Wilder',
     MACD='EMA adjust=False 12/26/9; provider seed',
     BB='rolling mean and sample std ddof=1; exact field period/multiplier',
@@ -297,7 +298,8 @@ def build_provider_native_view(*, ticker, market, periods, cutoff,
     return provisional.model_copy(update={'view_sha256':digest(provisional.model_dump(mode='json',exclude={'view_sha256'}))})
 
 
-def build_owned_provider_native_view(*, ticker, market, periods, native_indicators, cutoff):
+def build_owned_provider_native_view(*, ticker, market, periods, native_indicators, cutoff,
+                                    native_dependency_scope=None):
     """Project already-owned indicator artifacts onto the existing completed view.
 
     The stock acquisition owner validates each separate artifact against its
@@ -307,6 +309,8 @@ def build_owned_provider_native_view(*, ticker, market, periods, native_indicato
     """
     from app.services.ohlcv_provider_integrity_service import inspect_normalized_ohlcv_rows
 
+    if native_dependency_scope not in (None, DEPENDENCY_SCOPE):
+        raise ValueError('native_dependency_scope_unknown')
     if not isinstance(native_indicators, Mapping) or set(native_indicators) - set(MAX_COUNTS):
         raise ValueError('native_indicator_timeframe_mapping_invalid')
     output = {}
@@ -325,8 +329,23 @@ def build_owned_provider_native_view(*, ticker, market, periods, native_indicato
         last_date = str(selected[-1]['date'])[:10] if selected else None
         reasons = []
         structural = {'INVALID_BAR_DATE', 'DUPLICATE_TIMESTAMP', 'DUPLICATE_CONFLICT', 'BAR_TIMESTAMP_ORDERING'}
-        valid_source = not any(issue.bar_date is None or issue.violation.value in structural
-            or last_date is None or issue.bar_date <= last_date for issue in inspection.issues)
+        relevant_issues = [issue for issue in inspection.issues
+            if issue.bar_date is None or issue.violation.value in structural
+            or last_date is None or issue.bar_date <= last_date]
+        # The pinned 38-field producer uses close and volume, never open/high/low.
+        # An open-versus-range relation alone does not taint those inputs. Keep
+        # the source anomaly and all bar/ATR/SR checks; copy the owned values
+        # only. Unknown schemas, close/volume errors and structural faults retain
+        # the legacy denial. Old frozen Sources have no scope marker.
+        unused_open_relations = {'HIGH_LT_OPEN', 'LOW_GT_OPEN'}
+        scoped = (native_dependency_scope == DEPENDENCY_SCOPE
+            and isinstance(artifact, Mapping)
+            and artifact.get('indicator_schema') == FORMULA_VERSION)
+        ignored = [issue for issue in relevant_issues
+            if scoped and issue.violation.value in unused_open_relations]
+        valid_source = not any(issue not in ignored for issue in relevant_issues)
+        if ignored:
+            reasons.append('NATIVE_SOURCE_UNUSED_OPEN_RELATION_ANOMALY_PRESERVED')
         if not valid_source:
             reasons.append('NATIVE_INDICATOR_SOURCE_ROWS_INVALID')
         if artifact is not None:

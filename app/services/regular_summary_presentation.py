@@ -10,9 +10,12 @@ REGULAR_ACTION_SUMMARY = 'regular-action-summary-v1'
 REGULAR_ACTION_SUMMARY_V2 = 'regular-action-summary-v2'
 REGULAR_ACTION_SUMMARY_V3 = 'regular-action-summary-v3'
 REGULAR_ACTION_SUMMARY_V4 = 'regular-action-summary-v4'
+REGULAR_ACTION_SUMMARY_V5 = 'regular-action-summary-v5'
 REGULAR_ACTION_SUMMARIES = {REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
-                            REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4}
-_QUALITY_PRESENTATIONS = {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4}
+                            REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4,
+                            REGULAR_ACTION_SUMMARY_V5}
+_QUALITY_PRESENTATIONS = {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
+                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}
 _MARKET_REGIME = {
     'BROAD_RISK_ON': '시장 전반 위험 선호', 'NARROW_LEADERSHIP': '일부 업종 주도',
     'MIXED': '방향 혼재', 'BROAD_RISK_OFF': '시장 전반 위험 회피', 'DATA_INSUFFICIENT': '판단 자료 부족',
@@ -118,7 +121,7 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
                                     quality=quality,
                                     investor_conditions=presentation_version == REGULAR_ACTION_SUMMARY_V3)
               for ticker in subjects if ticker in b2_rows}
-    if presentation_version == REGULAR_ACTION_SUMMARY_V4:
+    if presentation_version in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}:
         for ticker, stock in stocks.items():
             accepted = (b2_rows[ticker].get('result', {}).get('output') or {}).get('new_buyer_shadow') or {}
             valuation = accepted.get('valuation_context') or {}
@@ -315,10 +318,11 @@ def _action_line(row):
 
 
 def render_regular_summary(*, market, completed, cutoff, rows, context, market_message, omission_labels):
-    if context.get('projection_version') == REGULAR_ACTION_SUMMARY_V4:
+    if context.get('projection_version') in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}:
         from app.services.regular_summary_compact import render
         return render(market=market, completed=completed, cutoff=cutoff, rows=rows,
-            context=context, market_message=market_message, omission_labels=omission_labels)
+            context=context, market_message=market_message, omission_labels=omission_labels,
+            method_coverage=context.get('projection_version') == REGULAR_ACTION_SUMMARY_V5)
     stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
     done = [row for row in rows if row['status'] == 'COMPLETE']
     counts = {state: sum(row['action_class'] == state for row in done)
