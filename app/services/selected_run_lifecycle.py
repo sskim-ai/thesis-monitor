@@ -14,6 +14,8 @@ import httpx
 
 from app.services import prospective_class_c_owner as registration
 from app.services.unified_snapshot_contract import digest, encoded
+from app.services.analysis_topology import (LEGACY, INTEGRATED, BUSINESS, DECISION,
+    model_stages, research_stages, business_stage, is_decision)
 
 STATES = ('NO_APPROVAL', 'APPROVED_FROZEN_RUN', 'REGISTRATION_CAPTURED',
           'SOURCE_CAPTURED', 'SOURCE_OWNED', 'MODEL_BUDGETED', 'RENDERED_NO_SEND', 'STOPPED_NO_SEND',
@@ -60,16 +62,17 @@ def _quality_prefix_accounting(state, identity, market, stage):
     from app.services.model_timeout_retry import dependency_skips
     plan = state['models'].get(market, {})
     if (not identity.get('quality_source') or identity.get('quality_through_stage') != stage
-            or stage not in QUALITY_MODEL_STAGES or market != identity['quality_source']['market']
+            or stage not in model_stages(identity.get('analysis_topology', LEGACY)) or market != identity['quality_source']['market']
             or state['state'] != 'MODEL_BUDGETED' or state['pending'] or not plan
             or (state.get('runtime') or {}).get('pending')
             or state['http_total'] or state['db_connection_attempts'] or state['retained_models']):
         raise ValueError('quality_comparison_stage_completion_scope')
-    prior = set(QUALITY_MODEL_STAGES[:QUALITY_MODEL_STAGES.index(stage) + 1])
+    order = model_stages(identity.get('analysis_topology', LEGACY))
+    prior = set(order[:order.index(stage) + 1])
     prefix = {slot for slot, item_stage in plan['slot_stages'].items() if item_stage in prior}
     retry = plan.get('b2_retry_binding')
     recovery = set((retry or {}).get('core_recovery_slots', {})) & set(state['timeout_attempts'])
-    if recovery and 'CORE' not in prior:
+    if recovery and not {'CORE', BUSINESS} & prior:
         raise ValueError('quality_comparison_later_stage_call_observed')
     required = prefix | recovery
     calls = {key: call for key, call in state['used'].items()
@@ -99,7 +102,8 @@ class SelectedRunLedger:
                  staged_markets=False, capture_max_private_export_bytes=None, timeout_retry_cap=0, b2_retry_policy=None,
                  timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
                  exact_research_owner=None, retained_origin=None, quality_origin=None,
-                 quality_selected_subjects=None, quality_through_stage=None):
+                 quality_selected_subjects=None, quality_through_stage=None, analysis_topology=LEGACY):
+        model_stages(analysis_topology)
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
         from app.services.model_timeout_retry import ALL_STAGE_POLICIES, ALL_MODEL_STAGE_TWO_RETRY_V2, roster_model_ceiling
@@ -131,6 +135,10 @@ class SelectedRunLedger:
             authorized_at=decision.effective_at.isoformat(), expires_at=decision.expires_at.isoformat(),
             children=deepcopy(children), provider_caps=dict(provider_caps), max_http=max_http,
             max_models=max_models, database_identity=database_identity, retry=0, send=False)
+        if analysis_topology == INTEGRATED:
+            if not current_single_market or retained_origin is not None:
+                raise ValueError('integrated_new_single_market_execution_required')
+            self.identity['analysis_topology'] = INTEGRATED
         if retained_origin is not None:
             from app.services.retained_regular_resume import retained_campaign_binding
             if (not current_single_market or exact_research_owner is not None or quality_origin is not None
@@ -149,7 +157,7 @@ class SelectedRunLedger:
             self.identity['quality_source'] = _quality_campaign_binding(quality_origin, approval=approval,
                 master_id=master_id, children=children, selected_subjects=quality_selected_subjects)
             if quality_through_stage is not None:
-                if quality_through_stage not in QUALITY_MODEL_STAGES:
+                if quality_through_stage not in model_stages(analysis_topology):
                     raise ValueError('quality_comparison_known_stage_required')
                 self.identity['quality_through_stage'] = quality_through_stage
         elif quality_selected_subjects is not None:
@@ -210,7 +218,7 @@ class SelectedRunLedger:
                     or wallclock_seconds_max is None
                     or b2_retry_policy not in FULL_RETRY_POLICIES and max_models != retry_maximum
                     or dynamic_retry and max_models != roster_model_ceiling(children[timeout_retry_market]['subjects'],
-                        core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy)):
+                        core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy, topology=analysis_topology)):
                 raise ValueError('selected_b2_retry_new_us_campaign_required')
             self.identity['b2_retry_policy'] = b2_retry_policy
             if max_http or plan_http_market:
@@ -247,7 +255,7 @@ class SelectedRunLedger:
             maximum = 14
             if dynamic_retry:
                 maximum = roster_model_ceiling(children[timeout_retry_market]['subjects'],
-                    core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy)
+                    core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy, topology=analysis_topology)
             elif staged_markets:
                 from app.services.unified_stock_acquisition import UNIVERSE
                 if any(not set(c['subjects']) <= set(UNIVERSE[m]) for m,c in children.items()):
@@ -358,7 +366,8 @@ class SelectedRunLedger:
             raise ValueError('quality_comparison_has_no_financial_or_database_authority')
         through = self.identity.get('quality_through_stage')
         if through is not None and event == 'INTENT' and v.get('kind') == 'MODEL':
-            if v.get('stage') not in QUALITY_MODEL_STAGES[:QUALITY_MODEL_STAGES.index(through) + 1]:
+            order = model_stages(self.identity.get('analysis_topology', LEGACY))
+            if v.get('stage') not in order[:order.index(through) + 1]:
                 raise ValueError('quality_comparison_later_stage_call_not_authorized')
         if through is not None and event in ('RENDER', 'RENDER_MARKET'):
             raise ValueError('quality_comparison_stage_prefix_is_not_render_completion')
@@ -732,7 +741,7 @@ class SelectedRunLedger:
                                 or (bound and not initial_stage_done(per_ticker,v['stage'],
                                     set(s['timeout_attempts'])|s['retained_models'].keys(),s['timeout_exhausted'],s['core_completed'],s['subject_partitions']))
                                 or child and (child['parent_slot'] not in parked
-                                    or not initial_stage_done(per_ticker,'CORE',set(s['timeout_attempts'])|s['retained_models'].keys(),
+                                    or not initial_stage_done(per_ticker,business_stage(per_ticker),set(s['timeout_attempts'])|s['retained_models'].keys(),
                                                                s['timeout_exhausted'],s['core_completed'],s['subject_partitions']))):
                             raise ValueError('selected_stage_tail_dependency_or_order_gap')
                     if split_core:
@@ -822,7 +831,7 @@ class SelectedRunLedger:
             per_ticker = scope.get('b2_retry_binding')
             if (not (cap or per_ticker) or s['pending'] or s['state'] != 'MODEL_BUDGETED'
                     or cap and per_ticker
-                    or (scope.get('slot_stages',{}).get(slot) not in ('CORE','A','B','B2')
+                    or (scope.get('slot_stages',{}).get(slot) not in ('CORE','A','B','B2',BUSINESS,DECISION)
                         or not stage_tail_retry(per_ticker) if event=='MODEL_SLOT_TIMEOUT_EXHAUSTED'
                         else scope.get('slot_stages',{}).get(slot) != 'B2')
                     or slot in s['timeout_exhausted'] or slot in s['semantic_rejected'] or slot in s['format_rejected']
@@ -865,7 +874,7 @@ class SelectedRunLedger:
             parent = v['slot']
             policy = s['models'].get(v['market'],{}).get('b2_retry_binding')
             if (not split_core_retry(policy) or s['pending'] or s['state'] != 'MODEL_BUDGETED'
-                    or parent in s['core_completed'] or not initial_stage_done(policy,'CORE',set(s['timeout_attempts'])|s['retained_models'].keys(),
+                    or parent in s['core_completed'] or not initial_stage_done(policy,business_stage(policy),set(s['timeout_attempts'])|s['retained_models'].keys(),
                         s['timeout_exhausted'],s['core_completed'],s['subject_partitions'])):
                 raise ValueError('selected_core_singleton_cannot_close')
             attempts,timeouts = _core_history(s)
@@ -910,7 +919,7 @@ class SelectedRunLedger:
             slot, scope = call.get('slot'), call.get('slot_scope', {})
             attempts = s['timeout_attempts'].get(slot, ())
             if (not staged or s['state'] != 'MODEL_BUDGETED' or s['pending'] != key
-                    or call.get('kind') != 'MODEL' or call.get('stage') not in ('CORE', 'A', 'B')
+                    or call.get('kind') != 'MODEL' or call.get('stage') not in ('CORE', 'A', 'B', BUSINESS, DECISION)
                     or not attempts or attempts[-1] != key or key in s['timed_out'] or key in s['completed']
                     or slot in s['subject_partitions'] or proof.get('slot_id') != slot
                     or any(prior not in s['timed_out'] for prior in attempts[:-1])
@@ -1086,6 +1095,8 @@ class SelectedRunLedger:
 
     def bind_model_plan(self, child, *, inherited_market=False):
         child.verify()
+        if child.plan.topology != self.identity.get('analysis_topology', LEGACY):
+            raise ValueError('selected_model_topology_not_frozen')
         if digest(child.owner.acceptance()) != self.state()['sources'].get(child.market):
             raise ValueError('selected_model_admitted_source_changed')
         slots = [s.slot_id for s in child.plan.slots]
@@ -1329,7 +1340,7 @@ class SelectedRunLedger:
             b2_rejection_status, timeout_omissions)
         from app.services.model_subject_partition import OMISSION_STATUSES, partition_omissions
 
-        b2_slots = {s.subjects[0]:s.slot_id for s in child.plan.slots if s.stage=='B2'}
+        b2_slots = {s.subjects[0]:s.slot_id for s in child.plan.slots if is_decision(s.stage)}
         if child.plan.batch_local_dependencies:
             state = self.state()
             roots = set(state['timeout_exhausted'])
@@ -1378,7 +1389,7 @@ class SelectedRunLedger:
                 or result.get('messages_sha256')!=digest(messages)
                 or sorted(r['message_id'] for r in messages)!=sorted(set(binding['message_ids'])-set(omissions))
                 or any(r.get('NO_SEND') is not True for r in messages)
-                or [r.get('stage') for r in result.get('stage_receipts',[])]!=list(RESEARCH_STAGES)
+                or [r.get('stage') for r in result.get('stage_receipts',[])]!=list(research_stages(child.plan.topology))
                 or any(r.get('status')!='PASS' for r in result['stage_receipts'])):
             raise ValueError('selected_original_market_terminal_required')
         timeout_slots = {row['slot_id'] for row in omissions.values()

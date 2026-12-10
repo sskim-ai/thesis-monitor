@@ -13,6 +13,7 @@ from app.services.regular_summary_presentation import (
     _pending_label, _text, _units, _value_line,
 )
 from app.services.source_quality_presentation import limitation_periods
+from app.services.integrated_valuation_policy import history_enabled, current_denominator_lines
 
 
 def _lead(quote, limit=170):
@@ -59,7 +60,7 @@ def _method_reviews(row):
               'UNSUITABLE': '부적합', 'INSUFFICIENT': '판단 유보'}
     reviews = (row.get('price_review') or {}).get('methods') or {}
     lines = []
-    for family in ('PER', 'PBR'):
+    for family in (('PER', 'PBR') if history_enabled(row) else ()):
         review = reviews.get(family) or {}
         reason = _text(review.get('reason'))
         if reason and review.get('evidence_refs') and review.get('suitability') in labels:
@@ -269,6 +270,8 @@ def _historical_method_lines(row):
     describe past weeks, never today's denominator. Exact duplicate facts alone
     are removed; one stage's explanation does not suppress another stage.
     """
+    if not history_enabled(row):
+        return current_denominator_lines(row.get('price_review') or {})
     from app.services.detailed_stock_message_v2 import _PIT_EXCLUSION_LABELS
 
     review = row.get('price_review') or {}

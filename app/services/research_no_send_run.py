@@ -26,8 +26,11 @@ from app.services.vnext_execution_profile import profile_from_contract
 
 TERMINAL = 'RENDER_VERIFIED_NO_SEND'
 PARTIAL = 'RENDER_VERIFIED_PARTIAL_NO_SEND'
+from app.services.analysis_topology import (TOPOLOGIES, INTEGRATED, BUSINESS, DECISION,
+    INTEGRATED_CONTRACT, research_stages, is_business)
+
 RESEARCH_STAGES = STAGES[:-1]
-MODEL_STAGES = frozenset({'MARKET', 'CORE', 'A', 'B', 'B2'})
+MODEL_STAGES = frozenset({'MARKET', 'CORE', 'A', 'B', 'B2', BUSINESS, DECISION})
 FINALIZATION_STAGES = frozenset({'VALIDATE', 'RENDER'})
 FINALIZATION_LOCAL_SECONDS = 600
 _stage_timer = ContextVar('prepared_research_stage_timer', default=None)
@@ -52,7 +55,7 @@ class MarketResearchChild:
             from app.services.monitoring_summary import SUMMARY_PRESENTATIONS
             if not self.include_summary or self.summary_presentation_version not in SUMMARY_PRESENTATIONS:
                 raise ValueError('unknown_summary_presentation_version')
-        if self.plan.topology != 'CANONICAL_PRODUCTION' or len(self.plan.cohort.market_subjects) != 1:
+        if self.plan.topology not in TOPOLOGIES or len(self.plan.cohort.market_subjects) != 1:
             raise ValueError('research_single_market_canonical_child_required')
         if (not re.fullmatch(r'[A-Za-z0-9_.:-]+',self.plan.cohort.run_id)
                 or self.plan.cohort.run_id in ('.','..')):
@@ -74,6 +77,8 @@ class MarketResearchChild:
             message_ids=['MARKET_'+self.market.upper(),
                          *(['SUMMARY_'+self.market.upper()] if self.include_summary else []),
                          *c.market_subjects[self.market]])
+        if self.plan.topology == INTEGRATED:
+            binding['analysis_topology'] = INTEGRATED
         if self.include_summary:
             binding['include_summary'] = True
             if self.summary_presentation_version is not None:
@@ -121,7 +126,7 @@ class MasterFourPanelManifest:
 
 def stage_deadline(plan, stage):
     plan.validate()
-    if stage not in RESEARCH_STAGES:
+    if stage not in research_stages(plan.topology):
         raise ValueError('research_stage_not_allowed')
     calls = sum(s.stage == stage for s in plan.slots)
     # Both finalization stages restore and render the entire accepted cohort.
@@ -189,7 +194,7 @@ def current_stage_timer():
 def core_recovery_has_time():
     """Reserve the single worker and the existing finalization phase budgets."""
     timer = current_stage_timer()
-    if (timer is None or timer.phase != 'local' or (timer.deadline['stage'] != 'CORE'
+    if (timer is None or timer.phase != 'local' or (not is_business(timer.deadline['stage'])
             and not (timer.deadline['per_call_seconds'] == 300 and timer.deadline['stage'] in MODEL_STAGES))):
         return False
     finalization = FINALIZATION_LOCAL_SECONDS * len(FINALIZATION_STAGES)
@@ -399,7 +404,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                 from app.services.preopen_roster import roster_projection
                 state['preopen_roster'] = roster_projection(snapshot, snapshot_pin)
             outputs = {}
-            for stage in RESEARCH_STAGES:
+            for stage in research_stages(bridge.child.plan.topology):
                 with artifact_stage(stage):
                     bound = stage_deadline(bridge.child.plan, stage)
                     if campaign_end is not None:
@@ -411,7 +416,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                         if all_stage_retry(per_ticker) and bound['planned_calls']:
                             bound['all_stage_timeout_retry_cap'] = (
                                 len(per_ticker['core_recovery_slots']) * retry_limit(per_ticker)
-                                if stage == 'CORE' and split_core_retry(per_ticker)
+                                if is_business(stage) and split_core_retry(per_ticker)
                                 else bound['planned_calls'] * retry_limit(per_ticker))
                         if retry_cap and bound['planned_calls'] and retry_market!='kr' and not per_ticker:
                             bound['campaign_timeout_retry_cap'] = retry_cap
@@ -423,7 +428,8 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                                     retry_cap=retry_cap,retry_market=retry_market):
                                 bound['market_timeout_retry_cap'] = market_timeout_retry_cap(
                                     per_ticker, retry_cap=retry_cap, retry_market=retry_market)
-                    request = dict(contract=CONTRACT, run_id=bridge.child.plan.cohort.run_id, stage=stage,
+                    request = dict(contract=(INTEGRATED_CONTRACT if bridge.child.plan.topology == INTEGRATED else CONTRACT),
+                        run_id=bridge.child.plan.cohort.run_id, stage=stage,
                         snapshot_sha256=snapshot_pin, snapshot=snapshot, inputs=dict(outputs),
                         configuration_sha256=digest(dict(purpose=TERMINAL, child_binding=bridge.child_binding)))
                     directory = path/stage.lower()
@@ -473,7 +479,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             calls = bridge.model.call_budget
             inherited = set(calls.inherited)
             accepted = set(calls.accepted)
-            omitted = outputs['B2']['output'].get('unissued',{})
+            omitted = outputs[DECISION if bridge.child.plan.topology == INTEGRATED else 'B2']['output'].get('unissued',{})
             exhausted = getattr(calls,'exhausted',set())
             semantic_rejected = set(getattr(calls, 'semantic_rejected', {}))
             format_rejected = set(getattr(calls, 'format_rejected', {}))
@@ -529,7 +535,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                 from app.services.model_timeout_retry import verify_render_partition
 
                 verify_render_partition(messages=messages, subjects=bridge.child.plan.cohort.market_subjects[bridge.child.market],
-                    slots=bridge.child.plan.slots, b2=outputs['B2']['output'],
+                    slots=bridge.child.plan.slots, b2=outputs[DECISION if bridge.child.plan.topology == INTEGRATED else 'B2']['output'],
                     journal=read_invocation_journal(calls.journal.path.read_bytes(), calls.journal.identity),
                     accepted_content_sha256=outputs['VALIDATE']['output']['content_sha256'],plan=bridge.child.plan,
                     include_summary=include_summary,
@@ -546,7 +552,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                 state['limitation_receipts'] = receipts
             if omitted:
                 state.update(unissued=omitted, expected_message_count=len(bridge.child_binding['message_ids']))
-            b2_output = outputs['B2']['output']
+            b2_output = outputs[DECISION if bridge.child.plan.topology == INTEGRATED else 'B2']['output']
             for field in ('retained_context_index_sha256', 'retained_context_status', 'render_context_unavailable'):
                 if field in b2_output:
                     state[field] = b2_output[field]

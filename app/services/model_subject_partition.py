@@ -13,7 +13,7 @@ import re
 from app.services.unified_snapshot_contract import digest
 
 CONTRACT = 'model-subject-partition-v1'
-STAGES = frozenset({'CORE', 'A', 'B'})
+STAGES = frozenset({'CORE', 'A', 'B', 'BUSINESS_CORE', 'INVESTMENT_DECISION'})
 CLASSIFICATIONS = frozenset({'SEMANTIC_REJECT', 'PROVIDER_SCHEMA_FAILURE', 'RESPONSE_FORM_FAILURE'})
 OUTPUT_KEYS = {'CORE': 'cores', 'A': 'classifications', 'B': 'decisions'}
 OMISSION_LABELS = {
@@ -285,7 +285,8 @@ def validate_subject_partition(proof, attempt, *, payload_sha256=None, subjects=
 
 
 def unavailable_subjects(partitions, *, before_stage=None):
-    order = {'MARKET': 0, 'CORE': 1, 'A': 2, 'B': 3, 'B2': 4}
+    order = {'MARKET': 0, 'CORE': 1, 'A': 2, 'B': 3, 'B2': 4,
+             'BUSINESS_CORE': 1, 'INVESTMENT_DECISION': 2}
     return {ticker for proof in (partitions or {}).values()
             if before_stage is None or order[proof['stage']] < order[before_stage]
             for ticker in proof['rejected']}

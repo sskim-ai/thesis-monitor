@@ -82,6 +82,7 @@ def verify_model_input_files(path, request, schema):
 
 
 class ProductionMonitoringSession:
+    CORE_STAGE = 'CORE'
     POLICY = domain.c.policy
     DETAILED_PRESENTATION = True
     TYPED_PRESENTATION = False
@@ -344,7 +345,7 @@ class ProductionMonitoringSession:
                     'NOT_ATTEMPTED_DEADLINE', 'NOT_ATTEMPTED_BUDGET')))
 
         key = (stage,request['batch'])
-        if (not self.batch_local_dependencies or stage not in ('CORE','A','B')
+        if (not self.batch_local_dependencies or stage not in ('CORE','A','B','BUSINESS_CORE')
                 or request not in self.captured.get(stage,()) or key in self._accepted_batches
                 or key in self._failed_batches or set(omissions)!=set(request['subjects'])
                 or set(omissions)&set(self.unissued)
@@ -356,8 +357,8 @@ class ProductionMonitoringSession:
 
     def build_core_recovery(self, parent, *, child_batch_id, ticker):
         """Rebuild one planned subject through the same Core capture as its parent."""
-        key = ('CORE', parent['batch'])
-        if (not self.core_recovery_enabled or parent not in self.captured.get('CORE', ())
+        key = (self.CORE_STAGE, parent['batch'])
+        if (not self.core_recovery_enabled or parent not in self.captured.get(self.CORE_STAGE, ())
                 or key in self._accepted_batches | self._failed_batches
                 or parent['batch'] in self._core_recovery_specs or ticker not in parent['subjects']
                 or type(child_batch_id) is not int
@@ -367,15 +368,15 @@ class ProductionMonitoringSession:
             raise ValueError('production_core_recovery_capture_scope')
         self._core_recovery_specs[child_batch_id] = (parent['batch'], ticker)
         request = self._capture_core(dict(market=self.market, batch=child_batch_id, subjects=[ticker]))
-        self.captured['CORE'].append(deepcopy(request))
+        self.captured[self.CORE_STAGE].append(deepcopy(request))
         return request
 
     def mark_core_recovery(self, parent, rows):
         from app.services.model_timeout_retry import CORE_RECOVERY_NOT_ATTEMPTED
         from app.services.model_subject_partition import OMISSION_STATUSES
 
-        parent_key = ('CORE', parent['batch'])
-        if (not self.core_recovery_enabled or parent not in self.captured.get('CORE', ())
+        parent_key = (self.CORE_STAGE, parent['batch'])
+        if (not self.core_recovery_enabled or parent not in self.captured.get(self.CORE_STAGE, ())
                 or parent_key in self._accepted_batches | self._failed_batches
                 or set(rows) != set(parent['subjects'])
                 or any(rows[t] != self.unissued[t] or rows[t]['status'] not in OMISSION_STATUSES
@@ -385,7 +386,7 @@ class ProductionMonitoringSession:
                     if original == parent['batch']}
         settled = set()
         for ticker, row in rows.items():
-            child_key = ('CORE', children.get(ticker))
+            child_key = (self.CORE_STAGE, children.get(ticker))
             status = row['status']
             if status == 'ACCEPTED' and child_key in self._accepted_batches:
                 continue
@@ -395,7 +396,7 @@ class ProductionMonitoringSession:
                 if child_key[-1] is not None:
                     settled.add(child_key)
                 continue
-            if status == 'CORE_UNISSUED_TIMEOUT' and child_key[-1] is not None and child_key not in self._accepted_batches:
+            if status == self.CORE_STAGE+'_UNISSUED_TIMEOUT' and child_key[-1] is not None and child_key not in self._accepted_batches:
                 settled.add(child_key)
                 continue
             raise ValueError('production_core_recovery_child_scope')

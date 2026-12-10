@@ -15,3 +15,7 @@ build/
 *.egg-info/
 /ops/manual-source-parent*.json
 /ops/source-parent-candidates/
+
+# Generated complete function reports are delivered separately.
+docs/architecture/three_stage_function_inventory/*.csv
+docs/architecture/three_stage_function_inventory/*.json.gz

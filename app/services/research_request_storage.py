@@ -5,6 +5,7 @@ from pathlib import Path
 from app.services.research_artifact_budget import plain_path
 from app.services.unified_run_artifacts import durable_bytes, sha256_bytes
 from app.services.unified_runtime_v2 import CONTRACT, STAGES, StageResultV2, validate_stage_v2
+from app.services.analysis_topology import INTEGRATED, INTEGRATED_CONTRACT, request_topology, research_stages
 from app.services.unified_snapshot_contract import digest, encoded
 
 STORAGE = 'prepared-research-request-reference-v1'
@@ -33,12 +34,15 @@ def _scope(request):
     collection = snapshot['collection']
     binding = snapshot['child_binding']
     run = request['run_id']
-    if (request['contract'] != CONTRACT or request['stage'] not in STAGES[:-1]
+    topology = request_topology(request)
+    stages = research_stages(topology)
+    contract = INTEGRATED_CONTRACT if topology == INTEGRATED else CONTRACT
+    if (request['contract'] != contract or request['stage'] not in stages
             or digest(snapshot) != request['snapshot_sha256']
             or binding['run_id'] != run or collection['production_envelope']['generation_id'] != run
             or binding['market'] != collection['market']
             or binding['source_generation'] != collection['monitoring_input']['source_generation_id']
-            or set(request['inputs']) != set(STAGES[:STAGES.index(request['stage'])])):
+            or set(request['inputs']) != set(stages[:stages.index(request['stage'])])):
         raise ValueError('research_storage_logical_scope_drift')
     for stage, response in request['inputs'].items():
         if (response['stage'], response['run_id'], response['generation_id'], response['snapshot_sha256'],
@@ -75,8 +79,11 @@ def load_stage_request(path, *, expected_logical_sha256=None, expected_storage_s
     if 'storage_contract' not in record:
         request = record
     else:
+        header_contract = record.get('header', {}).get('contract')
+        stages = (research_stages(INTEGRATED) if header_contract == INTEGRATED_CONTRACT else STAGES[:-1])
         if (record['storage_contract'] != STORAGE or set(record['header']) != HEADER
-                or record['header']['stage'] not in STAGES[:-1]
+                or header_contract not in (CONTRACT, INTEGRATED_CONTRACT)
+                or record['header']['stage'] not in stages
                 or path.parent.name != record['header']['stage'].lower()):
             raise ValueError('research_storage_header_drift')
         header = record['header']
@@ -91,7 +98,7 @@ def load_stage_request(path, *, expected_logical_sha256=None, expected_storage_s
         _, snapshot = _read(root / record['snapshot_ref'])
         inputs = {}
         for stage, ref in record['upstream'].items():
-            if stage not in STAGES[:-1] or ref['ref'] != f'{stage.lower()}/response.json':
+            if stage not in stages or ref['ref'] != f'{stage.lower()}/response.json':
                 raise ValueError('research_storage_upstream_path_drift')
             upstream_raw, response = _read(root / ref['ref'])
             if sha256_bytes(upstream_raw) != ref['sha256']:
