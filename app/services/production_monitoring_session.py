@@ -100,7 +100,12 @@ class ProductionMonitoringSession:
                  authority_native_v2=False, native_owner_parent=None, native_parent_scope=None,
                  manual_native_v1=False, manual_source_owner=None, frozen_cohort=None, cohort_source_owner=None,
                  batch_local_dependencies=False, compact_model_input=False, core_recovery_enabled=False,
-                 economic_method_scenarios=False, personal_holder_context=None):
+                 economic_method_scenarios=False, personal_holder_context=None, model_plan=None):
+        self._model_plan = model_plan
+        if model_plan is not None:
+            model_plan.validate()
+            if model_plan.cohort != frozen_cohort or model_plan.batch_local_dependencies != batch_local_dependencies:
+                raise ValueError('production_session_model_plan_scope')
         if type(economic_method_scenarios) is not bool:
             raise ValueError('explicit_economic_method_scenario_policy_required')
         self.economic_method_scenarios = economic_method_scenarios
@@ -320,7 +325,9 @@ class ProductionMonitoringSession:
         return result
 
     def batch_topology(self):
-        rows = [row for row in domain.owner._batch_topology(cohort=self._frozen_cohort) if row["market"] == self.market]
+        size = self._model_plan.business_batch_size if self._model_plan is not None else 3
+        rows = [row for row in domain.owner._batch_topology(cohort=self._frozen_cohort, batch_size=size)
+                if row["market"] == self.market]
         if sorted(t for row in rows for t in row["subjects"]) != sorted(self.cohort_subjects()):
             raise ValueError("production_canonical_batch_topology_drift")
         if self.core_recovery_enabled:

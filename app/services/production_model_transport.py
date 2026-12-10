@@ -1,5 +1,6 @@
 """Separate production authorization over the qualified official byte executor."""
 import asyncio
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 import errno
 import json
@@ -22,7 +23,8 @@ from app.services.unified_snapshot_contract import digest, encoded
 from app.services.production_model_profile import (
     CONTRACT_V2, DEFAULT_SOL_INPUT_BYTES, SolHighWirePolicy, SolHighCallBudget, SavedB2CallBudget, SavedB2InvocationPlan, SavedB2Target, sol_high, sol_prompt_limit_bytes,
 )
-from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, SOL_62_HIGH_V1, profile_from_contract
+from app.services.analysis_execution_policy import runtime_policy_for_profile, is_modern_sol_profile
 
 CONTRACT = "official-codex-production-transport-v1"
 CONTRACT_V3 = 'official-codex-production-transport-v3-dynamic-sol-high'
@@ -66,7 +68,7 @@ class ProductionWireRequest:
 def request_profile(request):
     request.execution_policy.validate()
     if type(request.execution_policy) is SolHighWirePolicy:
-        return SOL_HIGH_V2 if request.execution_policy.profile == SOL_HIGH_V2.contract else SOL_HIGH_V1
+        return sol_high(profile_from_contract(request.execution_policy.profile))
     if type(request.execution_policy) is not ProductionWirePolicy:
         raise ValueError('production_wire_policy_type')
     return None
@@ -110,7 +112,7 @@ def request_from_frame(frame):
                 for prior in range(1, ordinal):
                     previous_intent = json.loads(plain_path(root / (key + f'.attempt-{prior}.intent.json')).read_bytes())
                     proof = json.loads(plain_path(root / (key + f'.attempt-{prior}.timeout.json')).read_bytes())
-                    validate_timeout(proof, expected_timeout_seconds=300)
+                    validate_timeout(proof, expected_timeout_seconds=300, execution_profile=plan.execution_profile)
                     if (proof['attempt_id'] != previous_intent['attempt_id']
                             or proof['prompt_sha256'] != scope['prompt_sha256']
                             or proof['schema_sha256'] != scope['schema_sha256']):
@@ -241,8 +243,7 @@ class ModelPromptSizeExceeded(ValueError):
 def saved_b2_transport(*, binding, runtime_root, market, opening_session, invocation_run_id,
                        base_terminal_sha256, candidates, collection_end, secrets=(), spacing_root=None):
     """Freeze compatible original requests before permitting any worker invocation."""
-    from app.services.production_b2_execution import (ProductionB2ExecutionAuthorizationV2,
-        ProductionB2ExecutionAuthorizationV3, verify_authorization)
+    from app.services.production_b2_execution import _sol_authorization, verify_authorization
     from app.services.new_buyer_request_owner import provider_payload
     candidates = tuple(candidates)
     if not candidates:
@@ -250,7 +251,7 @@ def saved_b2_transport(*, binding, runtime_root, market, opening_session, invoca
     targets = []
     first = candidates[0][1]
     for request, auth, current in candidates:
-        if (type(auth) not in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3)
+        if (not _sol_authorization(auth)
                 or auth.execution_profile != first.execution_profile or auth.generation_id != first.generation_id or auth.source_generation_id != first.source_generation_id):
             raise ValueError('saved_b2_base_generation_drift')
         verify_authorization(request, auth, **current, archived=True)
@@ -259,10 +260,11 @@ def saved_b2_transport(*, binding, runtime_root, market, opening_session, invoca
             payload_sha256=digest(payload), authorization_sha256=digest(auth.model_dump(mode='json')),
             prompt_sha256=sha256_bytes(render_prompt(payload, 'B2')),
             schema_sha256=sha256_bytes(encoded(payload['response_schema']))))
-    profile = SOL_HIGH_V2 if first.execution_profile == SOL_HIGH_V2.contract else SOL_HIGH_V1
+    profile = sol_high(profile_from_contract(first.execution_profile))
     plan = SavedB2InvocationPlan(
-        **({'contract':'preopen-saved-b2-plan-v2', 'execution_profile':profile.contract}
-           if profile == SOL_HIGH_V2 else {}), market=market, opening_session=opening_session, invocation_run_id=invocation_run_id,
+        **({'contract':('preopen-saved-b2-plan-v3' if profile == SOL_62_HIGH_V1 else 'preopen-saved-b2-plan-v2'),
+            'execution_profile':profile.contract} if is_modern_sol_profile(profile) else {}),
+        market=market, opening_session=opening_session, invocation_run_id=invocation_run_id,
         base_terminal_sha256=base_terminal_sha256, base_generation_id=first.generation_id,
         source_generation_id=first.source_generation_id, targets=tuple(targets), collection_end=collection_end,
         binding_sha256=digest(binding), qualification_sha256=binding['qualification_sha256'],
@@ -306,6 +308,9 @@ class OfficialProductionModelTransport:
         self.secrets = tuple(s.encode() for s in secrets if isinstance(s, str) and len(s) >= 8)
         self.saved_plan = call_budget.saved_plan if type(call_budget) is SavedB2CallBudget else None
         self.observations = {}
+        # Per-invocation cleanup witnesses survive the next panel's pre-dispatch
+        # failure. They carry no dispatch or retry authority.
+        self.worker_observations = {}
         self._worker_group_stop = False
         self.collection_deadline = (monotonic() + (self.saved_plan.collection_end - datetime.now(timezone.utc)).total_seconds()
             if self.saved_plan else None)
@@ -364,8 +369,10 @@ class OfficialProductionModelTransport:
 
     async def _wait_spacing(self):
         """Serialize new-profile calls and wait before intent/charge, using a monotonic clock."""
-        if self.execution_profile != SOL_HIGH_V2:
+        if self.execution_profile is None or not is_modern_sol_profile(self.execution_profile):
             return
+        runtime = runtime_policy_for_profile(self.execution_profile)
+        call_reserve = runtime.timeout_seconds + runtime.worker_cleanup_seconds
         import fcntl
         from app.services.research_artifact_budget import plain_path
         from app.services.research_no_send_run import current_stage_timer
@@ -390,14 +397,14 @@ class OfficialProductionModelTransport:
                         or not math.isfinite(record['cleanup_monotonic']) or record['cleanup_monotonic'] < 0):
                     raise ValueError('model_spacing_receipt_invalid')
                 elapsed = monotonic() - record['cleanup_monotonic']
-                delay = max(0.0, 15.0 - max(0.0, elapsed))
+                delay = max(0.0, runtime.minimum_spacing_seconds - max(0.0, elapsed))
                 timer = current_stage_timer()
                 if timer is not None:
                     timer.check()
                     if (getattr(timer, 'campaign_end', None) is not None
-                            and timer.campaign_end - timer.loop.time() < delay + 330 + 1200):
+                            and timer.campaign_end - timer.loop.time() < delay + call_reserve + 1200):
                         raise ModelDeadlineBeforeDispatch('model_spacing_completion_reserve_required')
-                if self.collection_deadline is not None and self.collection_deadline - monotonic() < delay + 330:
+                if self.collection_deadline is not None and self.collection_deadline - monotonic() < delay + call_reserve:
                     raise ModelDeadlineBeforeDispatch('INSUFFICIENT_PREPARATION_WINDOW')
                 if delay:
                     await asyncio.sleep(delay)
@@ -519,10 +526,10 @@ class OfficialProductionModelTransport:
                 try:
                     require_model_window(timer)
                 except ExactResearchModelWindowInsufficient as exc:
-                    if self.execution_profile == SOL_HIGH_V2:
+                    if is_modern_sol_profile(self.execution_profile):
                         raise ModelDeadlineBeforeDispatch('EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT') from exc
                     raise
-            if self.execution_profile == SOL_HIGH_V2 and timer is not None and not core_recovery_has_time():
+            if is_modern_sol_profile(self.execution_profile) and timer is not None and not core_recovery_has_time():
                 raise ModelDeadlineBeforeDispatch('model_completion_reserve_required')
             if dynamic and 'core_recovery' in slot_scope and not core_recovery_has_time():
                 raise CoreRecoveryDeadlineBeforeDispatch('core_recovery_completion_reserve_required')
@@ -700,7 +707,8 @@ class OfficialProductionModelTransport:
                         error.confirmed_timeout = confirmed_timeout(path, worker_pid=process.pid,
                             worker_returncode=process.returncode, receipt=receipt,
                             prompt_sha256=frame['prompt_sha256'], schema_sha256=frame['schema_sha256'],
-                            frozen_market=frozen_market, timeout_seconds=timeout)
+                            frozen_market=frozen_market, timeout_seconds=timeout,
+                            execution_profile=self.execution_profile)
                         if error.confirmed_timeout is None:
                             raise ModelTransportError('RECONCILIATION_REQUIRED') from error
                         error.slot_id = panel if saved else slot_scope['slot_id']
@@ -859,6 +867,7 @@ class OfficialProductionModelTransport:
                 elif observation['worker_dispatched'] is False or observation['worker_returncode'] == PREFLIGHT_REJECT_EXIT:
                     observation['cli_started'] = False
             self.observations[panel] = observation
+            self.worker_observations[frame['request_id']] = deepcopy(observation)
             durable_json(path / 'worker-observation.json', observation, exclusive=True)
         except Exception:
             # An optional timing receipt must never replace the result or its original exception.
@@ -978,10 +987,10 @@ def saved_b2_completed_raw(runtime_root, invocation_run_id, authorization):
             or auth.get('execution_plan_sha256') != plan.sha256 or receipt.get('status') != 'PASS'
             or proof.get('request_id') != path.name or proof.get('model_plan_scope') != scope
             or proof.get('execution_policy') != asdict(SolHighWirePolicy.for_profile(
-                SOL_HIGH_V2 if plan.execution_profile == SOL_HIGH_V2.contract else SOL_HIGH_V1))
+                profile_from_contract(plan.execution_profile)))
             or proof.get('qualification_sha256') != plan.qualification_sha256
             or not isinstance(command, list) or not command or digest(command[0]) != plan.executable_path_sha256
-            or command[1:] != [*command_prefix(SOL_HIGH_V2 if plan.execution_profile == SOL_HIGH_V2.contract else SOL_HIGH_V1), '--output-schema',
+            or command[1:] != [*command_prefix(profile_from_contract(plan.execution_profile)), '--output-schema',
                                str(inputs/'provider-wire-schema.json'), '-o', str(raw_file), '-']
             or proof.get('cli_returncode') != 0 or proof.get('transport_attempts') != 1
             or proof.get('input_boundary',{}).get('state') != 'DECLARED_INPUT_WITH_DOCUMENTED_RUNTIME_LIMITS'

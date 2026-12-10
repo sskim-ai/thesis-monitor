@@ -130,10 +130,16 @@ def stage_deadline(plan, stage):
         raise ValueError('research_stage_not_allowed')
     calls = sum(s.stage == stage for s in plan.slots)
     # Both finalization stages restore and render the entire accepted cohort.
-    seconds = profile_from_contract(plan.execution_profile).timeout_seconds
-    total = FINALIZATION_LOCAL_SECONDS if stage in FINALIZATION_STAGES else seconds*calls+30
-    return dict(stage=stage, planned_calls=calls, per_call_seconds=seconds,
-        overhead_seconds=30, total_seconds=total, retries=0)
+    from app.services.analysis_execution_policy import runtime_policy_for_profile
+    from app.services.vnext_execution_profile import SOL_62_HIGH_V1
+    runtime = runtime_policy_for_profile(plan.execution_profile)
+    seconds, overhead = runtime.timeout_seconds, runtime.worker_cleanup_seconds
+    total = FINALIZATION_LOCAL_SECONDS if stage in FINALIZATION_STAGES else seconds*calls+overhead
+    value = dict(stage=stage, planned_calls=calls, per_call_seconds=seconds,
+        overhead_seconds=overhead, total_seconds=total, retries=0)
+    if plan.execution_profile == SOL_62_HIGH_V1.contract:
+        value['minimum_spacing_seconds'] = runtime.minimum_spacing_seconds
+    return value
 
 
 def _split_stage_deadline(bound, multi_batch_local_seconds):
@@ -199,7 +205,8 @@ def core_recovery_has_time():
         return False
     finalization = FINALIZATION_LOCAL_SECONDS * len(FINALIZATION_STAGES)
     required = (timer.deadline['per_call_seconds'] + timer.deadline['overhead_seconds'] + finalization
-                + (15 if timer.deadline['per_call_seconds'] == 300 else 0))
+                + timer.deadline.get('minimum_spacing_seconds',
+                                     15 if timer.deadline['per_call_seconds'] == 300 else 0))
     return timer.campaign_end - timer.loop.time() >= required
 
 

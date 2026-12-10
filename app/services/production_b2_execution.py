@@ -20,7 +20,8 @@ from app.services import new_buyer_v2_contract as economic_contract
 from app.services import new_buyer_v2_policy as economic_policy
 from app.services import new_buyer_request_owner as canonical
 from app.services.production_model_profile import sol_high
-from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, SOL_62_HIGH_V1, profile_from_contract
+from app.services.analysis_execution_policy import is_modern_sol_profile
 
 SHA = r"^[a-f0-9]{64}$"
 # Reviewed ac4fae74's unchanged V2 schema and validation behavior. Read only.
@@ -148,20 +149,33 @@ class ProductionB2ExecutionAuthorizationV3(ProductionB2ExecutionAuthorizationV2)
     timeout_seconds: Literal[300] = 300
 
 
+class ProductionB2ExecutionAuthorizationV4(ProductionB2ExecutionAuthorizationV3):
+    """New requests only. Historical 6.1 authorizations keep their original contracts."""
+    contract: Literal['production-b2-execution-authorization-v4-sol-high'] = 'production-b2-execution-authorization-v4-sol-high'
+    execution_profile: Literal['SOL_62_HIGH_EXECUTION_V1'] = SOL_62_HIGH_V1.contract
+    model: Literal['gpt-6.2-sol'] = SOL_62_HIGH_V1.model
+
+
+_SOL_AUTHORIZATION_TYPES = {
+    SOL_HIGH_V1.contract: ProductionB2ExecutionAuthorizationV2,
+    SOL_HIGH_V2.contract: ProductionB2ExecutionAuthorizationV3,
+    SOL_62_HIGH_V1.contract: ProductionB2ExecutionAuthorizationV4,
+}
+
+
 def _sol_authorization(value):
-    return type(value) in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3)
+    return type(value) in tuple(_SOL_AUTHORIZATION_TYPES.values())
 
 
 def _authorization_profile(value):
-    return (SOL_HIGH_V2 if type(value) is ProductionB2ExecutionAuthorizationV3 else
-            SOL_HIGH_V1 if type(value) is ProductionB2ExecutionAuthorizationV2 else None)
+    return profile_from_contract(value.execution_profile) if _sol_authorization(value) else None
 
 
 def parse_authorization(value, *, execution_profile=None):
     if execution_profile is None:
         return ProductionB2ExecutionAuthorizationV1.model_validate(value)
     profile = sol_high(execution_profile)
-    cls = ProductionB2ExecutionAuthorizationV3 if profile == SOL_HIGH_V2 else ProductionB2ExecutionAuthorizationV2
+    cls = _SOL_AUTHORIZATION_TYPES[profile.contract]
     return cls.model_validate(value)
 
 
@@ -228,7 +242,7 @@ def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256
     cls = ProductionB2ExecutionAuthorizationV1
     if execution_profile is not None:
         profile = sol_high(execution_profile)
-        cls = ProductionB2ExecutionAuthorizationV3 if profile == SOL_HIGH_V2 else ProductionB2ExecutionAuthorizationV2
+        cls = _SOL_AUTHORIZATION_TYPES[profile.contract]
         if retries not in (None, 0):
             raise ValueError('sol_high_b2_retry_forbidden')
     retries = (2 if execution_profile is None else 0) if retries is None else retries
@@ -258,7 +272,7 @@ def verify_authorization(request, authorization, *, generation_id, source_envelo
                          archived=False):
     if type(archived) is not bool:
         raise ValueError('production_b2_archive_mode_invalid')
-    if type(authorization) not in (ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3):
+    if type(authorization) is not ProductionB2ExecutionAuthorizationV1 and not _sol_authorization(authorization):
         raise ValueError('production_b2_authorization_type')
     expected = authorize_b2(request, generation_id=generation_id,
         source_envelope_sha256=source_envelope_sha256, owner_sha256=owner_sha256,
@@ -378,7 +392,7 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
                 or (directory/'accepted.json').exists()):
             raise ValueError('production_b2_deferred_original_request_drift')
         attempts = []
-        maximum = 3 if type(authorization) is ProductionB2ExecutionAuthorizationV3 else 2
+        maximum = 3 if is_modern_sol_profile(_authorization_profile(authorization)) else 2
         for number in range(1, maximum):
             attempt_path = directory / f'attempt-{number}'
             if not attempt_path.exists():
@@ -499,9 +513,9 @@ def verify_b2_output_rejection(directory, *, ordinal, classification, expected_r
         raise ValueError('production_b2_output_rejection_classification')
     proof_type = 'semantic' if semantic else 'output'
     auth_value = read("authorization.json")
-    profile = SOL_HIGH_V2 if auth_value.get('execution_profile') == SOL_HIGH_V2.contract else SOL_HIGH_V1
+    profile = sol_high(profile_from_contract(auth_value.get('execution_profile', SOL_HIGH_V1.contract)))
     auth = parse_authorization(auth_value, execution_profile=profile)
-    if ordinal > (3 if profile == SOL_HIGH_V2 else 2):
+    if ordinal > (3 if is_modern_sol_profile(profile) else 2):
         raise ValueError('production_b2_semantic_attempt_scope')
     request = read("request.json")
     if ((expected_request is not None and request != expected_request)
@@ -611,8 +625,8 @@ def verify_accepted_artifact(directory, result, expected_authorization, *, archi
         raise ValueError('research_timeout_cold_b2_artifact_drift')
     canonical.verify_accepted_output(result, request)
     if canonical.is_compact(request):
-        profile = (SOL_HIGH_V2 if auth_record.get('execution_profile') == SOL_HIGH_V2.contract else
-                   SOL_HIGH_V1 if auth_record.get('execution_profile') == SOL_HIGH_V1.contract else None)
+        profile = (sol_high(profile_from_contract(auth_record['execution_profile']))
+                   if auth_record.get('execution_profile') is not None else None)
         auth = parse_authorization(auth_record, execution_profile=profile)
         scope = auth.model_dump(include={'generation_id', 'source_generation_id', 'source_envelope_sha256',
                                         'owner_sha256', 'core_sha256', 'pass_a_sha256', 'pass_b_sha256'})
@@ -640,7 +654,7 @@ def recover_saved_b2(request, authorization, *, current_binding, directory, runt
     auth = authorization.model_dump(mode='json')
     ordinal = 1
     previous_receipts = []
-    if type(authorization) is ProductionB2ExecutionAuthorizationV3:
+    if is_modern_sol_profile(_authorization_profile(authorization)):
         present = [n for n in range(1,4) if plain_path(directory / f'attempt-{n}/intent.json').is_file()]
         if not present or present != list(range(1,len(present)+1)):
             raise ValueError('saved_b2_recovery_attempt_gap')
