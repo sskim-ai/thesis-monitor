@@ -68,6 +68,24 @@ def _private_output_path(path: Path) -> Path:
     return path
 
 
+def _preserved_run_roots(root: Path) -> tuple[Path, ...]:
+    """Discover actual sealed run ancestors without treating any parent as one.
+
+    A consumer directory is nested below its Source. Comparing that directory
+    must also protect its sibling Source files. Ordinary quality output parents
+    have no original collection seal/frozen plan pair and remain available.
+    """
+    roots = []
+    for parent in (root, *root.parents):
+        seal = parent / "source-seal.json"
+        plan = parent / "source" / "production-frozen-source-plan.json"
+        if seal.is_file() and plan.is_file():
+            _safe_path(seal)
+            _safe_path(plan)
+            roots.append(parent)
+    return tuple(roots)
+
+
 def _private_mkdir(path: Path) -> None:
     """Create only missing directories; never chmod a pre-existing ancestor."""
     path = _private_output_path(path)
@@ -452,7 +470,9 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
     output = _private_output_path(output_root)
     if output.exists():
         raise _error("output_exists")
-    if any(output.is_relative_to(r.root) or r.root.is_relative_to(output) for r in readers.values()):
+    protected = {reader.root for reader in readers.values()}
+    protected.update(parent for reader in readers.values() for parent in _preserved_run_roots(reader.root))
+    if any(output.is_relative_to(root) or root.is_relative_to(output) for root in protected):
         raise _error("output_overlaps_input")
     runs = {name: _read_run(reader) for name, reader in readers.items()}
     baseline, candidate = runs["baseline"], runs["candidate"]

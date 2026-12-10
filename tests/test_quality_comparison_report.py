@@ -256,3 +256,36 @@ def test_duplicate_semantic_subject_is_not_hidden_by_batch_id(tmp_path):
     with pytest.raises(ValueError, match="duplicate_subject_stage"):
         compare(tmp_path, old, new, output)
     assert not output.exists()
+
+
+def test_consumer_comparison_protects_sealed_original_run_sibling_source(tmp_path):
+    original = tmp_path / "original" / "run"
+    baseline = original / "results" / "unified-snapshot-runs" / "consumer"
+    candidate = tmp_path / "quality-trial" / "results" / "consumer"
+    terminal(baseline)
+    terminal(candidate)
+    save(original, "source-seal.json", {"contract": "production-source-collection-seal-v1"})
+    save(original, "source/production-frozen-source-plan.json", {"original": True})
+    before = tree_hashes(original)
+    output = original / "source" / "comparison"
+    with pytest.raises(ValueError, match="output_overlaps_input"):
+        write_comparison_report(baseline_root=baseline, candidate_root=candidate,
+                                output_root=output, metadata={"mode": "FULL"})
+    assert not output.exists()
+    assert tree_hashes(original) == before
+
+
+def test_quality_trial_sibling_report_is_allowed_without_original_seal_pair(tmp_path):
+    original = tmp_path / "original" / "run"
+    baseline = original / "results" / "unified-snapshot-runs" / "consumer"
+    trial = tmp_path / "quality-trial"
+    candidate = trial / "results" / "unified-snapshot-runs" / "consumer"
+    terminal(baseline)
+    terminal(candidate)
+    save(original, "source-seal.json", {"contract": "production-source-collection-seal-v1"})
+    save(original, "source/production-frozen-source-plan.json", {"original": True})
+    output = trial / "comparison"
+    report = write_comparison_report(baseline_root=baseline, candidate_root=candidate,
+                                     output_root=output, metadata={"mode": "FULL"})
+    assert report["status"] == "COMPARISON_WRITTEN"
+    assert (output / "comparison.json").is_file()
