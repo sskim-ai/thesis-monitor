@@ -8,7 +8,8 @@ from app.services.unified_snapshot_contract import digest, encoded
 
 CONTRACT = 'monitoring-model-input-projection-v1'
 _STAGE_NAMES = {'market': 'MARKET', 'core': 'CORE', 'pass-a': 'A', 'pass-b': 'B',
-                'MARKET': 'MARKET', 'CORE': 'CORE', 'A': 'A', 'B': 'B', 'B2': 'B2'}
+                'MARKET': 'MARKET', 'CORE': 'CORE', 'A': 'A', 'B': 'B', 'B2': 'B2',
+                'business-core': 'BUSINESS_CORE', 'BUSINESS_CORE': 'BUSINESS_CORE'}
 _AUDIT_FIELDS = frozenset({
     'acquisition_sha256', 'actual_final_view_sha256', 'authority_manifest_sha256', 'binding_sha256',
     'blocker_census_receipt_sha256', 'canonical_fact_sha256', 'catalog_sha256', 'claim_parent_binding_sha256',
@@ -25,7 +26,8 @@ _AUDIT_FIELDS = frozenset({
     'validated_source_metadata_sha256', 'valuation_view_sha256',
 })
 _AUDIT_OBJECTS = {'A': ('source_evidence_binding',), 'B': ('source_evidence_binding',),
-                  'B2': ('authority_digests', 'valuation_method_owner'), 'CORE': (), 'MARKET': ()}
+                  'B2': ('authority_digests', 'valuation_method_owner'), 'CORE': (), 'MARKET': (),
+                  'BUSINESS_CORE': ()}
 _ENTRY_USES = {'ENTRY', 'PRICE_ENTRY_CONTEXT'}
 _CORE_USES = {'BUSINESS_CONTEXT', 'CONFIDENCE', 'EARNINGS_QUALITY_CONTEXT',
               'EXPECTATIONS_CONTEXT', 'HOLDER_STANCE', 'OVERALL_DIRECTION'}
@@ -56,17 +58,25 @@ def _remove_audit_hashes(value, path, removed):
             _remove_audit_hashes(child, _pointer(path, index), removed)
 
 
-def _core_row(row, path, removed):
+def _core_row(row, path, removed, *, combined=False):
     records = (row.get('authority') or {}).get('authority_records')
     if not isinstance(records, list):
         return
     permitted = {r['ref_id'] for r in row.get('metadata', [])}
     permitted.update(r['source_ref'] for r in row.get('observed_propositions', {}).values())
+    if combined:
+        # Include the same-response classification and method-assumption refs.
+        # Never drop an entry-only record actually referenced by an analytic input.
+        permitted.update(_reference_ids({k: v for k, v in row.items() if k != 'authority'}))
     base = _pointer(_pointer(path, 'authority'), 'authority_records')
     retained = []
     for index, authority in enumerate(records):
         uses = set(authority.get('allowed_uses') or ())
-        if uses & _ENTRY_USES and not uses & _CORE_USES:
+        entry_only = uses & _ENTRY_USES and not uses & _CORE_USES
+        if combined:
+            # Preserve additional A/valuation or future analytical permissions.
+            entry_only = uses & _ENTRY_USES and uses <= _ENTRY_USES | {'CONTEXT'}
+        if entry_only:
             if authority['ref_id'] in permitted:
                 raise ValueError('core_entry_only_ref_in_analytic_inputs')
             removed[_pointer(base, index)] = 'ENTRY_ONLY_OUTSIDE_CORE'
@@ -189,13 +199,21 @@ def project_context(stage, context):
             _remove(row, _AUDIT_OBJECTS[stage], path, removed, 'BACKEND_SOURCE_BINDING_RECEIPT')
             if stage == 'CORE':
                 _core_row(row, path, removed)
+            elif stage == 'BUSINESS_CORE':
+                _core_row(row, path, removed, combined=True)
+                # Keep all non-authority analytical content byte-for-byte,
+                # including classification, filing observations and assumptions.
+                authority = row.get('authority')
+                if isinstance(authority, dict):
+                    _remove_audit_hashes(authority, _pointer(path, 'authority'), removed)
             elif stage == 'A':
                 _permission_groups(row, path, removed)
             elif stage == 'B':
                 _permission_groups(row, path, removed)
                 _native_fields(row, path, removed)
                 _exact_repeats(row, path, removed)
-    _remove_audit_hashes(wire, '', removed)
+    if stage != 'BUSINESS_CORE':
+        _remove_audit_hashes(wire, '', removed)
     original, emitted = _reference_ids(context), _reference_ids(wire)
     return wire, dict(removed_fields=removed, retained_refs=sorted(original & emitted),
                       omitted_refs=sorted(original - emitted))
