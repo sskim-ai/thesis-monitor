@@ -48,6 +48,12 @@ _HANDOFF_VALIDATOR_PINS = {
 
 def _archive_validator_pins(request):
     current = canonical.semantic_input(request)
+    from app.services.b2_dec10_archive_pins import reviewed_archive_pins as dec10_pins
+    reviewed_dec10 = dec10_pins(request, current)
+    if ('decision_comparison_version' in current or 'entry_structure_comparison' in current
+            or any(key in current.get('personal_holder_context', {}) for key in (
+                'stock_bar_context_version', 'holder_comparison_version'))):
+        return set()
     review = current.get('valuation_method_owner', {}).get('inputs', {}).get('economic_review_context') or {}
     quality = current.get('source_quality_context') or {}
     if ('scenario_guidance_version' in review
@@ -58,7 +64,7 @@ def _archive_validator_pins(request):
         # These generations postdate every frozen composition below. In
         # particular, a non-step2 research request may carry only the new
         # scenario marker; absence of a v4 display marker is not old authority.
-        return set()
+        return reviewed_dec10
     from app.services.b2_reviewed_archive_pins import reviewed_archive_pins
     from app.services.b2_batch3_archive_pins import has_followup_marker, reviewed_archive_pins as batch3_pins
     from app.services.b2_dec08_archive_pins import reviewed_archive_pins as dec08_pins
@@ -205,6 +211,15 @@ def _validator_components(request, current, *, prior_batch3a=False):
         from app.services import entry_execution_context
 
         validators.append(file_sha(entry_execution_context))
+    if 'decision_comparison_version' in current:
+        from app.services import decision_comparison_guidance
+        validators.append(file_sha(decision_comparison_guidance))
+    if 'entry_structure_comparison' in current:
+        from app.services import entry_structure_comparison
+        validators.append(file_sha(entry_structure_comparison))
+    if 'stock_bar_context_version' in current.get('personal_holder_context', {}):
+        from app.services import stock_bar_context
+        validators.append(file_sha(stock_bar_context))
     return validators
 
 def authorize_b2(request, *, generation_id, source_envelope_sha256, owner_sha256,
@@ -345,6 +360,14 @@ async def _execute_b2(request, authorization, *, current_binding, transport, dir
                       isolate_output):
     from app.services.production_model_transport import CoreRecoveryDeadlineBeforeDispatch
     verify_authorization(request, authorization, **current_binding, archived=bounded_saved)
+    if bounded_saved:
+        from app.services.b2_dec10_archive_pins import reviewed_archive_pins as dec10_pins
+        semantic = canonical.semantic_input(request)
+        if (authorization.validator_sha256 in dec10_pins(request, semantic)
+                and authorization.validator_sha256 != digest(_validator_components(request, semantic))):
+            # This newly added compatibility is for retained readback only,
+            # including when an older saved-plan path requests archive mode.
+            raise ValueError('production_b2_dec10_compatibility_readback_only')
     frozen = deepcopy(request)
     payload = canonical.provider_payload(frozen, expected_request_sha256=authorization.request_sha256)
     from app.services.research_artifact_budget import artifact_role

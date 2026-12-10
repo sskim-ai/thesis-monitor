@@ -132,7 +132,8 @@ class CanonicalMonitoringDomain:
                     continue
                 cap=c.policy.axis_capability(self.cores[t],self.chains[t],self.catalogs[t],self.subjects[t]['decision_evidence'])
                 ctx,entries,valuation=pre.b_input(self.prepared[t]['view'],self.catalogs[t],self.subjects[t],self.chains[t],self.arows[t],cap,
-                    business_assessment=self.cores[t].get('business_assessment'))
+                    business_assessment=self.cores[t].get('business_assessment'),
+                    current_diagnostic_details=getattr(self, 'CURRENT_DENOMINATOR_DIAGNOSTICS', False))
                 ctx['r2_core_effects']=self.cores[t]['effects']
                 self.caps[t],self.ranges[t],self.entries[t]=cap,valuation,entries
                 self.bctx[t]=contexts[t]=ctx

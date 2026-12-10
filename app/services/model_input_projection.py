@@ -181,6 +181,8 @@ def project_context(stage, context):
     elif stage == 'B2':
         _remove(wire, _AUDIT_OBJECTS[stage], '', removed, 'BACKEND_AUTHORITY_RECEIPT')
         _exact_repeats(wire, '', removed)
+        from app.services.entry_structure_comparison import compact_view
+        compact_view(wire, removed)
     else:
         for subject, row in wire.items():
             path = _pointer('', subject)

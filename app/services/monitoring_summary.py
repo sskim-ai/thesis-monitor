@@ -14,6 +14,7 @@ from app.services.night_futures import night_comparison_label
 from app.services.regular_summary_presentation import (
     REGULAR_ACTION_SUMMARY as REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
     REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5,
+    REGULAR_ACTION_SUMMARY_V6,
     REGULAR_ACTION_SUMMARIES,
 )
 from app.services.unified_snapshot_contract import digest
@@ -297,8 +298,12 @@ def accepted_stock_summary(packet, plan, entry_context):
     fper_basis = next((row.text for row in plan.rows if row.row_id == 'valuation:CURRENT_FY1_FPER'
                        and row.formatting_contract == FPER_BASIS_FORMAT), None)
     action_first = context.get('step2_quality_version') == 1
+    from app.services import decision_presentation
+    decision_view = decision_presentation.enabled(context)
+    invalidation_format = ('selected-support-invalidation-registry-v2' if decision_view
+                           else 'selected-support-invalidation-registry-v1')
     invalidation = next((row.text for row in plan.rows if row.row_id == 'price:selected-support-invalidation'
-                         and row.formatting_contract == 'selected-support-invalidation-registry-v1'), None)
+                         and row.formatting_contract == invalidation_format), None)
     from app.services.source_quality_presentation import verify as source_quality
     quality = source_quality(context)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
@@ -306,6 +311,11 @@ def accepted_stock_summary(packet, plan, entry_context):
            if base.acceptance.get('financial_limitation') else {}),
         **({'source_quality': quality} if quality is not None else {}),
         **({'fper_basis': fper_basis} if fper_basis else {}),
+        **({'valuation_metrics': decision_presentation.qualified_metric_projection(context),
+            'entry_observations': decision_presentation.entry_observations(context, assessment),
+            'current_obstacle': decision_presentation.current_overlap_projection(
+                packet, base, assessment, session)}
+           if decision_view else {}),
         **({'action_first': True, 'summary_presentation': 'CONCISE_REASONS_V1'} if action_first else {}),
         **({'invalidation': invalidation} if action_first and invalidation else {}),
         overall=decision['overall_direction'],holder={'HOLDABLE':'HOLD','REVIEW':'REVIEW','REDUCE':'REDUCE'}[decision['holder']],
@@ -574,7 +584,8 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
                 raise ValueError('summary_unknown_omission')
             row = dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker]))
             if presentation_version in {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
-                                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}:
+                                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5,
+                                         REGULAR_ACTION_SUMMARY_V6}:
                 for key in ('attempts', 'retry_not_attempted'):
                     if key in omitted[ticker]:
                         row[key] = omitted[ticker][key]

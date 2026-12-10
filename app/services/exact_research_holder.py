@@ -48,11 +48,13 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
         raise ValueError('exact_holder_model_adjudication_missing')
     expected = build_context(projection, stock, ticker=packet.ticker,
         completed_session=private_input['canonical_completed_session'],
-        analysis_as_of=private_input['analysis_as_of'])
+        analysis_as_of=private_input['analysis_as_of'],
+        stock_bar_context_version=private_input.get('stock_bar_context_version'))
     quantitative = private_input.get('quantitative_context')
     if quantitative is not None:
         expected = enrich_context(expected, quantitative['reference_price'],
-            selected_entry_scenario=quantitative['selected_entry_scenario'])
+            selected_entry_scenario=quantitative['selected_entry_scenario'],
+            comparison_version=private_input.get('holder_comparison_version'))
     if private_input != expected:
         raise ValueError('exact_holder_request_projection_changed')
     b2 = plan.b2_result['output']['new_buyer_shadow']
@@ -127,4 +129,13 @@ def project_holder(projection, stock, *, packet, plan, entry_context, company_te
         **({'quantitative_context': quantitative} if quantitative is not None else {}))
     if include_evidence_use:
         finding['presentation_version'] = 'holder-evidence-use-v1'
+    if private_input.get('stock_bar_context_version') is not None:
+        # New requests opt in.  Old persisted findings retain their original
+        # bytes; a legacy label is not rewritten at readback time.
+        bar_context = private_input['stock_reference']['bar_context']
+        finding['chart'].update(stock_bar_context_version=bar_context['contract'],
+            stock_observed_bar_label=bar_context['observed_bar_label'],
+            stock_bar_state=bar_context['bar_state'],
+            stock_completed_session=bar_context['completed_session'],
+            stock_bar_context=bar_context)
     return finding

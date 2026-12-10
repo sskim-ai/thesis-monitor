@@ -11,11 +11,12 @@ REGULAR_ACTION_SUMMARY_V2 = 'regular-action-summary-v2'
 REGULAR_ACTION_SUMMARY_V3 = 'regular-action-summary-v3'
 REGULAR_ACTION_SUMMARY_V4 = 'regular-action-summary-v4'
 REGULAR_ACTION_SUMMARY_V5 = 'regular-action-summary-v5'
+REGULAR_ACTION_SUMMARY_V6 = 'regular-action-summary-v6'
 REGULAR_ACTION_SUMMARIES = {REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
                             REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4,
-                            REGULAR_ACTION_SUMMARY_V5}
+                            REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6}
 _QUALITY_PRESENTATIONS = {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
-                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}
+                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6}
 _MARKET_REGIME = {
     'BROAD_RISK_ON': '시장 전반 위험 선호', 'NARROW_LEADERSHIP': '일부 업종 주도',
     'MIXED': '방향 혼재', 'BROAD_RISK_OFF': '시장 전반 위험 회피', 'DATA_INSUFFICIENT': '판단 자료 부족',
@@ -34,12 +35,13 @@ def _units(value):
 
 def _quote(value, path, refs, limit):
     text = _text(value)
-    if text and _units(text) <= limit and refs:
+    if text and (limit is None or _units(text) <= limit) and refs:
         return dict(text=text, path=path, refs=list(dict.fromkeys(refs)))
     return None
 
 
-def _stock_context(ticker, core, decision, b2, limit, *, quality=False, investor_conditions=False):
+def _stock_context(ticker, core, decision, b2, limit, *, quality=False, investor_conditions=False,
+                   complete_risk=False):
     assessment = core.get('business_assessment') or {}
     b2_decision = (b2.get('result', {}).get('output') or {}).get('new_buyer_shadow') or {}
     refs = set(b2_decision.get('valuation_context', {}).get('business_evidence_refs', ()))
@@ -62,11 +64,26 @@ def _stock_context(ticker, core, decision, b2, limit, *, quality=False, investor
         # Retain the entire accepted risk passage, including a counterargument if present.
         risk = next((quote for i, row in enumerate(assessment.get('risk_materiality', ()))
                      if row['assessment'] == 'CURRENT_MATERIAL' and (quote := _quote(row['reason'],
-                         f'{prefix}/risk_materiality/{i}/reason', row['evidence_refs'], 155))), None)
+                         f'{prefix}/risk_materiality/{i}/reason', row['evidence_refs'],
+                         None if complete_risk else 155))), None)
         if risk is None:
             risk = _quote(decision.get('holder_reason'), f'B/decisions/{ticker}/holder_axis/holder_reason',
-                          decision.get('holder_reason_evidence_refs', ()), 155)
+                          decision.get('holder_reason_evidence_refs', ()), None if complete_risk else 155)
     result = dict(business=business, holder_risk=risk)
+    if complete_risk:
+        # Accepted risk prose is already contract-bounded. Display length is not
+        # another risk-admission rule; keep every distinct material passage and
+        # its complete counterevidence. The existing transport splitter owns size.
+        material = []
+        seen = set()
+        for i, row in enumerate(assessment.get('risk_materiality', ())):
+            quote = (_quote(row['reason'], f'{prefix}/risk_materiality/{i}/reason',
+                            row['evidence_refs'], None)
+                     if row.get('assessment') == 'CURRENT_MATERIAL' else None)
+            if quote is not None and quote['text'] not in seen:
+                material.append(quote)
+                seen.add(quote['text'])
+        result['material_risks'] = material
     if quality:
         # Ordinary burdens are meaningful even with a HOLDABLE conclusion.
         # Quote an accepted assessment; never infer polarity from a sector/name.
@@ -119,9 +136,10 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
     limit = 230 if quality else max(100, min(150, 1500 // max(len(b2_rows), 1)))
     stocks = {ticker: _stock_context(ticker, cores.get(ticker, {}), decisions.get(ticker, {}), b2_rows[ticker], limit,
                                     quality=quality,
-                                    investor_conditions=presentation_version == REGULAR_ACTION_SUMMARY_V3)
+                                    investor_conditions=presentation_version == REGULAR_ACTION_SUMMARY_V3,
+                                    complete_risk=presentation_version == REGULAR_ACTION_SUMMARY_V6)
               for ticker in subjects if ticker in b2_rows}
-    if presentation_version in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}:
+    if presentation_version in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6}:
         for ticker, stock in stocks.items():
             accepted = (b2_rows[ticker].get('result', {}).get('output') or {}).get('new_buyer_shadow') or {}
             valuation = accepted.get('valuation_context') or {}
@@ -318,6 +336,10 @@ def _action_line(row):
 
 
 def render_regular_summary(*, market, completed, cutoff, rows, context, market_message, omission_labels):
+    if context.get('projection_version') == REGULAR_ACTION_SUMMARY_V6:
+        from app.services.regular_summary_compact import render_v6
+        return render_v6(market=market, completed=completed, cutoff=cutoff, rows=rows,
+            context=context, market_message=market_message, omission_labels=omission_labels)
     if context.get('projection_version') in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}:
         from app.services.regular_summary_compact import render
         return render(market=market, completed=completed, cutoff=cutoff, rows=rows,
