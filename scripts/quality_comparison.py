@@ -32,6 +32,8 @@ def parser():
                  'not-before','deadline','mcp-source','mcp-python','policy','job-root','base-catalog'):
         prepare.add_argument('--'+name, required=True)
     prepare.add_argument('--consumer-pid',type=int,required=True)
+    prepare.add_argument('--consumer-wrapper-observation',
+                         help='Existing operator readback of the installed wrapper queue binding')
     prepare.add_argument('--mode',choices=('FULL','STAGE'),default='FULL')
     prepare.add_argument('--through-stage',choices=run.MODEL_STAGES)
     prepare.add_argument('--subjects',nargs='+',dest='selected_subjects')
