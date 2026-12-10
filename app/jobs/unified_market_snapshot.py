@@ -210,7 +210,7 @@ def _local_lock(path, *, existing=False):
     fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
