@@ -108,6 +108,8 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
         completed_close_documentation=completed_close_documentation,
         valuation_official_identities=official_identities or {},registration_receipt_sha256=digest(receipt),
         private_class_c_storage='MEMORY_ONLY',financial_use_granted=False)
+    from app.services.provider_native_technical import DEPENDENCY_SCOPE
+    frozen['native_dependency_scope'] = DEPENDENCY_SCOPE
     if kr_stock_chart_v3 is not False:
         if kr_stock_chart_v3 is not True or market != 'kr':
             raise ValueError('kr_stock_chart_v3_scope')

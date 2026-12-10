@@ -96,7 +96,7 @@ def _economic_scenario(review):
     return line
 
 
-def _conditions(row):
+def _conditions(row, *, clarify_paths=False):
     projection = row.get('preopen') or {}
     support = projection.get('support') or {}
     scenario = projection.get('support_scenario') or {}
@@ -129,20 +129,51 @@ def _conditions(row):
         frame = _TIMEFRAMES.get(current.get('stop_timeframe'))
         conditions.append(f"무효화 {_price_display(stop, currency)}" + (f' ({frame} 완료봉)' if frame else ''))
     if not blocked:
-        barrier = scenario.get('blocker_basis') or current.get('possible_barrier_basis') or {}
-        if span := band(barrier.get('zone_low'), barrier.get('zone_high')):
-            if scenario.get('overlap'):
-                frame = _TIMEFRAMES.get(barrier.get('timeframe'))
-                label = f'{frame} 저항' if frame else '중첩 저항'
-                conditions.append(f'{label} {span}')
-            else:
-                unresolved = (barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
-                              or scenario.get('reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED')
-                if unresolved and number(current.get('rr')) is not None and row.get('rr'):
-                    conditions.append(f"기준본 당시 RR {row['rr']}")
-                conditions.append(f'중간 장벽 {span}' + (' 역할 미확정' if unresolved else ''))
-        elif current.get('possible_barrier') is not None or scenario.get('assumption'):
-            conditions.append('중간 장벽의 역할 확인')
+        if not clarify_paths:
+            # Preserve historical V1/legacy presentation for saved readback.
+            barrier = scenario.get('blocker_basis') or current.get('possible_barrier_basis') or {}
+            if span := band(barrier.get('zone_low'), barrier.get('zone_high')):
+                if scenario.get('overlap'):
+                    frame = _TIMEFRAMES.get(barrier.get('timeframe'))
+                    label = f'{frame} 저항' if frame else '중첩 저항'
+                    conditions.append(f'{label} {span}')
+                else:
+                    unresolved = (barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
+                                  or scenario.get('reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED')
+                    if unresolved and number(current.get('rr')) is not None and row.get('rr'):
+                        conditions.append(f"기준본 당시 RR {row['rr']}")
+                    conditions.append(f'중간 장벽 {span}' + (' 역할 미확정' if unresolved else ''))
+            elif current.get('possible_barrier') is not None or scenario.get('assumption'):
+                conditions.append('중간 장벽의 역할 확인')
+            return conditions
+        # These are different entry paths. A support-entry blocker can be below
+        # the baseline close; it must not replace a barrier on the current path.
+        current_barrier = current.get('possible_barrier_basis') or {}
+        support_barrier = scenario.get('blocker_basis') or {}
+        current_span = band(current_barrier.get('zone_low'), current_barrier.get('zone_high'))
+        support_span = band(support_barrier.get('zone_low'), support_barrier.get('zone_high'))
+        if current_span or support_span:
+            if number(current.get('rr')) is not None and row.get('rr'):
+                conditions.append(f"기준본 당시 RR {row['rr']}")
+            if current_span:
+                unresolved = current_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
+                conditions.append(f'기준가 경로 중간 장벽 {current_span}'
+                                  + (' 역할 미확정' if unresolved else ''))
+            if support_span:
+                if scenario.get('overlap'):
+                    frame = _TIMEFRAMES.get(support_barrier.get('timeframe'))
+                    label = f'{frame} 저항' if frame else '중첩 저항'
+                    conditions.append(f'지지 접근 가정 {label} {support_span} · 지지와 중첩')
+                else:
+                    unresolved = (support_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
+                                  or scenario.get('reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED')
+                    conditions.append(f'지지 접근 가정 중간 장벽 {support_span}'
+                                      + (' 역할 미확정' if unresolved else ''))
+        else:
+            if current.get('possible_barrier') is not None:
+                conditions.append('기준가 경로 중간 장벽의 역할 확인')
+            if scenario.get('assumption'):
+                conditions.append('지지 접근 가정 중간 장벽의 역할 확인')
     return conditions
 
 
@@ -159,7 +190,21 @@ def _omission(status):
     }.get(status, '본 분석 미완료 · 상세 미발행')
 
 
-def _stock_lines(stocks, labels, *, current, full_risk=False):
+def _prior_limitation_lines(row):
+    """Quote the saved limitation metadata at its own assessment date."""
+    view = row.get('financial_limitation')
+    if (not isinstance(view, dict) or view.get('reason') != 'EXISTING_FINANCIAL_FRESHNESS_STALE'
+            or any(not isinstance(view.get(key), str) or not view[key].strip()
+                   for key in ('selected_period', 'filing_date', 'market_date'))
+            or type(view.get('age_days')) is not int or view['age_days'] < 0
+            or type(view.get('cadence_days')) is not int or view['cadence_days'] <= 0):
+        return []
+    from app.services.financial_limitation_presentation import limitation_lines
+
+    return ['기준본 당시 자료 제한 · ' + line for line in limitation_lines(view, compact=True)]
+
+
+def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=False):
     observation, waiting, holder_risks = [], defaultdict(list), []
     held, limited = defaultdict(list), defaultdict(list)
     for item in stocks:
@@ -167,7 +212,10 @@ def _stock_lines(stocks, labels, *, current, full_risk=False):
         ticker, status = row['ticker'], row['status']
         subject = labels.get(ticker, ticker)
         if status != 'COMPLETE':
-            limited[_omission(status)].append(subject)
+            reason = _omission(status)
+            if clarify_scopes and (prior_limitations := _prior_limitation_lines(row)):
+                reason += ' · ' + ' · '.join(prior_limitations)
+            limited[reason].append(subject)
             continue
         if not current:
             continue
@@ -180,7 +228,7 @@ def _stock_lines(stocks, labels, *, current, full_risk=False):
         entry_reason = projection.get('entry_reason')
         reason = _ENTRY_REASONS.get(entry_reason)
         action = row.get('action_class')
-        conditions = _conditions(row)
+        conditions = _conditions(row, clarify_paths=clarify_scopes)
         if entry_reason == 'CURRENT_PRICE_RISK_REWARD_CONDITIONAL' and any(
             line.startswith('지지 진입 가정 RR2 ') for line in conditions
         ):
@@ -243,21 +291,36 @@ def _stock_lines(stocks, labels, *, current, full_risk=False):
     return observation, disposition
 
 
-def _coverage_line(coverage, topic, denominator):
+def _coverage_line(coverage, topic, denominator, *, clarify_scope=False):
     by_stock = defaultdict(list)
+    captured, responded = False, set()
     for row in coverage:
         if row.get('topic') == topic and row.get('ticker'):
             by_stock[row['ticker']].append(row['status'])
+            capture = row.get('http_capture')
+            if isinstance(capture, dict):
+                captured = True
+                if any(type(attempt.get('http_status')) is int
+                       and 200 <= attempt['http_status'] < 300
+                       and attempt.get('read_outcome') == 'PARSED'
+                       for attempt in capture.get('attempts', ()) if isinstance(attempt, dict)):
+                    responded.add(row['ticker'])
     checked = sum(all(status in _SCOPES_CHECKED[topic] for status in statuses)
                   for statuses in by_stock.values())
     label = '공시' if topic == 'filings' else '뉴스'
     if not by_stock:
         return f'{label} 확인 범위 미확인'
-    return f'{label} 범위 확인 {checked}/{denominator}종목' if denominator else f'{label} 범위 확인 {checked}종목'
+    scope = f'{label} 범위 확인 {checked}/{denominator}종목' if denominator else f'{label} 범위 확인 {checked}종목'
+    if clarify_scope and captured:
+        response = (f'{label} 조회 응답 {len(responded)}/{denominator}종목' if denominator
+                    else f'{label} 조회 응답 {len(responded)}종목')
+        return response + ' · ' + scope
+    return scope
 
 
 def render_opening_summary(market, window, base, sources, generated_at, *,
-                           stocks, labels, changes, base_status, supplemented=0, compact=False):
+                           stocks, labels, changes, base_status, supplemented=0, compact=False,
+                           clarify_scopes=False):
     country, zone, clock_name = ('한국', SEOUL, 'KST') if market == 'kr' else ('미국', NEW_YORK, 'ET')
     total = len(stocks)
     completed = sum(stock.row['status'] in {'COMPLETE', 'LEGACY', 'UNKNOWN_LIMIT'} for stock in stocks)
@@ -278,7 +341,8 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
     else:
         heading.append('대상·미발행 수 미확인')
 
-    observations, disposition = _stock_lines(stocks, labels, current=base.is_current, full_risk=compact)
+    observations, disposition = _stock_lines(stocks, labels, current=base.is_current, full_risk=compact,
+                                            clarify_scopes=clarify_scopes)
     if not base.is_current:
         observations.append('현재 적용할 본 분석 미확보 · 현재 신규 후보 확인 보류')
     statuses = [item.applicability for item in stocks if item.applicability and not item.synthetic_price]
@@ -294,7 +358,8 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
     if synthetic := sum(item.synthetic_price for item in stocks):
         today.append(f'장전 합성 시세 재생 {synthetic}종목 · 종가 비교 '
                      f'{sum(item.applicability.price.close_change_pct is not None for item in stocks if item.synthetic_price)}종목')
-    today.append(' · '.join(_coverage_line(sources['coverage'], topic, total) for topic in ('filings', 'news')))
+    today.append(' · '.join(_coverage_line(sources['coverage'], topic, total, clarify_scope=clarify_scopes)
+                            for topic in ('filings', 'news')))
     if tickers := [labels.get(item.row['ticker'], item.row['ticker']) for item in stocks
                    if item.applicability and not item.synthetic_price
                    and item.applicability.review in {'CONFIRMED', 'CONFIRMED_CONDITIONAL'}]:

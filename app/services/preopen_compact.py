@@ -14,7 +14,8 @@ from app.services.preopen_applicability import assess_stock, confirmed_material_
 from app.services.preopen_market_summary import market_environment_lines
 from app.services.preopen_retained_kis import SYNTHETIC
 from app.services.preopen_summary import (
-    OpeningSummaryStock, _conditions, _omission, opening_stock_labels, render_opening_summary,
+    OpeningSummaryStock, _conditions, _omission, _prior_limitation_lines,
+    opening_stock_labels, render_opening_summary,
 )
 from app.services.price_structure_v3_renderer_service import _price_display
 from app.services.unified_snapshot_contract import digest
@@ -45,6 +46,11 @@ _REASONS = {'HTTP_429': '호출 제한', 'RATE_LIMITED': '호출 제한으로 �
             'COLLECTION_DEADLINE_REACHED': '수집 종료 시각 도달로 신규 조회 보류',
             'COLLECTOR_TIMEOUT': '수집 처리 시간 초과',
             'COLLECTOR_UNAVAILABLE': '수집 처리 중단'}
+_COVERAGE_GAPS = {'NEWS_RESULTS_CAPPED': '검색 결과 상한 도달',
+                  'PRIOR_WATERMARK_UNAVAILABLE': '이전 조회 기준 미확보',
+                  'EVENT_NEWNESS_UNCONFIRMED': '신규 여부 미확정',
+                  'FILING_PAGE_OR_METADATA_INCOMPLETE': '공시 목록·메타정보 일부 미확인',
+                  'NEWS_NO_IN_WINDOW_RESULT_UNVERIFIED': '조회 기간 내 기사 확인 범위 미확정'}
 
 
 def _display_rows(base, effective, roster):
@@ -100,11 +106,11 @@ def _risk_lines(row, accepted):
     return lines
 
 
-def _price_conditions(row):
+def _price_conditions(row, *, clarify_paths=False):
     projection = row.get('preopen') or {}
     current = projection.get('current_scenario') or {}
     currency = projection.get('currency')
-    lines = list(_conditions(row))
+    lines = list(_conditions(row, clarify_paths=clarify_paths))
     target = number(current.get('target'))
     if currency and current.get('target_basis') and target is not None and target > 0:
         line = '기준가 시나리오 적격 저항 ' + _price_display(target, currency)
@@ -116,7 +122,7 @@ def _price_conditions(row):
     return list(dict.fromkeys(lines))
 
 
-def _coverage_lines(coverage):
+def _coverage_lines(coverage, *, clarify_scope=False):
     lines = []
     for topic, label in (('filings', '공시'), ('news', '뉴스')):
         records = [record for record in coverage if record.get('topic') == topic]
@@ -128,18 +134,22 @@ def _coverage_lines(coverage):
             text = _COVERAGE_LABELS.get(status, '확인 상태 미확인')
             if record.get('reason') in _REASONS:
                 text += ' (' + _REASONS[record['reason']] + ')'
+            gaps = ([_COVERAGE_GAPS[gap] for gap in record.get('coverage_gaps', ()) if gap in _COVERAGE_GAPS]
+                    if clarify_scope else [])
+            if gaps:
+                text += ' (' + ' · '.join(dict.fromkeys(gaps)) + ')'
             provider = {'sec_edgar': 'SEC', 'opendart': 'DART', 'google_news_rss': 'Google News',
                         'naver_news': '네이버 뉴스'}.get(record.get('provider'), record.get('provider'))
             lines.append(label + ' · ' + text + (' · ' + provider if provider else ''))
     return list(dict.fromkeys(lines))
 
 
-def _coverage_state(state, coverage):
+def _coverage_state(state, coverage, *, clarify_scope=False):
     """Describe each checked scope without changing applicability or its action."""
     prefix = '공시·뉴스 변경 범위 미확인'
     if not state.startswith(prefix + ' · '):
         return state
-    return ' / '.join(_coverage_lines(coverage)) + state[len(prefix):]
+    return ' / '.join(_coverage_lines(coverage, clarify_scope=clarify_scope)) + state[len(prefix):]
 
 
 def _base_reference(base, original):
@@ -148,6 +158,23 @@ def _base_reference(base, original):
                 generation_id=getattr(base, 'generation_id', None),
                 source_generation_id=getattr(base, 'source_generation_id', None),
                 content_sha256=digest(original['text']) if original else None)
+
+
+def _detail_reference(row, detail, *, clarify_scope=False):
+    if not clarify_scope:
+        return '전체 기업·가격 분석은 위 기준본 원문 참조'
+    has_detail = bool(isinstance(detail, dict) and isinstance(detail.get('text'), str)
+                      and detail['text'].strip())
+    if not has_detail:
+        return '완료된 기업·가격 상세 문안 미확보 · 이번 장전 판단은 제한 상태'
+    status = row.get('status')
+    if status == 'COMPLETE':
+        return '전체 기업·가격 분석은 위 기준본 원문 참조'
+    if status == 'UNKNOWN_LIMIT':
+        return '자료 제한을 명시한 기존 상세 원문 참조 · 완전한 기업·가격 판단은 미완료'
+    if status == 'LEGACY':
+        return '기존 상세 원문 참조 · 과거 형식의 구조화 판단은 미확보'
+    return '기존 저장 문안 참조 · 완료된 기업·가격 판단은 미확보'
 
 
 def _collection_lines(sources):
@@ -178,13 +205,15 @@ def _collection_lines(sources):
     return lines
 
 
-def render_compact_briefing(market, window, base, sources, generated_at, *, effective=None, roster=()):
+def render_compact_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
+                           presentation_version=PRESENTATION):
     from app.services.preopen_briefing import (
         _event_line, _news_coverage_line, _price_line, _quote_from_capture, _stock_coverage,
         _summary_changes, _supplement_line,
     )
 
     zone, clock_name, country = (SEOUL, 'KST', '한국') if market == 'kr' else (NEW_YORK, 'ET', '미국')
+    clarify = presentation_version == 'PREOPEN_COMPACT_V2'
     rows, universe = _display_rows(base, effective, roster)
     labels = opening_stock_labels(market, rows, roster)
     original_base = {message['message_id']: message for message in base.messages}
@@ -240,11 +269,13 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         if accepted.get('holder'):
             prior.append('기존 보유 논지 · ' + accepted['holder'])
         prior.extend(_risk_lines(row, accepted))
+        if clarify:
+            prior.extend(_prior_limitation_lines(row))
         if row.get('action'):
             prior.append('기존 신규 조건 · ' + row['action'])
-        if conditions := _price_conditions(row):
+        if conditions := _price_conditions(row, clarify_paths=clarify):
             prior.append('기존 가격 조건 · ' + ' · '.join(conditions))
-        update = ['장전 확인 · ' + _coverage_state(result.state, by_ticker[ticker]),
+        update = ['장전 확인 · ' + _coverage_state(result.state, by_ticker[ticker], clarify_scope=clarify),
                   '오늘 · ' + result.action]
         update.append(price_line or '장전 현재가 미확인 · 기존 가격 조건 충족 여부 미확인')
         if supplement:
@@ -256,8 +287,8 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
             event_lines.append('확인 범위 밖 SEC 공시 유형 · ' + ' / '.join(unsupported))
         stock_sections[ticker] = ['\n'.join(heading), *(['\n'.join(prior)] if prior else []),
                                   '\n'.join(update), *(['\n'.join(event_lines)] if event_lines else []),
-                                  '\n'.join(_coverage_lines(by_ticker[ticker])),
-                                  '전체 기업·가격 분석은 위 기준본 원문 참조']
+                                  '\n'.join(_coverage_lines(by_ticker[ticker], clarify_scope=clarify)),
+                                  _detail_reference(row, originals.get(ticker), clarify_scope=clarify)]
 
     expected_status = getattr(base, 'expected_cycle_status', base.status)
     header = [f'[{country} 장전 브리핑] 개장일 {window.opening_session} · '
@@ -273,7 +304,7 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     actual_prices = sum(stock.applicability.price.confirmed and not stock.synthetic_price for stock in summary_stocks)
     checks = [f'장전 실제 가격 확인 {actual_prices}/{len(rows)}종목' if actual_prices else '장전 실제 주식 가격 미확보']
     checks.extend(_collection_lines(sources))
-    if news := _news_coverage_line(sources['coverage']):
+    if news := _news_coverage_line(sources['coverage'], clarify_scope=clarify):
         checks.append(news)
     else:
         checks.append('장전 뉴스 조회·확인 범위 미확인')
@@ -286,11 +317,11 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     summary = render_opening_summary(market, window, base, sources, generated_at, stocks=summary_stocks,
         labels=labels, changes=changes, base_status=_STATUS_LABELS.get(selected_status, '미확보'),
         supplemented=effective.metadata['rendered_completed'] if effective else 0,
-        compact=True)
+        compact=True, clarify_scopes=clarify)
 
     def message(message_id, sections):
         original = original_base.get(message_id)
-        output = dict(message_id=message_id, text='\n\n'.join(sections), presentation_version=PRESENTATION,
+        output = dict(message_id=message_id, text='\n\n'.join(sections), presentation_version=presentation_version,
                       base_reference=_base_reference(base, original), universe_source=universe)
         if original:
             output['base_content_sha256'] = digest(original['text'])

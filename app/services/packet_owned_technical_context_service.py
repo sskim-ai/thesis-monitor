@@ -167,15 +167,29 @@ def build_native_packet_context(*, view, session, as_of, acquisition=None):
             *(() if monitoring else ('DATED_TECHNICAL_ONLY_NO_CURRENT_PRICE',))))
 
 
-def unavailable_native_context(context, *, reason):
+def unavailable_native_context(context, *, reason, timeframes=None):
     """Keep the owned source for audit while applying an existing chart denial."""
     if context.native_view is None or context.features is not None:
         raise ValueError('native_context_required')
+    if timeframes is not None and (not timeframes or not set(timeframes) <= set(TIMEFRAME_KEYS)):
+        raise ValueError('native_denial_timeframes_invalid')
+    denied = set(TIMEFRAME_KEYS if timeframes is None else timeframes)
     quality = {key: value.model_copy(update=dict(
         status=TechnicalContextStatus.UNAVAILABLE,
         freshness_state=TechnicalFreshnessState.UNAVAILABLE,
         usable_for_current_reasoning=False, reasons=(*value.reasons, reason)))
+        if value.timeframe in denied else value
         for key, value in context.quality.items()}
+    if timeframes is not None:
+        usable = any(row.usable_for_current_reasoning for row in quality.values())
+        identity = _canonical_sha(dict(native=context.native_view.view_sha256,
+            reason=reason, timeframes=sorted(denied)))
+        return context.model_copy(update=dict(
+            technical_context_id='native-technical:scoped:' + identity[:24], quality=quality,
+            status=TechnicalContextStatus.PARTIAL_SAFE if usable else TechnicalContextStatus.UNAVAILABLE,
+            freshness_state=TechnicalFreshnessState.TIMEFRAME_CURRENT if usable else TechnicalFreshnessState.UNAVAILABLE,
+            failure_reason=None if usable else reason,
+            cautions=(*context.cautions, reason + ':' + ','.join(sorted(denied)))))
     identity = _canonical_sha(dict(native=context.native_view.view_sha256, reason=reason))
     return context.model_copy(update=dict(technical_context_id='native-technical:unavailable:' + identity[:24],
         quality=quality, status=TechnicalContextStatus.UNAVAILABLE,
