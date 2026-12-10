@@ -181,7 +181,9 @@ def _financial(document, *, ticker, market, cutoff, policy):
 def _technical(components, roles, *, ticker, market, cutoff, observed_at, native_indicators=None):
     if "completed_close_projection_sha256" in components:
         from app.services.kiwoom_completed_close_owner import historical_only_roles
-        roles = historical_only_roles(roles, cutoff=cutoff)
+        roles = historical_only_roles(roles, cutoff=cutoff,
+            native_dependency_scope=components.get('native_dependency_scope'),
+            market=market, observed_at=observed_at)
     if "completed_session_bar_set" in components:
         from app.services.eligible_completed_session_bars import eligible_completed_roles
         roles, receipt = eligible_completed_roles(roles, ticker=ticker, market=market,
@@ -202,10 +204,12 @@ def _technical(components, roles, *, ticker, market, cutoff, observed_at, native
                 or digest(native_indicators) != components["native_indicator_artifacts_sha256"]):
             raise ValueError("native_indicator_component_binding_mismatch")
         view = build_owned_provider_native_view(ticker=ticker, market=market, periods=periods,
-            native_indicators=native_indicators, cutoff=cutoff)
+            native_indicators=native_indicators, cutoff=cutoff,
+            native_dependency_scope=components.get('native_dependency_scope'))
         context = build_native_packet_context(view=view, session="closed", as_of=observed_at)
         if "native_technical_denial" in components:
-            context = unavailable_native_context(context, reason=components["native_technical_denial"])
+            context = unavailable_native_context(context, reason=components["native_technical_denial"],
+                timeframes=components.get('native_technical_denial_timeframes'))
         if (context.model_dump(mode="json") != components["native_technical_context"]
                 or context.technical_context_id != components["technical_context_id"]):
             raise ValueError("native_technical_component_projection_mismatch")
@@ -323,6 +327,8 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
     cutoff = date.fromisoformat(session_key)
     params = dict(ticker=ticker, market=market, cutoff=cutoff, observed_at=plan.frozen_at.isoformat(),
         roles=roles, native_indicators=native_indicators)
+    if 'native_dependency_scope' in components:
+        params['native_dependency_scope'] = components['native_dependency_scope']
     if cycle_owner is not None:
         from app.services.unified_cycle_owner import require_generation
         require_generation(cycle_owner, plan.run_id)

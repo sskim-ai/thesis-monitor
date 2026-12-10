@@ -11,7 +11,7 @@ from app.services.ohlcv_provider_integrity_service import (
     BAR_FIELDS, canonical_fingerprint, inspect_normalized_ohlcv_rows,
 )
 from app.services.price_structure_wave_fibonacci_v3_service import (
-    _calendar_for_range, _latest_completed_session,
+    _bar_period_bounds, _calendar_for_range, _latest_completed_session,
 )
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import digest
@@ -131,9 +131,46 @@ def project(*, source, plan, read, security, artifact_reader):
     return KiwoomCompletedClose(**value, projection_sha256=digest(value))
 
 
-def historical_only_roles(roles, *, cutoff):
+def historical_only_roles(roles, *, cutoff, native_dependency_scope=None, market='us', observed_at=None):
     """No unqualified raw/adjusted splice. Latest native rows remain audit-only."""
     result = deepcopy(roles)
+    if native_dependency_scope is not None:
+        from app.services.provider_native_technical import DEPENDENCY_SCOPE
+        if native_dependency_scope != DEPENDENCY_SCOPE or market != 'us' or observed_at is None:
+            raise ValueError('native_historical_scope_invalid')
+        at = datetime.fromisoformat(observed_at)
+        dates = {role: [date.fromisoformat(str(row['date'])[:10]) for row in rows]
+                 for role, rows in result.items() if role.startswith('adjusted_')}
+        if any(days != sorted(set(days)) for days in dates.values()):
+            raise ValueError('native_historical_scope_date_order')
+        earliest = min((day for days in dates.values() for day in days), default=cutoff)
+        _, calendar = _calendar_for_range('US', start=earliest, end=cutoff + timedelta(days=40))
+        if at.utcoffset() is None or _latest_completed_session(calendar, at) != cutoff:
+            raise ValueError('native_historical_scope_calendar_mismatch')
+        for role, rows in result.items():
+            if role == 'adjusted_daily':
+                result[role] = [row for row, day in zip(rows, dates[role], strict=True) if day < cutoff]
+                continue
+            if role == 'unadjusted_weekly_valuation':
+                # Native dependency scope belongs only to adjusted indicator
+                # periods. Preserve the separate valuation role's legacy view.
+                latest = max((str(row.get('date') or '')[:10] for row in rows), default='')
+                result[role] = [row for row in rows
+                    if str(row.get('date') or '')[:10] < min(latest, str(cutoff))]
+                continue
+            timeframe = 'monthly' if role == 'adjusted_monthly' else 'weekly'
+            start, end = _bar_period_bounds(calendar, cutoff, timeframe)
+            expected_end = end if end <= cutoff else _bar_period_bounds(
+                calendar, calendar.previous_session(start).date(), timeframe)[1]
+            # A same-target period may contain the same unqualified quote as
+            # the denied daily row. Only an independently completed prior period
+            # can survive, and an older period is never called timeframe-current.
+            completed = [(row, _bar_period_bounds(calendar, day, timeframe)[1])
+                for row, day in zip(rows, dates[role], strict=True)]
+            completed = [(row, end) for row, end in completed if end < cutoff]
+            result[role] = ([row for row, _ in completed]
+                if completed and completed[-1][1] == expected_end else [])
+        return result
     for role, rows in result.items():
         # Even an in-range latest quote has no completed-close authority.
         latest = max((str(r.get("date") or "")[:10] for r in rows), default="")
@@ -141,35 +178,55 @@ def historical_only_roles(roles, *, cutoff):
     return result
 
 
-def materialize(*, projection, roles, ticker, market, cutoff, observed_at, native_indicators=None):
+def materialize(*, projection, roles, ticker, market, cutoff, observed_at, native_indicators=None,
+                native_dependency_scope=None):
     if projection.ticker != ticker or market != "us" or projection.target_session != str(cutoff):
         raise ValueError("completed_close_component_identity_mismatch")
     return materialize_price_context(current_price=projection.current_price,
         projection_ref=projection.projection_sha256, compatibility=projection.technical_compatibility,
         roles=roles, ticker=ticker, market=market, cutoff=cutoff, observed_at=observed_at,
-        native_indicators=native_indicators)
+        native_indicators=native_indicators, native_dependency_scope=native_dependency_scope)
 
 
 def materialize_price_context(*, current_price, projection_ref, compatibility,
-                              roles, ticker, market, cutoff, observed_at, native_indicators=None):
+                              roles, ticker, market, cutoff, observed_at, native_indicators=None,
+                              native_dependency_scope=None):
     """Shared chart isolation; None is a typed caller's unavailable price only."""
     from app.services.unified_stock_anomaly_scope import materialize_source_components
     from app.services.current_effective_technical import project as effective
     from app.services.packet_owned_technical_context_service import (
         PacketOwnedTechnicalContext, build_packet_owned_technical_context, unavailable_native_context,
     )
-    view = historical_only_roles(roles, cutoff=cutoff)
+    from app.services.provider_native_technical import DEPENDENCY_SCOPE
+    view = historical_only_roles(roles, cutoff=cutoff, native_dependency_scope=native_dependency_scope,
+        market=market, observed_at=observed_at)
     components = materialize_source_components(ticker=ticker, market=market, cutoff=cutoff,
-        observed_at=observed_at, roles=view, native_indicators=native_indicators)
+        observed_at=observed_at, roles=view, native_indicators=native_indicators,
+        native_dependency_scope=native_dependency_scope)
     for consumers in components["role_consumer_matrix"].values():
         for consumer in consumers:
             consumer.update(eligible=False, latest_row_valid=False, reason=TECHNICAL_DENIAL)
     if native_indicators is not None:
+        # Completed W/M values belong to their independently bound adjusted
+        # provider series. A missing daily price cannot grant entry/RR or splice
+        # a raw close into it, but does not invalidate that separate history.
+        denied_timeframes = ['daily'] if native_dependency_scope == DEPENDENCY_SCOPE else None
         context = unavailable_native_context(
             PacketOwnedTechnicalContext.model_validate(components["native_technical_context"]),
-            reason=TECHNICAL_DENIAL)
+            reason=TECHNICAL_DENIAL, timeframes=denied_timeframes)
         components.update(native_technical_context=context.model_dump(mode="json"),
             native_technical_denial=TECHNICAL_DENIAL, technical_status=context.status.value)
+        if denied_timeframes is not None:
+            components['native_technical_denial_timeframes'] = denied_timeframes
+            for role, consumers in components['role_consumer_matrix'].items():
+                timeframe = role.removeprefix('adjusted_')
+                if timeframe not in {'weekly', 'monthly'}:
+                    continue
+                quality = context.quality[{'weekly': 'W', 'monthly': 'M'}[timeframe]]
+                for consumer in consumers:
+                    if consumer.get('native_indicators') and quality.usable_for_current_reasoning:
+                        consumer.update(eligible=True, latest_row_valid=True,
+                            reason='INDEPENDENT_COMPLETED_PERIOD_NATIVE_ONLY')
     else:
         periods = {}
         for tf in ("daily", "weekly", "monthly"):
@@ -215,7 +272,8 @@ def bind_technical_input(technical, *, source, artifacts, security):
             required='native_technical_context' in tech['components'])) is not None}
     tech["components"] = materialize(projection=projection, roles=roles, ticker=daily.subject,
         market=daily.market, cutoff=date.fromisoformat(daily.latest_completed_session), observed_at=plan.frozen_at.isoformat(),
-        native_indicators=native or None)
+        native_indicators=native or None,
+        native_dependency_scope=tech['components'].get('native_dependency_scope'))
     tech["completed_close_source"] = deepcopy(source)
     tech["expected_hashes"] = dict(tech["expected_hashes"], components=digest(tech["components"]),
         completed_close_source=digest(source))

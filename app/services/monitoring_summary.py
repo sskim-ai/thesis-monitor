@@ -13,7 +13,8 @@ from app.services.model_timeout_retry import (
 from app.services.night_futures import night_comparison_label
 from app.services.regular_summary_presentation import (
     REGULAR_ACTION_SUMMARY as REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
-    REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARIES,
+    REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5,
+    REGULAR_ACTION_SUMMARIES,
 )
 from app.services.unified_snapshot_contract import digest
 from app.services.model_subject_partition import OMISSION_LABELS as SUBJECT_OUTPUT_OMISSION_LABELS
@@ -572,7 +573,8 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             if status not in OMISSION_STATUSES:
                 raise ValueError('summary_unknown_omission')
             row = dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker]))
-            if presentation_version in {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4}:
+            if presentation_version in {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
+                                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5}:
                 for key in ('attempts', 'retry_not_attempted'):
                     if key in omitted[ticker]:
                         row[key] = omitted[ticker][key]
