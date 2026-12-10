@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from app.services.common_research_policy import COMMON_ENGINE, STANDING_RESEARCH, valid_provider_scope
+from app.services.common_research_policy import (COMMON_ENGINE, STANDING_RESEARCH, valid_provider_scope,
+    execution_fields, common_profile)
 from app.services.dated_research_model import digest, encoded
 from app.services.research_artifact_budget import plain_path
 from app.services.research_holder_context import bound_common_holder_context
@@ -50,6 +51,45 @@ def _verify_release(config):
     return checkout, python, policy
 
 
+def cold_integrated_readback(accepted, common_directory, engine_config):
+    """Invoke the pinned engine's existing pure reader; no execution authority."""
+    if engine_config is None:
+        raise ValueError('canonical_research_integrated_reader_pin_required')
+    checkout, python, _ = _verify_release(engine_config)
+    root = plain_path(Path(common_directory))
+    # The reader is part of the already pinned checkout. Keep the input as JSON
+    # data and leave model dispatch, Source creation and locks out of this path.
+    code = (
+        "import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+        "from app.services.model_execution_plan import ModelExecutionPlan; "
+        "from app.services.model_timeout_retry import read_no_send_partition; "
+        "r=Path(sys.argv[2]); a=json.loads((r/'RESULT.json').read_bytes()); "
+        "p=ModelExecutionPlan.from_dict(json.loads((r/'model-plan.json').read_bytes())['model_plan']); "
+        "j=Path(json.loads((r/'model-runtime-preflight.json').read_bytes())['invocation_journal']); "
+        "c=r/'unified-snapshot-runs'/a['terminal']['child_binding']['run_id']; "
+        "v=read_no_send_partition(c,plan=p,invocation_journal=j,archived=True); "
+        "v.update(plan_sha256=p.sha256,execution_profile=p.execution_profile); print(json.dumps(v,sort_keys=True))"
+    )
+    completed = subprocess.run([str(python), '-I', '-B', '-c', code, str(checkout), str(root)],
+        cwd=checkout, check=True, capture_output=True, timeout=120)
+    if len(completed.stdout) > 32 * 1024:
+        raise ValueError('canonical_research_integrated_readback_oversized')
+    report = json.loads(completed.stdout)
+    terminal = accepted['terminal']
+    if (report.get('status') != terminal['status'] or report.get('unissued')
+            or report.get('analysis_topology') != 'INTEGRATED_ANALYSIS_V1'
+            or report.get('execution_profile') != accepted['request_scope'].get('execution_profile')
+            or report.get('actual_model_stages') != ['MARKET','BUSINESS_CORE','INVESTMENT_DECISION']
+            or report.get('plan_sha256') != accepted['model_plan_sha256']
+            or report.get('physical_attempts') != accepted['accounting']['model_invocations']
+            or report.get('count') != len(accepted['rendered']['messages'])
+            or report.get('separate_b2_model_calls') != 0
+            or report.get('message_sha256') != {row['message_id']: digest(encoded(row))
+                                               for row in accepted['rendered']['messages']}):
+        raise ValueError('canonical_research_integrated_readback_changed')
+    return report
+
+
 def common_transport(request, plan, plan_sha, lane_sequence):
     from scripts.on_demand_research_execution import _stock
     from scripts.research_execution_request import requires_kiwoom_sequence
@@ -71,9 +111,13 @@ def common_transport(request, plan, plan_sha, lane_sequence):
     if not valid_provider_scope(providers, maximum):
         raise ValueError("common_research_provider_policy_required")
     scope.update(execution_window=plan["execution_window"], provider_caps=providers, max_http=maximum,
+                 **execution_fields(plan),
                  stock_receipt_sha256=stock_sha, context_sha256=plan["research_context_sha256"],
                  identity_discovery=plan["identity_discovery"], max_model_attempts=plan["maximum_model_attempts"],
                  kiwoom_lane_start_sequence=lane_sequence)
+    configured = common_profile(request['common_research'], request['market'])
+    if execution_fields(plan) != execution_fields(configured):
+        raise ValueError('common_research_execution_policy_changed')
     return validate_common_transport_size(dict(contract=REQUEST_CONTRACT, request_scope=scope, approval_plan_sha256=plan_sha,
                 request_sha256=plan["request_sha256"],
                 configuration_sha256=digest(encoded(request["common_research"])),
@@ -181,7 +225,8 @@ def _materialize_result(request, plan, root, transport):
 
         if models < len(plan["model_stages"]):
             raise ValueError("common_research_accepted_accounting_changed")
-        validate_stage_artifacts(accepted, root / "common", require_holder_adjudication=True)
+        validate_stage_artifacts(accepted, root / "common", require_holder_adjudication=True,
+                                 engine_config=request['common_research'])
         source = dict(contract=COMMON_ENGINE, request_scope=scope, approved_plan_sha256=transport["approval_plan_sha256"],
                       request_sha256=transport["request_sha256"], configuration_sha256=transport["configuration_sha256"],
                       stock_receipt_sha256=scope["stock_receipt_sha256"], research_context=request.get("research_personal_context"),

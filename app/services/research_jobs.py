@@ -10,6 +10,7 @@ import stat
 from app.services.dated_research_model import digest, encoded, stock_chart_reference
 from app.services.common_research_policy import (
     COMMON_ENGINE, QUEUE_APPROVAL, STANDING_IDENTITY_SECONDS, STANDING_RESEARCH, common_profile, standing_deadline,
+    execution_fields,
 )
 from app.services.on_demand_research import _cutoff, _venue, prepare_research_request
 from app.services.research_artifact_budget import plain_path
@@ -396,7 +397,7 @@ class ResearchJobs:
                     missing=["AUTHENTICATED_RESEARCH_INGRESS_REQUIRED"]))
             try:
                 end = standing_deadline(self.policy, starts=now, cutoff=cutoff, market=subject["market"],
-                                        maximum_model_attempts=profile["maximum_model_attempts"])
+                                        maximum_model_attempts=profile["maximum_model_attempts"], **execution_fields(profile))
             except ValueError as error:
                 if str(error) != "standing_research_protected_window_insufficient":
                     raise
@@ -417,6 +418,7 @@ class ResearchJobs:
                       stock_latest_mcp=0, stock_latest_separate_approval=True, model_stages=plan["model_stages"],
                       model_profile=plan["model_profile"], model_internal_usage=plan["model_internal_usage"],
                       maximum_model_attempts=plan["maximum_model_attempts"], engine_version=COMMON_ENGINE,
+                      **execution_fields(plan),
                       execution_window_budget=plan["execution_window_budget"],
                       official_identity_required=True, identity_discovery=plan["identity_discovery"],
                       completed_session=str(session),analysis_as_of=plan["analysis_as_of"],

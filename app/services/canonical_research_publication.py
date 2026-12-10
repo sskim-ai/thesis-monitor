@@ -1,10 +1,12 @@
 """Readback checks for the common engine's sealed exact-research publication."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 import re
 
-from app.services.common_research_policy import COMMON_ENGINE, COMMON_STAGES, valid_provider_scope
+from app.services.common_research_policy import (COMMON_ENGINE, COMMON_STAGES, valid_provider_scope,
+    EXECUTION_FIELDS, execution_fields, research_execution, common_stages)
 from app.services.dated_research_model import _timestamp, digest, encoded, stock_chart_reference
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
 from app.services.research_artifact_budget import plain_path
@@ -35,11 +37,13 @@ def _check_scope(scope, ticker):
     market = scope["market"]
     venues = {"kr": KR_EXCHANGES, "us": US_EXCHANGES}
     symbols = {"kr": r"[0-9]{6}", "us": r"[A-Z][A-Z0-9.\-]{0,11}"}
-    if (set(scope) != SCOPE_FIELDS or market not in venues or scope["exchange"] not in venues[market]
+    if (set(scope) not in (SCOPE_FIELDS, SCOPE_FIELDS | EXECUTION_FIELDS)
+            or market not in venues or scope["exchange"] not in venues[market]
             or scope["ticker"] != ticker or not re.fullmatch(symbols[market], ticker)
             or not re.fullmatch(r"MODEL_[A-Z][A-Z0-9_]{0,30}", scope["run_id"])
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", scope["request_id"])):
         raise ValueError("canonical_research_scope_mismatch")
+    research_execution(scope['max_model_attempts'], **execution_fields(scope))
     cutoff = _timestamp(scope["analysis_as_of"])
     window = scope["execution_window"]
     caps = scope["provider_caps"]
@@ -120,7 +124,8 @@ def _check_identity(source, proof, presented):
     approved = receipt["scope"]
     context = source["research_context"]
     window = scope["execution_window"]
-    if (any(approved[key] != scope[key] for key in ("ticker", "market", "exchange", "request_id", "provider_caps",
+    if (execution_fields(approved) != execution_fields(scope)
+            or any(approved[key] != scope[key] for key in ("ticker", "market", "exchange", "request_id", "provider_caps",
             "max_http", "max_model_attempts", "identity_discovery", "kiwoom_lane_start_sequence", "context_sha256",
             "stock_receipt_sha256"))
             or _timestamp(approved["analysis_as_of"]) != cutoff
@@ -185,6 +190,7 @@ def _check_terminal(scope, accepted):
     receipts = terminal["stage_receipts"]
     messages = accepted["rendered"]["messages"]
     expected_messages = {f"MARKET_{scope['market'].upper()}", scope["ticker"]}
+    phases = common_stages(scope)
     if (terminal["status"] != "RENDER_VERIFIED_NO_SEND" or terminal["normal_messages_sent"] is not False
             or terminal["failure_notifications_sent"] is not False or terminal.get("unissued")
             or child.get("limitation_subjects") or terminal.get("limitation_receipts")
@@ -202,7 +208,8 @@ def _check_terminal(scope, accepted):
             or any(message["NO_SEND"] is not True or not _text(message["text"]) for message in messages)
             or not (terminal["messages_sha256"] == accepted["rendered"]["messages_sha256"] == digest(encoded(messages)))
             or terminal["messages"] != messages or not _check_hash(accepted["terminal_file"]["sha256"])
-            or [row["stage"] for row in receipts] != list(PHASES[1:]) or set(proofs) != set(PHASES[1:])):
+            or child.get('analysis_topology', 'CANONICAL_PRODUCTION') != scope.get('analysis_topology', 'CANONICAL_PRODUCTION')
+            or [row["stage"] for row in receipts] != list(phases[1:]) or set(proofs) != set(phases[1:])):
         raise ValueError("canonical_research_stage_acceptance_incomplete")
     for row in receipts:
         stage = proofs[row["stage"]]
@@ -265,7 +272,7 @@ def _check_artifact_paths(accepted, cycle):
             raise ValueError("canonical_research_stage_path_changed")
 
 
-def validate_stage_artifacts(accepted, common_directory, *, require_holder_adjudication=False):
+def validate_stage_artifacts(accepted, common_directory, *, require_holder_adjudication=False, engine_config=None):
     """Use the existing canonical storage readers at the producer/Publisher boundary."""
     from app.services.research_request_storage import load_stage_request, load_stage_response
 
@@ -281,7 +288,8 @@ def validate_stage_artifacts(accepted, common_directory, *, require_holder_adjud
     if admission != accepted["source_proof"]["research_scope"]:
         raise ValueError("canonical_research_admission_artifact_changed")
     outputs = {}
-    for stage in PHASES[1:]:
+    integrated = accepted['request_scope'].get('analysis_topology') == 'INTEGRATED_ANALYSIS_V1'
+    for stage in common_stages(accepted['request_scope'])[1:]:
         pins = accepted["stage_proofs"][stage]
         request = load_stage_request(root / pins["request_ref"], expected_logical_sha256=pins["logical_request_sha256"],
                                      expected_storage_sha256=pins["storage_record_sha256"])
@@ -297,9 +305,14 @@ def validate_stage_artifacts(accepted, common_directory, *, require_holder_adjud
     if (outputs["RENDER"]["output"]["messages"] != messages or validated["content_sha256"] != digest(encoded(messages))
             or validated["message_count"] != len(messages)):
         raise ValueError("canonical_research_validated_render_changed")
+    if integrated:
+        from scripts.common_research_execution import cold_integrated_readback
+        cold_integrated_readback(accepted, root, engine_config)
     if holder := accepted["holder"]:
         ticker = accepted["request_scope"]["ticker"]
-        accepted_b2 = outputs["B2"]["output"]["rows"][ticker]["result"]
+        stage = 'INVESTMENT_DECISION' if integrated else 'B2'
+        row = outputs[stage]['output']['rows'][ticker]
+        accepted_b2 = row['result']
         if holder["finding"]["canonical_b2_sha256"] != digest(encoded(accepted_b2)):
             raise ValueError("canonical_research_holder_b2_binding_changed")
         proof = holder["finding"].get("adjudication")
@@ -307,8 +320,11 @@ def validate_stage_artifacts(accepted, common_directory, *, require_holder_adjud
             if require_holder_adjudication:
                 raise ValueError("canonical_research_holder_model_adjudication_missing")
             return
-        _check_holder_model_artifacts(root / cycle / "b2" / ticker,
-            holder["finding"], accepted_b2, outputs["B2"]["output"]["rows"][ticker])
+        if integrated:
+            _check_integrated_holder_model_artifacts(root / cycle / stage.lower() / ticker,
+                holder['finding'], accepted_b2, row)
+        else:
+            _check_holder_model_artifacts(root / cycle / "b2" / ticker, holder['finding'], accepted_b2, row)
 
 
 def _holder_wire_matches(semantic, wire, removed, path='/personal_holder_context'):
@@ -410,6 +426,71 @@ def _check_holder_model_artifacts(directory, holder, accepted_b2, row):
         raise ValueError("canonical_research_holder_model_context_changed")
 
 
+def _check_integrated_holder_model_artifacts(directory, holder, accepted_b2, row):
+    """Bind a holder finding to the DECISION input proven by the cold reader.
+
+    The derived request is a rendering view. It is never presented as a saved
+    B2 authorization, and no synthetic B2 request or raw-response file is made.
+    """
+    def read(name):
+        return json.loads(plain_path(directory / name).read_bytes())
+
+    prepared = read('integrated-build.json')
+    request = read('derived-request.json')
+    private = request.get('semantic_input', request['provider_request']['input']).get('personal_holder_context')
+    wire = request['provider_request']['input'].get('personal_holder_context')
+    projection = request.get('input_projection') or {}
+    if private is None or wire is None or not _holder_wire_matches(
+            private, wire, projection.get('removed_fields', {})):
+        raise ValueError('canonical_research_holder_model_wire_context_changed')
+    original_wire = deepcopy(wire)
+    version = prepared['context'].get('holder_quantitative_input_version')
+    if version is not None:
+        # Cold readback independently recomputes the neutral root with the
+        # engine's existing arithmetic owner and verifies the selected option.
+        # Here also bind the exact saved wire option to this rendered finding;
+        # do not discard any selected-scenario calculations to make it match.
+        derived = read('derived-decision.json')
+        choice = derived['b_row']['tactical_choice']
+        options = prepared['context'].get('tactical_options', [])
+        selected = [option for option in options if option.get('tactical_choice') == choice]
+        root_quantitative = (prepared['context'].get('personal_holder_context') or {}).get('quantitative_context')
+        if (version != 'integrated-holder-quantitative-options-v1'
+                or derived['b2_request'] != request or len(selected) != 1
+                or selected[0].get('personal_holder_quantitative_context') != wire.get('quantitative_context')
+                or not isinstance(root_quantitative, dict)
+                or root_quantitative.get('selected_entry_scenario') != {}
+                or root_quantitative.get('reference_price') != wire['quantitative_context']['reference_price']):
+            raise ValueError('canonical_research_integrated_holder_option_changed')
+        original_wire['quantitative_context'] = root_quantitative
+    elif isinstance(original_wire.get('quantitative_context'), dict):
+        # Historical inputs are checked as originally stored, never upgraded or
+        # rewritten. They did not carry the new per-option quantitative proof.
+        original_wire['quantitative_context'].pop('selected_entry_scenario', None)
+    if prepared['context'].get('personal_holder_context') != original_wire:
+        raise ValueError('canonical_research_integrated_holder_input_changed')
+    proof = holder['adjudication']
+    adjudicated = accepted_b2['output']['new_buyer_shadow'].get('personal_holder_review')
+    receipt = read('render-receipt.json')
+    if (receipt != row.get('render_receipt')
+            or receipt.get('model_dispatch_authority') is not False
+            or receipt.get('separate_b2_model_call') is not False
+            or proof.get('contract') != HOLDER_ADJUDICATION
+            or proof.get('b2_request_sha256') != digest(encoded(request))
+            or proof.get('request_context_sha256') != digest(encoded(private))
+            or private.get('context_sha256') != holder['context_sha256']
+            or private.get('projection_sha256') != holder['projection_sha256']
+            or digest(encoded(private['projection'])) != holder['projection_sha256']
+            or digest(encoded(private['projection']['context'])) != holder['context_sha256']
+            or adjudicated is None or proof.get('output') != adjudicated
+            or proof.get('review_sha256') != digest(encoded(adjudicated))
+            or adjudicated.get('review') != holder['review']
+            or holder.get('quantitative_context') != private.get('quantitative_context')
+            or read('accepted.json') != accepted_b2
+            or holder['canonical_b2_sha256'] != digest(encoded(accepted_b2))):
+        raise ValueError('canonical_research_integrated_holder_artifact_changed')
+
+
 def _holder_readback(source, accepted):
     if (projection := source["holder_context"]) is None:
         return {}
@@ -438,7 +519,7 @@ def public_readback(entry, source, accepted, handoff):
         input_sha256=entry["input"]["sha256"], stock=chart,
         stored_model=dict(research_reference=reference, acceptance_status="ACCEPTED", stage="RENDER"),
         canonical_research=dict(source_sha256=accepted["source_sha256"], model_plan_sha256=accepted["model_plan_sha256"],
-                                rendered=accepted["rendered"], phases=list(PHASES)),
+                                rendered=accepted["rendered"], phases=list(common_stages(scope))),
         model_executed_during_this_call=False, new_model_executed=False, actual_holdings="NOT_ACCESSED",
         monitoring="NOT_ACCESSED", missing=[], NO_SEND=True, **_holder_readback(source, accepted),
     )

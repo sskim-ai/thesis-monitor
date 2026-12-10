@@ -12,19 +12,52 @@ STANDING_RESEARCH = "AUTHENTICATED_MCP_RESEARCH"
 STANDING_IDENTITY_SECONDS = 90
 QUEUE_APPROVAL = "research-local-queue-approval-v1"
 _IDENTITY_PROVIDERS = {"kr": "opendart", "us": "sec_edgar"}
+EXECUTION_FIELDS = frozenset(('execution_profile', 'analysis_topology'))
 
 
-def execution_window_budget(window, *, market, maximum_model_attempts):
+def execution_fields(value):
+    return {key: value[key] for key in EXECUTION_FIELDS if key in value}
+
+
+def research_execution(maximum_model_attempts, *, execution_profile=None, analysis_topology=None):
+    from app.services.vnext_execution_profile import exact_research_profile
+    from app.services.analysis_execution_policy import runtime_policy_for_profile
+    profile = exact_research_profile(maximum_model_attempts, execution_profile=execution_profile,
+                                     analysis_topology=analysis_topology)
+    return runtime_policy_for_profile(profile)
+
+
+def common_stages(profile):
+    from app.services.analysis_topology import LEGACY, research_stages
+    return ('SOURCE', *research_stages(profile.get('analysis_topology', LEGACY)))
+
+
+def model_profile(profile):
+    runtime = research_execution(profile['maximum_model_attempts'], **execution_fields(profile))
+    modern = runtime.timeout_retry_limit == 2
+    return dict(model=runtime.profile.model, reasoning_effort=runtime.profile.effort,
+        timeout_seconds=runtime.timeout_seconds,
+        **(dict(outer_timeout_retries=runtime.timeout_retry_limit,
+                maximum_attempts_per_context=1 + runtime.timeout_retry_limit,
+                inter_call_seconds=runtime.minimum_spacing_seconds) if modern else {}),
+        maximum_prompt_bytes=640 * 1024, maximum_schema_bytes=384 * 1024, owner='COMMON_ENGINE')
+
+
+def execution_window_budget(window, *, market, maximum_model_attempts,
+                            execution_profile=None, analysis_topology=None):
     """Disclose bounds; a cap is not a promise that every retry fits the window."""
     available = (datetime.fromisoformat(window['ends_at'])-datetime.fromisoformat(window['starts_at'])).total_seconds()
-    if type(maximum_model_attempts) is not int or maximum_model_attempts not in (10, 15):
-        raise ValueError('common_research_model_attempt_policy_required')
-    current = maximum_model_attempts == 15
-    model_seconds, gap = (300, 15) if current else (600, 0)
-    worker = model_seconds+30
-    first = len(COMMON_STAGES[1:6])
+    runtime = research_execution(maximum_model_attempts, execution_profile=execution_profile,
+                                 analysis_topology=analysis_topology)
+    current = runtime.timeout_retry_limit == 2
+    model_seconds, gap = runtime.timeout_seconds, runtime.minimum_spacing_seconds
+    worker = model_seconds + runtime.worker_cleanup_seconds
+    from app.services.analysis_topology import LEGACY, model_stages
+    first = len(model_stages(analysis_topology or LEGACY))
     finalization = 2*600
-    return dict(contract=('tm-common-execution-window-budget-v2' if current else 'tm-common-execution-window-budget-v1'),
+    return dict(contract=('tm-common-execution-window-budget-v3' if execution_profile else
+                          'tm-common-execution-window-budget-v2' if current else 'tm-common-execution-window-budget-v1'),
+        **(dict(execution_profile=execution_profile, analysis_topology=analysis_topology) if execution_profile else {}),
         **(dict(model_inter_call_seconds=gap, maximum_attempts_per_context=3, outer_timeout_retries=2) if current else {}),
         approved_window_seconds=available, model_timeout_seconds=model_seconds, model_overhead_seconds=30,
         first_model_attempts=first, maximum_model_attempts=maximum_model_attempts,
@@ -36,14 +69,16 @@ def execution_window_budget(window, *, market, maximum_model_attempts):
         exhaustion_behavior='PARTIAL_WITHOUT_OUT_OF_WINDOW_DISPATCH')
 
 
-def standing_deadline(policy, *, starts, cutoff, market, maximum_model_attempts):
+def standing_deadline(policy, *, starts, cutoff, market, maximum_model_attempts,
+                       execution_profile=None, analysis_topology=None):
     """Keep a fresh request inside the available gap in current routine operation."""
     calendars = policy.get("protected_calendar")
     if not isinstance(calendars, list) or not calendars:
         raise ValueError("standing_research_protected_calendar_required")
     bound = execution_window_budget(
         {"starts_at": starts.isoformat(), "ends_at": cutoff.isoformat()},
-        market=market, maximum_model_attempts=maximum_model_attempts)
+        market=market, maximum_model_attempts=maximum_model_attempts,
+        execution_profile=execution_profile, analysis_topology=analysis_topology)
     end = cutoff + timedelta(seconds=bound["source_ceiling_seconds"]
                             + bound["maximum_bound_excluding_source_seconds"])
     end = protected_boundary(policy, starts=starts, ends=end).astimezone(starts.tzinfo)
@@ -84,11 +119,25 @@ def common_profile(config, market):
     profile = config["markets"].get(market)
     if profile is None:
         return None
-    if set(profile) in ({"providers", "identity_discovery"},
+    selected = execution_fields(profile)
+    if selected and set(selected) != EXECUTION_FIELDS:
+        raise ValueError('common_research_explicit_execution_policy_required')
+    fields = set(profile) - set(selected)
+    if fields in ({"providers", "identity_discovery"},
                         {"providers", "identity_discovery", "model_execution_policy"}):
         current = profile.get("model_execution_policy") == "ALL_MODEL_STAGE_TWO_RETRY_V2"
         if "model_execution_policy" in profile and not current:
             raise ValueError("common_research_execution_policy_required")
+        if selected:
+            from app.services.analysis_execution_policy import runtime_policy_for_profile
+            from app.services.analysis_topology import model_stages
+            runtime = runtime_policy_for_profile(selected['execution_profile'])
+            maximum = (1 + runtime.timeout_retry_limit) * len(model_stages(selected['analysis_topology']))
+            research_execution(maximum, **selected)
+            if not current:
+                raise ValueError('common_research_execution_policy_required')
+        else:
+            maximum = (3 if current else 2) * len(COMMON_STAGES[1:6])
         providers = profile["providers"]
         if (not isinstance(providers, list) or not providers
                 or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name)
@@ -97,9 +146,9 @@ def common_profile(config, market):
                 or _IDENTITY_PROVIDERS[market] not in providers or profile["identity_discovery"] is not True):
             raise ValueError("common_research_provider_policy_required")
         return dict(maximum_provider_physical_http=dict.fromkeys(providers),
-                    maximum_model_attempts=(3 if current else 2) * len(COMMON_STAGES[1:6]),
+                    maximum_model_attempts=maximum, **selected,
                     identity_discovery=True, authority=STANDING_RESEARCH)
-    if set(profile) != {"maximum_provider_physical_http", "maximum_model_attempts", "identity_discovery"}:
+    if fields != {"maximum_provider_physical_http", "maximum_model_attempts", "identity_discovery"}:
         raise ValueError("common_research_market_policy_required")
     providers = profile["maximum_provider_physical_http"]
     if (not isinstance(providers, dict) or not providers or any(
@@ -108,9 +157,9 @@ def common_profile(config, market):
     )):
         raise ValueError("common_research_provider_caps_required")
     if (type(profile["identity_discovery"]) is not bool
-        or type(profile["maximum_model_attempts"]) is not int
-        or profile["maximum_model_attempts"] not in (10, 15)):
+        or type(profile["maximum_model_attempts"]) is not int):
         raise ValueError("common_research_model_or_identity_caps_required")
+    research_execution(profile['maximum_model_attempts'], **selected)
     return profile
 
 

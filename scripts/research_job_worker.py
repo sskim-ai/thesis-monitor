@@ -14,7 +14,8 @@ import sys
 from threading import Event
 from tempfile import mkdtemp
 
-from app.services.common_research_policy import COMMON_ENGINE, QUEUE_APPROVAL, STANDING_RESEARCH, standing_deadline
+from app.services.common_research_policy import (COMMON_ENGINE, QUEUE_APPROVAL, STANDING_RESEARCH,
+    standing_deadline, execution_fields)
 from app.services.dated_research_model import build_prompt, digest, encoded, validate_output
 from app.services.on_demand_research import _cutoff
 from app.services.research_artifact_budget import plain_path
@@ -466,7 +467,8 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
             _protect_schedules(jobs, request)
             if standing and _cutoff(request["execution_window"]["ends_at"]) > standing_deadline(
                     jobs.policy, starts=datetime.now(timezone.utc), cutoff=_cutoff(request["analysis_as_of"]),
-                    market=request["market"], maximum_model_attempts=plan["maximum_model_attempts"]):
+                    market=request["market"], maximum_model_attempts=plan["maximum_model_attempts"],
+                    **execution_fields(plan)):
                 return None
         except ValueError:
             return None
