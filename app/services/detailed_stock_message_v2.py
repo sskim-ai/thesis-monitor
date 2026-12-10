@@ -8,6 +8,7 @@ from app.services.detailed_stock_message_service import (
 )
 from app.services.production_b2_execution import (
     ProductionB2ExecutionAuthorizationV1, ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3,
+    ProductionB2ExecutionAuthorizationV4, _sol_authorization,
 )
 from app.services.kr_forward_valuation_message import KrForwardMessagePlan, render as render_kr
 from app.services.unified_snapshot_contract import ContractModel, digest
@@ -29,7 +30,7 @@ class DetailedStockMessagePlanV2(ContractModel):
     base: DetailedStockMessagePlan | KrForwardMessagePlan
     b2_request: dict
     b2_result: dict
-    authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
+    authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV4 | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
 
@@ -1601,8 +1602,8 @@ def render_detailed_v2(packet, plan, *, entry_context=None):
     base = plan.base.base if isinstance(plan.base, KrForwardMessagePlan) else plan.base
     result = {"text": text, "generation_id": base.execution_generation_id,
               "plan_sha256": plan.acceptance_sha256, "content_sha256": digest(text), "status": "PASS"}
-    # Both reviewed research wire profiles carry NO_SEND_RESEARCH. Keep
+    # Reviewed research wire profiles carry NO_SEND_RESEARCH. Keep
     # exact-type admission: an unknown subclass gains no render permission.
-    if type(plan.authorization) in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3, IntegratedDecisionRenderReceipt):
+    if _sol_authorization(plan.authorization) or type(plan.authorization) is IntegratedDecisionRenderReceipt:
         result['NO_SEND'] = True
     return result

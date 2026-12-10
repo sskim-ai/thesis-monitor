@@ -56,12 +56,18 @@ def slot_attempt_limit(binding, slot_id):
 
 
 def policy_for_plan(plan):
-    from app.services.vnext_execution_profile import SOL_HIGH_V2
-    return (ALL_MODEL_STAGE_TWO_RETRY_V2 if plan.execution_profile == SOL_HIGH_V2.contract
+    from app.services.analysis_execution_policy import is_modern_sol_profile
+    return (ALL_MODEL_STAGE_TWO_RETRY_V2 if is_modern_sol_profile(plan.execution_profile)
             else ALL_MODEL_STAGE_ONE_RETRY_V1)
 
 
 def timeout_seconds_for_binding(binding):
+    if binding and 'execution_profile' in binding:
+        from app.services.analysis_execution_policy import runtime_policy_for_profile
+        policy = runtime_policy_for_profile(binding['execution_profile'])
+        if retry_limit(binding) != policy.timeout_retry_limit:
+            raise ValueError('model_retry_execution_profile_mismatch')
+        return policy.timeout_seconds
     return 300 if binding and binding.get('policy') == ALL_MODEL_STAGE_TWO_RETRY_V2 else 600
 
 
@@ -130,7 +136,7 @@ def core_recovery_lineage(binding, child_id, bound, timeouts):
     slot = binding['core_recovery_slots'][child_id]
     parent = slot['parent_slot']
     proof, = timeouts[parent]
-    validate_timeout(proof)
+    validate_timeout(proof, execution_profile=binding.get('execution_profile'))
     value = dict(policy_version=binding['core_timeout_retry_mode'], parent_slot=parent, parent_attempt=proof['attempt_id'],
         subject=slot['subject'], subject_attempt_ordinal=2, parent_prompt_sha256=proof['prompt_sha256'],
         parent_schema_sha256=proof['schema_sha256'], parent_payload_sha256=bound[parent]['payload_sha256'])
@@ -322,13 +328,21 @@ def stock_slot_retry(binding, slot_id):
         and binding['slot_stages'].get(slot_id) in ('CORE', 'A', 'B', 'B2', BUSINESS, DECISION)))
 
 
-def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None, retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1, topology='CANONICAL_PRODUCTION'):
+def roster_model_ceiling(subjects, *, core_timeout_retry_mode=None, retry_policy=ALL_MODEL_STAGE_ONE_RETRY_V1,
+                         topology='CANONICAL_PRODUCTION', execution_profile=None):
     """Pre-Source upper bound; actual frozen slots can only reduce this."""
     policy = retry_policy
     n = len(subjects)
     if n < 1:
         raise ValueError('scheduled_monitoring_empty_roster')
-    batches = (n + 2) // 3
+    batch_size = 3
+    if execution_profile is not None:
+        from app.services.analysis_execution_policy import runtime_policy_for_profile
+        runtime = runtime_policy_for_profile(execution_profile)
+        if runtime.timeout_retry_limit != retry_limit({'policy': policy}):
+            raise ValueError('model_retry_execution_profile_mismatch')
+        batch_size = runtime.business_batch_size
+    batches = (n + batch_size - 1) // batch_size
     if core_timeout_retry_mode not in (None, CORE_SINGLETON_RETRY, CORE_SINGLETON_RETRY_V2):
         raise ValueError('core_singleton_retry_mode_invalid')
     if policy not in ALL_STAGE_POLICIES:
@@ -387,6 +401,9 @@ def b2_retry_binding(plan, policy=B2_PER_TICKER_ONE_RETRY_V1):
         base_slots=base, maximum=maximum,
         slot_stages={s.slot_id:s.stage for s in plan.slots},
         b2_slots={s.slot_id:s.subjects[0] for s in plan.slots if is_decision(s.stage) and len(s.subjects) == 1})
+    from app.services.vnext_execution_profile import SOL_62_HIGH_V1
+    if plan.execution_profile == SOL_62_HIGH_V1.contract:
+        value['execution_profile'] = plan.execution_profile
     if getattr(plan,'batch_local_dependencies',False):
         if policy not in ALL_STAGE_POLICIES:
             raise ValueError('stage_tail_requires_existing_all_stage_budget')
@@ -411,6 +428,11 @@ def validate_b2_retry_binding(value):
         maximum = base + reserves
     b2_count = list(value.get('slot_stages',{}).values()).count(decision_stage(value)) if policy in ALL_STAGE_POLICIES else reserves
     required = {'policy','plan_sha256','base_slots','maximum','slot_stages','b2_slots'}
+    if 'execution_profile' in value:
+        from app.services.vnext_execution_profile import SOL_62_HIGH_V1
+        required.add('execution_profile')
+        if value['execution_profile'] != SOL_62_HIGH_V1.contract or policy != ALL_MODEL_STAGE_TWO_RETRY_V2:
+            raise ValueError('model_retry_execution_profile_mismatch')
     if stage_tail_retry(value):
         required.add('slot_dependencies')
     if split_core_retry(value):
@@ -494,9 +516,16 @@ def b2_retry_budget_bounds(binding, *, retry_cap=0, retry_market='us'):
 
 
 def confirmed_timeout(path, *, worker_pid, worker_returncode, receipt, prompt_sha256, schema_sha256,
-                      frozen_market=None, timeout_seconds=600):
+                      frozen_market=None, timeout_seconds=600, execution_profile=None):
+    from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, SOL_62_HIGH_V1
+    from app.services.analysis_execution_policy import runtime_policy_for_profile
     if timeout_seconds not in (300, 600):
         raise ValueError('model_timeout_duration_invalid')
+    runtime = runtime_policy_for_profile(execution_profile if execution_profile is not None
+                                        else SOL_HIGH_V2 if timeout_seconds == 300 else SOL_HIGH_V1)
+    if runtime.timeout_seconds != timeout_seconds:
+        raise ValueError('model_timeout_execution_profile_mismatch')
+    profile = runtime.profile
     if (worker_returncode != 0 or receipt.get('status') != 'FAIL'
             or receipt.get('error_code') != 'TRANSPORT_TIMEOUT' or receipt.get('process_started') is not True
             or receipt.get('cli_returncode') != -9):
@@ -531,11 +560,11 @@ def confirmed_timeout(path, *, worker_pid, worker_returncode, receipt, prompt_sh
                 or sha256_bytes((inputs/'prompt.txt').read_bytes()) != prompt_sha256
                 or sha256_bytes((inputs/'provider-wire-schema.json').read_bytes()) != schema_sha256
                 or dispatch['timeout_seconds'] != timeout_seconds or dispatch['sandbox'] != 'read-only'
-                or dispatch['model'] != 'gpt-6.1-sol' or dispatch['effort'] != 'high'
+                or dispatch['model'] != profile.model or dispatch['effort'] != profile.effort
                 or end['timed_out'] is not True or end['process_started'] is not True
                 or end['event_scan_truncated'] is not False or end['completed_turns'] != 0
                 or end['first_event'] != 'thread.started' or end['last_event'] != 'turn.started'
-                or end['cli_returncode'] != -9 or not timeout_seconds <= end['elapsed_seconds'] <= timeout_seconds + 30):
+                or end['cli_returncode'] != -9 or not timeout_seconds <= end['elapsed_seconds'] <= timeout_seconds + runtime.worker_cleanup_seconds):
             return None
         proof = dict(attempt_id=path.name, prompt_sha256=prompt_sha256, schema_sha256=schema_sha256,
             event_sha256=hashlib.sha256(events).hexdigest(), elapsed_seconds=end['elapsed_seconds'],
@@ -543,14 +572,18 @@ def confirmed_timeout(path, *, worker_pid, worker_returncode, receipt, prompt_sh
             remote_completion_and_billing='UNOBSERVED', error='TRANSPORT_TIMEOUT')
         if timeout_seconds == 300:
             proof.update(policy_version=ALL_MODEL_STAGE_TWO_RETRY_V2, timeout_seconds=300)
-        validate_timeout(proof)
+        if profile == SOL_62_HIGH_V1:
+            proof.update(execution_profile=profile.contract, model=profile.model, effort=profile.effort)
+        validate_timeout(proof, execution_profile=profile)
         return proof
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
 
-def validate_timeout(proof, *, expected_timeout_seconds=None):
+def validate_timeout(proof, *, expected_timeout_seconds=None, execution_profile=None):
     from datetime import datetime
+    from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, SOL_62_HIGH_V1
+    from app.services.analysis_execution_policy import runtime_policy_for_profile
 
     fields = {'attempt_id','prompt_sha256','schema_sha256','event_sha256','elapsed_seconds',
               'started_at','ended_at','worker_group_reaped','remote_completion_and_billing','error'}
@@ -560,12 +593,23 @@ def validate_timeout(proof, *, expected_timeout_seconds=None):
         if proof.get('policy_version') != ALL_MODEL_STAGE_TWO_RETRY_V2 or proof.get('timeout_seconds') != 300:
             raise ValueError('model_retry_timeout_policy_invalid')
         seconds = 300
+    profile = SOL_HIGH_V2 if seconds == 300 else SOL_HIGH_V1
+    if 'execution_profile' in proof or 'model' in proof or 'effort' in proof:
+        fields.update({'execution_profile', 'model', 'effort'})
+        if (proof.get('execution_profile') != SOL_62_HIGH_V1.contract
+                or proof.get('model') != SOL_62_HIGH_V1.model or proof.get('effort') != SOL_62_HIGH_V1.effort
+                or seconds != SOL_62_HIGH_V1.timeout_seconds):
+            raise ValueError('model_retry_timeout_execution_profile_invalid')
+        profile = SOL_62_HIGH_V1
+    runtime = runtime_policy_for_profile(profile)
+    if execution_profile is not None and runtime_policy_for_profile(execution_profile).profile != profile:
+        raise ValueError('model_retry_timeout_execution_profile_mismatch')
     if expected_timeout_seconds is not None and seconds != expected_timeout_seconds:
         raise ValueError('model_retry_timeout_policy_mismatch')
     if (set(proof) != fields
             or not re.fullmatch(r'[A-Za-z0-9_.:-]+-[a-f0-9]{32}', proof['attempt_id'])
             or any(not re.fullmatch('[a-f0-9]{64}', proof[k]) for k in ('prompt_sha256','schema_sha256','event_sha256'))
-            or not seconds <= proof['elapsed_seconds'] <= seconds + 30 or proof['worker_group_reaped'] is not True
+            or not seconds <= proof['elapsed_seconds'] <= seconds + runtime.worker_cleanup_seconds or proof['worker_group_reaped'] is not True
             or proof['remote_completion_and_billing'] != 'UNOBSERVED' or proof['error'] != 'TRANSPORT_TIMEOUT'):
         raise ValueError('model_retry_timeout_proof_invalid')
     started, ended = (datetime.fromisoformat(proof[k]) for k in ('started_at','ended_at'))

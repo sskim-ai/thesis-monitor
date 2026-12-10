@@ -190,7 +190,7 @@ def _safe_subject(value: Any) -> str:
 
 
 def _attempt_artifacts(reader: _Reader, stage: str) -> list[dict[str, Any]]:
-    """Hash local input/response/receipts; never read the production runtime."""
+    """Hash local input/response/receipts without following runtime references."""
     directory = reader._path(stage)
     if not directory.exists():
         return []
@@ -376,9 +376,91 @@ def _read_run(reader: _Reader) -> dict[str, Any]:
         ))
     actual_stages = INTEGRATED_STAGES if integrated else LEGACY_STAGES
     attempts = {stage: _attempt_artifacts(reader, stage) for stage in actual_stages[:-2]}
+    # Only these preserved stage receipts select physical invocations. A runtime
+    # directory may contain other runs, so never infer scope from a broad scan.
+    model_attempts = {}
+    unscoped_attempts = 0
+    for artifacts in attempts.values():
+        for artifact in artifacts:
+            if not artifact["relative_path"].endswith("/receipt.json"):
+                continue
+            receipt = _mapping(reader.json(artifact["relative_path"]))
+            observation = _mapping(receipt.get("execution_observation"))
+            invocation = observation.get("invocation")
+            if not isinstance(invocation, str) or not invocation:
+                unscoped_attempts += 1
+                continue
+            invocation = _safe_subject(invocation)
+            model_attempts[invocation] = dict(
+                invocation=invocation, cli_started=observation.get("cli_started"),
+                request_sha256=observation.get("request_sha256"),
+                prompt_sha256=observation.get("prompt_sha256"),
+                schema_sha256=observation.get("schema_sha256"),
+                stage_receipt=artifact["relative_path"],
+            )
     return dict(terminal=terminal, binding=binding, market=market, records=records,
                 stages=stages, actual_stages=actual_stages, limited=sorted(limited), attempts=attempts,
+                model_attempts=model_attempts, unscoped_attempts=unscoped_attempts,
                 messages=messages, logical_views_are_separate_model_calls=not integrated)
+
+
+def _observed_model(run: dict[str, Any], reader: _Reader | None) -> dict[str, Any]:
+    """Observe requested model/effort from scoped CLI evidence, never a label.
+
+    A profile string or caller's PRESERVED_PER_CALL_RECEIPTS marker is not an
+    observed model. The optional runtime is read-only and explicitly supplied;
+    neither the provider-resolved identity nor inference success is inferred.
+    """
+    observations, missing, conflicts = [], [], []
+    for invocation, attempt in run["model_attempts"].items():
+        if attempt["cli_started"] is False:
+            continue
+        if reader is None:
+            missing.append(invocation)
+            continue
+        dispatch = _mapping(reader.json(invocation + "/market-cli-dispatch.json"))
+        exited = _mapping(reader.json(invocation + "/market-cli-exit.json"))
+        receipt = _mapping(reader.json(invocation + "/transport-receipt.json"))
+        transport = _mapping(receipt.get("transport"))
+        policy = _mapping(transport.get("execution_policy"))
+        started = attempt["cli_started"] is True or exited.get("process_started") is True
+        model, effort = dispatch.get("model"), dispatch.get("effort")
+        if not started or not isinstance(model, str) or not model or not isinstance(effort, str) or not effort:
+            missing.append(invocation)
+            continue
+        mismatches = [key for key, actual in (("model", model), ("effort", effort))
+                      if policy.get(key) is not None and policy[key] != actual]
+        for key in ("prompt_sha256", "schema_sha256"):
+            if transport.get(key) and attempt.get(key) and transport[key] != attempt[key]:
+                mismatches.append(key)
+        if transport.get("request_id") and transport["request_id"] != invocation:
+            mismatches.append("request_id")
+        if mismatches:
+            conflicts.append(dict(invocation=invocation, fields=sorted(mismatches)))
+            continue
+        observations.append(dict(invocation=invocation, model=model, effort=effort,
+            execution_profile=policy.get("profile"), stage_receipt=attempt["stage_receipt"],
+            dispatch_path=invocation + "/market-cli-dispatch.json"))
+    identities = [dict(model=model, effort=effort) for model, effort in sorted(
+        {(row["model"], row["effort"]) for row in observations})]
+    incomplete = bool(missing or run["unscoped_attempts"])
+    state = ("INCONSISTENT" if conflicts else "UNOBSERVED" if not observations else
+             "PARTIAL" if incomplete else "OBSERVED")
+    return dict(state=state, scope="CLI_REQUESTED_MODEL_AND_EFFORT", identities=identities,
+        observed_invocations=observations, missing_invocations=sorted(missing),
+        unscoped_stage_receipts=run["unscoped_attempts"], conflicts=conflicts,
+        provider_resolved_model="UNOBSERVED", inference_success_proven=False,
+        note="실제로 시작된 CLI 요청의 모델·effort 관측이다. 공급자 내부의 실효 모델명이나 분석 성공을 입증하지 않는다.")
+
+
+def _subject_scope(run: dict[str, Any]) -> dict[str, Any]:
+    ids = run["binding"].get("message_ids")
+    complete = isinstance(ids, list) and all(isinstance(item, str) for item in ids)
+    subjects = ids if complete else [key[1] for key in run["records"]]
+    return dict(subjects=sorted({subject for subject in subjects
+                                if not subject.startswith(("@", "MARKET_", "SUMMARY_"))}),
+                source="child_binding.message_ids" if complete else "observed_stage_records",
+                completeness="EXPECTED_ROSTER" if complete else "OBSERVED_ONLY")
 
 
 def _changed_paths(old: Any, new: Any, prefix="") -> list[str]:
@@ -417,16 +499,41 @@ def _observations(run: dict[str, Any]) -> dict[str, Any]:
 
 def _comparison_limits(baseline: dict[str, Any], candidate: dict[str, Any], metadata: dict[str, Any], rows: list[dict]) -> list[dict]:
     limits = []
-    for field in ("code", "model"):
-        old, new = metadata.get("baseline_" + field), metadata.get("candidate_" + field)
-        limits.append(dict(axis=field, baseline=old, candidate=new,
-                           state="UNKNOWN" if old is None or new is None else "SAME" if old == new else "CHANGED"))
+    old, new = metadata.get("baseline_code"), metadata.get("candidate_code")
+    old_commit = old.get("commit") if isinstance(old, dict) else old
+    new_commit = new.get("commit") if isinstance(new, dict) else new
+    limits.append(dict(axis="code", baseline=old, candidate=new,
+        state="UNKNOWN" if old_commit is None or new_commit is None else
+              "SAME" if old_commit == new_commit else "CHANGED"))
+    models = [run["model_observation"] for run in (baseline, candidate)]
+    observed = all(item["state"] == "OBSERVED" for item in models)
+    limits.append(dict(axis="model", baseline=models[0]["identities"], candidate=models[1]["identities"],
+        state=("SAME" if models[0]["identities"] == models[1]["identities"] else "CHANGED")
+              if observed else "UNOBSERVED",
+        baseline_observation_state=models[0]["state"], candidate_observation_state=models[1]["state"],
+        scope="CLI_REQUESTED_MODEL_AND_EFFORT", provider_resolved_model="UNOBSERVED",
+        note="보존된 물리 호출의 CLI 모델·effort만 비교한다. 메타데이터 표지/프로필 문자열의 차이를 실제 모델 변경으로 계산하지 않는다."))
     for field in _BINDING_FIELDS:
         old, new = baseline["binding"].get(field), candidate["binding"].get(field)
         if field == "limitation_subjects":
             old, new = baseline["limited"], candidate["limited"]
-        limits.append(dict(axis=field, baseline=old, candidate=new,
-                           state="UNKNOWN" if old is None or new is None else "SAME" if old == new else "CHANGED"))
+        state = "UNKNOWN" if old is None or new is None else "SAME" if old == new else "CHANGED"
+        row = dict(axis=field, baseline=old, candidate=new, state=state)
+        if field in {"consumed_source_sha256", "source_relationship_sha256", "cohort_sha256"}:
+            if state == "CHANGED":
+                row["state"] = "IDENTITY_CHANGED"
+            row["note"] = "실행 결합 식별자의 비교다. 해시 차이만으로 금융 원본 내용·관측 시각·종목 집합이 바뀌었다고 해석하지 않는다."
+        limits.append(row)
+    scopes = [_subject_scope(run) for run in (baseline, candidate)]
+    expected_scope = all(scope["completeness"] == "EXPECTED_ROSTER" for scope in scopes)
+    limits.append(dict(axis="cohort_subjects", baseline=scopes[0], candidate=scopes[1],
+        state=("SAME" if scopes[0]["subjects"] == scopes[1]["subjects"] else "CHANGED")
+              if expected_scope else "OBSERVED_SCOPE_ONLY",
+        note="예정 문안의 종목 집합과 실제 관측된 단계의 종목 집합을 구분한다. 일부 단계 부재만으로 등록군 변경을 단정하지 않는다."))
+    limits.append(dict(axis="preserved_source_content", state="NOT_INDEPENDENTLY_VERIFIED",
+        executor_reported_unchanged=metadata.get("original_bytes_unchanged"),
+        original_source_sha256=metadata.get("original_source_sha256"),
+        note="Source 전체 바이트 보존은 실행기의 검증 결과로 별도 기록한다. 이 비교기는 단계 산출물만 읽으므로 결합 해시나 전달 메타데이터로 금융 원본 내용의 변경/동일을 직접 인증하지 않는다."))
     if any(row["batch_provenance_changed"] for row in rows):
         limits.append(dict(axis="batch_partition", state="CHANGED",
             note="배치 구성은 모델 판단 문맥에 영향을 줄 수 있다. 대응은 배치 번호가 아닌 시장·종목·단계로 수행했다."))
@@ -467,6 +574,12 @@ def _markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {row['market']} | {row['ticker']} | {row['stage']} | {row['state']} | {'있음' if row['batch_provenance_changed'] else '없음'} | {link} |")
     lines.extend(["", "문안의 실제 텍스트는 `messages/`의 before/after 파일로도 보존했다. 원본 파일은 다시 쓰지 않았다.",
         "", "## 비교 해석의 한계", ""])
+    for side, label in (("baseline", "기준본"), ("candidate", "후보본")):
+        observation = report["model_observations"][side]
+        identities = ", ".join(item["model"] + " / " + item["effort"]
+                               for item in observation["identities"]) or "미관측"
+        lines.append(f"- {label} CLI 요청 모델: {identities} · {observation['state']} · 직접 연결된 호출 {len(observation['observed_invocations'])}건")
+    lines.append("- 공급자 내부의 실효 모델명은 별도 미관측이다. 모델 카탈로그·프로필 이름·호출 의도만으로 실행 성공을 인정하지 않는다.")
     for limit in report["comparison_limits"]:
         if limit["state"] != "SAME":
             lines.append(f"- `{limit['axis']}`: {limit['state']}" + (" — " + limit["note"] if limit.get("note") else ""))
@@ -478,7 +591,9 @@ def _markdown(report: dict[str, Any]) -> str:
 
 
 def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
-                            output_root: Path, metadata: dict) -> dict:
+                            output_root: Path, metadata: dict,
+                            baseline_model_runtime_root: Path | None = None,
+                            candidate_model_runtime_root: Path | None = None) -> dict:
     """Write a new comparison directory without modifying either input root.
 
     ``metadata.mode`` is FULL, STAGE or RENDER. ``execution_kind`` defaults to
@@ -486,6 +601,10 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
     completion. Optional selected_stages/selected_subjects limit the comparison,
     while artifact observations still describe both entire supplied stage roots.
     Return the same object written to comparison.json.
+
+    Optional model runtime roots are explicit read-only evidence inputs. Only
+    invocation IDs already recorded in each run's stage receipts are read.
+    Missing runtime evidence remains UNOBSERVED; metadata is not a substitute.
     """
     if not isinstance(metadata, dict):
         raise _error("metadata_not_mapping")
@@ -518,14 +637,22 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
             selected |= {'b', 'b2'}
         active_stages &= selected | {"validate", "render"}
     readers = {"baseline": _Reader(baseline_root), "candidate": _Reader(candidate_root)}
+    runtime_paths = {side: _safe_path(path) for side, path in (
+        ("baseline", baseline_model_runtime_root), ("candidate", candidate_model_runtime_root))
+        if path is not None}
+    runtime_readers = {side: _Reader(path) for side, path in runtime_paths.items() if path.is_dir()}
+    all_readers = [*readers.values(), *runtime_readers.values()]
     output = _private_output_path(output_root)
     if output.exists():
         raise _error("output_exists")
     protected = {reader.root for reader in readers.values()}
+    protected.update(runtime_paths.values())
     protected.update(parent for reader in readers.values() for parent in _preserved_run_roots(reader.root))
     if any(output.is_relative_to(root) or root.is_relative_to(output) for root in protected):
         raise _error("output_overlaps_input")
     runs = {name: _read_run(reader) for name, reader in readers.items()}
+    for side, run in runs.items():
+        run["model_observation"] = _observed_model(run, runtime_readers.get(side))
     baseline, candidate = runs["baseline"], runs["candidate"]
     rows, files = [], {}
     keys = baseline["records"].keys() | candidate["records"].keys()
@@ -574,7 +701,7 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
                     files[relative] = str(value.get("text", ""))
                     row["message_files"][side] = relative
         rows.append(row)
-    for reader in readers.values():
+    for reader in all_readers:
         reader.unchanged()
     report = dict(contract="isolated-quality-comparison-report-v1", status="COMPARISON_WRITTEN",
         quality_status="HUMAN_REVIEW_PENDING", mode=mode, execution_kind=kind,
@@ -582,6 +709,10 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
         actual_live_execution_verified_by_report=False,
         roots={name: str(reader.root) for name, reader in readers.items()}, output_root=str(output),
         supplied_metadata=metadata, observations={name: _observations(run) for name, run in runs.items()},
+        model_observations={side: run["model_observation"] for side, run in runs.items()},
+        model_runtime_roots={side: str(path) for side, path in runtime_paths.items()},
+        model_runtime_artifacts={side: sorted(reader.inventory.values(), key=lambda r: r["relative_path"])
+                                 for side, reader in runtime_readers.items()},
         bindings={name: {k: run["binding"][k] for k in _BINDING_FIELDS if k in run["binding"]} for name, run in runs.items()},
         comparison_counts=dict(Counter(row["state"] for row in rows)), comparisons=rows,
         comparison_limits=_comparison_limits(baseline, candidate, metadata, rows),
@@ -594,6 +725,6 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
     # Nothing is written until the entire comparison is assembled. Exclusive
     # directory/file creation prevents accidental replacement of a previous trial.
     _write_private_files(output, files)
-    for reader in readers.values():
+    for reader in all_readers:
         reader.unchanged()
     return report

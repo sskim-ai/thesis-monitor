@@ -39,6 +39,10 @@ def parser():
                          default='CANONICAL_PRODUCTION')
     prepare.add_argument('--through-stage',choices=(*run.MODEL_STAGES,'BUSINESS_CORE','INVESTMENT_DECISION'))
     prepare.add_argument('--subjects',nargs='+',dest='selected_subjects')
+    prepare.add_argument('--execution-profile', choices=('SOL_62_HIGH_EXECUTION_V1',),
+                         help='Explicit isolated model policy; omit to preserve the existing configuration')
+    prepare.add_argument('--model-binding', help='Separately prepared private binding; existing file is preserved')
+    prepare.add_argument('--model-binding-sha256')
     for action in ('preflight','execute'):
         command = sub.add_parser(action, help=('Observe Mac gates without a model call' if action == 'preflight'
                                    else 'One isolated attempt; consumed IDs are never resumed'))
@@ -54,6 +58,8 @@ def parser():
     for name in ('baseline-root','candidate-root','output-root'):
         compare.add_argument('--'+name,required=True)
     compare.add_argument('--metadata',required=True,help='JSON metadata file including mode and execution_kind')
+    compare.add_argument('--baseline-model-runtime-root', help='Read only the baseline calls linked by stage receipts')
+    compare.add_argument('--candidate-model-runtime-root', help='Read only the candidate calls linked by stage receipts')
     readback = sub.add_parser('readback', help='Verify recorded stage and physical-call evidence without execution')
     for name in ('cycle', 'comparison-plan', 'invocation-journal', 'output'):
         readback.add_argument('--'+name, required=True)

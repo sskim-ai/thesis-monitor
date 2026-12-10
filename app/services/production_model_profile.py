@@ -9,10 +9,14 @@ import re
 from pydantic import Field, model_validator, model_serializer
 from app.services.unified_snapshot_contract import ContractModel, digest
 
-from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, require_profile
+from app.services.vnext_execution_profile import (
+    SOL_HIGH_V1, SOL_HIGH_V2, SOL_62_HIGH_V1, SOL_HIGH_PROFILES, require_profile,
+)
+from app.services.analysis_execution_policy import is_modern_sol_profile
 
 CONTRACT_V2 = 'official-codex-production-transport-v2-sol-high'
 CONTRACT_V3 = 'official-codex-production-transport-v3-sol-high'
+CONTRACT_V4 = 'official-codex-production-transport-v4-sol-high'
 DEFAULT_SOL_INPUT_BYTES = 384 * 1024
 
 
@@ -22,7 +26,7 @@ def sol_prompt_limit_bytes(frozen_market):
 
 
 def sol_high(profile):
-    if require_profile(profile) not in (SOL_HIGH_V1, SOL_HIGH_V2):
+    if require_profile(profile) not in SOL_HIGH_PROFILES:
         raise ValueError('exact_sol_high_profile_required')
     return profile
 
@@ -39,14 +43,15 @@ class SolHighWirePolicy:
     purpose: str = 'NO_SEND_RESEARCH'
 
     def validate(self):
-        if self not in (SolHighWirePolicy(), SolHighWirePolicy.for_profile(SOL_HIGH_V2)) or any(type(v) is not int for v in
+        if self not in tuple(SolHighWirePolicy.for_profile(p) for p in SOL_HIGH_PROFILES) or any(type(v) is not int for v in
                 (self.timeout_seconds, self.max_calls, self.retries)):
             raise ValueError('sol_high_wire_policy_drift')
 
     @classmethod
     def for_profile(cls, profile):
         profile = sol_high(profile)
-        return cls(contract=CONTRACT_V3 if profile == SOL_HIGH_V2 else CONTRACT_V2,
+        return cls(contract=(CONTRACT_V4 if profile == SOL_62_HIGH_V1 else
+                             CONTRACT_V3 if profile == SOL_HIGH_V2 else CONTRACT_V2),
                    profile=profile.contract, model=profile.model, effort=profile.effort,
                    timeout_seconds=profile.timeout_seconds)
 
@@ -576,8 +581,8 @@ class SavedB2Target(ContractModel):
 
 
 class SavedB2InvocationPlan(ContractModel):
-    contract: Literal['preopen-saved-b2-plan-v1', 'preopen-saved-b2-plan-v2'] = 'preopen-saved-b2-plan-v1'
-    execution_profile: Literal['SOL_61_HIGH_EXECUTION_V1', 'SOL_61_HIGH_EXECUTION_V2'] = SOL_HIGH_V1.contract
+    contract: Literal['preopen-saved-b2-plan-v1', 'preopen-saved-b2-plan-v2', 'preopen-saved-b2-plan-v3'] = 'preopen-saved-b2-plan-v1'
+    execution_profile: Literal['SOL_61_HIGH_EXECUTION_V1', 'SOL_61_HIGH_EXECUTION_V2', 'SOL_62_HIGH_EXECUTION_V1'] = SOL_HIGH_V1.contract
     market: Literal['kr', 'us']
     opening_session: date
     invocation_run_id: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
@@ -596,7 +601,10 @@ class SavedB2InvocationPlan(ContractModel):
                 or len({x.security_id for x in self.targets}) != len(self.targets)
                 or self.collection_end.utcoffset() is None or self.invocation_run_id == self.base_generation_id):
             raise ValueError('saved_b2_plan_scope_invalid')
-        if (self.contract == 'preopen-saved-b2-plan-v2') != (self.execution_profile == SOL_HIGH_V2.contract):
+        expected = ('preopen-saved-b2-plan-v3' if self.execution_profile == SOL_62_HIGH_V1.contract else
+                    'preopen-saved-b2-plan-v2' if self.execution_profile == SOL_HIGH_V2.contract else
+                    'preopen-saved-b2-plan-v1')
+        if self.contract != expected:
             raise ValueError('saved_b2_plan_execution_policy_mismatch')
         return self
 
@@ -609,7 +617,7 @@ class SavedB2InvocationPlan(ContractModel):
 
     @property
     def maximum_attempts_per_target(self):
-        return 3 if self.execution_profile == SOL_HIGH_V2.contract else 1
+        return 3 if is_modern_sol_profile(self.execution_profile) else 1
 
     @property
     def sha256(self):
