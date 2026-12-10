@@ -1120,6 +1120,19 @@ class SelectedRunLedger:
             raise ValueError('selected_model_topology_not_frozen')
         if digest(child.owner.acceptance()) != self.state()['sources'].get(child.market):
             raise ValueError('selected_model_admitted_source_changed')
+        if child.plan.topology == INTEGRATED:
+            # Retain the already frozen plan for cold readback. This document is
+            # evidence only; no approval or dispatch authority is reconstructed.
+            from app.services.unified_run_artifacts import durable_json, load_json
+            retained = dict(model_plan=child.plan.to_dict(), sha256=child.plan.sha256)
+            path = self.path.parent / 'model-plan.json'
+            if any(p.is_symlink() for p in (path, *path.parents)):
+                raise ValueError('selected_retained_model_plan_symlink')
+            if path.exists():
+                if load_json(path) != retained:
+                    raise ValueError('selected_retained_model_plan_changed')
+            else:
+                durable_json(path, retained, exclusive=True)
         slots = [s.slot_id for s in child.plan.slots]
         extra = {}
         if self.identity.get('timeout_retry_cap') or self.identity.get('b2_retry_policy'):

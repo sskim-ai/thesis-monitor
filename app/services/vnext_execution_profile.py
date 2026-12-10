@@ -38,8 +38,18 @@ def profile_from_contract(contract):
     raise ValueError('exact_supported_execution_profile_required')
 
 
-def exact_research_profile(maximum_attempts):
-    """Single-subject five-stage plan, version-bound by its serialized call count."""
+def exact_research_profile(maximum_attempts, *, execution_profile=None, analysis_topology=None):
+    """Resolve a frozen exact scope, without inferring a new model from a cap."""
+    if execution_profile is not None or analysis_topology is not None:
+        from app.services.analysis_topology import INTEGRATED, model_stages
+        from app.services.analysis_execution_policy import runtime_policy_for_profile
+        if execution_profile != SOL_62_HIGH_V1.contract or analysis_topology != INTEGRATED:
+            raise ValueError('exact_research_explicit_execution_policy_required')
+        runtime = runtime_policy_for_profile(execution_profile)
+        maximum = len(model_stages(analysis_topology)) * (1 + runtime.timeout_retry_limit)
+        if type(maximum_attempts) is not int or maximum_attempts != maximum:
+            raise ValueError('exact_research_model_attempt_policy_required')
+        return runtime.profile
     if type(maximum_attempts) is not int or maximum_attempts not in (10, 15):
         raise ValueError('exact_research_model_attempt_policy_required')
     return SOL_HIGH_V2 if maximum_attempts == 15 else SOL_HIGH_V1

@@ -45,7 +45,18 @@ _SCOPE_KEYS = frozenset(('request_id', 'run_id', 'ticker', 'market', 'exchange',
     'identity_discovery', 'max_model_attempts', 'kiwoom_lane_start_sequence'))
 _INPUT_KEYS = frozenset(('contract', 'request_scope', 'approval_plan_sha256', 'request_sha256',
     'configuration_sha256', 'holder_context', 'stock_reference'))
+_EXECUTION_KEYS = frozenset(('execution_profile', 'analysis_topology'))
 RUNTIME_RUNS = 'unified-snapshot-runs'
+
+
+def _scope_profile(scope):
+    from app.services.vnext_execution_profile import exact_research_profile
+    return exact_research_profile(scope['max_model_attempts'],
+        execution_profile=scope.get('execution_profile'), analysis_topology=scope.get('analysis_topology'))
+
+
+def _execution_fields(scope):
+    return {key: scope[key] for key in _EXECUTION_KEYS if key in scope}
 
 
 def _when(value):
@@ -83,6 +94,9 @@ def verify_operator_dispatch(transport, *, policy, policy_path, policy_sha256, d
     active = _read_private(jobs / 'ACTIVE_RESEARCH_DISPATCH.json')
     plan_pin, request_pin = transport['approval_plan_sha256'], transport['request_sha256']
     configuration = execution['common_research']
+    declared = _execution_fields(configuration.get('markets', {}).get(scope['market'], {}))
+    if _execution_fields(scope) != _execution_fields(plan) or _execution_fields(scope) != declared:
+        raise ValueError('exact_research_worker_execution_policy_changed')
     if (active != dict(request_id=request_id, run_id=run_id, admitted_plan_sha256=plan_pin)
             or state['status'] != 'RUNNING' or state['admitted_plan_sha256'] != plan_pin
             or state['research_reference'] != run_id or record['public']['research_reference'] != run_id
@@ -129,16 +143,17 @@ def verify_transport(transport, *, configuration_sha256):
     scope = transport['request_scope']
     window = scope['execution_window']
     ticker, market = scope['ticker'], scope['market'].lower()
-    if (set(scope) != _SCOPE_KEYS or set(window) != {'starts_at','ends_at','completed_session'}
+    if (set(scope) not in (_SCOPE_KEYS, _SCOPE_KEYS | _EXECUTION_KEYS)
+            or set(window) != {'starts_at','ends_at','completed_session'}
             or market not in {'kr','us'} or ticker != ticker.upper()
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', scope['request_id'])
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,159}', scope['run_id'])
             or not _when(window['starts_at']) <= _when(scope['analysis_as_of']) < _when(window['ends_at'])
             or not valid_provider_scope(scope['provider_caps'], scope['max_http'])
             or type(scope['identity_discovery']) is not bool
-            or type(scope['max_model_attempts']) is not int
-            or scope['max_model_attempts'] not in (10, 15)):
+            or type(scope['max_model_attempts']) is not int):
         raise ValueError('exact_research_unapproved_scope_or_budget')
+    _scope_profile(scope)
     stock, projection = transport['stock_reference'], transport['holder_context']
     if (digest(stock) if stock is not None else None) != scope['stock_receipt_sha256']:
         raise ValueError('exact_research_original_stock_pin_changed')
@@ -169,7 +184,9 @@ def _proofs(root, terminal):
         raise ValueError('exact_research_saved_terminal_drift')
     values, stage_proofs = {}, {}
     snapshot_sha = None
-    for expected, receipt in zip(RESEARCH_STAGES, terminal['stage_receipts'], strict=True):
+    from app.services.analysis_topology import LEGACY, research_stages
+    stages = research_stages(terminal['child_binding'].get('analysis_topology', LEGACY))
+    for expected, receipt in zip(stages, terminal['stage_receipts'], strict=True):
         if receipt['stage'] != expected or receipt['status'] != 'PASS':
             raise ValueError('exact_research_stage_not_accepted')
         base = cycle / expected.lower()
@@ -225,13 +242,20 @@ def _close_source(directory, child, cleanup):
         raise errors[0][1]
 
 
-def _pre_source_runtime_preflight(policy, directory, maximum_model_attempts=10):
+def _pre_source_runtime_preflight(policy, directory, maximum_model_attempts=10, *,
+                                   execution_profile=None, analysis_topology=None):
     # No generation, provider request or model invocation is created here. The
     # original runtime still rechecks free space immediately before use.
     _, disk = _local_model_runtime_preflight()
     model_binding = ProtocolFile.model_validate({**policy['model_binding'], 'purpose':'PROTOCOL_CONTROL'})
+    from app.services.vnext_execution_profile import exact_research_profile
+    from app.services.analysis_execution_policy import runtime_policy_for_profile
+    profile = exact_research_profile(maximum_model_attempts, execution_profile=execution_profile,
+                                     analysis_topology=analysis_topology)
+    runtime = runtime_policy_for_profile(profile)
     _local_model_binding(SimpleNamespace(model_binding=model_binding,
-        model_execution_policy=(ALL_MODEL_STAGE_TWO_RETRY_V2 if maximum_model_attempts == 15 else ALL_MODEL_STAGE_ONE_RETRY_V1)))
+        execution_profile=execution_profile, analysis_topology=analysis_topology,
+        model_execution_policy=(ALL_MODEL_STAGE_TWO_RETRY_V2 if runtime.timeout_retry_limit == 2 else ALL_MODEL_STAGE_ONE_RETRY_V1)))
     from app.services.exact_research_holder_review import schema_validator
     schema_validator()
     durable_json(directory/'runtime-admission.json', dict(
@@ -247,7 +271,10 @@ def _settled_before_model(ledger):
 
 def _adapter(*, settings, child, policy, artifact_root, ledger):
     model_binding = ProtocolFile.model_validate({**policy['model_binding'], 'purpose':'PROTOCOL_CONTROL'})
-    binding = _local_model_binding(SimpleNamespace(model_binding=model_binding, model_execution_policy=policy_for_plan(child.plan)))
+    binding = _local_model_binding(SimpleNamespace(model_binding=model_binding,
+        execution_profile=(child.plan.execution_profile if child.plan.topology != 'CANONICAL_PRODUCTION' else None),
+        analysis_topology=(child.plan.topology if child.plan.topology != 'CANONICAL_PRODUCTION' else None),
+        model_execution_policy=policy_for_plan(child.plan)))
     runtime = _local_model_runtime(child.plan.cohort.run_id)
     journal = runtime/'invocation-ledger'/child.plan.cohort.run_id/'events.jsonl'
     durable_json(artifact_root/'model-runtime-preflight.json', dict(
@@ -259,7 +286,8 @@ def _adapter(*, settings, child, policy, artifact_root, ledger):
         journal_path=journal,
         run_ledger=ledger, approved_max_invocations=roster_model_ceiling(
             [subject.ticker for subject in child.plan.cohort.subjects],
-            core_timeout_retry_mode=child.plan.core_timeout_retry_mode, retry_policy=policy_for_plan(child.plan)),
+            core_timeout_retry_mode=child.plan.core_timeout_retry_mode, retry_policy=policy_for_plan(child.plan),
+            topology=child.plan.topology, execution_profile=child.plan.execution_profile),
         approved_plan_sha256=child.plan.sha256, b2_retry_policy=policy_for_plan(child.plan),
         artifact_budget=artifacts)
 
@@ -290,7 +318,7 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
     begin_code = runtime_code_identity()
     if adapter_factory is None:
         try:
-            _pre_source_runtime_preflight(policy, directory, scope['max_model_attempts'])
+            _pre_source_runtime_preflight(policy, directory, scope['max_model_attempts'], **_execution_fields(scope))
         except Exception as exc:
             failure = _record_exact_failure(directory, exc, 'RUNTIME_PREFLIGHT')
             result.update(status='PARTIAL', missing=['EXACT_RESEARCH_RUNTIME_PREFLIGHT_FAILED'],
@@ -334,14 +362,18 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
                     'kiwoom_lane_start_sequence'))
                 or any(approved[key] != transport[key] for key in (
                     'request_sha256','approval_plan_sha256','configuration_sha256'))
+                or _execution_fields(approved) != _execution_fields(scope)
+                or child.plan.execution_profile != _scope_profile(scope).contract
+                or child.plan.topology != scope.get('analysis_topology', 'CANONICAL_PRODUCTION')
                 or roster_model_ceiling([scope['ticker']],
-                    core_timeout_retry_mode=child.plan.core_timeout_retry_mode, retry_policy=policy_for_plan(child.plan)) > scope['max_model_attempts']
+                    core_timeout_retry_mode=child.plan.core_timeout_retry_mode, retry_policy=policy_for_plan(child.plan),
+                    topology=child.plan.topology, execution_profile=child.plan.execution_profile) > scope['max_model_attempts']
                 or runtime_code_identity() != begin_code):
             raise ValueError('exact_research_common_model_admission_drift')
         ledger.bind_model_plan(child)
         from app.services.exact_research_window import source_window
         model_window = source_window(scope['execution_window']['ends_at'], scope['market'].lower(),
-                                     maximum_model_attempts=scope['max_model_attempts'])
+                                     maximum_model_attempts=scope['max_model_attempts'], **_execution_fields(scope))
         durable_json(directory/'model-window.json', model_window, exclusive=True)
         if model_window['remaining_seconds'] < model_window['minimum_model_start_seconds']:
             result.update(status='PARTIAL', missing=['EXACT_RESEARCH_MODEL_WINDOW_INSUFFICIENT'],
@@ -367,6 +399,8 @@ async def run_exact_research(transport, *, policy, configuration_sha256, directo
                 or (state['runtime'] or {}).get('pending') or runtime_code_identity() != begin_code):
             raise ValueError('EXECUTION_OUTCOME_UNVERIFIED')
         if state['pending']:
+            if child.plan.topology != 'CANONICAL_PRODUCTION':
+                raise ValueError('EXECUTION_OUTCOME_UNVERIFIED')
             from app.services.exact_research_settled_failure import prove_local_b2_failure
             try:
                 settled = prove_local_b2_failure(directory, terminal, scope)

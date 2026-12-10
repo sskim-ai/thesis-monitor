@@ -134,6 +134,10 @@ class LocalScheduleConfiguration(ContractModel):
     shared_lease_path: str
     source_configuration: ProtocolFile
     model_binding: ProtocolFile
+    # Omitted fields retain the historical schedule wire and model choice.
+    analysis_topology: Literal['CANONICAL_PRODUCTION', 'INTEGRATED_ANALYSIS_V1'] | None = None
+    execution_profile: Literal['SOL_61_HIGH_EXECUTION_V1', 'SOL_61_HIGH_EXECUTION_V2', 'SOL_62_HIGH_EXECUTION_V1'] | None = None
+    preopen_model_bindings: dict[str, ProtocolFile] = Field(default_factory=dict)
     model_selection: ModelSelectionConfiguration | None = None
     endpoint_rules: ProtocolFile
     auxiliary_issuer: ProtocolFile | None = None
@@ -148,6 +152,25 @@ class LocalScheduleConfiguration(ContractModel):
 
     @model_validator(mode='after')
     def us_optional_settings(self):
+        if (self.analysis_topology is None) != (self.execution_profile is None):
+            raise ValueError('local_explicit_analysis_profile_and_topology_required')
+        if self.execution_profile is not None:
+            from app.services.analysis_execution_policy import runtime_policy_for_profile
+            runtime = runtime_policy_for_profile(self.execution_profile)
+            expected_policy = (ALL_MODEL_STAGE_TWO_RETRY_V2 if runtime.timeout_retry_limit == 2
+                               else ALL_MODEL_STAGE_ONE_RETRY_V1)
+            if not self.all_stage_timeout_retry or self.model_execution_policy != expected_policy:
+                raise ValueError('local_explicit_analysis_retry_policy_mismatch')
+            if self.analysis_topology == 'INTEGRATED_ANALYSIS_V1' and (
+                    runtime.timeout_retry_limit != 2 or self.core_timeout_retry_mode != 'SPLIT_SINGLETON_V2'):
+                raise ValueError('local_integrated_analysis_requires_split_singleton_v2')
+            if self.execution_profile == 'SOL_62_HIGH_EXECUTION_V1' and self.analysis_topology != 'INTEGRATED_ANALYSIS_V1':
+                raise ValueError('local_sol62_requires_integrated_analysis')
+        for profile, binding in self.preopen_model_bindings.items():
+            from app.services.analysis_execution_policy import runtime_policy_for_profile
+            runtime_policy_for_profile(profile)
+            if binding.purpose != 'PROTOCOL_CONTROL':
+                raise ValueError('local_preopen_model_binding_control_required')
         if self.market != 'us' and self.us_night_policy != 'ORIGINAL_CURRENT_PROBE_ONLY':
             raise ValueError('local_schedule_us_optional_settings_scope')
         if self.one_shot is not None and not self.one_shot.tag.startswith(self.market + '-'):
@@ -165,6 +188,11 @@ class LocalScheduleConfiguration(ContractModel):
     @model_serializer(mode='wrap')
     def original_wire_unless_configured(self, handler):
         value = handler(self)
+        if self.analysis_topology is None:
+            value.pop('analysis_topology', None)
+            value.pop('execution_profile', None)
+        if not self.preopen_model_bindings:
+            value.pop('preopen_model_bindings', None)
         if self.model_execution_policy == ALL_MODEL_STAGE_ONE_RETRY_V1:
             value.pop('model_execution_policy', None)
         if self.us_night_policy == 'ORIGINAL_CURRENT_PROBE_ONLY':
@@ -225,9 +253,16 @@ def _verify_local_code_pin(config):
 
 
 def _local_execution_profile(config):
-    from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2
+    from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, profile_from_contract
+    if getattr(config, 'execution_profile', None) is not None:
+        return profile_from_contract(config.execution_profile)
     return (SOL_HIGH_V2 if getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1)
             == ALL_MODEL_STAGE_TWO_RETRY_V2 else SOL_HIGH_V1)
+
+
+def _local_analysis_topology(config):
+    from app.services.analysis_topology import LEGACY
+    return getattr(config, 'analysis_topology', None) or LEGACY
 
 
 def _local_model_binding(config, *, execution_profile=None, model_binding=None):
@@ -361,7 +396,8 @@ def _local_model_cap(config, one_shot_tag, *, subjects=None):
         if mode and one_shot_tag is not None:
             raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
         return None if subjects is None else roster_model_ceiling(subjects, core_timeout_retry_mode=mode,
-            retry_policy=getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1))
+            retry_policy=getattr(config, 'model_execution_policy', ALL_MODEL_STAGE_ONE_RETRY_V1),
+            topology=_local_analysis_topology(config), execution_profile=_local_execution_profile(config).contract)
     if config.market_b2_timeout_retry:
         if diagnostic or config.kr_market_timeout_retry or (
                 config.market == 'us' and one_shot_tag in US_FULL_20261121_SLOTS):
@@ -464,7 +500,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
     source_config = ProductionSourceConfiguration.model_validate_json(config.source_configuration.read())
     binding = _local_model_binding(config)
     selection = resolve_model_selection(execution, binding, now=datetime.now(timezone.utc),
-        configuration=getattr(config, 'model_selection', None))
+        configuration=getattr(config, 'model_selection', None), execution_profile=_local_execution_profile(config))
     durable_json(directory/'model-selection.json', selection.model_dump(mode='json'), exclusive=True)
     os.environ['KIWOOM_GLOBAL_LANE_REQUIRED'] = '1'
     endpoints = json.loads(config.endpoint_rules.read())
@@ -516,6 +552,9 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             max_models=max_models, staged_markets=True,
             timeout_retry_cap=market_retry_cap, timeout_retry_market=market if combined_retry or all_stage_retry else 'kr' if kr_market_retry else 'us',
             b2_retry_policy=retry_policy, wallclock_seconds_max=16200,
+            **(dict(analysis_topology=_local_analysis_topology(config),
+                    execution_profile=_local_execution_profile(config).contract)
+               if getattr(config, 'execution_profile', None) is not None else {}),
             **(dict(core_timeout_retry_mode=core_retry) if core_retry else {}),
             database_identity=dict(path=str(target), device=device, inode=inode),
             capture_max_private_export_bytes=64*1024**2,

@@ -18,6 +18,7 @@ from pathlib import Path
 from weakref import WeakKeyDictionary
 
 from app.services.unified_snapshot_contract import digest
+from app.services.analysis_topology import BUSINESS, DECISION, INTEGRATED, LEGACY, research_stages
 
 CONTRACT = 'isolated-quality-comparison-origin-v1'
 EXPORT_CONTRACT = 'isolated-quality-comparison-export-audit-v1'
@@ -106,12 +107,13 @@ def _consumer_snapshot(run, supplied=None):
 
 
 def _stage_responses(consumer, binding, snapshot_hash, critical, terminal_receipts):
-    _require(len(terminal_receipts) == len(STAGES)
-             and {r['stage'] for r in terminal_receipts} == set(STAGES),
+    names = research_stages(binding.get('analysis_topology', LEGACY))
+    _require(len(terminal_receipts) == len(names)
+             and {r['stage'] for r in terminal_receipts} == set(names),
              'original_terminal_stage_census_mismatch')
     receipts = {r['stage']: r for r in terminal_receipts}
     result = {}
-    for stage in STAGES:
+    for stage in names:
         path = consumer / stage.lower() / 'response.json'
         value = _json(path)
         _require(value.get('status') == 'PASS' and value.get('stage') == stage
@@ -126,7 +128,7 @@ def _stage_responses(consumer, binding, snapshot_hash, critical, terminal_receip
     return result
 
 
-def _request(consumer, scope, critical):
+def _request(consumer, scope, critical, *, integrated=False):
     if scope['stage'] == 'B2':
         _require(len(scope['subjects']) == 1, 'original_b2_subject_required')
         path = consumer / 'b2' / scope['subjects'][0] / 'request.json'
@@ -134,9 +136,13 @@ def _request(consumer, scope, critical):
         _require(digest(value['provider_request']) == value['request_sha256'] == scope['payload_sha256'],
                  'original_b2_request_changed')
     else:
-        name = {'MARKET': 'market', 'CORE': 'core', 'A': 'pass-a', 'B': 'pass-b'}[scope['stage']]
-        path = (consumer / scope['stage'].lower() / 'canonical/sealed/requests' / name /
-                scope['market'] / f"batch-{scope['batch_id'] or 1:02d}" / 'request-receipt.json')
+        name = {'MARKET': 'market', 'CORE': 'core', 'A': 'pass-a', 'B': 'pass-b',
+                BUSINESS: 'business-core', DECISION: 'investment-decision'}[scope['stage']]
+        if scope['stage'] == DECISION:
+            _require(len(scope['subjects']) == 1, 'original_decision_subject_required')
+        leaf = scope['subjects'][0] if scope['stage'] == DECISION else f"batch-{scope['batch_id'] or 1:02d}"
+        path = (consumer / ('market' if integrated else scope['stage'].lower()) /
+                'canonical/sealed/requests' / name / scope['market'] / leaf / 'request-receipt.json')
         value = _json(path)
         _require(digest(value['payload']) == value['payload_sha256'] == scope['payload_sha256']
                  and digest(value) == scope['build_receipt_sha256']
@@ -150,6 +156,7 @@ def _request(consumer, scope, critical):
 def _models(runtime, consumer, state, binding, stages, critical):
     """Preserve timeout absence; do not turn a past response into a new acceptance."""
     models, security_ids = [], {}
+    integrated = binding.get('analysis_topology') == INTEGRATED
     for slot, attempts in state['attempts'].items():
         scope = state['bound'][slot]
         _require(scope['market'] == binding['market'] and scope['source_generation'] == binding['source_generation']
@@ -159,7 +166,7 @@ def _models(runtime, consumer, state, binding, stages, critical):
             _require(ticker not in security_ids or security_ids[ticker] == security,
                      'original_security_mapping_conflict')
             security_ids[ticker] = security
-        request_path, request = _request(consumer, scope, critical)
+        request_path, request = _request(consumer, scope, critical, integrated=integrated)
         if scope['stage'] != 'B2':
             _require(request['execution_generation_id'] == binding['run_id'], 'original_request_generation_changed')
         timeouts = {p['attempt_id']: p for p in state['timeouts'].get(slot, [])}
@@ -214,10 +221,21 @@ def _models(runtime, consumer, state, binding, stages, critical):
                          'original_b2_acceptance_changed')
                 critical.add(accepted_path)
             elif accepted:
-                rows = stages[scope['stage']]['value']['output']['rows']
+                output = stages[scope['stage']]['value']['output']
+                rows = output['model_rows' if scope['stage'] == DECISION else 'rows']
                 _require(any(r.get('payload_sha256') == scope['payload_sha256']
                              and r.get('raw_sha256') == raw_hash and r.get('subjects') == scope['subjects']
                              for r in rows), 'original_stage_acceptance_missing')
+                if scope['stage'] == DECISION and scope['subjects'][0] in output['rows']:
+                    accepted_path = consumer / DECISION.lower() / scope['subjects'][0] / 'accepted.json'
+                    critical.add(accepted_path)
+            partition = state.get('subject_partitions', {}).get(slot) if accepted else None
+            partition_details = {}
+            if partition is not None:
+                partition_details = dict(accepted_subjects=deepcopy(partition['accepted_subjects']),
+                    rejected_subjects=deepcopy(partition['rejected']))
+                outcome = ('ACCEPTED_WITH_SUBJECT_REJECTIONS' if partition['accepted_subjects']
+                           else 'REJECTED_PRESERVED')
             models.append(dict(stage=scope['stage'], batch_id=scope['batch_id'], subjects=scope['subjects'],
                 security_ids=scope['security_ids'], original_slot_id=slot,
                 original_attempt_id=attempt['attempt_id'], ordinal=attempt['ordinal'],
@@ -226,9 +244,28 @@ def _models(runtime, consumer, state, binding, stages, critical):
                 original_status=outcome, source_generation=scope['source_generation'],
                 request_path=request_path, request=request, output_path=output_path if raw else None,
                 accepted_path=accepted_path, timeout_proof=deepcopy(timeout),
-                execution_policy=deepcopy(auth.get('execution_policy', transport.get('transport', {}).get('execution_policy')))))
+                execution_policy=deepcopy(auth.get('execution_policy', transport.get('transport', {}).get('execution_policy'))),
+                **partition_details))
     _require(len(models) == state['physical_calls'], 'original_physical_call_accounting_gap')
     return models, security_ids
+
+
+def _integrated_original(consumer, run, binding, journal_path, critical):
+    """Use the existing cold validator and the plan saved by the original run."""
+    from app.services.integrated_readback import read_integrated_partition
+    from app.services.model_execution_plan import ModelExecutionPlan
+
+    path = run / 'model-plan.json'
+    saved = _json(path)
+    plan = ModelExecutionPlan.from_dict(saved['model_plan'])
+    _require(plan.topology == INTEGRATED and saved['sha256'] == plan.sha256 == binding['plan_sha256'],
+             'original_integrated_plan_changed')
+    result = read_integrated_partition(consumer, plan=plan, invocation_journal=journal_path)
+    critical.add(path)
+    # All files the cold reader consumed remain immutable for this handle's
+    # lifetime, including derived views and their actual input/raw lineage.
+    critical.update(p for p in consumer.rglob('*') if p.is_file())
+    return result
 
 
 def _holder(request_path, stock_receipt, common_transport, critical):
@@ -353,6 +390,9 @@ def inspect_origin(*, original_run, original_runtime, snapshot=None, request_pat
              and not running_slots(journal, journal_identity.get('b2_retry_policy')),
              'original_model_ledger_unresolved_or_mismatched')
     critical.add(journal_path)
+    integrated = binding.get('analysis_topology') == INTEGRATED
+    cold = (_integrated_original(consumer, run, binding, journal_path, critical)
+            if integrated else None)
     snapshot_digest = digest(document)
     stages = _stage_responses(consumer, binding, snapshot_digest, critical, terminal['stage_receipts'])
     messages = stages['RENDER']['value']['output']['messages']
@@ -366,7 +406,7 @@ def inspect_origin(*, original_run, original_runtime, snapshot=None, request_pat
                  'exact_bound_context_required')
     limited, seeds = _limitation_seeds(source, run, critical)
     missing_seeds = sorted(set(limited) - set(seeds))
-    b2 = stages['B2']['value']['output']
+    b2 = stages[DECISION if integrated else 'B2']['value']['output']
     _require(not set(limited).intersection(b2['rows'])
              and set(limited).issubset(b2.get('limitation_decisions', {})),
              'original_limitation_branch_changed')
@@ -396,6 +436,10 @@ def inspect_origin(*, original_run, original_runtime, snapshot=None, request_pat
         missing_limitation_seeds=missing_seeds, models=model_proofs,
         source_recollection_allowed=False, database_access_allowed=False, original_authority_reusable=False,
         NO_SEND=True, **holder_proof)
+    if integrated:
+        proof.update(analysis_topology=INTEGRATED, cold_readback=cold,
+            original_fully_accepted_model_calls=sum(m['original_status'] == 'ACCEPTED' for m in models),
+            original_accepted_subjects=sorted(b2['rows']))
     if exact_scope:
         proof['exact_research_scope_sha256'] = exact_scope
     handle = object.__new__(QualityComparisonOrigin)
@@ -478,8 +522,10 @@ def inspect_export(export_root, *, run=None, verify_bytes=True):
         journal = read_invocation_journal(_raw(journal_path))
         source = document['collection']['monitoring_input']
         limited = sorted(t for t, p in source['prepared'].items() if p['mode'] == 'UNKNOWN_LIMIT')
-        b2 = _json(consumer / 'b2/response.json')['output']
-        stage_status = {s: _json(consumer / s.lower() / 'response.json')['status'] for s in STAGES}
+        integrated = binding.get('analysis_topology') == INTEGRATED
+        b2 = _json(consumer / (DECISION.lower() if integrated else 'b2') / 'response.json')['output']
+        stage_status = {s: _json(consumer / s.lower() / 'response.json')['status']
+                        for s in research_stages(binding.get('analysis_topology', LEGACY))}
         completed_raw = sum((base / 'model' / a['attempt_id'] / 'raw-output.json').is_file()
                             for attempts in journal['attempts'].values() for a in attempts)
         runs[label] = dict(market=binding['market'], original_run_id=binding['run_id'],
@@ -494,6 +540,10 @@ def inspect_export(export_root, *, run=None, verify_bytes=True):
             live_execution_eligible=False, original_source_hash_verified=False,
             snapshot_archive_sha256=_pin(path), snapshot_consumed_source_sha256=binding['consumed_source_sha256'],
             archive_source_sha256=digest(source), original_path_mapping_available=bool(metadata))
+        if integrated:
+            runs[label].update(analysis_topology=INTEGRATED, decision_accepted=len(b2['rows']),
+                b2_accepted=0, separate_b2_model_calls=0,
+                unissued=sorted(b2.get('unissued', {})))
     return dict(contract=EXPORT_CONTRACT, status='PASS', live_execution_eligible=False,
         original_authority_reusable=False, original_source_hash_verified=False,
         archived_bytes_verified=verify_bytes, file_count=len(selected), files_by_status=dict(counts),

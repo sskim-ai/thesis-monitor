@@ -9,7 +9,7 @@ from copy import deepcopy
 from app.services.provider_native_technical import INDICATORS
 
 
-VERSION = 'integrated-decision-explanation-v1'
+VERSION = 'integrated-decision-explanation-v2'
 
 NATIVE_REASON = '''Use qualitative Korean prose and the exact supplied indicator keys.
 If an indicator name contains digits, copy its full key, including the period,
@@ -22,6 +22,29 @@ indicator values, dates or new numeric claims in this reason. An exact name is
 not evidence by itself: use only available, non-null values and their supplied
 refs at the matching timeframe/completed date. Keep all useful supplied lines;
 this naming rule does not select only MID or require every indicator to agree.'''
+
+NATIVE_INTERPRETATION = '''Explain the technical structure, not an inventory of indicators.
+Across the relevant available daily, weekly and monthly frames, compare price
+with the moving-average ordering and the useful long/short average separation.
+Discuss a slope or a narrowing/widening gap only when supplied observations or
+owned prior values actually support that comparison; a single current value
+cannot establish a slope. Do not require every MA or fill an unavailable one.
+Distinguish the MACD line's position relative to zero, its relation to
+MACD_SIGNAL, and MACD_HIST as their gap. A positive histogram is not by itself a
+positive MACD line; a crossover or an improving/deteriorating histogram needs
+the corresponding supplied temporal evidence. Explain an elevated RSI14 as
+both momentum and possible extension when relevant, alongside actual volume
+confirmation or non-confirmation. No RSI level, MA ordering or single indicator
+is an automatic BUY/SELL rule. Explain conflicts with available volume and
+stock-specific flow evidence without inventing causation or market attribution.
+For a MIXED result, state which frame or component is recovering, weakening or
+unconfirmed and what opposing evidence keeps the result mixed. Use the existing
+change field and its enums only when the existing schema provides them and the
+observations support the choice; introduce no required field or new state.
+Distinguish completed observations from provisional weekly/monthly references;
+a bar label is not a completion timestamp and a partial bar cannot prove a
+completed trend. Keep this reason qualitative, with exact available refs and
+the existing numeric-display owner.'''
 
 OVERALL_REASON = '''Explain the decisive issuer-specific operating driver, its effect
 on earnings/cash or per-share value, and the strongest material counterpoint
@@ -59,14 +82,41 @@ low multiples alone must not force ATTRACTIVE. Preserve metric eligibility,
 typed risk and stance predicates. Use only supplied evidence, without inventing
 numbers, a fair value or an unsupported favorable case.'''
 
+AXIS_VALUATION_REFS = '''Bind each valuation claim to the references of its own axis.
+If new_buyer_reason uses an eligible PER, PBR, fPER or EPS observation, select the
+matching supplied metric ref in new_buyer_valuation_refs. If holder_reason uses
+one, select it independently in holder_valuation_refs. A ref selected by the
+other axis or by new_buyer_shadow does not support this axis automatically.
+Each mentioned metric needs its own matching eligible ref; a PER ref cannot
+support PBR, and an EPS denominator ref is distinct from an fPER ratio ref.
+For Korean forward valuation, distinguish CURRENT_FY1_FPER at the current price
+from RESEARCH_FY1_PER at the research snapshot and FY1_EPS as the denominator.
+Keep the supplied period, provider and single-house/consensus limitations;
+do not relabel an unspecified forward horizon as FY1. Select only exact refs
+already allowed by this axis's schema. The same owned ref may be selected by
+both axes when both use it. Leave refs empty when no eligible metric is used;
+if the needed metric is unavailable, explain the limitation rather than invent
+a metric or ref. Keep valuation refs out of Overall, CORE, directional scores
+and business-risk refs. Before returning, check each reason against its own
+ref list; this is generation guidance, not permission to repair a saved output.'''
+
+SHADOW_VALUATION_REFS = '''Select the actually used eligible valuation refs in this
+new_buyer_shadow object's valuation_context.valuation_evidence_refs. Selection
+here does not populate or satisfy decision.new_buyer_axis.new_buyer_valuation_refs
+or decision.holder_axis.holder_valuation_refs. Each reason and reference list
+must independently match its own existing contract.'''
+
 
 def prompt_guidance():
     """The unchanged Native registry supplies names, never recalculated values."""
     return ('\n' + VERSION + '\nTECHNICAL REASON NAMING:\n' + NATIVE_REASON
         + '\nNative indicator registry (availability is determined by this input):\n'
         + ', '.join(INDICATORS)
+        + '\nTECHNICAL INTERPRETATION:\n' + NATIVE_INTERPRETATION
         + '\nCOMPANY EXPLANATION:\n' + OVERALL_REASON
         + '\nHOLDER ALTERNATIVES:\n' + HOLDER_REASON
+        + '\nAXIS-LOCAL VALUATION REFERENCES:\n' + AXIS_VALUATION_REFS
+        + '\nSHADOW VALUATION REFERENCES:\n' + SHADOW_VALUATION_REFS
         + '\nMETHOD SELECTION:\n' + METHOD_REASON
         + '\nECONOMIC BALANCE:\n' + ECONOMIC_REASON
         + '\nUse the existing length limits with complete concise Korean sentences. '
@@ -74,7 +124,7 @@ def prompt_guidance():
 
 
 def with_reason_descriptions(schema):
-    """Annotate only model-written reasons in a fresh combined wire schema."""
+    """Annotate fresh reason/ref fields without changing any output constraint."""
     result = deepcopy(schema)
 
     def annotate(node, field, guidance):
@@ -83,16 +133,21 @@ def with_reason_descriptions(schema):
         for branch in node.get('anyOf', ()):
             annotate(branch, field, guidance)
         spec = node.get('properties', {}).get(field)
-        if isinstance(spec, dict) and spec.get('type') == 'string':
+        if isinstance(spec, dict) and spec.get('type') in {'string', 'array'}:
             existing = spec.get('description', '')
             spec['description'] = (existing + '\n' + guidance).strip()
 
     company = result['properties']['decision']['properties']
     annotate(company.get('overall'), 'overall_reason', OVERALL_REASON)
     annotate(company.get('holder_axis'), 'holder_reason', HOLDER_REASON)
+    for axis in ('new_buyer', 'holder'):
+        annotate(company.get(axis + '_axis'), axis + '_reason', AXIS_VALUATION_REFS)
+        annotate(company.get(axis + '_axis'), axis + '_valuation_refs', AXIS_VALUATION_REFS)
     for branch in result['properties']['new_buyer_shadow']['anyOf']:
         props = branch.get('properties', {})
         annotate(branch, 'economic_reason', ECONOMIC_REASON)
-        annotate(props.get('technical_assessment'), 'reason', NATIVE_REASON)
+        annotate(props.get('technical_assessment'), 'reason', NATIVE_REASON + '\n' + NATIVE_INTERPRETATION)
         annotate(props.get('method_scenario_review'), 'rationale', METHOD_REASON)
+        annotate(branch, 'economic_reason', SHADOW_VALUATION_REFS)
+        annotate(props.get('valuation_context'), 'valuation_evidence_refs', SHADOW_VALUATION_REFS)
     return result

@@ -31,6 +31,7 @@ from scripts.m12cs_r1_provider_schema import project_provider_wire_schema
 CONTRACT = 'integrated-investment-decision-v1'
 BUSINESS_VALUATION = 'integrated-business-valuation-v1'
 SOURCE_EVIDENCE_VERSION = 'business-source-observations-v1'
+HOLDER_OPTIONS = 'integrated-holder-quantitative-options-v1'
 ASSUMPTION_PROMPT = '''Review the eligible denominator families in valuation_assumptions.
 Use only the original business observation references supplied there. Assess
 representative earnings, cash conversion, reinvestment, funding and book quality.
@@ -41,6 +42,33 @@ scenario value. The code will calculate the results and the later integrated
 decision will assess them. A missing independent method does not disqualify
 other methods. Keep the stated fiscal period and traded-share basis unchanged.
 Provide concise complete Korean explanations and concrete opposing evidence.'''
+ASSUMPTION_PROMPT += '''
+For each family, distinguish the method registry's denominator availability from
+the evidence needed to justify its assumptions. PROPOSAL_REVIEW_REQUIRED means
+an owned denominator is available for review; it does not establish a value range.
+When the supplied business observations support an economic mechanism, explain
+how representative earnings or book quality, cash conversion and reinvestment
+support the existing low/base/high assumption fields, and propose that method
+with its exact denominator, drivers, opposing evidence and invalidators. Explain
+the relevant payout or sustainable ROE, growth and required-return assumptions
+as MODEL_ASSUMPTION, with their evidence limits. Do not treat an unrelated missing
+field, absent historical ranges or the intentionally absent quote as a universal
+reason to decline a separately supported method. No proposal quota applies.
+When the material assumptions cannot be supported, use the existing not_proposed
+branch and name the decisive gap in its rationale: earnings normalization,
+economic support for the multiple or mechanism, or period/share-basis comparison.
+State the available denominator honestly instead of calling it missing. Explain
+the most relevant supplied supporting and opposing facts and what evidence would
+resolve that specific gap; do not repeat a full checklist of unknowns. Use
+INSUFFICIENT_EVIDENCE for a material unresolved gap, and NOT_SUITABLE when supplied
+evidence establishes that the method is unsuitable. Source-unavailable families
+are reported by the backend and have no invented model review branch.
+Use COMPARABLE_MULTIPLES only with supplied owned comparable evidence of the
+matching role. Do not invent peers, benchmark multiples, rate assumptions or
+normal earnings from memory, and do not fill missing support with an arbitrary
+sensitivity merely to create a candidate. Existing permission for a labelled
+sensitivity does not make it a supported value range. Preserve the denominator,
+period, units, reference ownership and all existing method-selection boundaries.'''
 PROMPT = '''Make one coherent investment assessment from the supplied original
 business evidence, accepted price-blind classification and code-calculated
 valuation and technical scenarios. Return the company/holder decision and the
@@ -379,6 +407,47 @@ def _integrated_prompt(buyer_prompt):
         'apply to each original ref; same_native_field points to the unchanged provider indicator value.')
 
 
+def _neutral_holder_wire(request):
+    """Project holder arithmetic with no tactical alternative chosen yet."""
+    private = deepcopy(b2.semantic_input(request).get('personal_holder_context'))
+    if private is None or 'quantitative_context' not in private:
+        return deepcopy(request['provider_request']['input'].get('personal_holder_context'))
+    from app.services.exact_research_holder_quantitative import build_quantitative_context
+    from app.services.model_input_projection import project_context
+
+    private['quantitative_context'] = build_quantitative_context(private['projection'],
+        private['quantitative_context']['reference_price'],
+        completed_session=private['canonical_completed_session'])
+    projected, _ = project_context('B2', {'personal_holder_context': private})
+    return projected['personal_holder_context']
+
+
+def _verify_holder_option(context, request, tactical_choice):
+    """Prove selected holder arithmetic was present in the actual DECISION input.
+
+    Historical inputs have no version marker. Their original bytes and existing
+    derivation checks remain unchanged; this new guarantee is never backfilled.
+    """
+    version = context.get('holder_quantitative_input_version')
+    if version is None:
+        return
+    wire = request['provider_request']['input'].get('personal_holder_context')
+    if (version != HOLDER_OPTIONS or not isinstance(wire, dict)
+            or 'quantitative_context' not in wire
+            or context.get('personal_holder_context') != _neutral_holder_wire(request)):
+        raise ValueError('integrated_holder_neutral_input_changed')
+    options = context.get('tactical_options')
+    if not isinstance(options, list):
+        raise ValueError('integrated_holder_option_input_changed')
+    choices = [row.get('tactical_choice') for row in options]
+    selected = [row for row in options if row.get('tactical_choice') == tactical_choice]
+    if (len(set(choices)) != len(choices) or len(selected) != 1
+            or selected[0].get('personal_holder_quantitative_context') != wire['quantitative_context']
+            or selected[0].get('selected_entry_scenario')
+               != b2.semantic_input(request).get('selected_entry_scenario')):
+        raise ValueError('integrated_holder_option_input_changed')
+
+
 def build(session, ticker):
     """Build one per-subject request with all calculated alternatives visible."""
     prepared = prepare_decision_context(session, ticker)
@@ -398,10 +467,18 @@ def build(session, ticker):
         for branch in request['output_schema']['anyOf']:
             reduced, _ = compact.split_branch(branch)
             branches[digest(reduced)] = reduced
-        profiles[choice] = dict(tactical_choice=choice, timing=deepcopy(semantic['timing_context']),
+        profile = dict(tactical_choice=choice, timing=deepcopy(semantic['timing_context']),
             selected_entry_scenario=deepcopy(semantic.get('selected_entry_scenario')),
             entry_execution_context=deepcopy(semantic.get('entry_execution_context')),
             technical_structure_context=deepcopy(semantic.get('technical_structure_context')))
+        private = request['provider_request']['input'].get('personal_holder_context') or {}
+        if 'quantitative_context' in private:
+            profile['personal_holder_quantitative_context'] = deepcopy(private['quantitative_context'])
+            previous = profiles.get(choice)
+            if previous is not None and (previous.get('personal_holder_quantitative_context')
+                                         != profile['personal_holder_quantitative_context']):
+                raise ValueError('integrated_holder_option_depends_on_company_template')
+        profiles[choice] = profile
         templates.append(request)
     if not templates:
         raise ValueError('integrated_decision_has_no_legal_templates')
@@ -421,7 +498,14 @@ def build(session, ticker):
         model_input['economic_context'].pop('business_reason_refs', None)
     holder = model_input.get('personal_holder_context') or {}
     if isinstance(holder.get('quantitative_context'), dict):
-        holder['quantitative_context'].pop('selected_entry_scenario', None)
+        # All selected-scenario arithmetic lives in its corresponding option.
+        # Merely deleting selected_entry_scenario leaves that option's risk/P&L
+        # calculations behind and falsely presents the first template as common.
+        neutral = _neutral_holder_wire(first)
+        if any(_neutral_holder_wire(template) != neutral for template in templates):
+            raise ValueError('integrated_holder_neutral_context_depends_on_template')
+        model_input['personal_holder_context'] = neutral
+        model_input['holder_quantitative_input_version'] = HOLDER_OPTIONS
     if 'entry_structure_comparison' in model_input:
         model_input['entry_structure_comparison'].pop('selected_candidate_id', None)
         model_input['entry_structure_comparison'].pop('selection_basis', None)
@@ -438,6 +522,12 @@ def build(session, ticker):
     # Full canonical schemas remain backend audit; the provider sees the single
     # closed combined response schema. Constants are filled only after selection.
     prompt = _integrated_prompt(first['provider_request']['prompt']) + prompt_guidance()
+    if 'holder_quantitative_input_version' in model_input:
+        prompt += ('\nThe root personal_holder_context contains arithmetic with no technical option selected. '
+            'Each tactical_options item contains its own personal_holder_quantitative_context, calculated '
+            'from that exact option. Compare the alternatives and use the arithmetic of your selected '
+            'tactical_choice for personal_holder_review. Never mix one option\'s invalidation, target or '
+            'position-risk calculations with another option. No option is a previous accepted choice.')
     return dict(context=model_input, schema=schema, provider_schema=wire,
         provider_schema_projection=projection, prompt=prompt,
         backend=_sealed(dict(contract=CONTRACT, ticker=ticker, source_generation=session.source_gen,
@@ -482,6 +572,7 @@ def accept(session, ticker, raw, request, destination=None):
     bundle = _bind_method_bundle(session, ticker, row, ctx)
     buyer_request = _buyer_request(session, ticker, row, ctx, bundle)
     _require_buyer_scope(session, ticker, row, ctx, buyer_request)
+    _verify_holder_option(request['context'], buyer_request, row['tactical_choice'])
     wire_output = {'new_buyer_shadow': deepcopy(raw['new_buyer_shadow'])}
     verdict, expanded, expansion = b2.evaluate_wire_output(wire_output, buyer_request,
         expected_request_sha256=buyer_request['request_sha256'])
@@ -524,4 +615,5 @@ def verify_derivation(raw, request, result):
             or receipt['derived_b2_output_sha256'] != digest(result['b2_accepted']['output'])
             or result['b2_accepted']['integrated_derivation'] != receipt):
         raise ValueError('integrated_decision_derivation_mismatch')
+    _verify_holder_option(request['context'], result['b2_request'], raw['decision']['tactical_choice'])
     return b2.verify_accepted_output(result['b2_accepted'], result['b2_request'])

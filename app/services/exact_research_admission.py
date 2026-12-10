@@ -7,7 +7,7 @@ import re
 from typing import Literal
 from weakref import WeakKeyDictionary
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator, model_serializer
 
 from app.models.security import SecurityMaster
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
@@ -37,6 +37,8 @@ class ExactResearchScope(ContractModel):
     provider_caps: dict[str, int | None]
     max_http: int | None = Field(ge=1, strict=True)
     max_model_attempts: int = Field(ge=1, strict=True)
+    execution_profile: str | None = None
+    analysis_topology: str | None = None
     identity_discovery: bool = Field(default=False, strict=True)
     kiwoom_lane_start_sequence: int | None = Field(default=None, ge=0, strict=True)
 
@@ -44,7 +46,8 @@ class ExactResearchScope(ContractModel):
     def exact_scope(self):
         supported = KR_EXCHANGES if self.market == 'kr' else US_EXCHANGES
         from app.services.vnext_execution_profile import exact_research_profile
-        exact_research_profile(self.max_model_attempts)
+        exact_research_profile(self.max_model_attempts, execution_profile=self.execution_profile,
+                               analysis_topology=self.analysis_topology)
         if (self.exchange not in supported or (self.market == 'kr') != self.ticker.isdigit()
                 or not self.starts_at <= self.analysis_as_of < self.ends_at
                 or not valid_provider_scope(self.provider_caps, self.max_http)
@@ -52,6 +55,14 @@ class ExactResearchScope(ContractModel):
 ):
             raise ValueError('exact_research_scope_incomplete')
         return self
+
+    @model_serializer(mode='wrap')
+    def original_wire_unless_configured(self, handler):
+        wire = handler(self)
+        if self.execution_profile is None and self.analysis_topology is None:
+            wire.pop('execution_profile', None)
+            wire.pop('analysis_topology', None)
+        return wire
 
 
 def valid_provider_scope(providers, maximum):

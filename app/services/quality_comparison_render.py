@@ -19,6 +19,7 @@ from app.services.quality_comparison_report import (
 )
 from app.services.unified_snapshot_contract import digest
 from app.services.vnext_execution_profile import profile_from_contract
+from app.services.analysis_topology import BUSINESS, DECISION, INTEGRATED
 
 
 def _error(reason):
@@ -63,10 +64,61 @@ def _guidance(request):
     )
 
 
+def _integrated_detail(record, reader, ticker):
+    """Recover pure renderer inputs from verified derived views, never B2 auth."""
+    from app.services import canonical_monitoring_domain as domain
+    from app.services.accepted_stock_plan import bind_accepted_stock
+    from app.services.cross_market_decision_engine_service import DecisionEvidencePacket
+    from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
+    from app.services.production_message_renderer import prepare_accepted_stock
+
+    prefix = DECISION.lower() + '/' + _safe_subject(ticker) + '/'
+    request = reader.json(prefix + 'derived-request.json')
+    derived = reader.json(prefix + 'derived-decision.json')
+    accepted = reader.json(prefix + 'accepted.json')
+    receipt = IntegratedDecisionRenderReceipt.model_validate(reader.json(prefix + 'render-receipt.json'))
+    verify_render_receipt(receipt, accepted, request)
+    binding, snapshot = record['child_binding'], record['snapshot']
+    if snapshot['child_binding'] != binding or digest(snapshot) != record['terminal']['messages'][0]['snapshot_sha256']:
+        raise _error('integrated_snapshot_changed')
+    source = snapshot['collection']['monitoring_input']
+    stock = source['stocks'][ticker]
+    packet = DecisionEvidencePacket.model_validate(stock['evidence_packet'])
+    business = record['stage_responses'][BUSINESS]['value']['output']['derived_views'][ticker]
+    core, classification = business['core'], business['classification']
+    context, decision = derived['b_context'], derived['b_row']
+    if (receipt.ticker != ticker or receipt.generation_id != binding['run_id']
+            or receipt.source_generation_id != binding['source_generation']
+            or receipt.core_sha256 != digest(core) or receipt.pass_a_sha256 != digest(classification)
+            or receipt.pass_b_sha256 != digest(decision) or request != derived['b2_request']
+            or context['r2_core_effects'] != core['effects']):
+        raise _error('integrated_derived_source_changed:' + ticker)
+    entries = domain.materialize_ranges(derived['ranges'],
+        context['r2_eligible_range_catalog'], decision['tactical_choice'])
+    if entries != derived['entries']:
+        raise _error('integrated_calculation_changed:' + ticker)
+    plan = bind_accepted_stock(ticker=ticker, packet=packet, generation=binding['run_id'],
+        source_generation=binding['source_generation'], core=core, decision=decision,
+        entries=entries, policy=domain.c.policy, capability=derived['capability'],
+        ranges=derived['ranges'], detail=(classification, context, stock))
+    prepared = prepare_accepted_stock(packet=packet, accepted=plan, source=stock,
+        core=core, pass_a=classification, pass_b_context=context,
+        forward=(source.get('forward_views') or {}).get(ticker),
+        valuation_context=source['valuation_contexts'].get(ticker),
+        market_context=source['markets'][binding['market']]['context'])
+    if digest(prepared.entry_context) != semantic_input(request)['authority_digests']['context']:
+        raise _error('integrated_render_context_changed:' + ticker)
+    return prepared, request, receipt, accepted
+
+
 def _detail(record, reader, ticker, *, include_summary):
-    request, authorization, result = _b2(reader, ticker)
-    prepared = legacy_render_context(reader.root, snapshot=record["snapshot"], terminal=record["terminal"],
-        ticker=ticker, request=request, authorization=authorization, archived=True)
+    integrated = record['child_binding'].get('analysis_topology') == INTEGRATED
+    if integrated:
+        prepared, request, authorization, result = _integrated_detail(record, reader, ticker)
+    else:
+        request, authorization, result = _b2(reader, ticker)
+        prepared = legacy_render_context(reader.root, snapshot=record["snapshot"], terminal=record["terminal"],
+            ticker=ticker, request=request, authorization=authorization, archived=True)
     private_holder = None
     if record.get("holder_context") is not None and record.get("stock_reference") is not None:
         private_holder = (deepcopy(record["holder_context"]), deepcopy(record["stock_reference"]))
@@ -92,7 +144,8 @@ def _detail(record, reader, ticker, *, include_summary):
     message["telegram_parts"] = telegram_message_parts(message)
     if message.get("message_id") != ticker or message.get("generation_id") != record["child_binding"]["run_id"]:
         raise _error("pure_render_original_binding_changed:" + ticker)
-    return message, dict(status="RENDERED_FROM_ORIGINAL_ACCEPTANCE", holder_status=holder_status,
+    return message, dict(status=("RENDERED_FROM_ORIGINAL_INTEGRATED_ACCEPTANCE" if integrated
+                                else "RENDERED_FROM_ORIGINAL_ACCEPTANCE"), holder_status=holder_status,
         holder_error=holder_error, original_request_sha256=request["request_sha256"],
         original_accepted_sha256=digest(result), preserved_guidance=_guidance(request))
 
@@ -105,9 +158,17 @@ def _summary(record, reader, messages):
     snapshot, terminal, binding = record["snapshot"], record["terminal"], record["child_binding"]
     subjects = list(record["proof"]["subjects"])
     stages = record["stage_responses"]
-    b2_output = stages["B2"]["value"]["output"]
+    integrated = binding.get('analysis_topology') == INTEGRATED
+    b2_output = stages[DECISION if integrated else "B2"]["value"]["output"]
     cores, decisions = {}, {}
     for ticker in b2_output["rows"]:
+        if integrated:
+            # Cold origin verification already bound these to the actual model
+            # raw bytes. Retain the original decision and never build B2 grants.
+            business = stages[BUSINESS]['value']['output']['derived_views'][ticker]
+            cores[ticker] = business['core']
+            decisions[ticker] = b2_output['derived_company_decisions'][ticker]
+            continue
         # The same verified archived B2 authority pins the old canonical CORE/B
         # values; the summary quotes those exact values without reaccepting them.
         _, auth, _ = _b2(reader, ticker)

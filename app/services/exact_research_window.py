@@ -10,9 +10,11 @@ class ExactResearchModelWindowInsufficient(RuntimeError):
     """No worker was dispatched and no model attempt was charged."""
 
 
-def source_window(ends_at, market, *, now=None, maximum_model_attempts=10):
+def source_window(ends_at, market, *, now=None, maximum_model_attempts=10,
+                  execution_profile=None, analysis_topology=None):
     from app.services.vnext_execution_profile import exact_research_profile
-    model_seconds = exact_research_profile(maximum_model_attempts).timeout_seconds
+    model_seconds = exact_research_profile(maximum_model_attempts, execution_profile=execution_profile,
+        analysis_topology=analysis_topology).timeout_seconds
     minimum_start = model_seconds + MODEL_OVERHEAD_SECONDS
     end = datetime.fromisoformat(ends_at) if isinstance(ends_at, str) else ends_at
     now = now or datetime.now(timezone.utc)
@@ -20,7 +22,10 @@ def source_window(ends_at, market, *, now=None, maximum_model_attempts=10):
         raise ValueError('exact_research_window_identity_invalid')
     remaining = max(0.0, (end - now).total_seconds())
     maximum = 1800 if market == 'us' else 600
-    return dict(contract=('tm-exact-research-window-v2' if maximum_model_attempts == 15 else 'tm-exact-research-window-v1'), observed_at=now.isoformat(),
+    return dict(contract=('tm-exact-research-window-v3' if execution_profile is not None else
+                         'tm-exact-research-window-v2' if maximum_model_attempts == 15 else 'tm-exact-research-window-v1'),
+        **(dict(execution_profile=execution_profile, analysis_topology=analysis_topology) if execution_profile else {}),
+        observed_at=now.isoformat(),
         approved_ends_at=end.isoformat(), remaining_seconds=remaining,
         source_ceiling_seconds=maximum, minimum_model_start_seconds=minimum_start,
         source_budget_seconds=max(0.0, min(maximum, remaining-minimum_start)),
