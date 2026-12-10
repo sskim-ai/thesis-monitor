@@ -177,7 +177,7 @@ def test_scheduled_run_keeps_actual_producer_originals_and_source_failure_fallba
     for original in originals:
         message = rendered[original['message_id']]
         assert message['base_content_sha256'] == digest(original['text'])
-        assert message['presentation_version'] == briefing.PREOPEN_COMPACT_V1
+        assert message['presentation_version'] == briefing.PREOPEN_COMPACT_V2
     market, summary, detail = preview['messages'][:3]
     assert not market['text'].endswith(originals[0]['text'])
     sections = _summary_sections(summary['text'], SUMMARY_SECTIONS[1:])

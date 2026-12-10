@@ -311,7 +311,8 @@ def stock_inputs(root, frozen, policy, outcome, *, subjects=None, cycle_owners=N
                 session = next(r.latest_completed_session for r in plan.reads if r.subject == ticker)
                 components = materialize_source_components(ticker=ticker, market=market, cutoff=date.fromisoformat(session),
                     observed_at=plan.frozen_at.isoformat(), roles=roles, completed_session=market == "kr",
-                    native_indicators=native_indicators)
+                    native_indicators=native_indicators,
+                    native_dependency_scope=frozen.get('native_dependency_scope'))
                 technical = dict(plan=plan, ticker=ticker, local_seed=local, financial=None,
                     receipts=receipts, artifacts=artifacts, components=components, policy=policy,
                     expected_hashes=dict(plan=digest(plan.model_dump(mode='json')), local=digest(local),

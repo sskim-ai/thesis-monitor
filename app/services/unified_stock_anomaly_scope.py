@@ -182,12 +182,16 @@ def role_consumers(rows: list[dict], *, role: str, timeframe: str, cutoff: date,
 def materialize_source_components(*, ticker: str, market: str, cutoff: date,
                                  observed_at: str, roles: dict[str, list[dict]],
                                  completed_session: bool = False,
-                                 native_indicators: dict | None = None) -> dict:
+                                 native_indicators: dict | None = None,
+                                 native_dependency_scope: str | None = None) -> dict:
     """Actual typed feature projection, without inventing a financial/Core owner.
 
     The complete stock adapter has not been implemented by R2A-R5/R2B0. This
     function deliberately cannot qualify a Core/A/B packet on OHLCV alone.
     """
+    from app.services.provider_native_technical import DEPENDENCY_SCOPE
+    if native_dependency_scope not in (None, DEPENDENCY_SCOPE):
+        raise ValueError('native_dependency_scope_unknown')
     expected = {"adjusted_daily", "adjusted_weekly", "adjusted_monthly", "unadjusted_weekly_valuation"}
     if set(roles) != expected:
         raise ValueError("exact_four_owned_roles_required")
@@ -228,7 +232,8 @@ def materialize_source_components(*, ticker: str, market: str, cutoff: date,
         from app.services.provider_native_technical import build_owned_provider_native_view
         from app.services.packet_owned_technical_context_service import build_native_packet_context
         native = build_owned_provider_native_view(ticker=ticker, market=market, periods=periods,
-            native_indicators=native_indicators, cutoff=cutoff)
+            native_indicators=native_indicators, cutoff=cutoff,
+            native_dependency_scope=native_dependency_scope)
         context = build_native_packet_context(view=native, session="closed", as_of=observed_at)
         for tf, period in native.periods.items():
             usable = context.quality[{"daily": "D", "weekly": "W", "monthly": "M"}[tf]].usable_for_current_reasoning
@@ -257,6 +262,8 @@ def materialize_source_components(*, ticker: str, market: str, cutoff: date,
             "observed_business_union_status": "NOT_REACHED_NO_BOUND_CLASS_C_INPUT",
             "mandatory_current_price_failure": not current["eligible"],
             "component_projection_sha256": None}
+        if native_dependency_scope is not None:
+            components['native_dependency_scope'] = native_dependency_scope
         if eligible_receipt is not None:
             components["completed_session_bar_set"] = eligible_receipt
             components["technical_input_sha256"] = digest(periods)

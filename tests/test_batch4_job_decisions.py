@@ -69,14 +69,14 @@ def test_source_decision_and_closed_opening_do_not_repeat_collection(tmp_path, m
     metadata = json.loads(frozen)['metadata']
     assert metadata['source_execution']['skip_reason'] == reason
     assert metadata['source_execution']['collection_requested'] is (mode != 'offline')
-    assert metadata['presentation_version'] == 'PREOPEN_COMPACT_V1'
+    assert metadata['presentation_version'] == 'PREOPEN_COMPACT_V2'
     assert metadata['source_collection_report']['captured_http_attempts'] == (None if mode == 'timeout' else 0)
     if mode == 'timeout':
         assert metadata['source_requests_status'] == 'PRIOR_COLLECTOR_OUTCOME_UNKNOWN'
         assert metadata['source_collection_report']['zero_http_reasons'] == []
     assert metadata['model_calls'] == 0 and metadata['briefing_subjects'] == []
     assert calls == expected_calls and selections == [at]
-    assert presentations == ['PREOPEN_COMPACT_V1']
+    assert presentations == ['PREOPEN_COMPACT_V2']
     # A second invocation cannot retry sources or replace frozen text, even when
     # a newer successful regular/backfill may have appeared in the meantime.
     again = asyncio.run(job.run_preopen('us', **kwargs))

@@ -17,7 +17,7 @@ from app.services.preopen_applicability import (
     assess_stock, confirmed_material_event, primary_context_label, retained_primary_context, timely_material_filing,
 )
 from app.services.preopen_retained_kis import KisOpeningQuote, SYNTHETIC
-from app.services.preopen_summary import OpeningSummaryStock, opening_stock_labels, render_opening_summary
+from app.services.preopen_summary import OpeningSummaryStock, _coverage_line, opening_stock_labels, render_opening_summary
 from app.services.unified_snapshot_contract import digest
 
 
@@ -126,7 +126,7 @@ def _event_line(event, cutoff, zone, zone_label, *, compact=False):
     return line
 
 
-def _news_coverage_line(coverage):
+def _news_coverage_line(coverage, *, clarify_scope=False):
     news = [row for row in coverage if row['topic'] == 'news']
     if not news:
         return None
@@ -135,10 +135,33 @@ def _news_coverage_line(coverage):
     skipped = sum(row.get('reason') == 'RATE_LIMITED' for row in news)
     partial = sum(row['status'] == 'PARTIAL' and row.get('reason') not in {'HTTP_429', 'RATE_LIMITED'}
                   for row in news)
-    labels = [f'뉴스 확인 {checked}/{len(news)}종목']
+    subjects = {row['ticker'] for row in news if row.get('ticker')}
+    labels = ([_coverage_line(news, 'news', len(subjects), clarify_scope=True)]
+              if clarify_scope and subjects else [f'뉴스 확인 {checked}/{len(news)}종목'])
+    total = len(news)
+    if clarify_scope and subjects:
+        # V2 counts stocks throughout. Multiple providers for one stock must
+        # not make the status totals exceed the unique-stock denominator.
+        by_stock = defaultdict(list)
+        for row in news:
+            if row.get('ticker'):
+                by_stock[row['ticker']].append(row)
+        checked = throttled = skipped = partial = 0
+        for records in by_stock.values():
+            if all(row['status'] in {'NO_SIGNIFICANT_CHANGE', 'HEADLINE_REVIEW'} for row in records):
+                checked += 1
+            elif any(row.get('reason') == 'HTTP_429' for row in records):
+                throttled += 1
+            elif any(row.get('reason') == 'RATE_LIMITED' for row in records):
+                skipped += 1
+            elif any(row['status'] == 'PARTIAL' for row in records):
+                partial += 1
+        total = len(by_stock)
+        if unbound := sum(not row.get('ticker') for row in news):
+            labels.append(f'종목 미연결 자료 {unbound}개')
     labels.extend(f'{label} {count}' for label, count in (
         ('부분 확인', partial), ('HTTP 429', throttled), ('호출 제한으로 미조회', skipped),
-        ('기타 미확인', len(news) - checked - partial - throttled - skipped),
+        ('기타 미확인', total - checked - partial - throttled - skipped),
     ) if count)
     return ' · '.join(labels)
 
@@ -490,14 +513,16 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
 
 
 PREOPEN_COMPACT_V1 = 'PREOPEN_COMPACT_V1'
+PREOPEN_COMPACT_V2 = 'PREOPEN_COMPACT_V2'
 
 
 def render_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
                     presentation_version=None):
-    if presentation_version == PREOPEN_COMPACT_V1:
+    if presentation_version in {PREOPEN_COMPACT_V1, PREOPEN_COMPACT_V2}:
         from app.services.preopen_compact import render_compact_briefing
         return render_compact_briefing(market, window, base, sources, generated_at,
-                                       effective=effective, roster=roster)
+                                       effective=effective, roster=roster,
+                                       presentation_version=presentation_version)
     if presentation_version is not None:
         raise ValueError('preopen_presentation_version_unknown')
     country = '한국' if market == 'kr' else '미국'

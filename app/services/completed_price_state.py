@@ -228,7 +228,8 @@ def require_runtime(state):
 
 
 def materialize_state(*, state, roles, ticker, market, cutoff, observed_at,
-                      completed_bar_reference=None, native_indicators=None):
+                      completed_bar_reference=None, native_indicators=None,
+                      native_dependency_scope=None):
     state = require_runtime(state)
     if (state.ticker != ticker or market != 'us' or state.target_session != cutoff):
         raise ValueError('price_state_component_identity')
@@ -248,7 +249,7 @@ def materialize_state(*, state, roles, ticker, market, cutoff, observed_at,
         try:
             result = materialize_source_components(roles=roles, ticker=ticker, market=market,
                 cutoff=cutoff, observed_at=observed_at, completed_session=True,
-                native_indicators=native_indicators)
+                native_indicators=native_indicators, native_dependency_scope=native_dependency_scope)
         except ValueError as exc:
             if str(exc) not in {'completed_bar_partial_period_daily_coverage_missing',
                                 'completed_bar_partial_period_daily_integrity'}:
@@ -260,7 +261,7 @@ def materialize_state(*, state, roles, ticker, market, cutoff, observed_at,
                     target_session=str(cutoff), raw_price_display_allowed=True,
                     owner='COMPLETED_BAR_PRICE_WITH_INCOMPLETE_PERIOD_CONTEXT'),
                 roles=roles, ticker=ticker, market=market, cutoff=cutoff, observed_at=observed_at,
-                native_indicators=native_indicators)
+                native_indicators=native_indicators, native_dependency_scope=native_dependency_scope)
             result['completed_bar_reference_chart_qualified'] = False
             result['completed_bar_reference_chart_denial'] = str(exc)
         else:
@@ -270,7 +271,7 @@ def materialize_state(*, state, roles, ticker, market, cutoff, observed_at,
     elif state.numeric_owner is not None:
         result = close.materialize(projection=state.numeric_owner, roles=roles, ticker=ticker,
                                    market=market, cutoff=cutoff, observed_at=observed_at,
-                                   native_indicators=native_indicators)
+                                   native_indicators=native_indicators, native_dependency_scope=native_dependency_scope)
     else:
         result = close.materialize_price_context(current_price=None, projection_ref=state.receipt_sha256,
             compatibility=dict(status='UNPROVEN', technical_target_injection_allowed=False,
@@ -278,7 +279,7 @@ def materialize_state(*, state, roles, ticker, market, cutoff, observed_at,
                 target_session=str(cutoff), raw_price_display_allowed=False,
                 owner='NO_QUALIFIED_US_ACTION_GUARD_IN_DECLARED_CORPUS'),
             roles=roles, ticker=ticker, market=market, cutoff=cutoff, observed_at=observed_at,
-            native_indicators=native_indicators)
+            native_indicators=native_indicators, native_dependency_scope=native_dependency_scope)
     result['completed_price_state_sha256'] = state.receipt_sha256
     if reference is not None:
         result['completed_bar_reference_price_sha256'] = reference.projection_sha256
@@ -330,7 +331,8 @@ def bind_source(technical, *, source, artifacts, security):
     tech['components'] = materialize_state(state=state, roles=roles, ticker=daily.subject,
         market=daily.market, cutoff=date.fromisoformat(daily.latest_completed_session),
         observed_at=tech['plan'].frozen_at.isoformat(), completed_bar_reference=reference,
-        native_indicators=native_indicators or None)
+        native_indicators=native_indicators or None,
+        native_dependency_scope=tech['components'].get('native_dependency_scope'))
     tech['completed_price_source'] = source
     tech['expected_hashes'] = dict(tech['expected_hashes'], components=digest(tech['components']),
                                    completed_price_source=digest(source))
