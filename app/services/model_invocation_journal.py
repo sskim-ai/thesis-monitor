@@ -229,7 +229,8 @@ def _apply(state, event, value, identity):
                 state['retry_used'] += 1
         elif event == 'TIMEOUT_CONFIRMED':
             proof = value['proof']
-            validate_timeout(proof, expected_timeout_seconds=timeout_seconds_for_binding(policy))
+            validate_timeout(proof, expected_timeout_seconds=timeout_seconds_for_binding(policy),
+                             execution_profile=(policy or {}).get('execution_profile'))
             attempt = state['attempts'].get(slot, ())
             existing = state['timeouts'].get(slot, [])
             if (not retry_enabled or running != {slot} or not attempt or len(existing) != len(attempt)-1
@@ -396,7 +397,7 @@ class SavedB2Journal:
     def _verify_timeouts(self, ticker, intents):
         for ordinal, intent in enumerate(intents, 1):
             proof = json.loads((self.root / (digest(ticker) + f'.attempt-{ordinal}.timeout.json')).read_bytes())
-            validate_timeout(proof, expected_timeout_seconds=300)
+            validate_timeout(proof, expected_timeout_seconds=300, execution_profile=self.plan.execution_profile)
             slot = self.plan.slot(ticker)
             if (proof['attempt_id'] != intent['attempt_id']
                     or proof['prompt_sha256'] != slot['prompt_sha256']
@@ -412,7 +413,7 @@ class SavedB2Journal:
             intents = self._intents(ticker)
             if not intents or (self.root / (digest(ticker) + '.outcome.json')).exists():
                 raise ValueError('saved_b2_timeout_without_active_intent')
-            validate_timeout(proof, expected_timeout_seconds=300)
+            validate_timeout(proof, expected_timeout_seconds=300, execution_profile=self.plan.execution_profile)
             slot = self.plan.slot(ticker)
             if (proof['attempt_id'] != intents[-1]['attempt_id']
                     or proof['prompt_sha256'] != slot['prompt_sha256']

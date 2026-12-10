@@ -102,7 +102,8 @@ class SelectedRunLedger:
                  staged_markets=False, capture_max_private_export_bytes=None, timeout_retry_cap=0, b2_retry_policy=None,
                  timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
                  exact_research_owner=None, retained_origin=None, quality_origin=None,
-                 quality_selected_subjects=None, quality_through_stage=None, analysis_topology=LEGACY):
+                 quality_selected_subjects=None, quality_through_stage=None, analysis_topology=LEGACY,
+                 execution_profile=None):
         model_stages(analysis_topology)
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
@@ -135,6 +136,14 @@ class SelectedRunLedger:
             authorized_at=decision.effective_at.isoformat(), expires_at=decision.expires_at.isoformat(),
             children=deepcopy(children), provider_caps=dict(provider_caps), max_http=max_http,
             max_models=max_models, database_identity=database_identity, retry=0, send=False)
+        if execution_profile is not None:
+            from app.services.analysis_execution_policy import runtime_policy_for_profile
+            from app.services.vnext_execution_profile import SOL_62_HIGH_V1
+            runtime = runtime_policy_for_profile(execution_profile)
+            if not current_single_market:
+                raise ValueError('selected_explicit_execution_single_market_required')
+            if runtime.execution_profile == SOL_62_HIGH_V1.contract:
+                self.identity['runtime_policy'] = runtime.to_dict()
         if analysis_topology == INTEGRATED:
             if not current_single_market or retained_origin is not None:
                 raise ValueError('integrated_new_single_market_execution_required')
@@ -218,7 +227,8 @@ class SelectedRunLedger:
                     or wallclock_seconds_max is None
                     or b2_retry_policy not in FULL_RETRY_POLICIES and max_models != retry_maximum
                     or dynamic_retry and max_models != roster_model_ceiling(children[timeout_retry_market]['subjects'],
-                        core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy, topology=analysis_topology)):
+                        core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy,
+                        topology=analysis_topology, execution_profile=execution_profile)):
                 raise ValueError('selected_b2_retry_new_us_campaign_required')
             self.identity['b2_retry_policy'] = b2_retry_policy
             if max_http or plan_http_market:
@@ -255,7 +265,8 @@ class SelectedRunLedger:
             maximum = 14
             if dynamic_retry:
                 maximum = roster_model_ceiling(children[timeout_retry_market]['subjects'],
-                    core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy, topology=analysis_topology)
+                    core_timeout_retry_mode=core_timeout_retry_mode, retry_policy=b2_retry_policy,
+                    topology=analysis_topology, execution_profile=execution_profile)
             elif staged_markets:
                 from app.services.unified_stock_acquisition import UNIVERSE
                 if any(not set(c['subjects']) <= set(UNIVERSE[m]) for m,c in children.items()):
@@ -633,6 +644,9 @@ class SelectedRunLedger:
             if self.identity.get('b2_retry_policy'):
                 from app.services.model_timeout_retry import validate_b2_retry_binding, b2_retry_budget_bounds, all_stage_retry
                 retry = validate_b2_retry_binding(v['b2_retry_binding'])
+                if self.identity.get('runtime_policy'):
+                    from app.services.analysis_execution_policy import validate_runtime_policy
+                    validate_runtime_policy(self.identity['runtime_policy'], retry.get('execution_profile'))
                 minimum, maximum = b2_retry_budget_bounds(retry,
                     retry_cap=self.identity.get('timeout_retry_cap',0), retry_market=retry_market)
                 if self.identity['max_models']<minimum:
@@ -815,7 +829,8 @@ class SelectedRunLedger:
             call = s['used'].get(key,{})
             from app.services.model_timeout_retry import timeout_seconds_for_binding
             policy = s['models'].get(call.get('market'), {}).get('b2_retry_binding')
-            validate_timeout(proof, expected_timeout_seconds=timeout_seconds_for_binding(policy))
+            validate_timeout(proof, expected_timeout_seconds=timeout_seconds_for_binding(policy),
+                             execution_profile=(policy or {}).get('execution_profile'))
             if (not (self.identity.get('timeout_retry_cap') or self.identity.get('b2_retry_policy')) or s['state']!='MODEL_BUDGETED'
                     or s['pending']!=key or call.get('kind')!='MODEL'
                     or any(call['attempt'][k]!=proof[k] for k in ('attempt_id','prompt_sha256','schema_sha256'))):
@@ -1095,6 +1110,9 @@ class SelectedRunLedger:
 
     def bind_model_plan(self, child, *, inherited_market=False):
         child.verify()
+        if self.identity.get('runtime_policy'):
+            from app.services.analysis_execution_policy import validate_runtime_policy
+            validate_runtime_policy(self.identity['runtime_policy'], child.plan.execution_profile)
         if child.plan.topology != self.identity.get('analysis_topology', LEGACY):
             raise ValueError('selected_model_topology_not_frozen')
         if digest(child.owner.acceptance()) != self.state()['sources'].get(child.market):

@@ -17,6 +17,7 @@ from app.services import new_buyer_request_owner as b2
 from app.services import new_buyer_compact_output as compact
 from app.services import valuation_method_owner as methods
 from app.services.integrated_valuation_policy import CURRENT_ONLY, current_only_projection
+from app.services.integrated_decision_guidance import prompt_guidance, with_reason_descriptions
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.valuation_method_scenarios import BOOK, FY1, Evidence, Subject
 from app.services.unavailable_price_valuation import shadow_request_context
@@ -432,10 +433,11 @@ def build(session, ticker):
         company_decision_rules='Overall SELL cannot yield economic ATTRACTIVE; active risk keeps AVOID.')
     schema = domain.c.schemas.obj(dict(decision=b_schema,
         new_buyer_shadow={'anyOf': list(branches.values())}))
+    schema = with_reason_descriptions(schema)
     wire, projection = project_provider_wire_schema(schema)
     # Full canonical schemas remain backend audit; the provider sees the single
     # closed combined response schema. Constants are filled only after selection.
-    prompt = _integrated_prompt(first['provider_request']['prompt'])
+    prompt = _integrated_prompt(first['provider_request']['prompt']) + prompt_guidance()
     return dict(context=model_input, schema=schema, provider_schema=wire,
         provider_schema_projection=projection, prompt=prompt,
         backend=_sealed(dict(contract=CONTRACT, ticker=ticker, source_generation=session.source_gen,
