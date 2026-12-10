@@ -331,6 +331,11 @@ observations. Never use a hypothetical support-entry RR as current-price RR.
     if 'personal_holder_context' in model_input:
         prompt += '\n' + model_input['personal_holder_context']['instructions']
     if 'native_technical_context' not in model_input:
+        # New economic explanations do not require a Native chart context.
+        # Preserve the v1/marker-less early-return prompt bytes.
+        from app.services.decision_comparison_guidance import MARKER, VERSION, b2_guidance_for
+        if model_input.get(MARKER) == VERSION:
+            prompt += '\n' + b2_guidance_for(model_input)
         return prompt
     prompt = ('Judge NewBuyer fundamental/valuation attractiveness and, separately, the supplied native technical evidence.'
             + prompt[prompt.index('\n'):] + '\n' + NATIVE_TECHNICAL_PROMPT)

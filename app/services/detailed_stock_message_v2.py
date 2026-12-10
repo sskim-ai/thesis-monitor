@@ -20,6 +20,7 @@ from app.services.entry_execution_context import (
     _confirmed_breakout as _confirmed_breakout,
 )
 from app.services.filing_excerpt_display import ordinary_filing_quote, qualitative_filing_excerpt
+from app.services import decision_presentation
 
 
 class DetailedStockMessagePlanV2(ContractModel):
@@ -397,8 +398,16 @@ def _entry_lines(output, model_input, entry_context, market, session, *, assessm
               "QUALIFIED_VALUATION_CONTEXT_SUPPORTIVE":"사업과 가치평가 근거가 지지"}.get(
                   output["reason_class"], "신규매수 판단 근거 확인 필요")
     detail = result.location if result.note in result.location else f"{result.location} · {result.note}"
-    if result.warnings:
-        detail += '\n추가 관찰: ' + ' · '.join(result.warnings)
+    observations = decision_presentation.entry_observations(model_input, result)
+    warnings = result.warnings
+    if observations and observations['lines']:
+        # The frozen assessment remains byte-for-byte unchanged. Only new
+        # presentation replaces the undated generic line with its full event.
+        warnings = tuple(w for w in warnings if w != '지지 확인 이후 현재 고정 구간 하단 기준 종가 이탈·재회복 관측')
+    if warnings:
+        detail += '\n추가 관찰: ' + ' · '.join(warnings)
+    if observations and observations['lines']:
+        detail += '\n' + '\n'.join(observations['lines'])
     if result.next_confirmation:
         detail += '\n가격 확인 조건: ' + result.next_confirmation
     elif result.quality in {'CAUTION', 'INSUFFICIENT_EVIDENCE'}:
@@ -427,7 +436,7 @@ def _entry_lines(output, model_input, entry_context, market, session, *, assessm
     return tuple(lines), tuple(sorted(refs))
 
 
-def _entry_invalidation_row(packet, base, assessment, session):
+def _entry_invalidation_row(packet, base, assessment, session, *, presentation_v2=False):
     """Show an existing selected-support level only through its numeric owner."""
     ref = assessment.invalidation_ref
     if not ref or not ref.startswith('canonical:') or not session:
@@ -451,13 +460,30 @@ def _entry_invalidation_row(packet, base, assessment, session):
         return None
     from app.services.price_structure_v3_renderer_service import _price_display
     label = {'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}[timeframe]
+    if presentation_v2:
+        scenario = assessment.scenario or {}
+        used_bar = decision_presentation.bar_label(scenario)
+        # A source timeframe label is not a period-end inference. For legacy
+        # facts without a scenario label, use the explicitly supplied frame.
+        if used_bar is None:
+            frame = base.source_stock['packet']['stocks'][0].get('chart_context', {}).get('timeframes', {}).get(timeframe, {})
+            used_bar = decision_presentation._date(frame.get('as_of_date'))
+        dates = f'{label} 구조 · 평가 {session}'
+        dates += ' · 사용 봉 라벨 ' + (used_bar or '미제공')
+        confirmation = decision_presentation._date(scenario.get('confirmation_bar'))
+        if confirmation:
+            dates += ' · 구조 확인 봉 ' + confirmation
+        return _row('price', 'selected-support-invalidation',
+            f'선택 지지 무효화 참고선: {_price_display(value, currency)} ({dates}) · 완료봉 조건으로 판정',
+            facts=(ref,), hashes=(digest(fact), digest(node), digest(registry)),
+            numeric=(fact_id + ':' + path,), formatting='selected-support-invalidation-registry-v2')
     return _row('price', 'selected-support-invalidation',
         f'선택 지지 무효화선({session} {label}): {_price_display(value, currency)} · 완료봉 조건으로 판정',
         facts=(ref,), hashes=(digest(fact), digest(node), digest(registry)),
         numeric=(fact_id + ':' + path,), formatting='selected-support-invalidation-registry-v1')
 
 
-def _entry_scenario_row(packet, base, assessment, session, *, economic_review=False):
+def _entry_scenario_row(packet, base, assessment, session, *, economic_review=False, presentation_v2=False):
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
     sc = assessment.scenario
@@ -517,7 +543,16 @@ def _entry_scenario_row(packet, base, assessment, session, *, economic_review=Fa
         lines.append('미산출 사유: ' + reason_labels.get(sc['current_rr_reason'], '가격 구조 재확인 필요'))
     up, down = display('current_upside_pct', pct=True), display('current_downside_pct', pct=True)
     if up and down:
-        lines.append(f'저항까지 상승 여력 {up} · 무효화선까지 하락 위험폭 {down}')
+        from app.services.numeric_semantic_registry import selected_invalidation_distance_label
+        distance_label = selected_invalidation_distance_label(
+            presentation_version=decision_presentation.VERSION if presentation_v2 else None)
+        lines.append(f'저항까지 상승 여력 {up} · {distance_label} {down}')
+    if presentation_v2:
+        overlap = decision_presentation.current_overlap_projection(packet, base, assessment, session)
+        if overlap:
+            lines.append(overlap['text'])
+            hashes.update(overlap['source_hashes'])
+            paths.extend(overlap['numeric_registry_keys'])
     barrier = display('possible_current_barrier')
     if barrier:
         zone = barrier_range('possible_current_barrier_basis')
@@ -559,8 +594,11 @@ def _entry_scenario_row(packet, base, assessment, session, *, economic_review=Fa
                      (' (' + blocker + ')' if blocker else ''))
     if not lines:
         return None
+    if presentation_v2 and sc.get('invalidation') is not None:
+        lines.append('무효화 참고선까지의 거리는 최대 손실이 아닙니다. 완료봉 확인 중 추가 하락이나 갭으로 실제 실행 가격이 달라질 수 있습니다.')
     return _row('price', 'selected-support-rr', '\n'.join(lines), facts=(ref,),
-        hashes=tuple(sorted(hashes)), numeric=tuple(dict.fromkeys(paths)), formatting='selected-support-scenario-v1')
+        hashes=tuple(sorted(hashes)), numeric=tuple(dict.fromkeys(paths)),
+        formatting='selected-support-scenario-v2' if presentation_v2 else 'selected-support-scenario-v1')
 
 
 def _provider_reference_row(context):
@@ -782,7 +820,7 @@ def _economic_price_projection(context, output):
     thesis = next((r for r in assessments
                    if r.get('evidence_refs') and set(r['evidence_refs']) <= cited), None)
     inputs = {}
-    if not diagnostics['arithmetic_count']:
+    if not diagnostics['arithmetic_count'] or decision_presentation.enabled(context):
         for origin in ('official', 'provider'):
             inputs[origin] = {method: dict(denominator_status=data['denominator_status'],
                 history_status=data['history_status']) for method, data in diagnostics[origin].items()}
@@ -794,6 +832,8 @@ def _economic_price_projection(context, output):
             diagnostics, output, context.get('qualified_usable_valuation_facts'),
             qualified_source_display=b2.QUALITY_CONTEXT_PROMPT_SUFFIX in context.get('prompt_version', '')),
         inputs=inputs)
+    if decision_presentation.enabled(context):
+        projection['current_denominator_diagnostics'] = decision_presentation.current_denominator_projection(diagnostics)
     if b2.BUSINESS_METHOD_PROMPT_SUFFIX in context.get('prompt_version', ''):
         projection['business_method_links'] = {
             name: match for name, method in methods.items()
@@ -1332,12 +1372,23 @@ def _cited_filing_rows(context, output, source):
     return rows
 
 
-def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None):
+def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None, presentation_v2=False):
     score = decision["directional_buy_score"]
     if step2:
         from app.services.detailed_stock_message_service import reference_price_display
         quote = ('기준가격: '+reference_price_display(price.price,price.currency)
                  if price is not None and price.price is not None else '기준가격: 미확보')
+        if presentation_v2:
+            economic = {'ATTRACTIVE': '투자 매력 있음', 'WAIT': '조건 확인 대기',
+                        'AVOID': '신규 노출 회피'}[axes['fundamental_attractiveness']]
+            return '\n'.join([entry_lines[-1], quote,
+                'AI 분석 판단(Overall): ' + decision['overall_direction'],
+                '경제적 매력: ' + economic,
+                '기업 기준 보유 판단: ' + {'HOLDABLE': 'HOLD', 'REVIEW': 'REVIEW',
+                                           'REDUCE': 'REDUCE'}[decision['holder']],
+                decision['holder_reason'],
+                f'판단 균형: BUY {score:.1f} : SELL {10-score:.1f} (상승 확률 아님)',
+                '판단 확신도: ' + {'HIGH': '높음', 'MEDIUM': '중간', 'LOW': '낮음'}[decision['confidence']]])
         return "\n".join([entry_lines[-1], 'AI 분석 판단: '+decision['overall_direction'],
             '신규 매수자: '+axes['fundamental_attractiveness'],
             '보유자: '+{'HOLDABLE':'HOLD','REVIEW':'REVIEW','REDUCE':'REDUCE'}[decision['holder']],
@@ -1415,12 +1466,14 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     entry_lines, entry_refs = _entry_lines(output, context, entry_context, packet.market, price_session,
                                          assessment=assessment)
     step2 = context.get('step2_quality_version') == 1
-    text = _judgment_text(decision, axes, entry_lines, step2=step2, price=base.valuation)
+    presentation_v2 = decision_presentation.enabled(context)
+    text = _judgment_text(decision, axes, entry_lines, step2=step2, price=base.valuation,
+        presentation_v2=presentation_v2)
     row = _row("judgment", "axes-v2", text,
         facts=tuple(sorted(set(output["reason_evidence_refs"] + output["active_risk_refs"]
             + output["valuation_context"]["valuation_evidence_refs"] + axes["entry_timing"]["evidence_refs"]) | set(entry_refs))),
         hashes=(base.acceptance_sha256, digest(b2_result), digest(authorization.model_dump(mode="json"))),
-        formatting="accepted-independent-b2-axes-v2")
+        formatting="accepted-independent-b2-axes-v3" if presentation_v2 else "accepted-independent-b2-axes-v2")
     rows = (row, *(r for r in presentation.rows if r.section != "judgment"))
     from app.services.source_quality_presentation import verify as source_quality, presentation_lines
     quality = source_quality(context)
@@ -1448,14 +1501,15 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     scenario_row = None
     if support is not None:
         rows += (support,)
-        invalidation = _entry_invalidation_row(packet, base, assessment, price_session)
+        invalidation = _entry_invalidation_row(packet, base, assessment, price_session,
+            presentation_v2=presentation_v2)
         if invalidation is not None:
             rows += (invalidation,)
         from app.services.economic_review_context import VERSION
         economic_review = context.get('valuation_method_owner', {}).get('inputs', {}).get(
             'economic_review_context', {}).get('version') == VERSION
         scenario_row = _entry_scenario_row(packet, base, assessment, price_session,
-            economic_review=economic_review)
+            economic_review=economic_review, presentation_v2=presentation_v2)
         if scenario_row is not None:
             rows += (scenario_row,)
     provider_reference = _provider_reference_row(context)

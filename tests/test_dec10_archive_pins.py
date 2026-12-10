@@ -30,7 +30,8 @@ def old_request(*, wire=compact.CONTRACT):
                                   compact_wire_contract=wire or compact.CONTRACT)
     current = owner.semantic_input(request)
     current.pop('decision_comparison_version')
-    current['prompt_version'] = current['prompt_version'].replace('-decision-comparison-v1', '')
+    from app.services.decision_comparison_guidance import VERSION
+    current['prompt_version'] = current['prompt_version'].replace('-' + VERSION, '')
     schema = contract.output_schema(current)
     if wire is not None:
         provider, projection, wire_receipt = owner._compact_provider(current, schema, wire_contract=wire)

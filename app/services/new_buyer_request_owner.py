@@ -58,6 +58,17 @@ def economic_price_diagnostics(official, model_input, blocked=()):
             del row['reported_per_share']
             row.update(denominator_status='BASIS_UNRESOLVED',
                        reasons=sorted(set(row['reasons']) | {'SOURCE_USE_RESTRICTED'}))
+        if row.get('diagnostic_version') == 'official-current-denominator-diagnostic-v1':
+            basis = row.get('current_basis') or {}
+            basis_refs = set(basis.get('evidence_refs', ())) | set(basis.get('occurrence_ids', ()))
+            if basis_refs.intersection(blocked):
+                row.pop('reported_per_share', None)
+                row.update(denominator_status='BASIS_UNRESOLVED',
+                    reasons=sorted(set(row.get('reasons', ())) | {'SOURCE_USE_RESTRICTED'}),
+                    current_reasons=sorted(set(row.get('current_reasons', ())) | {'SOURCE_USE_RESTRICTED'}))
+            for key in ('evidence_refs', 'occurrence_ids'):
+                if key in basis:
+                    basis[key] = [ref for ref in basis[key] if ref not in blocked]
         if 'filing_observations' in row:
             row['filing_observations'] = [r for r in row['filing_observations']
                 if not {r['occurrence_id'], r.get('primary_sha256'), r.get('xml_sha256')} & set(blocked)]
@@ -155,7 +166,7 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['step2_quality_version'] = 1
         model_input['prompt_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX + contract.METHOD_REVIEW_PROSE_SUFFIX
         model_input['schema_version'] += '-step2' + contract.ECONOMIC_REASON_SUFFIX + contract.METHOD_REVIEW_PROSE_SUFFIX
-        model_input['prompt_version'] += '-decision-comparison-v1'
+        model_input['prompt_version'] += '-' + VERSION
     if 'technical_flow_context' in subject:
         model_input['technical_flow_context'] = deepcopy(subject['technical_flow_context'])
     if 'native_technical_context' in subject:

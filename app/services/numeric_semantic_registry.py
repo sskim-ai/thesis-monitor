@@ -2225,6 +2225,17 @@ def semantic_spec(semantic_type: str) -> NumericSemanticSpec | None:
     return NUMERIC_SEMANTICS.get(semantic_type)
 
 
+def selected_invalidation_distance_label(*, presentation_version: str | None = None) -> str:
+    """Version the explanation without rewriting existing numeric registries.
+
+    Both labels refer to the same registered current_downside_pct operand. The
+    new wording grants neither a maximum-loss bound nor an executable stop.
+    """
+    if presentation_version == 'decision-comparison-v2':
+        return '무효화 참고선까지 거리'
+    return NUMERIC_SEMANTICS['chart_upside_downside_pct'].approved_labels[1]
+
+
 def resolve_numeric_semantic(
     fact_type: str,
     field_path: str,
