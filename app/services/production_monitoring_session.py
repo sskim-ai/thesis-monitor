@@ -85,6 +85,8 @@ class ProductionMonitoringSession:
     POLICY = domain.c.policy
     DETAILED_PRESENTATION = True
     TYPED_PRESENTATION = False
+    # Fresh production contexts only; old canonical reconstruction defaults off.
+    CURRENT_DENOMINATOR_DIAGNOSTICS = True
     partition = domain.CanonicalMonitoringDomain.partition
     chain = domain.CanonicalMonitoringDomain.chain
     limit_context = domain.CanonicalMonitoringDomain.limit_context

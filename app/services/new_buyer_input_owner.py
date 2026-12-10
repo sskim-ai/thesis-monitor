@@ -239,7 +239,7 @@ def _filing_eps_observations(proof):
     return result
 
 
-def official_price_diagnostics(view, subject):
+def official_price_diagnostics(view, subject, *, current_diagnostic_details=False):
     """Summarize the filing and own-history paths without sending the raw inventory to B2."""
     from app.services.historical_valuation_service import kr_archive_history_sample
 
@@ -281,6 +281,16 @@ def official_price_diagnostics(view, subject):
         row = dict(denominator_occurrences=occurrences, denominator_status=denominator_status,
                    history_status=history_status, history_observations=history_observations,
                    reasons=sorted(set(reasons + history_reasons)))
+        if current_diagnostic_details:
+            # Preserve the current proof separately from the own-history gaps.
+            # No historical exclusion is evidence of today's denominator cause.
+            row.update(diagnostic_version='official-current-denominator-diagnostic-v1',
+                current_reasons=sorted(set(reasons)),
+                current_basis={key: deepcopy(proof[key]) for key in (
+                    'method', 'currency', 'period_start', 'period_end', 'publication_date',
+                    'profit_scope', 'statement_basis', 'subject_class', 'occurrence_ids',
+                    'evidence_refs') if key in proof},
+                diagnostic_sha256=digest(proof))
         sample = kr_archive_history_sample(own)
         if sample is None:
             others = history.get('archive_methods', {}).get(method, ())

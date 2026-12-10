@@ -897,7 +897,8 @@ def economic_context(view, context, classification, *, original_rows=None):
                 classification=frozen_classification)
 
 
-def b_input(view, cat, sub, chain, classification, capability, *, business_assessment=None):
+def b_input(view, cat, sub, chain, classification, capability, *, business_assessment=None,
+            current_diagnostic_details=False):
     range_subject, entries, exclusions = eligible_range_inputs(sub, cat["entry_catalog"], chain)
     valuation = valuation_policy(range_subject, classification, sub["security_valuation_basis_state"],
         historical_context_only=view.get('contract') == 'fresh-financial-stock-owner-v1')
@@ -934,7 +935,8 @@ def b_input(view, cat, sub, chain, classification, capability, *, business_asses
                 row.pop('basis_proofs', None)
     if view.get('contract') == 'fresh-financial-stock-owner-v1':
         from app.services.new_buyer_input_owner import official_price_diagnostics
-        ctx['official_price_diagnostics'] = official_price_diagnostics(view, sub)
+        ctx['official_price_diagnostics'] = official_price_diagnostics(view, sub,
+            current_diagnostic_details=current_diagnostic_details)
         economic = economic_context(view, ctx, classification, original_rows=sub['decision_evidence'])
         if business_assessment is not None:
             economic['business_assessment'] = c.policy.visible_business_assessment(
