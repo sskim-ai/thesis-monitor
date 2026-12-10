@@ -306,7 +306,9 @@ def accepted_stock_summary(packet, plan, entry_context):
                          and row.formatting_contract == invalidation_format), None)
     from app.services.source_quality_presentation import verify as source_quality
     quality = source_quality(context)
+    from app.services.integrated_valuation_policy import CURRENT_ONLY, history_enabled
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
+        **({'valuation_history_policy': CURRENT_ONLY} if not history_enabled(context) else {}),
         **({'financial_limitation': base.acceptance['financial_limitation']}
            if base.acceptance.get('financial_limitation') else {}),
         **({'source_quality': quality} if quality is not None else {}),

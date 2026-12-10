@@ -113,7 +113,7 @@ def economic_price_diagnostics(official, model_input, blocked=()):
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
                   step2_quality=False, compact_wire=False, personal_holder_context=None,
-                  compact_wire_contract=compact.CONTRACT):
+                  compact_wire_contract=compact.CONTRACT, valuation_history_policy=None):
     if not enabled:
         return None
     before = digest([v1_request,coverage,census,legacy_records,confidence])
@@ -351,6 +351,12 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
         model_input['prompt_version'] += '-source-quality-v4'
         from app.services.dart_batch2_context import FY1_CHRONOLOGY_VERSION
         model_input['fy1_filing_chronology_version'] = FY1_CHRONOLOGY_VERSION
+    if valuation_history_policy is not None:
+        from app.services.integrated_valuation_policy import CURRENT_ONLY, current_only_projection
+        if (valuation_history_policy != CURRENT_ONLY
+                or subject.get('valuation_history_policy') != CURRENT_ONLY):
+            raise ValueError('integrated_valuation_policy_binding')
+        model_input = current_only_projection(model_input)
     branches = contract.capabilities(model_input)
     model_input.update(allowed_stances=sorted({r['stance'] for r in branches}),
         allowed_wait_reasons=sorted({r['reason'] for r in branches if r['stance']=='WAIT'}),

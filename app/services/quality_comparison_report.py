@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 
-STAGES = ("market", "core", "a", "b", "b2", "validate", "render")
+LEGACY_STAGES = ("market", "core", "a", "b", "b2", "validate", "render")
+INTEGRATED_STAGES = ("market", "business_core", "investment_decision", "validate", "render")
+STAGES = (*LEGACY_STAGES[:5], *INTEGRATED_STAGES[1:3], *LEGACY_STAGES[5:])
 EXECUTION_KINDS = {
     "LIVE_MODEL", "SYNTHETIC", "OFFLINE_RENDER", "READ_ONLY_COMPARISON",
 }
@@ -23,6 +25,7 @@ _BINDING_FIELDS = (
     "market", "assessment_date", "cutoff", "effective_at", "source_generation",
     "consumed_source_sha256", "source_relationship_sha256", "cohort_sha256",
     "summary_presentation_version", "limitation_subjects",
+    "analysis_topology",
 )
 _REVIEW_TOPICS = [
     "사업 관측·추정·미확인과 경쟁력의 손익·투자 회수 연결",
@@ -192,7 +195,7 @@ def _attempt_artifacts(reader: _Reader, stage: str) -> list[dict[str, Any]]:
     if not directory.exists():
         return []
     paths = set()
-    if stage == "b2":
+    if stage in ("b2", "investment_decision"):
         patterns = ("*/request.json", "*/accepted.json", "*/attempt-*/*")
     else:
         patterns = ("model-*/attempt-*/*",)
@@ -233,6 +236,12 @@ def _read_run(reader: _Reader) -> dict[str, Any]:
     limited = set(binding.get("limitation_subjects") or [])
     b2_output = _mapping(_mapping(stages.get("b2")).get("output"))
     limited.update(_mapping(b2_output.get("limitation_decisions")))
+    integrated_output = _mapping(_mapping(stages.get("investment_decision")).get("output"))
+    limited.update(_mapping(integrated_output.get("limitation_decisions")))
+    integrated = (binding.get("analysis_topology") == "INTEGRATED_ANALYSIS_V1"
+                  or stages.get("business_core") is not None or stages.get("investment_decision") is not None)
+    if integrated and any(stages.get(s) is not None for s in ("core", "a", "b", "b2")):
+        raise _error("mixed_model_topology_artifacts")
     records: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     def put(stage: str, ticker: str, semantic: Any, provenance: dict[str, Any], *, kind="ORDINARY"):
@@ -266,6 +275,35 @@ def _read_run(reader: _Reader) -> dict[str, Any]:
                     for ticker, value in _mapping(payload.get("limits")).items():
                         limited.add(ticker)
                         put(stage, ticker, value, provenance, kind="LIMITED")
+        elif stage == "business_core":
+            for ticker, view in _mapping(output.get("derived_views")).items():
+                for role, field in (("core", "core"), ("a", "classification")):
+                    put(role, ticker, _mapping(view).get(field), origin | dict(
+                        actual_model_stage="BUSINESS_CORE", derived_view=True,
+                        separate_model_call=False, source_field="derived_views/"+ticker+"/"+field))
+            for row in output.get("rows", []):
+                for ticker, value in _mapping(_mapping(row.get("output")).get("limits")).items():
+                    limited.add(ticker)
+                    for role in ("core", "a"):
+                        put(role, ticker, value, origin | dict(actual_model_stage="BUSINESS_CORE",
+                            derived_view=True, separate_model_call=False), kind="LIMITED")
+        elif stage == "investment_decision":
+            for ticker, value in _mapping(output.get("derived_company_decisions")).items():
+                put("b", ticker, value, origin | dict(actual_model_stage="INVESTMENT_DECISION",
+                    derived_view=True, separate_model_call=False))
+            for ticker, row in _mapping(output.get("rows")).items():
+                result = _mapping(_mapping(row).get("result"))
+                if not result or result.get("execution_origin") != "INTEGRATED_ANALYSIS_V1":
+                    raise _error("integrated_derived_result_missing:" + ticker)
+                accepted_path = "investment_decision/" + _safe_subject(ticker) + "/accepted.json"
+                accepted = reader.json(accepted_path)
+                if accepted is not None and accepted != result:
+                    raise _error("integrated_accepted_response_disagrees:" + ticker)
+                put("b2", ticker, result.get("output"), origin | dict(
+                    actual_model_stage="INVESTMENT_DECISION", derived_view=True, separate_model_call=False,
+                    accepted_path=accepted_path if accepted is not None else None,
+                    request_sha256=result.get("request_sha256"), output_sha256=result.get("output_sha256"),
+                    integrated_execution=result.get("integrated_execution")))
         elif stage == "b2":
             rows = output.get("rows", {})
             if not isinstance(rows, dict):
@@ -336,9 +374,11 @@ def _read_run(reader: _Reader) -> dict[str, Any]:
             content_sha256=message.get("content_sha256"), NO_SEND=message.get("NO_SEND"),
             transport_parts=len(message.get("telegram_parts") or []),
         ))
-    attempts = {stage: _attempt_artifacts(reader, stage) for stage in STAGES[:5]}
+    actual_stages = INTEGRATED_STAGES if integrated else LEGACY_STAGES
+    attempts = {stage: _attempt_artifacts(reader, stage) for stage in actual_stages[:-2]}
     return dict(terminal=terminal, binding=binding, market=market, records=records,
-                stages=stages, limited=sorted(limited), attempts=attempts, messages=messages)
+                stages=stages, actual_stages=actual_stages, limited=sorted(limited), attempts=attempts,
+                messages=messages, logical_views_are_separate_model_calls=not integrated)
 
 
 def _changed_paths(old: Any, new: Any, prefix="") -> list[str]:
@@ -362,7 +402,8 @@ def _observations(run: dict[str, Any]) -> dict[str, Any]:
         completed_at=terminal.get("completed_at"),
         normal_messages_sent=terminal.get("normal_messages_sent"),
         failure_notifications_sent=terminal.get("failure_notifications_sent"),
-        stage_statuses={s: _mapping(run["stages"][s]).get("status") for s in STAGES},
+        stage_statuses={s: _mapping(run["stages"][s]).get("status") for s in run["actual_stages"]},
+        logical_views_are_separate_model_calls=run['logical_views_are_separate_model_calls'],
         model_counters_as_recorded=counts,
         ordinary_b2_outputs=sum(k[2] == "b2" and v["kind"] == "ORDINARY" for k, v in run["records"].items()),
         limited_subjects=run["limited"], message_count=len(run["messages"]),
@@ -412,6 +453,11 @@ def _markdown(report: dict[str, Any]) -> str:
     lines.extend(["", "LIVE_MODEL 표시는 실행 의도를 나타낸다. 실제 호출·정리·완료 확인은 새 원장과 worker 영수증을 따로 대조해야 하며, 합성 시험 결과를 실제 모델 실행 성공으로 계산하지 않는다.",
         "", "## 시장·종목·단계 비교", "", "| 시장 | 종목 | 단계 | 내용 비교 | 배치 변경 | 전체 차이 |",
         "|---|---|---|---|---|---|"])
+    if any(not report['observations'][side]['logical_views_are_separate_model_calls']
+           for side in ('baseline', 'candidate')):
+        lines[lines.index('## 시장·종목·단계 비교'):lines.index('## 시장·종목·단계 비교')] = [
+            '통합 경로의 CORE/A 및 B/B2 표시는 같은 응답에서 검증한 비교용 의미 뷰다. 실제 호출 단계는 BUSINESS_CORE와 INVESTMENT_DECISION이며, 파생 뷰를 별도 호출·수락 건수로 세지 않는다.', '',
+        ]
     if report["mode"] == "STAGE":
         lines[lines.index("## 시장·종목·단계 비교"):lines.index("## 시장·종목·단계 비교")] = [
             "STAGE는 동결 Source에서 선택 종료 단계까지 공통 엔진으로 새 실행한 범위를 비교한다. 과거 수락본을 새 전송 권한으로 이식하거나 단일 B2를 독립 재실행한 결과가 아니다. 선택 단계 종결은 전체 분석·렌더 완료와 다르다.", "",
@@ -465,7 +511,12 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
     # absence must not look like a missing/failed stage in the comparison.
     active_stages = {"render"} if mode == "RENDER" else set(STAGES)
     if selected_stages is not None:
-        active_stages &= {s.lower() for s in selected_stages} | {"validate", "render"}
+        selected = {s.lower() for s in selected_stages}
+        if 'business_core' in selected:
+            selected |= {'core', 'a'}
+        if 'investment_decision' in selected:
+            selected |= {'b', 'b2'}
+        active_stages &= selected | {"validate", "render"}
     readers = {"baseline": _Reader(baseline_root), "candidate": _Reader(candidate_root)}
     output = _private_output_path(output_root)
     if output.exists():

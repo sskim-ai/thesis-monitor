@@ -117,8 +117,39 @@ def _complete_method_reason(model_input):
             and METHOD_REVIEW_PROSE_SUFFIX in model_input.get('schema_version', ''))
 
 
+def _current_only_prompt(prompt):
+    # Exact opt-in substitutions remove old method-stage instructions from
+    # the new request only. Unmarked frozen prompts remain byte identical.
+    substitutions = {
+        ('If historical candidates are selectable but none is chosen, explain the\n'
+         'economic reason in economic_reason. If none is selectable, do not repeat\n'
+         'backend source-availability or selection-restriction notices.'):
+        ('Explain the economic merits and counterevidence of the current price.\n'
+         'Keep a supported conditional value range when useful; do not repeat\n'
+         'backend source-availability notices.'),
+        ('Separate the current price judgment, any adopted historical scenario and the condition that\n'
+         'would change the economic action.'):
+        ('Separate the current price judgment, any adopted independent value scenario and the condition that\n'
+         'would change the economic action.'),
+        'current-price comparability or historical coverage is missing.':
+        'current-price comparability is missing.',
+        'Review valuation_method_catalog independently of historical ranges.':
+        'Review the supplied independent valuation_method_catalog.',
+        ('counterargument and, where selection is allowed but no historical candidate is chosen,\n'
+         'explain the specific representative-earnings, method, or price-basis limitation in\n'
+         'economic_reason. No obligation to select a candidate.'):
+        ('counterargument and the specific representative-earnings, method, or price-basis\n'
+         'limitation in economic_reason. No obligation to select a candidate.'),
+    }
+    for original, replacement in substitutions.items():
+        prompt = prompt.replace(original, replacement)
+    return prompt
+
+
 def prompt_for(model_input):
     prompt = PROMPT
+    from app.services.integrated_valuation_policy import history_enabled
+    use_history = history_enabled(model_input)
     from app.services.business_quality_guidance import filing_coverage_guidance
     if guidance := filing_coverage_guidance(model_input.get('economic_context')):
         prompt += '\n' + guidance
@@ -186,7 +217,17 @@ operating change in economic_reason and cite its observation ref in business_evi
 Keep overlapping segment and product amounts separate. Attribute causes to the issuer and
 describe plans as plans. Keep dated reported diluted EPS separate from direct provider TTM EPS.
 """
-    if 'provider_reference_context' in model_input:
+    if 'provider_reference_context' in model_input and not use_history:
+        prompt += '''
+Use the provider_reference_context direct EPS/BPS as exact provider observations.
+Unknown fiscal periods, split basis and formulas remain unknown. Never reconstruct
+EPS from a ratio, force provider and filing values to match, or replace PER/PBR with
+a diagnostic quote quotient. A qualified current multiple remains useful with its
+named economic and source limitations. Cite actually used provider_reference_refs
+separately from business and current-multiple refs. Keep each price, period,
+currency and share basis; descriptive fields do not grant new business eligibility.
+'''
+    if 'provider_reference_context' in model_input and use_history:
         prompt += '''
 Use the provider_reference_context as independently owned descriptive valuation
 context. Direct EPS/BPS are actual provider fields; unknown exact fiscal periods,
@@ -208,7 +249,7 @@ Cite only actually used provider_reference_refs in the separate array and keep
 the current valuation and business refs in their existing roles. These optional
 references cannot grant current-multiple usability, override risk or change
 Overall/Holder/technical timing.'''
-    if 'historical_price_context' in model_input:
+    if 'historical_price_context' in model_input and use_history:
         prompt += '''
 Historical price candidates are source-owned descriptive arithmetic, not target
 prices or established fair value. A's valuation tier is a viewpoint, not proof.
@@ -225,7 +266,21 @@ create business eligibility, waive missing qualified metrics, override a quality
 or confidence veto, or offset active material risk or SELL. Neither historical
 prices nor technical timing mechanically determine the economic stance.
 '''
-    if 'economic_price_diagnostics' in model_input:
+    if 'economic_price_diagnostics' in model_input and not use_history:
+        prompt += '''
+Distinguish provider current multiples from official filing denominators and any
+directly comparable completed quote. Keep EPS duration, BPS instant, common-share
+scope and source currentness. Use only a qualified reported_per_share for a direct
+multiple. Cite actual filing occurrences in official_valuation_refs when used.
+Current denominator limitations apply to their own source and method; they do not
+invalidate a separately qualified PER, PBR, fPER or independent earnings/book scenario.
+Judge representative earnings, cash conversion, reinvestment and opposite evidence.
+Evaluate only the supplied independent method catalog; do not request an omitted
+historical review or turn an absent historical distribution into WAIT or a risk veto.
+State the specific earnings, cash, return or price condition that would change the
+current economic judgment. Keep the backend's source and numerical boundaries.
+'''
+    if 'economic_price_diagnostics' in model_input and use_history:
         prompt += """
 Distinguish reported current multiples, a directly comparable close divided by a qualified
 official per-share amount, and each source's conditional historical ranges. Evaluate each
@@ -245,7 +300,7 @@ Do not use missing ranges or a preferred edge as a current valuation or stance v
 """
     diagnostics = model_input.get('economic_price_diagnostics') or {}
     candidates = (model_input.get('historical_price_context') or {}).get('candidates', ())
-    if diagnostics.get('archive_history') or any(row.get('official_price_context') for row in candidates):
+    if use_history and (diagnostics.get('archive_history') or any(row.get('official_price_context') for row in candidates)):
         prompt += """
 The official close and the technical chart close retain separate values, sessions and
 price definitions. Use official_price_context for the filing multiple and its position
@@ -274,8 +329,9 @@ Finish complete, concise Korean sentences well below the character limit.
             prompt = prompt.replace('Finish complete, concise Korean sentences well below the character limit.',
                                     ECONOMIC_REASON_FORMAT)
         if _complete_method_reason(model_input):
-            prompt += ('\nFor economic_price_review.method_reviews.*.reason:\n' + METHOD_REASON_FORMAT
-                       + '\nFor method_scenario_review.rationale:\n' + SCENARIO_REASON_FORMAT)
+            prompt += (('\nFor economic_price_review.method_reviews.*.reason:\n' + METHOD_REASON_FORMAT)
+                       if use_history else '')
+            prompt += '\nFor method_scenario_review.rationale:\n' + SCENARIO_REASON_FORMAT
     if BUSINESS_METHOD_PROMPT_SUFFIX in model_input.get('prompt_version', ''):
         prompt += '''
 Start economic_reason with a concrete operating driver and any evidenced counterpoint.
@@ -336,7 +392,7 @@ observations. Never use a hypothetical support-entry RR as current-price RR.
         from app.services.decision_comparison_guidance import MARKER, VERSION, b2_guidance_for
         if model_input.get(MARKER) == VERSION:
             prompt += '\n' + b2_guidance_for(model_input)
-        return prompt
+        return prompt if use_history else _current_only_prompt(prompt)
     prompt = ('Judge NewBuyer fundamental/valuation attractiveness and, separately, the supplied native technical evidence.'
             + prompt[prompt.index('\n'):] + '\n' + NATIVE_TECHNICAL_PROMPT)
     if c60_technical_input(model_input):
@@ -391,7 +447,7 @@ business and cash-generation evidence over generic statements about uncertainty.
     from app.services.entry_structure_comparison import VERSION as comparison_version, GUIDANCE
     if model_input.get('entry_structure_comparison', {}).get('version') == comparison_version:
         prompt += '\n' + GUIDANCE
-    return prompt
+    return prompt if use_history else _current_only_prompt(prompt)
 
 
 def technical_refs(model_input):

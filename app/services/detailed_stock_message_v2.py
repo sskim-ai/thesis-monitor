@@ -21,6 +21,7 @@ from app.services.entry_execution_context import (
 )
 from app.services.filing_excerpt_display import ordinary_filing_quote, qualitative_filing_excerpt
 from app.services import decision_presentation
+from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
 
 
 class DetailedStockMessagePlanV2(ContractModel):
@@ -28,7 +29,7 @@ class DetailedStockMessagePlanV2(ContractModel):
     base: DetailedStockMessagePlan | KrForwardMessagePlan
     b2_request: dict
     b2_result: dict
-    authorization: ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
+    authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
 
@@ -796,6 +797,21 @@ def _economic_price_projection(context, output):
     diagnostics = context.get('economic_price_diagnostics')
     if diagnostics is None:
         return None
+    from app.services.integrated_valuation_policy import CURRENT_ONLY, history_enabled
+    if not history_enabled(context):
+        # This projection has current filing observations, not a failed or
+        # unselected historical valuation method.  Keep the legacy row envelope
+        # for Summary/preopen consumers while giving the new meaning its marker.
+        return dict(valuation_history_policy=CURRENT_ONLY, candidate=None,
+            preferred_boundary='NONE', arithmetic_count=0, selectable_count=0,
+            selection_limits=[], methods={}, business=None,
+            business_evidence_refs=output.get('valuation_context', {}).get('business_evidence_refs', []),
+            decision_business_refs=context.get('economic_context', {}).get('business_reason_refs', {}),
+            official_refs=output.get('official_valuation_refs', {}),
+            official_values=_cited_official_values(diagnostics, output,
+                context.get('qualified_usable_valuation_facts'), qualified_source_display=True),
+            current_denominator_diagnostics=decision_presentation.current_denominator_projection(diagnostics),
+            inputs={})
     historical = context.get('historical_price_context') or {}
     review = output.get('economic_price_review') or {}
     selected = next((r for r in historical.get('candidates', ())
@@ -983,6 +999,11 @@ def _economic_price_lines(projection, *, compact=False, merge_summary_repeats=Fa
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
 
+    from app.services.integrated_valuation_policy import history_enabled, current_denominator_lines
+    if not history_enabled(projection):
+        return ([_official_value_line(row) for row in projection['official_values']]
+                + current_denominator_lines(projection))
+
     candidate = projection['candidate']
     methods = projection['methods']
     side = projection['preferred_boundary']
@@ -1088,6 +1109,10 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
     if not historical or not historical['candidates']:
         if projection is None:
             return None
+        from app.services.integrated_valuation_policy import history_enabled
+        lines = _economic_price_lines(projection)
+        if not lines:
+            return None
         thesis = projection['business'] or {}
         refs = set(projection['business_evidence_refs']) | set(thesis.get('evidence_refs', ()))
         refs.update(ref for citations in projection['official_refs'].values() for ref in citations)
@@ -1097,9 +1122,11 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         hashes.update(s['archive_sha256'] for s in projection.get('archive_history', {}).values()
                       if s.get('archive_sha256'))
         hashes.add(digest(projection))
-        return _row('valuation', 'historical-price-context', '\n'.join(_economic_price_lines(projection)),
+        return _row('valuation', ('historical-price-context' if history_enabled(context)
+                                else 'current-denominator-context'), '\n'.join(lines),
             facts=tuple(sorted(refs | typed_refs)), hashes=tuple(sorted(hashes | typed_hashes)),
-            numeric=tuple(sorted(registered)), formatting='accepted-economic-price-review')
+            numeric=tuple(sorted(registered)), formatting=('accepted-economic-price-review'
+                if history_enabled(context) else 'accepted-current-valuation-context-v1'))
     from decimal import ROUND_FLOOR
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
@@ -1446,16 +1473,21 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             or authorization.pass_b_sha256 != digest(base.accepted_calibration.decision)
             or digest(context["authority_digests"]) != authorization.authority_sha256):
         raise ValueError("detailed_v2_current_authority_mismatch")
+    integrated = type(authorization) is IntegratedDecisionRenderReceipt
+    receipt_field = 'render_receipt_sha256' if integrated else 'authorization_sha256'
     if (b2_result.get("generation_id") != base.execution_generation_id
             or b2_result.get("ticker") != base.ticker
             or b2_result.get("security_id") != authorization.security_id
-            or b2_result.get("authorization_sha256") != digest(authorization.model_dump(mode="json"))
+            or b2_result.get(receipt_field) != digest(authorization.model_dump(mode="json"))
             or b2_result.get("request_sha256") != authorization.request_sha256
             or b2_result.get("output_sha256") != digest(b2_result.get("output"))
             or b2_result.get("status") != "PASS"):
         raise ValueError("detailed_v2_accepted_b2_required")
     try:
-        canonical.verify_accepted_output(b2_result, b2_request)
+        if integrated:
+            verify_render_receipt(authorization, b2_result, b2_request)
+        else:
+            canonical.verify_accepted_output(b2_result, b2_request)
     except (KeyError, ValueError) as exc:
         raise ValueError('detailed_v2_semantic_reject') from exc
     output = b2_result["output"]["new_buyer_shadow"]
@@ -1520,6 +1552,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         rows += (_row('valuation', 'fy1-vintage-comparison', vintage['text'],
             facts=tuple(vintage['fact_refs']), hashes=tuple(vintage['hashes']),
             formatting='reported-fy1-filing-chronology-v1'),)
+    from app.services.integrated_valuation_policy import history_enabled
     historical = _historical_price_row(context, output, assessment, scenario_row=scenario_row)
     if historical is not None:
         if 'valuation_method_owner' in context and not context.get('historical_price_context', {}).get('candidates'):
@@ -1529,7 +1562,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
                 facts=historical.source_fact_ids, hashes=historical.source_hashes,
                 numeric=historical.numeric_registry_keys, formatting=historical.formatting_contract)
         rows += (historical,)
-    elif step2 and 'valuation_method_owner' not in context:
+    elif step2 and 'valuation_method_owner' not in context and history_enabled(context):
         rows += (_row('valuation','historical-price-unavailable',
             '경제적 선호 가격 미산출 · 적격 주당지표·역사적 배수 조합 미확보',
             facts=(),hashes=(digest(b2_request),),formatting='existing-deterministic-historical-reference-v1'),)
@@ -1570,6 +1603,6 @@ def render_detailed_v2(packet, plan, *, entry_context=None):
               "plan_sha256": plan.acceptance_sha256, "content_sha256": digest(text), "status": "PASS"}
     # Both reviewed research wire profiles carry NO_SEND_RESEARCH. Keep
     # exact-type admission: an unknown subclass gains no render permission.
-    if type(plan.authorization) in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3):
+    if type(plan.authorization) in (ProductionB2ExecutionAuthorizationV2, ProductionB2ExecutionAuthorizationV3, IntegratedDecisionRenderReceipt):
         result['NO_SEND'] = True
     return result

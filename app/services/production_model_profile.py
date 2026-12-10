@@ -92,6 +92,9 @@ class FourPanelSolHighCallBudgetV1:
         return len(self.used)
 
 
+from app.services.analysis_topology import TOPOLOGIES, BUSINESS, DECISION, is_business, is_decision
+
+
 class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
     """Explicit plan cap, shared across markets. The old experiment stays separate."""
     def __init__(self, slots=None, *, plan=None, approved_max_invocations=None, approved_plan_sha256=None,
@@ -151,7 +154,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 or timeout_retry_cap and (plan is None or journal_path is None or run_ledger is None
                     or market_origin is not None or run_ledger.identity.get('timeout_retry_cap') != timeout_retry_cap
                     or run_ledger.identity.get('max_models') != approved_max_invocations
-                    or plan.topology != 'CANONICAL_PRODUCTION'
+                    or plan.topology not in TOPOLOGIES
                     or list(plan.cohort.market_subjects) != [self.retry_market]
                     or kr_market_retry and timeout_retry_cap!=1
                     or not self.b2_retry_policy and approved_max_invocations != len(plan.slots)+timeout_retry_cap)):
@@ -248,7 +251,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         subjects = tuple(request['subjects'])
         candidates = self.plan.all_slots if self.split_core else self.slots
         matches = [s for s in candidates if (s.market, s.stage, s.batch_id) == (request['market'], stage, batch)
-                   and (s.subjects == subjects or self.split_core and stage in ('A', 'B')
+                   and (s.subjects == subjects or self.split_core and stage in ('A', 'B', DECISION)
                         and subjects and tuple(t for t in s.subjects if t in subjects) == subjects)]
         if len(matches) != 1:
             raise ValueError('model_request_scope_outside_frozen_plan')
@@ -348,7 +351,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         except Exception:
             self.stop()
             raise
-        if self.split_core and self.bound[slot_id]['stage'] == 'CORE':
+        if self.split_core and is_business(self.bound[slot_id]['stage']):
             # The recovered subject consumes its own single physical invocation.
             # Exhaustion and the parent completion record are closed together afterwards.
             from app.services.model_timeout_retry import slot_attempt_limit
@@ -369,7 +372,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             return True
         from app.services.model_timeout_retry import stage_tail_retry
         tail = stage_tail_retry(self.b2_retry_policy)
-        if ((tail and self.bound[slot_id]['stage'] in ('CORE','A','B','B2')
+        if ((tail and self.bound[slot_id]['stage'] in ('CORE','A','B','B2', BUSINESS, DECISION)
                 and len(self.attempts[slot_id])==maximum_attempts)
                 or (self.bound[slot_id]['stage'] == 'B2' and self.retry_market!='kr'
                 and not (self.b2_retry_policy and self.timeout_retry_cap)

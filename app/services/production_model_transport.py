@@ -213,7 +213,7 @@ def render_prompt(payload, stage):
     reject_test_only_production(payload)
     if set(payload) != {"prompt", "response_schema", "input"}:
         raise ValueError("production_native_payload_shape")
-    if stage in {"MARKET", "CORE", "A", "B"}:
+    if stage in {"MARKET", "CORE", "A", "B", "BUSINESS_CORE", "INVESTMENT_DECISION"}:
         delimiter = "\nFROZEN_CONTEXT:\n"
         if delimiter not in payload["prompt"] or json.loads(payload["prompt"].rsplit(delimiter, 1)[1]) != payload["input"]:
             raise ValueError("production_native_prompt_context_mismatch")
@@ -457,7 +457,7 @@ class OfficialProductionModelTransport:
             slot_scope = self.call_budget.resolve_scope(panel, stage, payload_sha256, slot_scope)
             if not isinstance(slot_scope, dict):
                 raise ValueError('frozen_model_slot_scope_required')
-            if (retry and stage == 'CORE' and getattr(self.call_budget, 'split_core', False)
+            if (retry and stage in ('CORE', 'BUSINESS_CORE') and getattr(self.call_budget, 'split_core', False)
                     and slot_scope['slot_id'] not in self.call_budget.b2_retry_policy['core_recovery_slots']):
                 raise ValueError('production_core_retry_requires_frozen_singleton_slot')
         identity = (stage, slot_scope['slot_id']) if dynamic else (stage, payload_sha256)
