@@ -370,6 +370,7 @@ class ProductionRuntimeBridgeV1:
             session = session_type(directory/'canonical', market=child.market,
                 generation_id=cohort.run_id, source=request['snapshot']['collection']['monitoring_input'],
                 source_generation_id=cohort.source_generation, frozen_cohort=cohort, cohort_source_owner=child.owner,
+                model_plan=child.plan,
                 compact_model_input=child.plan.batch_local_dependencies and (
                     child.include_summary or getattr(self, 'exact_research_compact', False)),
                 economic_method_scenarios=True, personal_holder_context=private_context,
@@ -380,7 +381,7 @@ class ProductionRuntimeBridgeV1:
         native_args = {}
         budget = getattr(self.model, 'call_budget', None)
         if budget is not None and budget.plan is not None:
-            native_args.update(frozen_cohort=budget.plan.cohort,
+            native_args.update(frozen_cohort=budget.plan.cohort, model_plan=budget.plan,
                               cohort_source_owner=self.model.cohort_source_owner)
             if budget.plan.core_timeout_retry_mode:
                 native_args.update(batch_local_dependencies=True, core_recovery_enabled=True)

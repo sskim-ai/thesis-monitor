@@ -100,7 +100,7 @@ def _original_roots(original):
     return tuple(paths)
 
 
-def _window(begins, requested, observed, *, now):
+def _window(begins, requested, observed, *, now, execution_profile='SOL_61_HIGH_EXECUTION_V2'):
     """Use the real protected boundary; do not require the whole retry ceiling."""
     _require(all(t.utcoffset() is not None for t in (begins, requested, now))
              and begins <= now < requested and 0 < (requested - begins).total_seconds() <= MAX_SECONDS,
@@ -109,10 +109,35 @@ def _window(begins, requested, observed, *, now):
     _require(start <= now and end == requested and start <= boundary <= end + timedelta(seconds=30),
              'actual_schedule_observation_required')
     deadline = min(requested, boundary - timedelta(seconds=30))
-    # The common model path reserves one 300s call, its 30s worker cleanup,
-    # 15s shared pacing and both existing 600s finalization budgets.
-    _require((deadline - now).total_seconds() >= 1545, 'initial_model_window_unavailable')
+    from app.services.analysis_execution_policy import runtime_policy_for_profile
+    from app.services.research_no_send_run import FINALIZATION_LOCAL_SECONDS, FINALIZATION_STAGES
+    runtime = runtime_policy_for_profile(execution_profile)
+    required = (runtime.timeout_seconds + runtime.worker_cleanup_seconds + runtime.minimum_spacing_seconds
+                + FINALIZATION_LOCAL_SECONDS * len(FINALIZATION_STAGES))
+    _require((deadline - now).total_seconds() >= required, 'initial_model_window_unavailable')
     return deadline
+
+
+def _execution_choice(cfg, config):
+    """Resolve one recorded choice. No default-model following or 6.1 fallback."""
+    from app.jobs.unified_market_snapshot import _local_execution_profile
+    from app.services.analysis_execution_policy import validate_runtime_policy, is_modern_sol_profile
+    from app.services.production_source_configuration import ProtocolFile
+    from app.services.vnext_execution_profile import SOL_62_HIGH_V1, profile_from_contract
+    value = cfg.get('execution_override')
+    if value is None:
+        profile = profile_from_contract(_local_execution_profile(config).contract)
+        _require(is_modern_sol_profile(profile), 'current_sol_high_policy_required')
+        return profile, None
+    _require(type(value) is dict and set(value) == {'execution_profile', 'runtime_policy', 'model_binding'}
+             and cfg.get('analysis_topology') == 'INTEGRATED_ANALYSIS_V1', 'explicit_integrated_execution_override_required')
+    profile = profile_from_contract(value['execution_profile'])
+    _require(profile == SOL_62_HIGH_V1, 'supported_explicit_comparison_profile_required')
+    validate_runtime_policy(value['runtime_policy'], profile)
+    binding = ProtocolFile.model_validate(value['model_binding'])
+    _require(binding.purpose == 'PROTOCOL_CONTROL', 'model_binding_control_required')
+    binding.read()  # Existing private file/hash validation; not an inference call.
+    return profile, binding
 
 
 def inspect_to_file(*, output, **origin_arguments):
@@ -237,7 +262,8 @@ finally:
 def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, configuration_path, regular_configuration, output_root,
                  test_id, not_before, deadline, mode='FULL', through_stage=None, selected_subjects=None,
                  mcp_source, mcp_python, policy, consumer_pid, job_root, base_catalog,
-                 consumer_wrapper_observation=None):
+                 consumer_wrapper_observation=None, execution_profile=None,
+                 model_binding=None, model_binding_sha256=None):
     """Prepare a concrete opt-in local plan. This never executes a model."""
     from app.jobs.unified_market_snapshot import read_local_configuration
     from app.services.analysis_topology import model_stages, INTEGRATED
@@ -248,6 +274,15 @@ def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, con
              'verified_inspection_required')
     market = manifest['origin']['market']
     config = read_local_configuration(regular_configuration, market)
+    override = None
+    if any(v is not None for v in (execution_profile, model_binding, model_binding_sha256)):
+        from app.services.analysis_execution_policy import runtime_policy_for_profile
+        _require(all(v is not None for v in (execution_profile, model_binding, model_binding_sha256)),
+                 'new_profile_and_separate_binding_required')
+        override = dict(execution_profile=execution_profile,
+            runtime_policy=runtime_policy_for_profile(execution_profile).to_dict(),
+            model_binding=dict(path=str(_path(model_binding)), sha256=model_binding_sha256, purpose='PROTOCOL_CONTROL'))
+        _execution_choice(dict(execution_override=override, analysis_topology=analysis_topology), config)
     _require(mode in ('FULL', 'STAGE') and ((mode == 'STAGE' and through_stage in stages)
              or (mode == 'FULL' and through_stage is None)), 'mode_stage_mismatch')
     _require(re.fullmatch(r'qc-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}', test_id) is not None,
@@ -275,6 +310,8 @@ def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, con
         selected_subjects=selected_subjects, schedule=schedule, queue=queue, NO_SEND=True)
     if analysis_topology == INTEGRATED:
         document['analysis_topology'] = analysis_topology
+    if override is not None:
+        document['execution_override'] = override
     durable_json(path, document, exclusive=True)
     return dict(status='PREPARED_NOT_EXECUTED', configuration=str(path),
         configuration_sha256=_pin(path), mode=mode, through_stage=through_stage,
@@ -292,6 +329,8 @@ def _read_live(configuration, expected_configuration_sha256):
     if 'analysis_topology' in cfg:
         _require(cfg['analysis_topology'] == INTEGRATED, 'explicit_integrated_topology_required')
         keys.add('analysis_topology')
+    if 'execution_override' in cfg:
+        keys.add('execution_override')
     _require(set(cfg) == keys and cfg['contract'] == CONTRACT and cfg['enabled'] is True
              and cfg['NO_SEND'] is True and _pin(configuration) == expected_configuration_sha256,
              'explicit_current_execution_configuration_required')
@@ -307,6 +346,7 @@ def _read_live(configuration, expected_configuration_sha256):
     _require(config.enabled and config.mode == 'LIVE_NO_SEND' and config.all_stage_timeout_retry
              and config.model_execution_policy == 'ALL_MODEL_STAGE_TWO_RETRY_V2'
              and config.core_timeout_retry_mode == 'SPLIT_SINGLETON_V2', 'current_local_model_policy_required')
+    _execution_choice(cfg, config)
     # The operating config's code pin is provenance only. The trial checkout
     # deliberately has its own exact committed identity, and is not installed.
     _selection(manifest['origin'], cfg['selected_subjects'])
@@ -322,6 +362,7 @@ async def execute(configuration, *, expected_configuration_sha256, preflight_onl
     from app.services.one_shot_window import observe_boundary
     from app.services.quality_comparison_origin import origin_record
     cfg, config, manifest = _read_live(configuration, expected_configuration_sha256)
+    profile, selected_binding = _execution_choice(cfg, config)
     origin = _origin(manifest)
     row = origin_record(origin)
     begins, requested = (datetime.fromisoformat(cfg[k]) for k in ('not_before','deadline'))
@@ -333,16 +374,17 @@ async def execute(configuration, *, expected_configuration_sha256, preflight_onl
     with _local_lock(config.shared_lease_path, existing=True) as fd, inherited_schedule_lease(fd, config.shared_lease_path):
         observed = observe_boundary(cfg['schedule'], datetime.now(timezone.utc), requested,
                                     shared_lease=config.shared_lease_path)
-        deadline = _window(begins, requested, observed, now=datetime.now(timezone.utc))
+        deadline = _window(begins, requested, observed, now=datetime.now(timezone.utc), execution_profile=profile.contract)
         queue = _queue_idle(cfg['schedule'], cfg['queue'])
-        binding = _local_model_binding(config)
-        _require(_local_execution_profile(config).contract == 'SOL_61_HIGH_EXECUTION_V2',
-                 'existing_sol_61_high_v2_required')
+        binding = (_local_model_binding(config) if selected_binding is None else
+                   _local_model_binding(config, execution_profile=profile, model_binding=selected_binding))
         guards = dict(schedule=observed, queue=queue, shared_lease=str(config.shared_lease_path),
             spacing_root=str(spacing_root), effective_deadline=deadline.isoformat(),
             requested_deadline=requested.isoformat(), operating_code_commit=config.code_commit,
             candidate=cfg['candidate'], source_cutoff=row['proof']['cutoff'], disk=disk,
             finance_allowed=False, publication_allowed=False, NO_SEND=True)
+        if selected_binding is not None:
+            guards['runtime_policy'] = cfg['execution_override']['runtime_policy']
         if preflight_only:
             source_read = _source_preflight(cfg, config, origin, deadline, expected_configuration_sha256)
             return dict(status='PREFLIGHT_PASS_NOT_EXECUTED', guards=guards, origin=row['proof'],
@@ -363,6 +405,7 @@ def _prepared_source(cfg, config, origin, deadline, configuration_sha256):
     from app.services.scoped_monitoring_research import admit_quality_comparison_source
     from app.services.model_execution_plan import compile_model_plan
     row = origin_record(origin)
+    profile, _ = _execution_choice(cfg, config)
     selected = _selection(row['proof'], cfg['selected_subjects'])
     execution = cfg['test_id'] + '-consumer'
     _require(not {cfg['test_id'],execution} & {row['proof']['original_run_id'],row['proof']['source_generation']},
@@ -376,7 +419,7 @@ def _prepared_source(cfg, config, origin, deadline, configuration_sha256):
             source, owner, cohort = admit_quality_comparison_source(origin=origin,approval=approval,
                 execution_generation=execution,selected_subjects=cfg['selected_subjects'],enabled=True)
             plan = compile_model_plan(cohort,topology=cfg.get('analysis_topology','CANONICAL_PRODUCTION'),batch_local_dependencies=True,
-                core_timeout_retry_mode=config.core_timeout_retry_mode,execution_profile='SOL_61_HIGH_EXECUTION_V2')
+                core_timeout_retry_mode=config.core_timeout_retry_mode,execution_profile=profile.contract)
             yield source, owner, cohort, plan, approval
     finally:
         if owner is not None:
@@ -414,7 +457,10 @@ def _cleanup_observation(ledger, bridge):
             observation.update(ledger_observation='UNOBSERVED',error_type=type(error).__name__)
     model = getattr(bridge, 'model', None)
     stop = getattr(model, '_worker_group_stop', None)
-    observations = list((getattr(model, 'observations', {}) or {}).values())
+    recorded = dict(getattr(model, 'worker_observations', {}) or {})
+    for panel, current in (getattr(model, 'observations', {}) or {}).items():
+        recorded[current.get('invocation', ('current', panel))] = current
+    observations = list(recorded.values())
     dispatched = [r for r in observations if r.get('worker_dispatched') is not False]
     if model is None or (observation['model_total'] == 0 and not dispatched):
         worker = 'NO_WORKER_DISPATCHED'
@@ -461,6 +507,7 @@ def _finish_comparison(cfg, origin, outcome):
     if candidate_root.is_dir():
         try:
             write_comparison_report(baseline_root=row['consumer'],candidate_root=candidate_root,
+                baseline_model_runtime_root=row['runtime_root'], candidate_model_runtime_root=output/'model-runtime',
                 output_root=output/'comparison',metadata=dict(mode=cfg['mode'],execution_kind='LIVE_MODEL',
                     through_stage=cfg['through_stage'],baseline_code=row['proof'].get('original_code_commit'),
                     candidate_code=cfg['candidate'],baseline_model='PRESERVED_PER_CALL_RECEIPTS',
@@ -486,7 +533,7 @@ def _finish_comparison(cfg, origin, outcome):
 async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline, guards,
                             configuration, configuration_sha256):
     from app.config import Settings
-    from app.services.model_timeout_retry import roster_model_ceiling
+    from app.services.model_timeout_retry import roster_model_ceiling, b2_retry_binding, b2_retry_budget_bounds
     from app.services.research_no_send_run import (MarketResearchChild, build_research_no_send_adapter,
         run_prepared_research, TERMINAL, PARTIAL)
     from app.services.selected_run_lifecycle import SelectedRunLedger
@@ -507,23 +554,29 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
         excluded_subjects=sorted(set(row['proof']['subjects'])-set(selected)),
         source_recollection_allowed=False, original_authority_reused=False, normal_messages_sent=False),exclusive=True)
     ledger = bridge = result = error = None
-    profile = 'SOL_61_HIGH_EXECUTION_V2'
+    selected_profile, _ = _execution_choice(cfg, config)
+    profile = selected_profile.contract
     try:
         with _prepared_source(cfg, config, origin, deadline, configuration_sha256) as (_,owner,cohort,plan,approval):
             research = bool(row['proof'].get('exact_research_scope_sha256'))
             child = MarketResearchChild(plan,owner,include_summary=not research,
                 summary_presentation_version='regular-action-summary-v6' if not research else None)
-            maximum = roster_model_ceiling(selected,core_timeout_retry_mode=config.core_timeout_retry_mode,
-                retry_policy=config.model_execution_policy,topology=plan.topology)
+            campaign_maximum = roster_model_ceiling(selected,core_timeout_retry_mode=config.core_timeout_retry_mode,
+                retry_policy=config.model_execution_policy,topology=plan.topology,
+                execution_profile=profile)
+            _, maximum = b2_retry_budget_bounds(b2_retry_binding(plan, config.model_execution_policy),
+                                                retry_cap=0, retry_market=market)
+            _require(maximum <= campaign_maximum, 'frozen_plan_exceeds_roster_ceiling')
             ledger = SelectedRunLedger(path=output/'campaign.jsonl',approval=approval,master_id=master,
                 children={market:dict(generation=cohort.source_generation,execution_generation=execution,subjects=selected)},
-                provider_caps={},max_http=0,max_models=maximum,database_identity=None,staged_markets=True,
+                provider_caps={},max_http=0,max_models=campaign_maximum,database_identity=None,staged_markets=True,
                 wallclock_seconds_max=MAX_SECONDS,timeout_retry_cap=0,timeout_retry_market=market,
                 b2_retry_policy=config.model_execution_policy,core_timeout_retry_mode=config.core_timeout_retry_mode,
                 runtime_cap=dict(endpoints=json.loads(config.endpoint_rules.read()),market_subjects={'us':[],'kr':[]},
                                  stop_on_first_external_failure=True),quality_origin=origin,
                 quality_selected_subjects=cfg['selected_subjects'],quality_through_stage=cfg['through_stage'],
-                analysis_topology=plan.topology)
+                analysis_topology=plan.topology,
+                **({'execution_profile': profile} if cfg.get('execution_override') is not None else {}))
             ledger.admit_quality_source(child)
             ledger.bind_model_plan(child)
             runtime = output/'model-runtime'
@@ -547,7 +600,8 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                     bridge.exact_research_scope = deepcopy(row['exact_research_scope'])
             plan_receipt = dict(contract=CONTRACT,mode=cfg['mode'],through_stage=cfg['through_stage'],
                 child_binding=child.binding(),model_plan=plan.to_dict(),model_runtime=str(runtime),
-                max_model_calls=maximum,first_attempt_slots=len(plan.slots),source_cutoff=row['proof']['cutoff'],
+                max_model_calls=maximum,campaign_max_model_calls=campaign_maximum,
+                first_attempt_slots=len(plan.slots),source_cutoff=row['proof']['cutoff'],
                 new_financial_calls=0,operating_database_connections=0,old_model_acceptances_inherited=0,
                 original_model_plan_sha256=row['proof']['original_plan_sha256'],
                 execution_profile=plan.execution_profile,candidate=cfg['candidate'],NO_SEND=True)

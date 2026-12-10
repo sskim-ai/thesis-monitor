@@ -6,7 +6,8 @@ import re
 from zoneinfo import ZoneInfo
 
 from app.services.unified_snapshot_contract import digest, encoded
-from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, profile_from_contract
+from app.services.vnext_execution_profile import SOL_HIGH_V1, SOL_HIGH_V2, SOL_62_HIGH_V1, SOL_HIGH_PROFILES, profile_from_contract
+from app.services.analysis_execution_policy import runtime_policy_for_profile, is_modern_sol_profile
 from app.services.analysis_topology import LEGACY, INTEGRATED, TOPOLOGIES, BUSINESS, DECISION, is_business, is_decision
 
 CONTRACT = 'dynamic-cohort-model-execution-plan-v1'
@@ -175,8 +176,12 @@ class ModelExecutionPlan:
     core_recovery_slots: tuple[PlannedModelSlot, ...] = ()
 
     def to_dict(self):
-        result = dict(contract=('dynamic-cohort-model-execution-plan-v2' if self.execution_profile == SOL_HIGH_V2.contract else CONTRACT), cohort=self.cohort.to_dict(), topology=self.topology,
+        contract = ('dynamic-cohort-model-execution-plan-v3' if self.execution_profile == SOL_62_HIGH_V1.contract
+                    else 'dynamic-cohort-model-execution-plan-v2' if self.execution_profile == SOL_HIGH_V2.contract else CONTRACT)
+        result = dict(contract=contract, cohort=self.cohort.to_dict(), topology=self.topology,
                     execution_profile=self.execution_profile, slots=json.loads(encoded([s.to_dict() for s in self.slots])))
+        if self.execution_profile == SOL_62_HIGH_V1.contract:
+            result['runtime_policy'] = runtime_policy_for_profile(self.execution_profile).to_dict()
         if self.batch_local_dependencies:
             result['batch_local_dependencies'] = True
         if self.core_timeout_retry_mode is not None or self.core_recovery_slots:
@@ -187,6 +192,10 @@ class ModelExecutionPlan:
     @property
     def sha256(self):
         return digest(self.to_dict())
+
+    @property
+    def business_batch_size(self):
+        return runtime_policy_for_profile(self.execution_profile).business_batch_size
 
     def validate(self):
         expected = compile_model_plan(self.cohort, topology=self.topology,
@@ -224,14 +233,14 @@ class ModelExecutionPlan:
 def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core_timeout_retry_mode=None,
                        execution_profile=SOL_HIGH_V1.contract):
     profile = profile_from_contract(execution_profile)
-    if profile not in (SOL_HIGH_V1, SOL_HIGH_V2):
+    if profile not in SOL_HIGH_PROFILES:
         raise ValueError('model_plan_sol_high_profile_required')
     if type(batch_local_dependencies) is not bool or (batch_local_dependencies and topology not in TOPOLOGIES):
         raise ValueError('batch_local_dependency_scope')
     if type(cohort) is not FrozenCohort or topology not in (*TOPOLOGIES, 'SPLIT_RESEARCH'):
         raise ValueError('explicit_frozen_cohort_and_topology_required')
     if core_timeout_retry_mode is not None and (core_timeout_retry_mode != (
-            CORE_SINGLETON_RETRY_V2 if profile == SOL_HIGH_V2 else CORE_SINGLETON_RETRY)
+            CORE_SINGLETON_RETRY_V2 if is_modern_sol_profile(profile) else CORE_SINGLETON_RETRY)
             or not batch_local_dependencies or len(cohort.market_subjects) != 1):
         raise ValueError('core_singleton_retry_requires_single_market_batch_local_plan')
     from app.services.canonical_monitoring_helpers import _batch_topology
@@ -247,7 +256,7 @@ def compile_model_plan(cohort, *, topology, batch_local_dependencies=False, core
         slot = PlannedModelSlot(slot_id=digest(row), **row)
         slots.append(slot)
         return slot.slot_id
-    batches = _batch_topology(cohort=cohort)
+    batches = _batch_topology(cohort=cohort, batch_size=runtime_policy_for_profile(profile).business_batch_size)
     for market, subjects in cohort.market_subjects.items():
         market_id = add(market, 'MARKET', None, (), ())
         if topology == 'SPLIT_RESEARCH':

@@ -251,9 +251,9 @@ def _local_execution_profile(config):
             == ALL_MODEL_STAGE_TWO_RETRY_V2 else SOL_HIGH_V1)
 
 
-def _local_model_binding(config):
+def _local_model_binding(config, *, execution_profile=None, model_binding=None):
     from app.services.codex_runtime_binding import binding_from_json, parent_environment, validate_binding
-    binding = json.loads(config.model_binding.read())
+    binding = json.loads((config.model_binding if model_binding is None else model_binding).read())
     bound = binding_from_json(binding)
     # Use the reviewed CLI's existing environment, not launchd's default PATH.
     # Keep override variables visible so validate_binding can still reject them.
@@ -263,7 +263,8 @@ def _local_model_binding(config):
             os.environ[key] = reviewed[key]
         elif key == 'CODEX_HOME':
             os.environ.pop(key, None)
-    validate_binding(bound, str(bound.executable), profile=_local_execution_profile(config))
+    profile = _local_execution_profile(config) if execution_profile is None else execution_profile
+    validate_binding(bound, str(bound.executable), profile=profile)
     return binding
 
 

@@ -30,6 +30,9 @@ STAGE_MODULES = {
     ),
     'MODEL_PLAN_AND_TRANSPORT': (
         'app.services.analysis_topology', 'app.services.model_execution_plan',
+        'app.services.analysis_execution_policy', 'app.services.vnext_execution_profile',
+        'app.services.production_model_profile', 'app.services.codex_runtime_binding',
+        'scripts.prepare_model_policy_v2',
         'app.services.production_monitoring_session', 'app.services.production_runtime_bridge',
         'app.services.integrated_monitoring_session', 'app.services.integrated_runtime',
         'app.services.integrated_readback',
@@ -45,6 +48,7 @@ STAGE_MODULES = {
     ),
     'INVESTMENT_DECISION': (
         'app.services.integrated_investment_decision', 'app.services.new_buyer_input_owner',
+        'app.services.integrated_decision_guidance',
         'app.services.new_buyer_request_owner', 'app.services.new_buyer_v2_contract',
         'app.services.new_buyer_v2_policy', 'app.services.new_buyer_compact_output',
     ),
