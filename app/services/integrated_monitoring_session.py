@@ -64,8 +64,13 @@ class IntegratedMonitoringSession(ProductionMonitoringSession):
         name = stage.lower().replace('_', '-')
         key = spec['subjects'][0] if stage == DECISION else f"batch-{spec['batch']:02d}"
         destination = self.requests/name/self.market/key
-        payload = dict(prompt=frozen_context_prompt(name, prompt, context),
-                       input=deepcopy(context), response_schema=wire)
+        projected = context
+        if stage == BUSINESS:
+            from app.services.model_input_projection import project_context
+            projected, _ = project_context(stage, context)
+            require_direction_isolation(projected)
+        payload = dict(prompt=frozen_context_prompt(name, prompt, projected),
+                       input=deepcopy(projected), response_schema=wire)
         for label, value in (('subject-context', context), ('internal-semantic-schema', schema),
                              ('provider-wire-schema', wire), ('provider-wire-projection', projection),
                              ('provider-dialect-scan', scan)):
@@ -76,6 +81,12 @@ class IntegratedMonitoringSession(ProductionMonitoringSession):
             payload=payload, payload_sha256=digest(payload), internal_schema_sha256=digest(schema))
         if projection.get('output_projection'):
             request['output_projection'] = deepcopy(projection['output_projection'])
+        if stage == BUSINESS:
+            from app.services.model_input_projection import projection_receipt
+            receipt = projection_receipt(name, spec['subjects'], context, payload, validation_schema=schema)
+            durable_json(destination/'wire-context.json', projected, exclusive=True)
+            durable_json(destination/'wire-projection.json', receipt, exclusive=True)
+            request['wire_projection_sha256'] = digest(receipt)
         durable_json(destination/'request-receipt.json', request, exclusive=True)
         return request
 
