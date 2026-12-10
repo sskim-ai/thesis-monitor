@@ -16,7 +16,9 @@ from app.services import prospective_class_c_owner as registration
 from app.services.unified_snapshot_contract import digest, encoded
 
 STATES = ('NO_APPROVAL', 'APPROVED_FROZEN_RUN', 'REGISTRATION_CAPTURED',
-          'SOURCE_CAPTURED', 'SOURCE_OWNED', 'MODEL_BUDGETED', 'RENDERED_NO_SEND', 'STOPPED_NO_SEND')
+          'SOURCE_CAPTURED', 'SOURCE_OWNED', 'MODEL_BUDGETED', 'RENDERED_NO_SEND', 'STOPPED_NO_SEND',
+          'QUALITY_STAGE_COMPLETE_NO_SEND')
+QUALITY_MODEL_STAGES = ('MARKET', 'CORE', 'A', 'B', 'B2')
 
 
 def _core_history(state):
@@ -26,13 +28,78 @@ def _core_history(state):
     return attempts,timeouts
 
 
+def _quality_campaign_binding(origin, *, approval, master_id, children, selected_subjects):
+    """Bind historical input provenance to a distinct current model-only run."""
+    from app.services.quality_comparison_origin import verify_origin
+    from app.services.scoped_monitoring_research import QUALITY_PURPOSE, _quality_subjects
+    proof = verify_origin(origin)
+    decision = registration._approval(approval)
+    market, subjects = proof['market'], list(_quality_subjects(proof, selected_subjects))
+    child = children.get(market, {})
+    execution = child.get('execution_generation')
+    if (market not in ('kr', 'us') or set(children) != {market}
+            or subjects != sorted(set(subjects)) or not subjects
+            or child.get('generation') != proof['source_generation']
+            or not isinstance(execution, str) or not execution
+            or execution in (proof['original_run_id'], proof['source_generation'], master_id)
+            or master_id in (proof['original_run_id'], proof['source_generation'])
+            or child.get('subjects') != subjects or sorted(decision.subjects) != subjects
+            or decision.event_id != master_id
+            or decision.routine_us_no_send_source_seconds is not None
+            or decision.manual_no_send_source_seconds is not None):
+        raise ValueError('quality_comparison_fresh_model_only_approval_scope_required')
+    return dict(purpose=QUALITY_PURPOSE, origin_sha256=digest(proof), market=market,
+        original_run_id=proof['original_run_id'], source_sha256=proof['source_sha256'],
+        request_plan_sha256=proof['request_plan_sha256'], original_subjects=list(proof['subjects']),
+        selected_subjects=subjects, excluded_subjects=sorted(set(proof['subjects']) - set(subjects)),
+        selection_explicit=selected_subjects is not None)
+
+
+def _quality_prefix_accounting(state, identity, market, stage):
+    """Close only a fully accounted current-call prefix, never a render claim."""
+    from app.services.model_timeout_retry import dependency_skips
+    plan = state['models'].get(market, {})
+    if (not identity.get('quality_source') or identity.get('quality_through_stage') != stage
+            or stage not in QUALITY_MODEL_STAGES or market != identity['quality_source']['market']
+            or state['state'] != 'MODEL_BUDGETED' or state['pending'] or not plan
+            or (state.get('runtime') or {}).get('pending')
+            or state['http_total'] or state['db_connection_attempts'] or state['retained_models']):
+        raise ValueError('quality_comparison_stage_completion_scope')
+    prior = set(QUALITY_MODEL_STAGES[:QUALITY_MODEL_STAGES.index(stage) + 1])
+    prefix = {slot for slot, item_stage in plan['slot_stages'].items() if item_stage in prior}
+    retry = plan.get('b2_retry_binding')
+    recovery = set((retry or {}).get('core_recovery_slots', {})) & set(state['timeout_attempts'])
+    if recovery and 'CORE' not in prior:
+        raise ValueError('quality_comparison_later_stage_call_observed')
+    required = prefix | recovery
+    calls = {key: call for key, call in state['used'].items()
+             if call.get('kind') == 'MODEL' and call.get('market') == market}
+    if any(call.get('stage') not in prior or call['slot'] not in required for call in calls.values()):
+        raise ValueError('quality_comparison_later_stage_call_observed')
+    completed = [call['slot'] for key, call in calls.items() if key in state['completed']]
+    omitted, semantic, malformed = (set(state[key]) for key in (
+        'timeout_exhausted', 'semantic_rejected', 'format_rejected'))
+    if (not (omitted | semantic | malformed) <= required or omitted & semantic
+            or (omitted | semantic) & malformed):
+        raise ValueError('quality_comparison_stage_omission_scope')
+    skipped = dependency_skips(retry, omitted, state['core_completed'], state['subject_partitions']) & prefix
+    if (len(completed) != len(set(completed))
+            or set(completed) != required - omitted - semantic - malformed - skipped):
+        raise ValueError('quality_comparison_stage_prefix_incomplete')
+    return dict(through_stage=stage, required_slots=sorted(required), accepted_slots=sorted(completed),
+        timeout_slots=sorted(omitted), semantic_slots=sorted(semantic), format_slots=sorted(malformed),
+        dependency_skipped_slots=sorted(skipped), partition_slots=sorted(state['subject_partitions']),
+        model_invocations=state['model_total'], financial_http_invocations=0, database_connections=0)
+
+
 class SelectedRunLedger:
     def __init__(self, *, path, approval, master_id, children, provider_caps,
                  max_http, max_models, database_identity, onboarding=False, database_budget=None,
                  wallclock_seconds_max=None, runtime_cap=None, onboarding_subjects=None,
                  staged_markets=False, capture_max_private_export_bytes=None, timeout_retry_cap=0, b2_retry_policy=None,
                  timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
-                 exact_research_owner=None, retained_origin=None):
+                 exact_research_owner=None, retained_origin=None, quality_origin=None,
+                 quality_selected_subjects=None, quality_through_stage=None):
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
         from app.services.model_timeout_retry import ALL_STAGE_POLICIES, ALL_MODEL_STAGE_TWO_RETRY_V2, roster_model_ceiling
@@ -66,12 +133,29 @@ class SelectedRunLedger:
             max_models=max_models, database_identity=database_identity, retry=0, send=False)
         if retained_origin is not None:
             from app.services.retained_regular_resume import retained_campaign_binding
-            if (not current_single_market or exact_research_owner is not None or database_identity is not None
+            if (not current_single_market or exact_research_owner is not None or quality_origin is not None
+                    or database_identity is not None
                     or provider_caps or max_http or plan_http_market is not None or onboarding
                     or capture_max_private_export_bytes is not None):
                 raise ValueError('retained_resume_model_only_campaign_required')
             self.identity['retained_source'] = retained_campaign_binding(retained_origin, approval=approval,
                 master_id=master_id, children=children)
+        if quality_origin is not None:
+            if (not current_single_market or exact_research_owner is not None or retained_origin is not None
+                    or database_identity is not None or database_budget is not None
+                    or provider_caps or max_http or plan_http_market is not None or onboarding
+                    or capture_max_private_export_bytes is not None):
+                raise ValueError('quality_comparison_model_only_campaign_required')
+            self.identity['quality_source'] = _quality_campaign_binding(quality_origin, approval=approval,
+                master_id=master_id, children=children, selected_subjects=quality_selected_subjects)
+            if quality_through_stage is not None:
+                if quality_through_stage not in QUALITY_MODEL_STAGES:
+                    raise ValueError('quality_comparison_known_stage_required')
+                self.identity['quality_through_stage'] = quality_through_stage
+        elif quality_selected_subjects is not None:
+            raise ValueError('quality_comparison_origin_required_for_subject_subset')
+        elif quality_through_stage is not None:
+            raise ValueError('quality_comparison_origin_required_for_stage_prefix')
         if core_timeout_retry_mode is not None:
             self.identity['core_timeout_retry_mode'] = core_timeout_retry_mode
         if exact_research_owner is not None:
@@ -235,6 +319,8 @@ class SelectedRunLedger:
                 semantic_rejected={}, format_rejected={}, retry_used=0, core_completed={}, core_scopes={},
                 model_outputs={}, research_source_admission=None, research_source_cutoff=None)
             state.update(subject_partitions={}, retained_models={}, retained_source=None)
+            if self.identity.get('quality_source'):
+                state['quality_source'] = None
             previous, count = None, 0
             for line in raw.splitlines():
                 row = json.loads(line)
@@ -263,6 +349,19 @@ class SelectedRunLedger:
         staged = self.identity.get('staged_markets', False)
         required = set(s['active_markets']) if staged else set(children)
         if event == 'OPEN': return
+        if self.identity.get('quality_source') and (
+                event.startswith(('REGISTRATION', 'DB_', 'PHYSICAL_', 'ONBOARDING'))
+                or event in {'REGISTERED_SUBJECTS', 'PREOPEN_CORRECTION', 'PLAN', 'CAPTURE', 'SOURCE',
+                             'EXACT_RESEARCH_ADMITTED', 'RETAINED_SOURCE_ADMITTED', 'MODEL_RETAINED',
+                             'MODEL_INHERIT_MARKET'}
+                or event == 'INTENT' and v.get('kind') != 'MODEL'):
+            raise ValueError('quality_comparison_has_no_financial_or_database_authority')
+        through = self.identity.get('quality_through_stage')
+        if through is not None and event == 'INTENT' and v.get('kind') == 'MODEL':
+            if v.get('stage') not in QUALITY_MODEL_STAGES[:QUALITY_MODEL_STAGES.index(through) + 1]:
+                raise ValueError('quality_comparison_later_stage_call_not_authorized')
+        if through is not None and event in ('RENDER', 'RENDER_MARKET'):
+            raise ValueError('quality_comparison_stage_prefix_is_not_render_completion')
         if self.identity.get('retained_source') and (
                 event.startswith(('REGISTRATION', 'DB_', 'PHYSICAL_', 'ONBOARDING'))
                 or event in {'REGISTERED_SUBJECTS', 'PREOPEN_CORRECTION', 'PLAN', 'CAPTURE', 'SOURCE', 'EXACT_RESEARCH_ADMITTED'}
@@ -317,6 +416,15 @@ class SelectedRunLedger:
             s['db_select_actual'] = v['attempted']
             return
         if event == 'STOP':
+            # Final revocation removes the current model-only capability; it
+            # does not turn a completed isolated comparison into a failure.
+            # All other STOP causes and ordinary production ledgers retain
+            # their original behavior.
+            if (self.identity.get('quality_source') and v.get('reason') == 'ORIGINAL_BACKEND_AUTHORITY_REVOKED'
+                    and s['state'] in ('RENDERED_NO_SEND', 'QUALITY_STAGE_COMPLETE_NO_SEND')
+                    and not s['pending']):
+                s['quality_approval_revoked'] = True
+                return
             s['state'] = 'STOPPED_NO_SEND'
             return
         if event == 'PREOPEN_CORRECTION':
@@ -329,9 +437,33 @@ class SelectedRunLedger:
             s.update(state='APPROVED_FROZEN_RUN', preopen_corrections=1,
                 reserved_connection_unentered=bool(s['db_connection_attempts']))
             return
-        if s['state'] in ('STOPPED_NO_SEND', 'RENDERED_NO_SEND'):
+        if s['state'] in ('STOPPED_NO_SEND', 'RENDERED_NO_SEND', 'QUALITY_STAGE_COMPLETE_NO_SEND'):
             raise ValueError('selected_run_terminal_no_new_work')
-        if event == 'RETAINED_SOURCE_ADMITTED':
+        if event == 'QUALITY_SOURCE_ADMITTED':
+            origin = self.identity.get('quality_source')
+            market, receipt = v['market'], v['receipt']
+            selection = receipt.get('quality_source_selection', {})
+            if (not origin or s['state'] != 'APPROVED_FROZEN_RUN' or s['quality_source'] is not None
+                    or s['pending'] or s['used'] or s['db_intent'] or s['http_total']
+                    or market != origin['market'] or receipt.get('quality_origin_sha256') != origin['origin_sha256']
+                    or receipt.get('quality_approval_sha256') != self.identity['approval_sha256']
+                    or receipt.get('purpose') != origin['purpose']
+                    or any(selection.get(key) != origin[key] for key in (
+                        'original_subjects', 'selected_subjects', 'excluded_subjects', 'selection_explicit'))
+                    or selection.get('original_source_sha256') != origin['source_sha256']
+                    or not isinstance(selection.get('source_projection_sha256'), str)
+                    or len(selection['source_projection_sha256']) != 64
+                    or receipt['generation_id'] != children[market]['execution_generation']
+                    or receipt['source_generation_id'] != children[market]['generation']
+                    or receipt['subjects'] != children[market]['subjects']
+                    or receipt['request_plan_sha256'] != origin['request_plan_sha256']):
+                raise ValueError('quality_comparison_source_admission_changed')
+            s['quality_source'] = digest(receipt)
+            s['sources'][market] = digest(receipt)
+            s['plans'][market] = receipt['request_plan_sha256']
+            s['selected_subjects'][market] = list(receipt['subjects'])
+            s['state'] = 'SOURCE_OWNED'
+        elif event == 'RETAINED_SOURCE_ADMITTED':
             origin = self.identity.get('retained_source')
             market, receipt = v['market'], v['receipt']
             if (not origin or s['state'] != 'APPROVED_FROZEN_RUN' or s['retained_source'] is not None
@@ -803,6 +935,14 @@ class SelectedRunLedger:
             s['failed_markets'].setdefault(call['market'],dict(market=call['market'],reason=v['reason']))
             s['state']=('STOPPED_NO_SEND' if set(s['failed_markets'])|set(s['rendered_markets'])==set(children)
                 else 'APPROVED_FROZEN_RUN')
+        elif event == 'QUALITY_STAGE_COMPLETE':
+            market, stage = v['market'], v['stage']
+            accounting = _quality_prefix_accounting(s, self.identity, market, stage)
+            if (v['plan_sha256'] != s['models'][market]['sha256'] or v['accounting'] != accounting
+                    or not isinstance(v.get('result_sha256'), str) or len(v['result_sha256']) != 64):
+                raise ValueError('quality_comparison_stage_completion_binding')
+            s['quality_stage_complete'] = deepcopy(v)
+            s['state'] = 'QUALITY_STAGE_COMPLETE_NO_SEND'
         elif event == 'RENDER':
             if (s['state'] != 'MODEL_BUDGETED' or s['pending']
                         or any(p.get('inherited_market_slot') and not p.get('market_lineage') for p in s['models'].values())
@@ -958,6 +1098,8 @@ class SelectedRunLedger:
         if self.identity.get('retained_source'):
             from app.services.retained_regular_resume import map_retained_bindings
             extra['retained_slots'] = map_retained_bindings(child.plan, self.identity['retained_source']['models'])
+        if self.identity.get('quality_source') and inherited_market:
+            raise ValueError('quality_comparison_full_chain_has_no_inherited_model_outputs')
         if inherited_market:
             markets = [s.slot_id for s in child.plan.slots if s.stage == 'MARKET']
             if child.market != 'kr' or len(markets) != 1:
@@ -976,6 +1118,26 @@ class SelectedRunLedger:
         self._external()
         child.verify()
         self._event('RETAINED_SOURCE_ADMITTED', market=child.market, receipt=child.owner.acceptance())
+
+    def admit_quality_source(self, child):
+        self._external()
+        child.verify()
+        self._event('QUALITY_SOURCE_ADMITTED', market=child.market, receipt=child.owner.acceptance())
+
+    def finish_quality_stage(self, child, stage, result):
+        """Finish an isolated fresh-call prefix without operational render status."""
+        from app.services.research_no_send_run import MarketResearchChild
+        if (type(child) is not MarketResearchChild or result.get('status') != 'QUALITY_STAGE_COMPLETE_NO_SEND'
+                or result.get('NO_SEND') is not True or result.get('through_stage') != stage):
+            raise ValueError('quality_comparison_stage_terminal_required')
+        child.verify()
+        state = self.state()
+        if (digest(child.owner.acceptance()) != state['sources'].get(child.market)
+                or child.plan.sha256 != state['models'].get(child.market, {}).get('sha256')):
+            raise ValueError('quality_comparison_stage_child_changed')
+        accounting = _quality_prefix_accounting(state, self.identity, child.market, stage)
+        return self._event('QUALITY_STAGE_COMPLETE', market=child.market, stage=stage,
+            plan_sha256=child.plan.sha256, accounting=accounting, result_sha256=digest(result))
 
     def inherit_retained(self, plan, slot, lineage):
         self._external()
@@ -1077,6 +1239,8 @@ class SelectedRunLedger:
 
     def _external_http(self, *, require_registration):
         self._external()
+        if self.identity.get('quality_source'):
+            raise ValueError('quality_comparison_has_no_financial_or_database_authority')
         if self.identity.get('retained_source'):
             raise ValueError('retained_resume_has_no_financial_or_database_authority')
         state = self.state()

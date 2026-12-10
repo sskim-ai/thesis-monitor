@@ -305,7 +305,8 @@ class PreparedResearchBridge(ProductionRuntimeBridgeV1):
 def build_research_no_send_adapter(*, enabled=False, child, settings, binding, runtime_root,
                                    journal_path, approved_max_invocations, approved_plan_sha256, clock, run_ledger=None,
                                    market_origin=None, artifact_budget=None, retained_kr_ecos_body=None,
-                                   timeout_retry_cap=0, b2_retry_policy=None, retained_origin=None):
+                                   timeout_retry_cap=0, b2_retry_policy=None, retained_origin=None,
+                                   spacing_root=None):
     if enabled is not True:
         raise ValueError('research_no_send_factory_disabled')
     child.verify()
@@ -320,7 +321,7 @@ def build_research_no_send_adapter(*, enabled=False, child, settings, binding, r
     secrets = tuple(v.get_secret_value() if hasattr(v,'get_secret_value') else str(v)
         for k,v in settings.model_dump().items() if v and SECRET_KEY.search(k))
     model = OfficialProductionModelTransport(binding=binding, runtime_root=runtime_root,
-        spacing_root=Path(runtime_root).parent / 'model-call-pacing',
+        spacing_root=(Path(runtime_root).parent / 'model-call-pacing' if spacing_root is None else spacing_root),
         execution_profile=profile_from_contract(child.plan.execution_profile), call_budget=budget, cohort_source_owner=child.owner, secrets=secrets)
     bridge = PreparedResearchBridge(child=child, settings=settings, model=model, clock=clock,
         retained_kr_ecos_body=retained_kr_ecos_body)
@@ -329,9 +330,16 @@ def build_research_no_send_adapter(*, enabled=False, child, settings, binding, r
 
 
 async def run_prepared_research(bridge, *, root, enabled=False, local_output_rejection=False,
-                                split_model_timing=False, multi_batch_local_seconds=600):
+                                split_model_timing=False, multi_batch_local_seconds=600,
+                                stop_after_stage=None):
     if enabled is not True or type(bridge) is not PreparedResearchBridge:
         raise ValueError('explicit_prepared_research_entry_required')
+    if stop_after_stage is not None:
+        ledger = getattr(bridge.model.call_budget, 'run_ledger', None)
+        if (stop_after_stage not in MODEL_STAGES or ledger is None
+                or not ledger.identity.get('quality_source')
+                or ledger.identity.get('quality_through_stage') != stop_after_stage):
+            raise ValueError('quality_stage_requires_bound_comparison_ledger')
     if (type(multi_batch_local_seconds) is not int or not 600 <= multi_batch_local_seconds <= 900
             or (multi_batch_local_seconds != 600 and split_model_timing is not True)):
         raise ValueError('research_multi_batch_local_limit_not_allowed')
@@ -364,10 +372,12 @@ async def run_prepared_research(bridge, *, root, enabled=False, local_output_rej
         budget = ResearchArtifactBudget(roots=roots)
     with artifact_scope(budget):
         return await _run(bridge, path, local_output_rejection=local_output_rejection,
-            artifacts=budget, campaign_end=campaign_end, multi_batch_local_seconds=multi_batch_local_seconds)
+            artifacts=budget, campaign_end=campaign_end, multi_batch_local_seconds=multi_batch_local_seconds,
+            stop_after_stage=stop_after_stage)
 
 
-async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=None, multi_batch_local_seconds=600):
+async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=None, multi_batch_local_seconds=600,
+               stop_after_stage=None):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (path/'cycle.lock').open('a') as lock:
         try:
@@ -445,6 +455,18 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     durable_json(directory/'response.json',value,exclusive=True)
                     state['stage_receipts'][-1].update(status='PASS',response_sha256=digest(value))
                     outputs[stage] = value
+                    if stage == stop_after_stage:
+                        # These are newly called prerequisites in this isolated
+                        # execution. No old acceptance or invocation authority
+                        # is copied, and no unexecuted later stage is a success.
+                        state.update(status='QUALITY_STAGE_COMPLETE_NO_SEND', NO_SEND=True,
+                            through_stage=stage, stage_result_sha256=digest(value),
+                            model_acceptances=bridge.model.call_budget.state(),
+                            storage_inventory=artifacts.measure(),
+                            completed_at=datetime.now(timezone.utc).isoformat())
+                        bridge.model.call_budget.run_ledger.finish_quality_stage(bridge.child, stage, state)
+                        durable_json(path/'terminal.json', state, exclusive=True)
+                        return state
             if campaign_end is not None and asyncio.get_running_loop().time() >= campaign_end:
                 raise TimeoutError('research_campaign_deadline')
             messages = outputs['RENDER']['output']['messages']

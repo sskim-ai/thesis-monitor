@@ -210,6 +210,36 @@ def _stage_response(root, terminal, stage, snapshot_pin):
     return response
 
 
+def read_legacy_accepted_subject(sealed, *, stage, batch, ticker):
+    """Read the original acceptance layout, including subject partitions.
+
+    The stage's bound partition receipt chooses the path. This never reruns a
+    validator, creates an acceptance, or relaxes the caller's authorization pin.
+    """
+    if (stage not in ('CORE', 'A', 'B') or not isinstance(ticker, str) or not ticker
+            or Path(ticker).name != ticker or ticker in {'.', '..'} or ticker not in batch['subjects']):
+        raise ValueError('render_context_legacy_subject_scope')
+    directory = plain_path(sealed / 'validated' / stage / str(int(batch['batch'])))
+    if 'subject_validation_sha256' in batch:
+        report = _read(directory / 'subject-validation.json')
+        if (digest(report) != batch['subject_validation_sha256']
+                or report.get('contract') != 'subject-output-validation-v1'
+                or report.get('stage') != stage or report.get('batch') != int(batch['batch'])
+                or report.get('request_sha256') != batch['payload_sha256']
+                or report.get('requested_subjects') != batch['subjects']
+                or ticker not in report.get('accepted_subjects', ())
+                or ticker in report.get('rejected', {})):
+            raise ValueError('render_context_legacy_subject_acceptance')
+        original = _read(directory / 'subjects' / ticker / 'accepted.json')
+    else:
+        original = _read(directory / 'accepted.json')
+    if stage == 'A':
+        row, = [value for value in original if value['ticker'] == ticker]
+    else:
+        row = original[ticker]
+    return row
+
+
 def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, authorization, archived=False,
                           failed_validate_snapshot_sha256=None):
     """Rebuild the pure builder's inputs from the original cohort's accepted artifacts.
@@ -250,11 +280,7 @@ def legacy_render_context(consumer_dir, *, snapshot, terminal, ticker, request, 
         response = _stage_response(consumer_dir, terminal, stage, snapshot_pin)
         batch, = [r for r in response['output']['rows'] if ticker in r['subjects']]
         batch_id = int(batch['batch'])
-        original = _read(sealed/'validated'/stage/str(batch_id)/'accepted.json')
-        if stage == 'A':
-            row, = [v for v in original if v['ticker'] == ticker]
-        else:
-            row = original[ticker]
+        row = read_legacy_accepted_subject(sealed, stage=stage, batch=batch, ticker=ticker)
         if digest(row) != pin:
             raise ValueError('render_context_legacy_accepted_drift')
         accepted[stage] = row
