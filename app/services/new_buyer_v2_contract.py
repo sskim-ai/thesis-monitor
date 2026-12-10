@@ -331,6 +331,11 @@ observations. Never use a hypothetical support-entry RR as current-price RR.
     if 'personal_holder_context' in model_input:
         prompt += '\n' + model_input['personal_holder_context']['instructions']
     if 'native_technical_context' not in model_input:
+        # New economic explanations do not require a Native chart context.
+        # Preserve the v1/marker-less early-return prompt bytes.
+        from app.services.decision_comparison_guidance import MARKER, VERSION, b2_guidance_for
+        if model_input.get(MARKER) == VERSION:
+            prompt += '\n' + b2_guidance_for(model_input)
         return prompt
     prompt = ('Judge NewBuyer fundamental/valuation attractiveness and, separately, the supplied native technical evidence.'
             + prompt[prompt.index('\n'):] + '\n' + NATIVE_TECHNICAL_PROMPT)
@@ -380,6 +385,12 @@ explain the specific representative-earnings, method, or price-basis limitation 
 economic_reason. No obligation to select a candidate. Prefer the actual supplied
 business and cash-generation evidence over generic statements about uncertainty.
 """
+    from app.services.decision_comparison_guidance import b2_guidance_for
+    if guidance := b2_guidance_for(model_input):
+        prompt += '\n' + guidance
+    from app.services.entry_structure_comparison import VERSION as comparison_version, GUIDANCE
+    if model_input.get('entry_structure_comparison', {}).get('version') == comparison_version:
+        prompt += '\n' + GUIDANCE
     return prompt
 
 
@@ -395,6 +406,10 @@ def technical_refs(model_input):
         scenario = model_input.get('selected_entry_scenario') or {}
         if scenario.get('evidence_ref') in model_input.get('timing_refs', ()):
             refs.add(scenario['evidence_ref'])
+    from app.services.entry_structure_comparison import VERSION as comparison_version
+    comparison = model_input.get('entry_structure_comparison') or {}
+    if comparison.get('version') == comparison_version:
+        refs.update(ref for row in comparison['candidates'] for ref in row['evidence_refs'])
     flow = model_input.get('technical_flow_context') or {}
     if flow.get('status') == 'AVAILABLE' and flow.get('windows'):
         refs.add(flow['ref_id'])
