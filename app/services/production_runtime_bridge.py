@@ -190,6 +190,27 @@ class ProductionRuntimeBridgeV1:
                         receipt[key]=getattr(exc,key)
                 if getattr(exc, 'confirmed_timeout', None) is not None and getattr(budget, 'split_core', False) and is_business(stage):
                     receipt['confirmed_timeout'] = exc.confirmed_timeout
+                # A locally reaped provider usage-limit is not a timeout or an
+                # unknown pending dispatch. Keep the original transport receipt.
+                ledger = getattr(budget, 'run_ledger', None)
+                if (dynamic and isinstance(exc, ModelTransportError)
+                        and ledger is not None and ledger.identity.get('quality_source')
+                        and budget.plan.topology == INTEGRATED and not getattr(exc, 'confirmed_timeout', None)):
+                    from app.services.quality_comparison_failure import usage_limit_proof, USAGE_LIMIT
+                    slot = scope['slot_scope']
+                    attempt = budget.active_attempts.get(slot['slot_id'])
+                    obs = receipt.get('execution_observation')
+                    if attempt and obs:
+                        proof = usage_limit_proof(Path(self.model.runtime_root)/attempt['attempt_id'],
+                            scope=slot, attempt=attempt, observation=obs)
+                        if proof is not None:
+                            receipt['local_failure'] = proof
+                            durable_json(path/'receipt.json', receipt, exclusive=True)
+                            budget.record_local_usage_limit(slot['slot_id'], proof)
+                            error = ModelTransportError(USAGE_LIMIT)
+                            error.diagnosis = dict(classification=USAGE_LIMIT, provider_text_exported=False,
+                                remote_completion_and_billing='UNOBSERVED')
+                            raise error from exc
             else:
                 if not isinstance(raw, bytes):
                     raise TypeError('production_raw_response_required')
@@ -376,6 +397,11 @@ class ProductionRuntimeBridgeV1:
                 economic_method_scenarios=True, personal_holder_context=private_context,
                 **({'batch_local_dependencies':True} if child.plan.batch_local_dependencies else {}),
                 **({'core_recovery_enabled':True} if child.plan.core_timeout_retry_mode else {}))
+            resume = getattr(self, 'quality_resume', None)
+            if resume is not None:
+                if child.plan.topology != INTEGRATED:
+                    raise ValueError('qc_resume_requires_integrated_session')
+                session.retained_market_v1 = resume['retained_market_v1']
             return session, collection
         source = collection.packet['monitoring_input']
         native_args = {}

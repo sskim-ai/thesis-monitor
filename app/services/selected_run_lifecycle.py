@@ -103,7 +103,7 @@ class SelectedRunLedger:
                  timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
                  exact_research_owner=None, retained_origin=None, quality_origin=None,
                  quality_selected_subjects=None, quality_through_stage=None, analysis_topology=LEGACY,
-                 execution_profile=None):
+                 execution_profile=None, quality_resume=None):
         model_stages(analysis_topology)
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
@@ -173,6 +173,19 @@ class SelectedRunLedger:
             raise ValueError('quality_comparison_origin_required_for_subject_subset')
         elif quality_through_stage is not None:
             raise ValueError('quality_comparison_origin_required_for_stage_prefix')
+        if quality_resume is not None:
+            from app.services.quality_comparison_resume import ResumeOrigin, prefix_stages
+            if (type(quality_resume) is not ResumeOrigin or not self.identity.get('quality_source')
+                    or analysis_topology != INTEGRATED or quality_through_stage is not None):
+                raise ValueError('qc_resume_requires_integrated_full')
+            resume = quality_resume.verify()
+            if (resume['original_origin_sha256'] != self.identity['quality_source']['origin_sha256']
+                    or resume['selected_subjects'] != self.identity['quality_source']['selected_subjects']
+                    or resume['source_generation'] != children[timeout_retry_market]['generation']
+                    or any(c.get('execution_generation') == resume['parent_run_id'] for c in children.values())):
+                raise ValueError('qc_resume_origin_scope_changed')
+            prefix_stages(resume['restart_stage'])
+            self.identity['quality_resume'] = resume
         if core_timeout_retry_mode is not None:
             self.identity['core_timeout_retry_mode'] = core_timeout_retry_mode
         if exact_research_owner is not None:
@@ -371,8 +384,9 @@ class SelectedRunLedger:
         if self.identity.get('quality_source') and (
                 event.startswith(('REGISTRATION', 'DB_', 'PHYSICAL_', 'ONBOARDING'))
                 or event in {'REGISTERED_SUBJECTS', 'PREOPEN_CORRECTION', 'PLAN', 'CAPTURE', 'SOURCE',
-                             'EXACT_RESEARCH_ADMITTED', 'RETAINED_SOURCE_ADMITTED', 'MODEL_RETAINED',
+                             'EXACT_RESEARCH_ADMITTED', 'RETAINED_SOURCE_ADMITTED',
                              'MODEL_INHERIT_MARKET'}
+                or event == 'MODEL_RETAINED' and not self.identity.get('quality_resume')
                 or event == 'INTENT' and v.get('kind') != 'MODEL'):
             raise ValueError('quality_comparison_has_no_financial_or_database_authority')
         through = self.identity.get('quality_through_stage')
@@ -672,12 +686,15 @@ class SelectedRunLedger:
                 raise ValueError('selected_market_inheritance_scope')
             s['models'][m] = dict(plan, market_lineage=v['lineage'])
         elif event == 'MODEL_RETAINED':
-            from app.services.retained_regular_resume import validate_retained_lineage
+            if self.identity.get('quality_resume'):
+                from app.services.quality_comparison_resume import validate_retained_lineage
+            else:
+                from app.services.retained_regular_resume import validate_retained_lineage
             market, slot, lineage = v['market'], v['slot'], v['lineage']
             plan = s['models'].get(market, {})
             expected = plan.get('retained_slots', {}).get(slot)
             scope = v['slot_scope']
-            if (not self.identity.get('retained_source') or s['state'] != 'MODEL_BUDGETED' or s['pending']
+            if (not (self.identity.get('retained_source') or self.identity.get('quality_resume')) or s['state'] != 'MODEL_BUDGETED' or s['pending']
                     or v['plan'] != plan.get('sha256') or expected is None
                     or slot in s['retained_models'] or slot in s['timeout_attempts']):
                 raise ValueError('retained_resume_campaign_slot_scope')
@@ -800,6 +817,14 @@ class SelectedRunLedger:
             if self.identity.get('core_timeout_retry_mode') and call.get('kind') == 'MODEL' and v['ok'] is True:
                 from app.services.model_execution_plan import _sha
                 s['model_outputs'][call['slot']] = _sha(v['model_output_sha256'])
+            if failure := v.get('model_failure'):
+                from app.services.quality_comparison_failure import validate_usage_limit_proof
+                if (not self.identity.get('quality_source') or call.get('kind') != 'MODEL'
+                        or v['ok'] is not False or v.get('optional_unavailable') is not None
+                        or (s.get('runtime') or {}).get('pending')):
+                    raise ValueError('qc_local_failure_campaign_scope')
+                validate_usage_limit_proof(failure, call['slot_scope'], call['attempt'])
+                s.setdefault('local_model_failures', {})[v['key']] = failure
             optional = v.get('optional_unavailable')
             if optional is not None:
                 from app.services.campaign_runtime_cap import (optional_dart_result, optional_news_result,
@@ -1140,6 +1165,14 @@ class SelectedRunLedger:
         if self.identity.get('retained_source'):
             from app.services.retained_regular_resume import map_retained_bindings
             extra['retained_slots'] = map_retained_bindings(child.plan, self.identity['retained_source']['models'])
+        if self.identity.get('quality_resume'):
+            from app.services.quality_comparison_resume import map_retained_bindings, prefix_stages
+            proof = self.identity['quality_resume']
+            mapped = map_retained_bindings(child.plan, proof['models'])
+            if (set(mapped) != {s.slot_id for s in child.plan.slots if s.stage in prefix_stages(proof['restart_stage'])}
+                    or child.plan.execution_profile != proof['execution_profile']):
+                raise ValueError('qc_resume_new_plan_scope_changed')
+            extra['retained_slots'] = mapped
         if self.identity.get('quality_source') and inherited_market:
             raise ValueError('quality_comparison_full_chain_has_no_inherited_model_outputs')
         if inherited_market:
@@ -1309,8 +1342,10 @@ class SelectedRunLedger:
             provider=provider, plan=plan_sha256, logical_id=logical_id, request_sha256=request_sha256)
         return key
 
-    def result(self, key, *, ok, optional_unavailable=None, model_output_sha256=None):
+    def result(self, key, *, ok, optional_unavailable=None, model_output_sha256=None, model_failure=None):
         pins = {'model_output_sha256':model_output_sha256} if model_output_sha256 is not None else {}
+        if model_failure is not None:
+            pins['model_failure'] = model_failure
         self._event('RESULT', key=key, ok=ok is True, **(
             {'optional_unavailable': optional_unavailable} if optional_unavailable is not None else {}), **pins)
 

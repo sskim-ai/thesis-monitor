@@ -686,7 +686,7 @@ def verify_render_partition(*, messages, subjects, slots, b2, journal, accepted_
             raise ValueError('research_retained_render_scope')
         for slot_id, lineage in journal['inherited'].items():
             scope = journal['bound'].get(slot_id, {})
-            if (lineage.get('contract') != LINEAGE or scope.get('stage') not in ('MARKET', 'CORE')
+            if (lineage.get('contract') != LINEAGE or scope.get('stage') not in (('MARKET', 'BUSINESS_CORE') if plan.topology == 'INTEGRATED_ANALYSIS_V1' else ('MARKET', 'CORE'))
                     or lineage.get('new_execution_generation') != plan.cohort.run_id
                     or lineage.get('source_generation') != plan.cohort.source_generation
                     or lineage.get('payload_sha256') != scope.get('payload_sha256')

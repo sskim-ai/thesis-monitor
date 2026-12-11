@@ -49,7 +49,7 @@ class IntegratedMonitoringSession(ProductionMonitoringSession):
             from app.services.integrated_market_guidance import prompt_guidance
             # New generation prose only; retain the existing Source, schema,
             # reference scopes and acceptance owner, including breadth limits.
-            prompt += '\n' + prompt_guidance()
+            prompt += '\n' + prompt_guidance(retained_v1=getattr(self, 'retained_market_v1', False))
         return super().capture(stage_name, spec, context, schema, prompt)
 
     def _capture_integrated(self, stage, spec, context, schema, prompt):
