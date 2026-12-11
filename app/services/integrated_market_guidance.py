@@ -25,5 +25,28 @@ references in their existing scopes, and all MARKET conclusions export-only.
 """.strip()
 
 
-def prompt_guidance():
-    return MARKET_EVIDENCE_GUIDANCE
+# Keep the exact P0-P3 text available for a retained MARKET prefix; it is
+# never the default for a new model call.
+MACRO_TIMING_GUIDANCE = """
+Separate completed-session price observations from the latest available published
+macro observations. They may have different observation dates and publication lags.
+When comparing nominal or real yields, credit spreads, the dollar, energy or FX,
+identify whether the observations are contemporaneous or from different dates.
+If dates or comparable previous observations are missing, state that limitation;
+do not imply the macro series moved during the equity session. Preserve the
+numeric-free prose rule: the backend displays exact dates and values.
+Describe plausible transmission through financing costs, discount rates, credit
+risk or exposure-dependent earnings as context, not as an established cause of
+the observed stock or index move. A later publication cannot explain an earlier
+session without separate evidence. When supportive and adverse channels coexist,
+explain the conflict and what would change the interpretation. Keep eligible price
+weakness or strength distinct from unobserved exchange-wide breadth and cash flows.
+Do not add evidence, force citations, change the regime rules or expand the
+export-only authority of MARKET.
+""".strip()
+
+
+def prompt_guidance(*, retained_v1=False):
+    if retained_v1:
+        return MARKET_EVIDENCE_GUIDANCE
+    return MARKET_EVIDENCE_GUIDANCE + '\n' + MACRO_TIMING_GUIDANCE
