@@ -166,13 +166,13 @@ def _apply(state, event, value, identity):
             return
         if event == 'STOP':
             if proof := value.get('local_failure'):
-                from app.services.quality_comparison_failure import validate_usage_limit_proof
+                from app.services.quality_comparison_failure import validate_local_model_failure
                 slot = proof['slot_id']
                 attempts = state['attempts'].get(slot, ())
                 if (identity.get('quality_comparison') is not True or state['stopped']
                         or not attempts or slot not in running_slots(state, policy)):
                     raise ValueError('qc_local_failure_not_pending')
-                validate_usage_limit_proof(proof, state['bound'][slot], attempts[-1])
+                validate_local_model_failure(proof, state['bound'][slot], attempts[-1])
                 state.setdefault('local_failures', {})[slot] = proof
             state['stopped'] = True
             return

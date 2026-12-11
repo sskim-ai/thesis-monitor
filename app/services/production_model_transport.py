@@ -74,6 +74,39 @@ def request_profile(request):
     return None
 
 
+def _qc_journal_authorization(budget):
+    journal = budget.journal
+    if journal is None or journal.identity.get('quality_comparison') is not True:
+        return {}
+    retained = journal.identity.get('retained_slots', {})
+    if retained != budget.retained_slots:
+        raise ValueError('production_qc_authorization_retained_budget_drift')
+    return dict(quality_comparison=True, **({'retained_slots': deepcopy(retained)} if retained else {}))
+
+
+def _qc_worker_identity(value, plan, scope, *, retry_enabled):
+    if 'quality_comparison' not in value and 'retained_slots' not in value:
+        return {}
+    from app.services.model_execution_plan import INTEGRATED
+    from app.services.quality_comparison_resume import map_retained_bindings, prefix_stages, validate_retained_slots
+
+    if (value.get('quality_comparison') is not True or not retry_enabled or plan.topology != INTEGRATED
+            or value.get('inherited_market_slot') is not None):
+        raise ValueError('production_worker_qc_authorization_scope')
+    identity = dict(quality_comparison=True)
+    if 'retained_slots' in value:
+        retained = value['retained_slots']
+        validate_retained_slots(retained)
+        stages = prefix_stages('INVESTMENT_DECISION' if any(
+            row['stage'] == 'BUSINESS_CORE' for row in retained.values()) else 'BUSINESS_CORE')
+        if (set(retained) != {slot.slot_id for slot in plan.slots if slot.stage in stages}
+                or scope['slot_id'] in retained
+                or map_retained_bindings(plan, retained.values()) != retained):
+            raise ValueError('production_worker_qc_retained_plan_scope')
+        identity['retained_slots'] = retained
+    return identity
+
+
 def request_from_frame(frame):
     base = {'contract', 'directory', 'binding', 'request_id', 'prompt_sha256', 'schema_sha256'}
     saved = frame.get('contract') == SAVED_B2_CONTRACT
@@ -139,6 +172,8 @@ def request_from_frame(frame):
                 raise ValueError('production_worker_execution_profile_plan_mismatch')
             validate_slot_scope(plan, scope)
             inherited = value.get('inherited_market_slot')
+            retry_enabled = 'timeout_retry_cap' in value or 'b2_retry_policy' in value
+            qc_identity = _qc_worker_identity(value, plan, scope, retry_enabled=retry_enabled)
             physical_slots = len(plan.slots)
             if inherited is not None:
                 from app.services.model_invocation_journal import read_invocation_journal
@@ -163,7 +198,7 @@ def request_from_frame(frame):
                     or type(value.get('maximum')) is not int or value['maximum'] < physical_slots
                     or not 1 <= value.get('physical_call', 0) <= value['maximum']):
                 raise ValueError('production_worker_dynamic_plan_or_budget_drift')
-            if 'timeout_retry_cap' in value or 'b2_retry_policy' in value:
+            if retry_enabled:
                 from app.services.model_invocation_journal import read_invocation_journal
                 from app.services.research_artifact_budget import plain_path
 
@@ -195,8 +230,10 @@ def request_from_frame(frame):
                     identity['timeout_retry_cap']=cap
                 if kr_market_retry:
                     identity['timeout_retry_market']='kr'
+                identity.update(qc_identity)
                 state = read_invocation_journal(journal.read_bytes(), identity)
                 if (state['stopped'] or state['bound'].get(slot_id) != scope
+                        or (qc_identity and set(state['inherited']) != set(qc_identity.get('retained_slots', {})))
                         or running_slots(state,per_ticker) != {slot_id}
                         or state['attempts'][slot_id][-1] != attempt
                         or len(state['timeouts'].get(slot_id, ())) != attempt['ordinal']-1
@@ -567,6 +604,7 @@ class OfficialProductionModelTransport:
         if dynamic:
             authorization.update(slot_scope=slot_scope, execution_plan_sha256=self.call_budget.plan.sha256,
                 planned_slots=len(self.call_budget.slots), remaining_invocations=self.call_budget.maximum-physical_call)
+            authorization.update(_qc_journal_authorization(self.call_budget))
             if self.call_budget.inherited_market_slot is not None:
                 authorization['inherited_market_slot'] = self.call_budget.inherited_market_slot
             if retry_cap:
@@ -682,6 +720,10 @@ class OfficialProductionModelTransport:
             if timer is not None and group_reaped is True:
                 timer.switch('local')
             if process.returncode == PREFLIGHT_REJECT_EXIT:
+                if authorization.get('quality_comparison') is True:
+                    from app.services.quality_comparison_failure import WORKER_PRE_CLI_REJECTED
+
+                    raise ModelTransportError(WORKER_PRE_CLI_REJECTED)
                 raise ValueError("production_official_transport_boundary_reject")
             if process.returncode != 0:
                 raise ModelTransportError("WORKER_NONZERO")

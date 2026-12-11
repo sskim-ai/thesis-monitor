@@ -536,6 +536,11 @@ def _finish_comparison(cfg, origin, outcome):
     elif failures := accounting.get('local_model_failures'):
         terminal.update(error_type='ModelTransportError',
             error=next(reversed(failures.values()))['classification'], automatic_retry=False)
+    for failure in accounting.get('local_model_failures', {}).values():
+        if 'boundary' in failure and 'reason' in failure:
+            terminal['first_worker_rejection'] = {
+                k: failure[k] for k in ('boundary', 'reason', 'slot_id', 'attempt_id')}
+            break
     candidate_root = output/'results/unified-snapshot-runs'/(cfg['test_id']+'-consumer')
     if candidate_root.is_dir():
         try:
