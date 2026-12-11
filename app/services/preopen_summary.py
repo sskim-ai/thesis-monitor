@@ -20,6 +20,7 @@ class OpeningSummaryStock:
     synthetic_price: bool = False
     supplement: str | None = None
     holder_reason: str | None = None
+    economic_reason: str | None = None
 
 
 _ENTRY_REASONS = {
@@ -96,7 +97,34 @@ def _economic_scenario(review):
     return line
 
 
-def _conditions(row, *, clarify_paths=False):
+def _same_barrier(current, scenario, projection):
+    """One retained zone can serve two paths only when its full meaning agrees."""
+    left, right = current.get('possible_barrier_basis') or {}, scenario.get('blocker_basis') or {}
+
+    def identity(barrier, path, *, support=False):
+        anchors = barrier.get('anchor_refs')
+        frame = _TIMEFRAMES.get(barrier.get('timeframe'))
+        role = barrier.get('role_basis')
+        basis = barrier.get('price_basis') or path.get('price_basis') or projection.get('price_basis')
+        overlap = barrier.get('overlap', path.get('overlap', False))
+        if 'overlap' in barrier and 'overlap' in path and barrier['overlap'] != path['overlap']:
+            return None
+        if (not barrier.get('zone_id') or not frame or not role or not basis
+                or not isinstance(anchors, (tuple, list)) or not anchors
+                or any(not isinstance(ref, str) or not ref for ref in anchors)
+                or type(overlap) is not bool):
+            return None
+        unresolved = role == 'ROLE_TRANSITION_UNCONFIRMED'
+        if support and scenario.get('reason') == 'INTERMEDIATE_ROLE_UNCONFIRMED' and not unresolved:
+            return None
+        return (barrier['zone_id'], frame, tuple(sorted(anchors)), role, basis, overlap,
+                number(barrier.get('zone_low')), number(barrier.get('zone_high')))
+
+    key = identity(left, current)
+    return key is not None and key == identity(right, scenario, support=True)
+
+
+def _conditions(row, *, clarify_paths=False, merge_common=False):
     projection = row.get('preopen') or {}
     support = projection.get('support') or {}
     scenario = projection.get('support_scenario') or {}
@@ -155,11 +183,18 @@ def _conditions(row, *, clarify_paths=False):
         if current_span or support_span:
             if number(current.get('rr')) is not None and row.get('rr'):
                 conditions.append(f"기준본 당시 RR {row['rr']}")
-            if current_span:
+            common = bool(merge_common and current_span and support_span
+                          and _same_barrier(current, scenario, projection))
+            if common:
+                unresolved = current_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
+                conditions.append(f'두 진입 경로 공통 중간 장벽 {current_span}'
+                                  + (' 역할 미확정' if unresolved else '')
+                                  + (' · 지지와 중첩' if scenario.get('overlap') else ''))
+            elif current_span:
                 unresolved = current_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED'
                 conditions.append(f'기준가 경로 중간 장벽 {current_span}'
                                   + (' 역할 미확정' if unresolved else ''))
-            if support_span:
+            if support_span and not common:
                 if scenario.get('overlap'):
                     frame = _TIMEFRAMES.get(support_barrier.get('timeframe'))
                     label = f'{frame} 저항' if frame else '중첩 저항'
@@ -177,9 +212,15 @@ def _conditions(row, *, clarify_paths=False):
     return conditions
 
 
-def _omission(status):
+def _omission(status, *, modern=False):
     if status.endswith('_UNISSUED_TIMEOUT'):
-        return f"{status.split('_', 1)[0]} · 본 분석 시간 초과 · 상세 미완료"
+        stage = status.removesuffix('_UNISSUED_TIMEOUT') if modern else status.split('_', 1)[0]
+        return f"{stage} · 본 분석 시간 초과 · 상세 미완료"
+    if modern:
+        for suffix, label in (('_NOT_ATTEMPTED_DEADLINE', '미시도 (보호 일정·실행 마감)'),
+                              ('_NOT_ATTEMPTED_BUDGET', '미시도 (실행 계획 호출 한도)')):
+            if status.endswith(suffix):
+                return status.removesuffix(suffix) + ' · ' + label
     from app.services.monitoring_summary import RECOVERY_OMISSION_LABELS
 
     return {
@@ -188,6 +229,15 @@ def _omission(status):
         'UNKNOWN_LIMIT': '제한 근거 · 신규·보유 판단 미확정',
         'LEGACY': '과거 형식 · 구조화 판단 미확보',
     }.get(status, '본 분석 미완료 · 상세 미발행')
+
+
+def _method_limitation(row):
+    """Old method availability is not the saved economic decision's rationale."""
+    review = row.get('price_review') or {}
+    if (review.get('archive_outcome') == 'HISTORICAL_DISTRIBUTION_INSUFFICIENT'
+            and row.get('valuation_history_policy') != 'CURRENT_MULTIPLES_ONLY_V1'):
+        return '구 기준본의 적격 역사배수 표본 부족 · 경제 판단과 별도인 방법 제한'
+    return None
 
 
 def _prior_limitation_lines(row):
@@ -204,15 +254,16 @@ def _prior_limitation_lines(row):
     return ['기준본 당시 자료 제한 · ' + line for line in limitation_lines(view, compact=True)]
 
 
-def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=False):
+def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=False, modern=False):
     observation, waiting, holder_risks = [], defaultdict(list), []
+    method_notes = defaultdict(list)
     held, limited = defaultdict(list), defaultdict(list)
     for item in stocks:
         row, result = item.row, item.applicability
         ticker, status = row['ticker'], row['status']
         subject = labels.get(ticker, ticker)
         if status != 'COMPLETE':
-            reason = _omission(status)
+            reason = _omission(status, modern=modern)
             if clarify_scopes and (prior_limitations := _prior_limitation_lines(row)):
                 reason += ' · ' + ' · '.join(prior_limitations)
             limited[reason].append(subject)
@@ -228,7 +279,9 @@ def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=Fal
         entry_reason = projection.get('entry_reason')
         reason = _ENTRY_REASONS.get(entry_reason)
         action = row.get('action_class')
-        conditions = _conditions(row, clarify_paths=clarify_scopes)
+        conditions = _conditions(row, clarify_paths=clarify_scopes, merge_common=modern)
+        if modern and (limitation := _method_limitation(row)):
+            method_notes[limitation].append(subject)
         if entry_reason == 'CURRENT_PRICE_RISK_REWARD_CONDITIONAL' and any(
             line.startswith('지지 진입 가정 RR2 ') for line in conditions
         ):
@@ -257,19 +310,26 @@ def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=Fal
                 risk = thesis_risk
             waiting['신규 회피', risk].append(subject)
         elif economic == 'WAIT':
-            economic_reason = _ECONOMIC_LIMITS.get(review.get('archive_outcome'))
+            economic_reason = item.economic_reason if modern else _ECONOMIC_LIMITS.get(review.get('archive_outcome'))
             if not economic_reason and review.get('selection_limits'):
                 economic_reason = next((text for flag, text in (
                     ('BUSINESS_GATE', '기업 근거 보강'), ('CONFIDENCE_VETO', '확신 제한 근거 확인'),
                     ('VALUATION_UNRESOLVED', '가치평가 미확정'),
                 ) if flag in review['selection_limits']), None)
+            if modern and not economic_reason:
+                economic_reason = '경제 판단 근거 미확인 · 기준본 상세 참조'
+                if row.get('action'):
+                    economic_reason += ' · 기존 행동 조건 ' + row['action']
             condition = ' · '.join(filter(None, [economic_reason, reason, economic_scenario, *conditions]))
             waiting['매수 대기', condition or '기존 기업·가격 조건 충족 확인'].append(subject)
         elif economic != 'ATTRACTIVE':
             waiting['신규 판단', '구조화 매수 판단 미확인'].append(subject)
         holder = row.get('holder')
         if holder == 'HOLD':
-            held['기존 보유 판단'].append(subject)
+            if modern and item.holder_reason:
+                holder_risks.append(f'{subject} · 보유 유지 · {item.holder_reason}')
+            else:
+                held['기존 보유 판단'].append(subject)
         elif holder in {'REVIEW', 'REDUCE'}:
             label = '보유 재검토' if holder == 'REVIEW' else '보유 축소'
             risk = thesis_risk
@@ -285,6 +345,7 @@ def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=Fal
                    for line in _group_lines(label, {reason: tickers})]
     disposition.extend(holder_risks)
     disposition.extend(_group_lines('보유 유지', held))
+    disposition.extend(_group_lines('독립 방법 제한', method_notes))
     disposition.extend(_group_lines('제한', limited))
     disposition.extend(labels.get(item.row['ticker'], item.row['ticker']) + ' · ' + item.supplement
                        for item in stocks if item.supplement)
@@ -320,7 +381,7 @@ def _coverage_line(coverage, topic, denominator, *, clarify_scope=False):
 
 def render_opening_summary(market, window, base, sources, generated_at, *,
                            stocks, labels, changes, base_status, supplemented=0, compact=False,
-                           clarify_scopes=False):
+                           clarify_scopes=False, modern=False):
     country, zone, clock_name = ('한국', SEOUL, 'KST') if market == 'kr' else ('미국', NEW_YORK, 'ET')
     total = len(stocks)
     completed = sum(stock.row['status'] in {'COMPLETE', 'LEGACY', 'UNKNOWN_LIMIT'} for stock in stocks)
@@ -342,7 +403,7 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
         heading.append('대상·미발행 수 미확인')
 
     observations, disposition = _stock_lines(stocks, labels, current=base.is_current, full_risk=compact,
-                                            clarify_scopes=clarify_scopes)
+                                            clarify_scopes=clarify_scopes, modern=modern)
     if not base.is_current:
         observations.append('현재 적용할 본 분석 미확보 · 현재 신규 후보 확인 보류')
     statuses = [item.applicability for item in stocks if item.applicability and not item.synthetic_price]
@@ -374,7 +435,8 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
                         else '장전 공시·뉴스 추가 관측 미확보')
     sections = (
         ('시장 환경', market_environment_lines(market, window, base, sources,
-                                           as_of=min(window.collection_end, generated_at)), '적격 시장 관측 미확보'),
+                                           as_of=min(window.collection_end, generated_at),
+                                           modern=modern), '적격 시장 관측 미확보'),
         ('신규 투자자 관찰', observations, '관찰할 경제적 매력·장전 가격 조건 없음 또는 미확인'),
         ('매수 대기·회피와 보유 위험', disposition, '현재 적용 가능한 구조화 판단 미확보'),
         ('공시·뉴스 확인 사항', changes, changes_fallback),

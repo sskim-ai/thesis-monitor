@@ -54,7 +54,7 @@ def _regular_market(market, base):
                  if message['message_id'] == f'MARKET_{market.upper()}'), {})
 
 
-def _selected_observations(regular, sources, window, *, conflicts=None, not_after=None):
+def _selected_observations(regular, sources, window, *, conflicts=None, not_after=None, modern=False):
     candidates = {}
     # The collector admits completed night rows against its current session
     # mapping. A historical MARKET projection alone cannot replace that check.
@@ -100,6 +100,8 @@ def _selected_observations(regular, sources, window, *, conflicts=None, not_afte
         # Keep the conflict observable instead of silently selecting a number.
         dimensions = ('contract_code', 'currency', 'unit', 'price_basis',
                       'adjustment_basis', 'exchange', 'market_session')
+        if modern:
+            dimensions += ('previous_observed_date',)
         def basis_value(row, field):
             value = str(row[field]).strip().casefold()
             return str(_UNITS.get(value, value)).casefold() if field == 'unit' else value
@@ -210,11 +212,54 @@ def _regular_interpretation(message, session, market):
     return result
 
 
-def _conditions(etfs, expected, korea, macro, coverage):
+def _return_basis(row):
+    unit = _UNITS.get(str(row.get('unit', '')).casefold())
+    basis = row.get('price_basis')
+    adjustment = str(row.get('adjustment_basis') or '').casefold()
+    if (not basis and row.get('provider') == 'ohlcv_analyst' and row.get('series') in _ETFS
+            and unit == 'USD' and row.get('observation_origin') in _ORIGIN_ORDER):
+        # Legacy rows from the admitted regular/opening collectors predate this
+        # display field. Both paths bound adjusted=True: the regular receipt's
+        # adjusted_close and the opening _etf meta.adjusted check, respectively.
+        basis = 'adjusted_close'
+    if ((basis == 'adjusted_close' and adjustment in {'raw', 'unadjusted', 'unadjusted_close'})
+            or (basis == 'unadjusted_close' and adjustment in {'adjusted', 'adjusted_close'})):
+        return None
+    return (unit, basis) if unit and basis else None
+
+
+def _relative_lines(by_series):
+    lines = []
+    for subject, benchmark, label in (('SOXX', 'QQQ', '반도체'), ('IWM', 'SPY', '소형주'),
+                                       ('RSP', 'SPY', '동일가중')):
+        left, right = by_series.get(subject), by_series.get(benchmark)
+        if not left or not right:
+            continue
+        comparable = (
+            _comparison_date(left) is not None and _comparison_date(left) == _comparison_date(right)
+            and left['observed_date'] == right['observed_date']
+            and _return_basis(left) is not None and _return_basis(left) == _return_basis(right)
+            and all(_finite(row.get('change_pct')) for row in (left, right))
+            and all(not left.get(key) or not right.get(key) or left[key] == right[key]
+                    for key in ('currency', 'adjustment_basis', 'market_session'))
+        )
+        if not comparable:
+            lines.append(f'{subject}/{benchmark} 상대 비교 보류 · 비교일·단위·가격 기준 미일치 또는 미확인')
+            continue
+        spread = left['change_pct'] - right['change_pct']
+        relative = '상대 강세' if spread > 0 else '상대 약세' if spread < 0 else '동일 수익률'
+        lines.append(f'{label} {subject} vs {benchmark} {spread:+.2f}%p · {relative}'
+                     f" ({left['observed_date']} · {_comparison_date(left)} 대비 수익률 차이)")
+        if subject == 'SOXX':
+            lines.append(f'개장 후 반도체 {relative} 지속 여부와 기존 지지·저항·거래량 조건 재확인')
+    return lines
+
+
+def _conditions(etfs, expected, korea, macro, coverage, *, modern=False):
     by_series = {row['series']: row for row in etfs if _date(row['observed_date']) == expected}
     signs = {series: row['change_pct'] for series, row in by_series.items()
              if _finite(row.get('change_pct'))
-             and (not row.get('previous_observed_date') or _comparison_date(row))}
+             and (_comparison_date(row) or (not modern and not row.get('previous_observed_date')))}
     lines = []
     etf_checks = [row for row in coverage if row.get('series') in _ETFS and row.get('topic') == 'market']
     missing_series = [series for series in _ETFS if series not in by_series]
@@ -230,11 +275,14 @@ def _conditions(etfs, expected, korea, macro, coverage):
         etf_scope = '해당 완료장 ETF 자료·조회 범위 미확인'
     if missing := [series for series in ('SPY', 'QQQ') if series not in signs]:
         lines.append(f'{"·".join(missing)}의 해당 완료장 비교값 미확보 · 미국 시장 전반의 방향 확인 제한')
-    if signs and min(signs.values()) < 0 < max(signs.values()):
+    mixed = bool(signs and min(signs.values()) < 0 < max(signs.values()))
+    if mixed:
         up = '·'.join(series for series in _ETFS if signs.get(series, 0) > 0)
         down = '·'.join(series for series in _ETFS if signs.get(series, 0) < 0)
         lines.append(f'각 비교일 기준 {up} 상승과 {down} 하락이 엇갈림 · 개장 후 동반 움직임 확인')
-    elif ('QQQ' in signs and 'SOXX' in signs
+    if modern:
+        lines.extend(_relative_lines(by_series))
+    elif (not mixed and 'QQQ' in signs and 'SOXX' in signs
           and by_series['QQQ'].get('previous_observed_date') == by_series['SOXX'].get('previous_observed_date')
           and signs['QQQ'] != signs['SOXX']):
         relative = '높음' if signs['SOXX'] > signs['QQQ'] else '낮음'
@@ -252,16 +300,26 @@ def _conditions(etfs, expected, korea, macro, coverage):
     ):
         origin = ('장전 조회 관측' if all(row.get('observation_origin') == 'OPENING_HTTP'
                                         for row in (rate, credit)) else '저장·재사용 관측 포함')
-        lines.append('국채 금리와 하이일드 스프레드의 직전 관측 대비 방향이 엇갈림 · '
-                     + origin + ' · 추가 공표 여부 별도 확인')
+        if modern:
+            if (_comparison_date(rate) and _comparison_date(rate) == _comparison_date(credit)
+                    and _UNITS.get(str(rate.get('unit', '')).casefold()) == '%'
+                    and _UNITS.get(str(credit.get('unit', '')).casefold()) == '%'):
+                meaning = ('금리 부담 완화와 신용 스프레드 확대가 엇갈림' if rate['change_bp'] < 0
+                           else '금리 부담 확대와 신용 스프레드 축소가 엇갈림')
+                lines.append(f"미 국채 10년 {rate['change_bp']:+.1f}bp / 하이일드 스프레드 {credit['change_bp']:+.1f}bp · "
+                             f"{meaning} ({rate['observed_date']} · {_comparison_date(rate)} 대비) · "
+                             + origin + ' · 추가 공표 여부 별도 확인')
+        else:
+            lines.append('국채 금리와 하이일드 스프레드의 직전 관측 대비 방향이 엇갈림 · '
+                         + origin + ' · 추가 공표 여부 별도 확인')
     return [*lines, etf_scope]
 
 
-def market_environment_lines(market, window, base, sources, *, compact=False, as_of=None):
+def market_environment_lines(market, window, base, sources, *, compact=False, as_of=None, modern=False):
     """Return dated environment and limited observations mapped to the two sessions."""
     regular = _regular_market(market, base)
     conflicts = []
-    selected = _selected_observations(regular, sources, window, conflicts=conflicts, not_after=as_of)
+    selected = _selected_observations(regular, sources, window, conflicts=conflicts, not_after=as_of, modern=modern)
     dated = {series: row for (series, state), row in selected.items() if state == 'DATED'}
     etfs = [dated[series] for series in _ETFS if series in dated]
     korea = [dated[series] for series in _KR_INDICES if series in dated]
@@ -273,9 +331,10 @@ def market_environment_lines(market, window, base, sources, *, compact=False, as
         lines = [line if line.startswith('본 분석 해석 참고 (') else
                  f'본 분석 해석 참고 ({base.session}) · {line.removesuffix(" · 본 분석 기준")}'
                  for line in lines]
-    lines.extend(f'{row["series"]} {row["observed_date"]} · 계약·통화·가격 기준 상충으로 수치 선택 보류'
+    conflict_label = '계약·통화·가격·비교일 기준' if modern else '계약·통화·가격 기준'
+    lines.extend(f'{row["series"]} {row["observed_date"]} · {conflict_label} 상충으로 수치 선택 보류'
                  for row in conflicts)
-    lines.extend(_conditions(etfs, expected, korea if market == 'us' else (), macro, sources['coverage']))
+    lines.extend(_conditions(etfs, expected, korea if market == 'us' else (), macro, sources['coverage'], modern=modern))
     for rows, label in (
         (etfs, '미국 완료장 ETF'),
         (korea, '한국 완료장 참고' if market == 'us' and compact else

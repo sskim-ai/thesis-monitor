@@ -450,34 +450,54 @@ def _find(cache_directory, request, cutoff, evidence, accept):
 
 
 def prepare_kis_night(*, as_of, cache_directory, settings=None,
-                      token_store=None, evidence='PROVIDER_RETAINED', network_allowed=True):
-    """Freeze slots after checking, and pinning, the eligible original files."""
+                      token_store=None, evidence='PROVIDER_RETAINED', network_allowed=True,
+                      master_reuse_until=None):
+    """Freeze slots after checking, and pinning, the eligible original files.
+
+    The optional horizon applies when quotes need network collection. Complete
+    cache plans retain as_of admission; callers opting in must collect that
+    cache-only path at as_of, as the opening collector already does.
+    """
 
     as_of = _clock(as_of)
+    master_until = _clock(master_reuse_until) if master_reuse_until is not None else as_of
+    if master_until < as_of:
+        raise ValueError('KIS_NIGHT_CUTOFF_BEFORE_PLAN')
     if evidence not in EVIDENCE:
         raise ValueError('KIS_NIGHT_EVIDENCE_CLASS_INVALID')
     target = map_latest_completed_kis_night_session(as_of)
     if target is None:
         return NightPlan(as_of, None, (), {}, evidence)
-    cached, contracts = _find(cache_directory, _master_request(), as_of, evidence,
-                              lambda receipt, raw, _: _contracts(receipt, raw, target, as_of))
-    cache_keys = {'master': cached} if cached else {}
-    missing = []
-    for slot in _quote_slots():
-        product = slot.partition(':')[0]
-        if cached and product not in contracts:
-            continue
-        if cached:
-            contract = contracts[product]
-            request = _quote_request(slot, target, contract)
-            found, _ = _find(cache_directory, request, as_of, evidence,
-                             lambda receipt, raw, relative: _normalize(
-                                 request, receipt, raw, contract, target, as_of, relative))
-            if found:
-                cache_keys[slot] = found
+    def cached_plan(master_cutoff):
+        # The receipt fence and session/quote clocks remain as_of. Only master
+        # lifetime is checked through the caller's already established cutoff.
+        cached, contracts = _find(cache_directory, _master_request(), as_of, evidence,
+            lambda receipt, raw, _: _contracts(receipt, raw, target, master_cutoff))
+        cache_keys = {'master': cached} if cached else {}
+        missing = []
+        for slot in _quote_slots():
+            product = slot.partition(':')[0]
+            if cached and product not in contracts:
                 continue
-        if network_allowed and cache_directory is not None:
-            missing.append(slot)
+            if cached:
+                contract = contracts[product]
+                request = _quote_request(slot, target, contract)
+                found, _ = _find(cache_directory, request, as_of, evidence,
+                    lambda receipt, raw, relative: _normalize(
+                        request, receipt, raw, contract, target, as_of, relative))
+                if found:
+                    cache_keys[slot] = found
+                    continue
+            if network_allowed and cache_directory is not None:
+                missing.append(slot)
+        return cached, cache_keys, missing
+
+    cached, cache_keys, missing = cached_plan(as_of)
+    if missing and cached and master_until != as_of:
+        # Opening's complete cache has no send and collects at as_of. For a
+        # network plan, reselect before freezing slots; a refreshed master may
+        # roll the contract, so old quote pins must not follow it implicitly.
+        cached, cache_keys, missing = cached_plan(master_until)
     if missing and (not token_store or not token_store.valid(_credentials(settings), as_of)):
         missing.insert(0, 'auth')
     if missing and not cached:

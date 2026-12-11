@@ -524,11 +524,12 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
 
 PREOPEN_COMPACT_V1 = 'PREOPEN_COMPACT_V1'
 PREOPEN_COMPACT_V2 = 'PREOPEN_COMPACT_V2'
+PREOPEN_COMPACT_V3 = 'PREOPEN_COMPACT_V3'
 
 
 def render_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
                     presentation_version=None):
-    if presentation_version in {PREOPEN_COMPACT_V1, PREOPEN_COMPACT_V2}:
+    if presentation_version in {PREOPEN_COMPACT_V1, PREOPEN_COMPACT_V2, PREOPEN_COMPACT_V3}:
         from app.services.preopen_compact import render_compact_briefing
         return render_compact_briefing(market, window, base, sources, generated_at,
                                        effective=effective, roster=roster,

@@ -535,7 +535,8 @@ async def _etf(client, series, expected, settings, *, timeout):
     observation = normalize_market_observation(payload, symbol=series, source_url='', completed_only=True)
     if observation is None or observation.observed_at.date() != expected:
         raise ValueError('preopen_market_completed_session_mismatch')
-    return _market_row(observation, 'ohlcv_analyst', source_ref=sha256_bytes(response.content))
+    return dict(_market_row(observation, 'ohlcv_analyst', source_ref=sha256_bytes(response.content)),
+                price_basis='adjusted_close')
 
 
 async def _macro(provider, series, zone, clock):
@@ -703,7 +704,8 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         cache = kis_night_cache_path(run_roots, settings)
         evidence = 'PROVIDER_RETAINED' if transport is None else 'SYNTHETIC'
         plan = prepare_kis_night(as_of=started, cache_directory=cache, settings=settings,
-            token_store=token_store, evidence=evidence, network_allowed=network and cache is not None)
+            token_store=token_store, evidence=evidence, network_allowed=network and cache is not None,
+            master_reuse_until=cutoff if network else started)
         if network and plan.slots:
             # Authentication bypasses general HTTP capture. This collector retains
             # its original quote bodies and emits the physical attempt ledger.

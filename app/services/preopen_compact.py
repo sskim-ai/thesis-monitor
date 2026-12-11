@@ -14,7 +14,7 @@ from app.services.preopen_applicability import assess_stock, confirmed_material_
 from app.services.preopen_market_summary import market_environment_lines
 from app.services.preopen_retained_kis import SYNTHETIC
 from app.services.preopen_summary import (
-    OpeningSummaryStock, _conditions, _omission, _prior_limitation_lines,
+    OpeningSummaryStock, _conditions, _method_limitation, _omission, _prior_limitation_lines,
     opening_stock_labels, render_opening_summary,
 )
 from app.services.price_structure_v3_renderer_service import _price_display
@@ -71,7 +71,7 @@ def _display_rows(base, effective, roster):
     return tuple(result), 'VERIFIED_LOOKUP_ROSTER'
 
 
-def _accepted_sections(row, detail):
+def _accepted_sections(row, detail, *, modern=False):
     """Return complete, literal paragraph fields only from a bound stock message."""
     if (not detail or detail.get('summary_row') != row
             or detail.get('content_sha256') != digest(detail.get('text', ''))):
@@ -88,7 +88,25 @@ def _accepted_sections(row, detail):
         paragraph, end, _ = text.partition(marker)[2].partition('\n기준가격: ')
         if paragraph.strip() and end and '\n\n' not in paragraph:
             found['holder'] = paragraph.strip()
+    if modern and 'holder' not in found:
+        marker = '\n기업 기준 보유 판단: ' + str(row.get('holder')) + '\n'
+        if text.count(marker) == 1:
+            paragraph, end, _ = text.partition(marker)[2].partition('\n판단 균형:')
+            if paragraph.strip() and end and '\n\n' not in paragraph:
+                found['holder'] = paragraph.strip()
     return found
+
+
+def _accepted_context(row, summary):
+    """Read fields already bound by the saved/effective Summary consumer."""
+    binding = (summary or {}).get('summary_binding') or {}
+    if row not in binding.get('rows', ()):
+        return {}
+    context = ((binding.get('regular_context') or {}).get('stocks') or {}).get(row['ticker']) or {}
+    return {name: item['text'] for name in ('economic_reason', 'holder_reason')
+            if isinstance(item := context.get(name), dict)
+            and isinstance(item.get('text'), str) and item['text'].strip()
+            and item.get('path') and item.get('refs')}
 
 
 def _risk_lines(row, accepted):
@@ -106,11 +124,11 @@ def _risk_lines(row, accepted):
     return lines
 
 
-def _price_conditions(row, *, clarify_paths=False):
+def _price_conditions(row, *, clarify_paths=False, merge_common=False):
     projection = row.get('preopen') or {}
     current = projection.get('current_scenario') or {}
     currency = projection.get('currency')
-    lines = list(_conditions(row, clarify_paths=clarify_paths))
+    lines = list(_conditions(row, clarify_paths=clarify_paths, merge_common=merge_common))
     target = number(current.get('target'))
     if currency and current.get('target_basis') and target is not None and target > 0:
         line = '기준가 시나리오 적격 저항 ' + _price_display(target, currency)
@@ -177,7 +195,53 @@ def _detail_reference(row, detail, *, clarify_scope=False):
     return '기존 저장 문안 참조 · 완료된 기업·가격 판단은 미확보'
 
 
-def _collection_lines(sources):
+def _night_collection_lines(sources):
+    proof = sources.get('night_futures') or {}
+    if not proof:
+        return []
+    lines = []
+    count = proof.get('physical_http')
+    lines.append(f'야간선물 신규 HTTP 조회 {count}회' if type(count) is int and count >= 0
+                 else '야간선물 신규 HTTP 조회 횟수 미확인')
+    labels = {
+        'KIS_MASTER_STALE_OR_POST_CUTOFF': '마스터 유효기간 또는 조회 마감 조건 미충족',
+        'KIS_NIGHT_CONTRACT_UNAVAILABLE': '적격 계약 미확보',
+        'KIS_NIGHT_CREDENTIALS_OR_CONTRACTS_UNAVAILABLE': '자격정보 또는 계약 미확보',
+        'KIS_NIGHT_CREDENTIALS_UNAVAILABLE': '자격정보 미확보',
+        'KIS_NIGHT_AUTH_UNAVAILABLE': '인증 결과 미확보',
+        'NOT_DISPATCHED_DEADLINE': '마감 도달로 미조회',
+        'NOT_DISPATCHED_PROVIDER_STOP': '공급자 중단 응답 이후 미조회',
+        'NOT_DISPATCHED_APPROVAL_DENIED': '기존 실행 허용 범위에서 미조회',
+        'NO_FROZEN_REQUEST': '이번 수집 계획에 조회 없음',
+        'KIS_NIGHT_RECEIVED_AFTER_CUTOFF': '응답이 수집 마감 이후 도착',
+        'HTTP_FAILURE': 'HTTP 응답 실패',
+        'TRANSPORT_FAILURE': '전송 실패',
+    }
+    attempted = {row.get('slot'): row for row in proof.get('attempts', ()) if isinstance(row, dict)}
+    groups = defaultdict(list)
+    coverage = proof.get('coverage') or {}
+    def order(slot):
+        product, _, period = slot.partition(':')
+        return ({'master': 0, 'auth': 1}.get(slot, 2), product,
+                {'D': 0, 'W': 1, 'M': 2}.get(period, 3))
+    for slot in sorted(coverage, key=order):
+        reason = coverage[slot]
+        if reason in {'CAPTURED', 'REUSED_ORIGINAL', 'AUTHENTICATED_MEMORY_ONLY'}:
+            continue
+        subject = {'master': '마스터', 'auth': '인증 단계'}.get(slot, slot.replace('KOSPI200', '코스피200')
+                  .replace('KOSDAQ150', '코스닥150').replace(':D', ' 일봉').replace(':W', ' 주봉').replace(':M', ' 월봉'))
+        label = labels.get(reason, '응답·자료 기준 미충족 (' + str(reason) + ')')
+        attempt = attempted.get(slot)
+        if attempt and type(attempt.get('http_status')) is int:
+            label += f" · HTTP {attempt['http_status']}"
+        elif not attempt and reason not in {'REUSED_ORIGINAL', 'KIS_MASTER_STALE_OR_POST_CUTOFF'}:
+            label += ' · 신규 요청 미전송'
+        groups[label].append(subject)
+    lines.extend('야간선물 · ' + '·'.join(subjects) + ' · ' + reason for reason, subjects in groups.items())
+    return lines
+
+
+def _collection_lines(sources, *, modern=False):
     """Describe captured calls and their absence without turning unknown into zero."""
     report = sources.get('collection_report') or {}
     execution = sources.get('execution_report') or {}
@@ -202,6 +266,8 @@ def _collection_lines(sources):
         lines.append('공시·뉴스 조회 명단 미확보로 미조회')
     if report.get('market_read_policy') == 'RETAINED_KR_MARKET_ONLY':
         lines.append('미국 장전 시장 자료·한국 야간선물은 보존 원문 사용 · 개별 공시·뉴스 확인 범위는 별도 표시')
+    if modern:
+        lines.extend(_night_collection_lines(sources))
     return lines
 
 
@@ -213,7 +279,8 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     )
 
     zone, clock_name, country = (SEOUL, 'KST', '한국') if market == 'kr' else (NEW_YORK, 'ET', '미국')
-    clarify = presentation_version == 'PREOPEN_COMPACT_V2'
+    modern = presentation_version == 'PREOPEN_COMPACT_V3'
+    clarify = presentation_version in {'PREOPEN_COMPACT_V2', 'PREOPEN_COMPACT_V3'}
     rows, universe = _display_rows(base, effective, roster)
     labels = opening_stock_labels(market, rows, roster)
     original_base = {message['message_id']: message for message in base.messages}
@@ -247,13 +314,15 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         synthetic = bool(result.price.confirmed and quote and quote.get('evidence_class') == SYNTHETIC)
         price_line = _price_line(result.price, zone, clock_name) if result.price.confirmed else None
         supplement = _supplement_line(supplements[ticker], base, zone, clock_name) if ticker in supplements else None
-        accepted = _accepted_sections(row, originals.get(ticker))
+        accepted = _accepted_sections(row, originals.get(ticker), modern=modern)
+        context = _accepted_context(row, originals.get(summary_id)) if modern else {}
+        holder_reason = context.get('holder_reason') or accepted.get('holder')
         summary_stocks.append(OpeningSummaryStock(row, result, price_line, synthetic, supplement,
-                                                 accepted.get('holder')))
+                                                 holder_reason, context.get('economic_reason')))
         heading = [f'[{country} 장전 종목] {labels.get(ticker, ticker)} · {window.opening_session}',
                    f'기준본 {base.session or "미확보"} · {selected_label}']
         if row.get('status') != 'COMPLETE':
-            heading.append('본 분석 상태 · ' + _omission(row.get('status', 'NO_BASE_ANALYSIS')))
+            heading.append('본 분석 상태 · ' + _omission(row.get('status', 'NO_BASE_ANALYSIS'), modern=modern))
         else:
             decisions = [label + ' ' + row[key] for key, label in (
                 ('overall', '종합'), ('economic', '신규'), ('holder', '보유')) if row.get(key)]
@@ -266,14 +335,18 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         prior = []
         if accepted.get('thesis'):
             prior.append('기존 기업 논지 · ' + accepted['thesis'])
-        if accepted.get('holder'):
-            prior.append('기존 보유 논지 · ' + accepted['holder'])
+        if context.get('economic_reason'):
+            prior.append('기존 경제 판단 근거 · ' + context['economic_reason'])
+        if holder_reason:
+            prior.append('기존 보유 논지 · ' + holder_reason)
         prior.extend(_risk_lines(row, accepted))
         if clarify:
             prior.extend(_prior_limitation_lines(row))
+        if modern and (limitation := _method_limitation(row)):
+            prior.append('독립 방법 제한 · ' + limitation)
         if row.get('action'):
             prior.append('기존 신규 조건 · ' + row['action'])
-        if conditions := _price_conditions(row, clarify_paths=clarify):
+        if conditions := _price_conditions(row, clarify_paths=clarify, merge_common=modern):
             prior.append('기존 가격 조건 · ' + ' · '.join(conditions))
         update = ['장전 확인 · ' + _coverage_state(result.state, by_ticker[ticker], clarify_scope=clarify),
                   '오늘 · ' + result.action]
@@ -300,10 +373,10 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         header.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {clock_name}')
     header.append(f'종목 범위 {len(rows)}개 · ' + ('검증된 종목 명단' if universe == 'VERIFIED_LOOKUP_ROSTER'
                                                 else '기준본 명단 참고 · 현재 조회 명단 미확인'))
-    market_lines = market_environment_lines(market, window, base, sources, compact=True, as_of=cutoff)
+    market_lines = market_environment_lines(market, window, base, sources, compact=True, as_of=cutoff, modern=modern)
     actual_prices = sum(stock.applicability.price.confirmed and not stock.synthetic_price for stock in summary_stocks)
     checks = [f'장전 실제 가격 확인 {actual_prices}/{len(rows)}종목' if actual_prices else '장전 실제 주식 가격 미확보']
-    checks.extend(_collection_lines(sources))
+    checks.extend(_collection_lines(sources, modern=modern))
     if news := _news_coverage_line(sources['coverage'], clarify_scope=clarify):
         checks.append(news)
     else:
@@ -317,7 +390,7 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     summary = render_opening_summary(market, window, base, sources, generated_at, stocks=summary_stocks,
         labels=labels, changes=changes, base_status=_STATUS_LABELS.get(selected_status, '미확보'),
         supplemented=effective.metadata['rendered_completed'] if effective else 0,
-        compact=True, clarify_scopes=clarify)
+        compact=True, clarify_scopes=clarify, modern=modern)
 
     def message(message_id, sections):
         original = original_base.get(message_id)

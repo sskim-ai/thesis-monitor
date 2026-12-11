@@ -86,7 +86,7 @@ def test_shared_source_port_compiles_declared_plan_and_preserves_summary_scope(t
     from app.services import selected_source_preparation as preparation
     from app.services import canonical_source_inputs, canonical_source_composition, scoped_monitoring_research
     from app.services.exact_research_admission import PURPOSE
-    from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V6
+    from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V7
     cohort = plan_for(3, 'us').cohort
     owner = SimpleNamespace(close=lambda: None)
     stock_inputs = {t: {'fresh_financial_binding': {'financial_inputs': {},
@@ -115,7 +115,7 @@ def test_shared_source_port_compiles_declared_plan_and_preserves_summary_scope(t
     assert child.plan.topology == INTEGRATED and child.plan.execution_profile == SOL_62_HIGH_V1.contract
     assert [s.stage for s in child.plan.slots] == ['MARKET', BUSINESS, BUSINESS, DECISION, DECISION, DECISION]
     assert child.include_summary is not independent
-    assert child.summary_presentation_version == (None if independent else REGULAR_ACTION_SUMMARY_V6)
+    assert child.summary_presentation_version == (None if independent else REGULAR_ACTION_SUMMARY_V7)
     assert len(prepared) == 1
 
 
