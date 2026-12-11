@@ -44,6 +44,14 @@ class IntegratedMonitoringSession(ProductionMonitoringSession):
         state['failed_batches'] = sorted(self._failed_batches, key=str)
         return digest(state)
 
+    def capture(self, stage_name, spec, context, schema, prompt):
+        if stage_name == 'market':
+            from app.services.integrated_market_guidance import prompt_guidance
+            # New generation prose only; retain the existing Source, schema,
+            # reference scopes and acceptance owner, including breadth limits.
+            prompt += '\n' + prompt_guidance()
+        return super().capture(stage_name, spec, context, schema, prompt)
+
     def _capture_integrated(self, stage, spec, context, schema, prompt):
         self._verify_native_source()
         if stage == BUSINESS:

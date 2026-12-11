@@ -14,7 +14,7 @@ from app.services.night_futures import night_comparison_label
 from app.services.regular_summary_presentation import (
     REGULAR_ACTION_SUMMARY as REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
     REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5,
-    REGULAR_ACTION_SUMMARY_V6,
+    REGULAR_ACTION_SUMMARY_V6, REGULAR_ACTION_SUMMARY_V7,
     REGULAR_ACTION_SUMMARIES,
 )
 from app.services.unified_snapshot_contract import digest
@@ -587,7 +587,7 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
             row = dict(ticker=ticker,status=status,omission_sha256=digest(omitted[ticker]))
             if presentation_version in {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
                                          REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5,
-                                         REGULAR_ACTION_SUMMARY_V6}:
+                                         REGULAR_ACTION_SUMMARY_V6, REGULAR_ACTION_SUMMARY_V7}:
                 for key in ('attempts', 'retry_not_attempted'):
                     if key in omitted[ticker]:
                         row[key] = omitted[ticker][key]
@@ -618,6 +618,11 @@ def summary_message(*, market,generation,subjects,messages,omitted,completed,cut
         if (not market_message or market_message['message_id'] != 'MARKET_' + market.upper()
                 or market_message['generation_id'] != generation):
             raise ValueError('regular_summary_market_binding_drift')
+        if presentation_version == REGULAR_ACTION_SUMMARY_V7:
+            from app.services.regular_summary_presentation import bind_v7_detail_quotes
+            # These already accepted, plan-bound display lines add no numeric
+            # authority and do not rewrite the original per-stock Summary rows.
+            regular_context = bind_v7_detail_quotes(regular_context, messages)
         binding.update(presentation_version=presentation_version, regular_context=regular_context,
                        regular_market_plan_sha256=market_message['plan_sha256'])
         text = render_regular_summary(market=market, completed=completed, cutoff=cutoff, rows=rows,

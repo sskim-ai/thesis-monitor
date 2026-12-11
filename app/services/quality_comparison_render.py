@@ -153,7 +153,7 @@ def _detail(record, reader, ticker, *, include_summary):
 def _summary(record, reader, messages):
     from app.services.monitoring_summary import summary_message, telegram_message_parts, verify_summary_message
     from app.services.preopen_roster import roster_projection
-    from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY_V6, project_regular_summary
+    from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY_V7, project_regular_summary
 
     snapshot, terminal, binding = record["snapshot"], record["terminal"], record["child_binding"]
     subjects = list(record["proof"]["subjects"])
@@ -185,7 +185,7 @@ def _summary(record, reader, messages):
     roster = roster_projection(snapshot, digest(snapshot))
     context = project_regular_summary(market=binding["market"], generation=binding["run_id"],
         subjects=subjects, roster=roster, market_decision=market_rows[0]["output"],
-        cores=cores, decisions=decisions, b2_rows=b2_output["rows"], presentation_version=REGULAR_ACTION_SUMMARY_V6)
+        cores=cores, decisions=decisions, b2_rows=b2_output["rows"], presentation_version=REGULAR_ACTION_SUMMARY_V7)
     original_summary, = [m for m in terminal["messages"] if m["message_id"] == "SUMMARY_" + binding["market"].upper()]
     completed = original_summary["summary_binding"]["completed"]
     by_id = {m["message_id"]: m for m in messages}
@@ -194,15 +194,15 @@ def _summary(record, reader, messages):
     omitted = b2_output.get("unissued", {})
     message = summary_message(market=binding["market"], generation=binding["run_id"], subjects=subjects,
         messages=details, omitted=omitted, completed=completed, cutoff=binding["cutoff"],
-        market_message=market_message, presentation_version=REGULAR_ACTION_SUMMARY_V6, regular_context=context)
+        market_message=market_message, presentation_version=REGULAR_ACTION_SUMMARY_V7, regular_context=context)
     message.update(NO_SEND=True, snapshot_sha256=digest(snapshot))
     message["telegram_parts"] = telegram_message_parts(message)
     verify_summary_message(messages=[market_message, message, *details], market=binding["market"],
         subjects=subjects, omitted=omitted, expected_cutoff=binding["cutoff"],
         expected_generation=binding["run_id"], expected_completed=completed,
-        expected_presentation=REGULAR_ACTION_SUMMARY_V6)
-    return message, dict(status="RENDERED_SUMMARY_V6_FROM_ORIGINAL_ACCEPTANCES",
-        presentation_version=REGULAR_ACTION_SUMMARY_V6,
+        expected_presentation=REGULAR_ACTION_SUMMARY_V7)
+    return message, dict(status="RENDERED_SUMMARY_V7_FROM_ORIGINAL_ACCEPTANCES",
+        presentation_version=REGULAR_ACTION_SUMMARY_V7,
         full_original_cohort=True, newly_added_model_guidance_applied=False)
 
 

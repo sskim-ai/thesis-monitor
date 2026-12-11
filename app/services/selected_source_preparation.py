@@ -114,8 +114,8 @@ def prepare_child(*,root,frozen,outcome,policy,registration_owner,kis_plan=None,
         from app.services.analysis_execution_policy import is_modern_sol_profile
         summary_version = REGULAR_ACTION_SUMMARY
         if is_modern_sol_profile(execution_profile):
-            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V6
-            summary_version = REGULAR_ACTION_SUMMARY_V6
+            from app.services.monitoring_summary import REGULAR_ACTION_SUMMARY_V7
+            summary_version = REGULAR_ACTION_SUMMARY_V7
         child=MarketResearchChild(compile_model_plan(cohort,topology=analysis_topology,
             batch_local_dependencies=batch_local_dependencies,core_timeout_retry_mode=core_timeout_retry_mode,
             execution_profile=execution_profile),owner,

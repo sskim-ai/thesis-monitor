@@ -523,3 +523,317 @@ def render_v6(*, market, completed, cutoff, rows, context, market_message, omiss
             '방법 근거 발췌의 전체 사유·반대 근거·재평가 조건은 종목 상세에 보존합니다.',
             '무효화선은 참고선이며 완료봉 확인·갭에 따라 실제 실행 가격과 손실이 달라질 수 있습니다.'))
     return '\n'.join(lines)
+
+
+# V7 is a separate presentation. The V1--V6 functions above are intentionally
+# unchanged so retained readback reconstructs the originally accepted bytes.
+_V7_CURRENT_REASONS = {
+    **_CURRENT_REASON_LABELS,
+    'SECURITY_CLASS_DIMENSIONS_UNRESOLVED': '주식 종류별 기준 미확정',
+    'ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING': '동일 주식 기준 연간·연속 4분기 미확보',
+    'COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED': '보통주·우선주 자본 귀속 미확정',
+    'SAME_INSTANT_OUTSTANDING_COMMON_SHARES_UNPROVEN': '동일 시점 보통주수 미확정',
+    'UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING': '비조정종가·공시기간 가격 근거 미확보',
+    'DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION': '예탁증권·기초주식 환산 근거 미확보',
+}
+_V7_VALUATION_LABELS = {'SUPPORTIVE': '지지', 'NEUTRAL': '중립', 'BURDENSOME': '부담',
+                        'UNRESOLVED': '미확정', 'UNKNOWN': '근거 미확인'}
+
+
+def _valuation_state_v7(stock):
+    accepted = stock.get('valuation_state') or {}
+    state = accepted.get('state')
+    return state if state in _V7_VALUATION_LABELS and accepted.get('refs') else 'UNKNOWN'
+
+
+def _current_inputs_v7(row):
+    """State current inputs without confusing source gaps and model decisions."""
+    if history_enabled(row):
+        # Retained legacy material keeps its historical and current dimensions.
+        return _historical_method_lines(row)
+    diagnostics = (row.get('price_review') or {}).get('current_denominator_diagnostics') or {}
+    names = {'QUALIFIED': '가용', 'NONPOSITIVE': '비양수', 'MISSING': '미확보',
+             'BASIS_UNRESOLVED': '기준 미확정'}
+    parts = []
+    for family, name in (('PER', 'EPS'), ('PBR', 'BPS')):
+        item = diagnostics.get(family) or {}
+        status = item.get('status')
+        facts = [names.get(status, str(status) if status else '미관측')]
+        facts.extend(_V7_CURRENT_REASONS.get(code, code) for code in item.get('current_reasons', ()))
+        if item.get('quote_comparable') is False:
+            facts.append('현재 가격·주식 기준 비교 제한')
+        parts.append(name + ' ' + ' · '.join(dict.fromkeys(facts)))
+    return ['공시 분모 · ' + ' / '.join(parts)]
+
+
+def _methods_v7(row):
+    method = row.get('economic_method') or {}
+    review = row.get('price_review') or {}
+    result = []
+    if method.get('candidate') or review.get('candidate'):
+        result.append('조건부 가치 · ' + _method_line(row, method_coverage=True))
+    statuses = []
+    for item in method.get('method_review_audit', ()):
+        name = {'FY1_EPS_MULTIPLE': 'FY1 이익법', 'BOOK_VALUE_MULTIPLE': '장부가법'}.get(item.get('method_id'))
+        if name is None:
+            continue
+        state = item.get('state')
+        label = _METHOD_STATE_LABELS.get(state, '검토 상태 미확인')
+        if state == 'SOURCE_UNAVAILABLE':
+            label = '적격 EPS 미확보' if item['method_id'] == 'FY1_EPS_MULTIPLE' else '적격 BPS 미확보'
+        text = name + ' ' + label
+        if state == 'PROPOSAL_EXCLUDED' and item.get('reasons'):
+            text += ' (' + ' · '.join(dict.fromkeys(item['reasons'])) + ')'
+        statuses.append(text)
+    if statuses:
+        result.append('독립 방법 · ' + ' / '.join(statuses))
+    elif not result:
+        result.append('독립 방법 · 검토 상태 미관측 · 상세 참조')
+    return result
+
+
+def _price_v7(value, currency):
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value <= 0:
+        return None
+    from app.services.price_structure_v3_renderer_service import _price_display
+    return _price_display(value, currency) if currency in {'USD', 'KRW'} else None
+
+
+def _prices_v7(row):
+    """Format existing P/I/T/RR owners; choose and calculate no new number."""
+    projection = row.get('preopen') or {}
+    current = projection.get('current_scenario') or {}
+    hypothetical = projection.get('support_scenario') or {}
+    currency = projection.get('currency')
+    frames = {'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}
+    reasons = {'ACTIVE_RESISTANCE_OVERLAP': '기준가격이 활성 저항과 중첩',
+               'SUPPORT_RESISTANCE_OVERLAP': '가정 지지와 저항이 중첩',
+               'INTERMEDIATE_ROLE_UNCONFIRMED': '중간 장벽 역할 미확정'}
+    parts = [_text(row.get('technical'))]
+    if row.get('entry_quality') == 'BLOCKED':
+        parts.append('지지 구조 재검토')
+    else:
+        if row.get('support') not in {None, '', '미산출', '구조 재검토'}:
+            parts.append('관찰 지지 ' + row['support'])
+        stop = _price_v7(current.get('stop'), currency)
+        if stop and current.get('stop_ref'):
+            frame = frames.get(current.get('stop_timeframe'))
+            parts.append('무효화 ' + stop + (f' ({frame} 완료봉)' if frame else ''))
+        elif row.get('invalidation'):
+            parts.append(row['invalidation'])
+        target = _price_v7(current.get('target'), currency)
+        if target and current.get('target_basis'):
+            frame = frames.get(current['target_basis'].get('timeframe'))
+            parts.append('기준 시나리오 저항 ' + target + (f' ({frame})' if frame else ''))
+        else:
+            parts.append('기준 시나리오 저항 미확보')
+        rr = row.get('rr')
+        if rr not in {None, '', '미산출', '구조 재검토'}:
+            parts.append('기준가격 RR ' + rr)
+        else:
+            reason = current.get('reason')
+            parts.append('기준가격 RR 미산출' + (' (' + reasons.get(reason, reason) + ')' if reason else ''))
+        if row.get('rr2') not in {None, '', '미산출', '구조 재검토'}:
+            parts.append('지지 진입 가정 RR≥2 구간 ' + row['rr2'])
+        elif hypothetical.get('reason'):
+            reason = hypothetical['reason']
+            parts.append('지지 진입 가정 RR≥2 구간 미산출 (' + reasons.get(reason, reason) + ')')
+    result = ['가격 조건 · ' + ' · '.join(filter(None, parts))]
+    current_barrier = current.get('possible_barrier_basis') or {}
+    support_barrier = hypothetical.get('blocker_basis') or {}
+
+    def barrier(basis):
+        low, high = (_price_v7(basis.get(key), currency) for key in ('zone_low', 'zone_high'))
+        if not low or not high:
+            return None
+        frame = frames.get(basis.get('timeframe'))
+        return (frame + ' ' if frame else '') + low + '–' + high
+
+    def same_barrier():
+        # A missing zone ID or a support overlap is not an equality proof.
+        keys = ('zone_id', 'timeframe', 'source', 'role_basis', 'zone_low', 'zone_high')
+        return (bool(current_barrier.get('zone_id')) and bool(current_barrier.get('anchor_refs'))
+                and hypothetical.get('overlap') is False
+                and all(current_barrier.get(k) == support_barrier.get(k) for k in keys)
+                and all(current_barrier.get(k, projection.get(k)) == support_barrier.get(k, projection.get(k))
+                        for k in ('currency', 'price_basis'))
+                and set(current_barrier.get('anchor_refs', ())) == set(support_barrier.get('anchor_refs', ())))
+
+    current_text, support_text = barrier(current_barrier), barrier(support_barrier)
+    if current_text and support_text and same_barrier():
+        label = '두 진입 경로 공통 중간 장벽 '
+        result.append(label + current_text + (' · 역할 미확정'
+            if current_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED' else ''))
+    else:
+        if current_text:
+            result.append('기준가격 경로 중간 장벽 ' + current_text + (' · 역할 미확정'
+                if current_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED' else ''))
+        if support_text:
+            result.append('지지 접근 가정 ' + ('중첩 저항 ' if hypothetical.get('overlap') else '중간 장벽 ')
+                + support_text + (' · 지지와 중첩' if hypothetical.get('overlap') else ' · 역할 미확정'
+                if support_barrier.get('role_basis') == 'ROLE_TRANSITION_UNCONFIRMED' else ''))
+    obstacle = row.get('current_obstacle') or {}
+    if obstacle.get('text') and obstacle.get('numeric_registry_keys') and obstacle.get('source_hashes'):
+        result.append(obstacle['text'])
+    result.extend(dict.fromkeys((row.get('entry_observations') or {}).get('lines', ())))
+    return result
+
+
+def _remaining_exact_sentences(value, already_shown):
+    """Remove identical complete sentences only, never paraphrase a risk."""
+    text = _text(value)
+    sentences = re.split(r'(?<=[.!?。！？])\s+', text)
+    known = {part for shown in already_shown for part in re.split(r'(?<=[.!?。！？])\s+', _text(shown))}
+    return ' '.join(part for part in sentences if not (part in known and part.endswith(('.', '!', '?', '。', '！', '？'))))
+
+
+def _metric_lines_v7(quotes):
+    """Print an identical provenance suffix once, with its exact metric scope.
+
+    Retain the full accepted lines in the binding. Only a shared terminal set
+    of complete delimiter-separated fields can move to the common line; each
+    metric value and its own provider/period field stay beside the metric.
+    """
+    lines = [quote['text'] for quote in quotes]
+    eligible = [(index, line.split(' · ')) for index, line in enumerate(lines)
+                if len(line.split(' · ')) > 2]
+    if len(eligible) < 2:
+        return lines
+    count = 0
+    while (all(len(parts) > count + 2 for _, parts in eligible)
+           and len({parts[-1 - count] for _, parts in eligible}) == 1):
+        count += 1
+    if not count:
+        return lines
+    labels = []
+    for index, parts in eligible:
+        labels.append(parts[0].partition(':')[0])
+        lines[index] = ' · '.join(parts[:-count])
+    common = ' · '.join(eligible[0][1][-count:])
+    lines.append('·'.join(labels) + ' 공통 자료 기준 · ' + common)
+    return lines
+
+
+def _pending_v7(row, omission_labels):
+    status = row['status']
+    if status in omission_labels:
+        return omission_labels[status]
+    for suffix, label in (('_UNISSUED_TIMEOUT', '시간 초과'), ('_NOT_ATTEMPTED_DEADLINE', '마감으로 미시도'),
+                          ('_NOT_ATTEMPTED_BUDGET', '계획 한도로 미시도')):
+        if status.endswith(suffix):
+            return status.removesuffix(suffix) + ' · ' + label
+    return status
+
+
+def render_v7(*, market, completed, cutoff, rows, context, market_message, omission_labels):
+    """Decision-first view of immutable accepted economic and holder arguments."""
+    stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
+    done = [row for row in rows if row['status'] == 'COMPLETE']
+    limited = [row for row in rows if row['status'] == 'UNKNOWN_LIMIT']
+    pending = [row for row in rows if row['status'] not in {'COMPLETE', 'UNKNOWN_LIMIT'}]
+    names, stocks = context['names'], context['stocks']
+    lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
+        f'기준 완료장 {completed} · 분석 기준일 {stamp} KST',
+        f'일반 분석 완료 {len(done)} · 제한 분석 {len(limited)} · 미발행 {len(pending)} / 전체 {len(rows)}',
+        *_coverage_lines(done), '']
+    view = context['market_view']
+    lines.append('시장 · ' + _MARKET_REGIME[view['regime']])
+    for key, label in (('breadth', '시장 범위'), ('leadership', '업종'), ('caution', '금융 여건')):
+        quote = view.get(key)
+        if quote and quote.get('text'):
+            lines.append(label + ' · ' + quote['text'])
+    if not view.get('caution') and (dated := _dated_check(market, completed, market_message)):
+        lines.append(dated)
+    if nights := market_message.get('completed_kr_night_summary'):
+        lines.append(f"한국 완료 야간 {nights[0]['date']} · 계약별 비교는 시장 상세 참조")
+    lines.extend(market_message.get('kis_night_missing', ()))
+    lines.extend(('', '신규·보유 인덱스'))
+    counts = {state: sum(_valuation_state_v7(stocks.get(row['ticker']) or {}) == state for row in done)
+              for state in _V7_VALUATION_LABELS}
+    labels = [f'{_V7_VALUATION_LABELS[state]} {counts[state]}'
+              for state in ('SUPPORTIVE', 'NEUTRAL', 'BURDENSOME', 'UNRESOLVED')]
+    if counts['UNKNOWN']:
+        labels.append(f"근거 미확인 {counts['UNKNOWN']}")
+    lines.append('경제 상태 · ' + ' · '.join(labels))
+    actions = {state: sum(row['economic'] == state for row in done) for state in ('ATTRACTIVE', 'WAIT', 'AVOID')}
+    lines.append('신규 판단 · ' + ' · '.join(f'{state} {count}' for state, count in actions.items()))
+    action_names = {'REVIEW_NOW': '신규 검토', 'CONDITIONAL': '조건부 진입', 'WAIT': '진입 대기', 'AVOID': '신규 회피'}
+    holder_names = {'HOLD': '보유 유지', 'REVIEW': '보유 재검토', 'REDUCE': '보유 축소'}
+    groups = {}
+    for row in done:
+        state = _valuation_state_v7(stocks.get(row['ticker']) or {})
+        groups.setdefault((state, row['economic'], row['action_class'], row['holder']), []).append(row['ticker'])
+    for (state, new_buyer, action, holder), tickers in groups.items():
+        labels = (f'경제 {_V7_VALUATION_LABELS[state]}', f'신규 {new_buyer}',
+                  action_names.get(action, action), holder_names.get(holder, holder))
+        lines.append(' / '.join(labels) + f' {len(tickers)} · ' + ', '.join(tickers))
+    lines.append('Overall은 기업 방향이며 신규 진입·보유 판단과 별도입니다.')
+    for row in done:
+        stock = stocks.get(row['ticker']) or {}
+        projection = row.get('preopen') or {}
+        basis = {'adjusted_close': '조정종가', 'unadjusted_close': '비조정종가',
+                 'regular_close': '정규장 종가'}.get(projection.get('price_basis'))
+        price_label = row['price'] + (f" · {projection.get('close_session') or completed} {basis}" if basis else '')
+        state = _valuation_state_v7(stock)
+        lines.extend(('', f"{_label(row, names)} · {price_label}",
+            f"Overall {row['overall']} · 경제 {_V7_VALUATION_LABELS[state]} · 신규 {row['economic']} · 보유 {row['holder']}",
+            '행동 · ' + _text(row['action']).removeprefix('신규 ')))
+        reason = (stock.get('economic_reason') or {}).get('text')
+        if reason:
+            lines.append('경제 판단 · ' + reason)
+        if business := _lead(stock.get('business'), 230):
+            if business not in (reason or ''):
+                lines.append('사업 근거 · ' + business)
+        metrics = [metric for metric in row.get('valuation_metrics', ())
+            if isinstance(metric, dict) and metric.get('display') and metric.get('evidence_ref')
+            and metric.get('registry_sha256') and metric.get('source_fact_sha256')]
+        quotes = stock.get('valuation_lines') or []
+        if quotes:
+            lines.extend(_metric_lines_v7(quotes))
+            # Provider lines above do not suppress a distinct official multiple.
+            lines.extend(_registered_metric_lines([m for m in metrics if m.get('source_kind') == 'OFFICIAL_CURRENT_MULTIPLE']))
+        else:
+            lines.extend(_registered_metric_lines(metrics))
+        if row.get('fper_basis') and not any(item['text'].startswith('fPER(FY1):') for item in quotes):
+            lines.append(row['fper_basis'])
+        lines.extend(_current_inputs_v7(row))
+        lines.extend(_methods_v7(row))
+        lines.extend(_prices_v7(row))
+        holder = (stock.get('holder_reason') or {}).get('text')
+        if holder:
+            lines.append('보유 판단 · ' + holder)
+        elif row.get('holder'):
+            lines.append('보유 판단 근거 · 수락 문안 연결 미확인 · 상세 참조')
+        risks = stock.get('material_risks') or ([stock['holder_risk']] if stock.get('holder_risk') else [])
+        shown = [reason or '', holder or '']
+        for risk in risks:
+            if text := _remaining_exact_sentences(risk['text'], shown):
+                lines.append('중요 위험 · ' + text)
+                shown.append(text)
+        if limits := _technical_limits(row):
+            lines.append('자료 제한 · ' + limits)
+        if row.get('financial_limitation'):
+            from app.services.financial_limitation_presentation import limitation_lines
+            lines.extend(limitation_lines(row['financial_limitation'], compact=True))
+        if projection.get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
+            lines.append('완료 종가 미확보 · 가격 비교 제한')
+    for group, title in ((limited, '제한 분석'), (pending, '미발행')):
+        if group:
+            lines.extend(('', title))
+        for row in group:
+            label = ('판단 자료 부족 (OBSERVE) · 신규·보유 판단 미확정'
+                if row['status'] == 'UNKNOWN_LIMIT' else _pending_v7(row, omission_labels))
+            lines.append(_label(row, names) + ' — ' + label)
+            if row.get('financial_limitation'):
+                from app.services.financial_limitation_presentation import limitation_lines
+                lines.extend(limitation_lines(row['financial_limitation'], compact=True))
+            if row.get('retry_not_attempted'):
+                lines.append('남은 재시도 · ' + row['retry_not_attempted'])
+            if partial := context.get('partials', {}).get(row['ticker']):
+                lines.append(partial['accepted_stage'] + ' 보존 논리 뷰 · 최종 종목 판단 미완료')
+    if done:
+        missing = sum(((row.get('preopen') or {}).get('economics') or {}).get('price') is None for row in done)
+        lines.extend(('', f'경제적 선호가격 미채택 {missing}/{len(done)}종목 · 기술 지지·RR 조건과 별개',
+            '방법별 전체 가정·반대 근거·제외 기록과 상세 계산은 원래 종목 문안에 보존합니다.',
+            '무효화선은 완료봉 기준 참고선이며 실제 실행가격·손실은 갭 등에 따라 달라집니다.'))
+    return '\n'.join(lines)

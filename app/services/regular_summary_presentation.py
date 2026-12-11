@@ -12,11 +12,12 @@ REGULAR_ACTION_SUMMARY_V3 = 'regular-action-summary-v3'
 REGULAR_ACTION_SUMMARY_V4 = 'regular-action-summary-v4'
 REGULAR_ACTION_SUMMARY_V5 = 'regular-action-summary-v5'
 REGULAR_ACTION_SUMMARY_V6 = 'regular-action-summary-v6'
+REGULAR_ACTION_SUMMARY_V7 = 'regular-action-summary-v7'
 REGULAR_ACTION_SUMMARIES = {REGULAR_ACTION_SUMMARY, REGULAR_ACTION_SUMMARY_V2,
                             REGULAR_ACTION_SUMMARY_V3, REGULAR_ACTION_SUMMARY_V4,
-                            REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6}
+                            REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6, REGULAR_ACTION_SUMMARY_V7}
 _QUALITY_PRESENTATIONS = {REGULAR_ACTION_SUMMARY_V2, REGULAR_ACTION_SUMMARY_V3,
-                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6}
+                         REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6, REGULAR_ACTION_SUMMARY_V7}
 _MARKET_REGIME = {
     'BROAD_RISK_ON': '시장 전반 위험 선호', 'NARROW_LEADERSHIP': '일부 업종 주도',
     'MIXED': '방향 혼재', 'BROAD_RISK_OFF': '시장 전반 위험 회피', 'DATA_INSUFFICIENT': '판단 자료 부족',
@@ -125,11 +126,13 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
         if (security.get('ticker') == ticker and security.get('canonical_company_id')
                 and security.get('canonical_security_id') and (name := _text(security.get('company_name')))):
             names[ticker] = dict(name=name, security_id=security['canonical_security_id'])
-    refs = (*market_decision.get('supporting_refs', ()), *market_decision.get('contradicting_refs', ()))
+    market_refs = (*market_decision.get('supporting_refs', ()), *market_decision.get('contradicting_refs', ()))
     market_view = dict(regime=market_decision['regime'], decision_sha256=digest(market_decision),
-        breadth=_quote(market_decision.get('breadth_state'), 'MARKET/breadth_state', refs, 156),
+        breadth=_quote(market_decision.get('breadth_state'), 'MARKET/breadth_state', market_refs,
+                       None if presentation_version == REGULAR_ACTION_SUMMARY_V7 else 156),
         caution=_quote(market_decision.get('rates_or_macro_context'), 'MARKET/rates_or_macro_context',
-                       market_decision.get('macro_context_refs', ()), 140))
+                       market_decision.get('macro_context_refs', ()),
+                       None if presentation_version == REGULAR_ACTION_SUMMARY_V7 else 140))
     # When the cohort grows, keep the accepted action/condition lines and refer to detail
     # rather than chopping a rationale mid-statement to fit a transport target.
     quality = presentation_version in _QUALITY_PRESENTATIONS
@@ -137,16 +140,41 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
     stocks = {ticker: _stock_context(ticker, cores.get(ticker, {}), decisions.get(ticker, {}), b2_rows[ticker], limit,
                                     quality=quality,
                                     investor_conditions=presentation_version == REGULAR_ACTION_SUMMARY_V3,
-                                    complete_risk=presentation_version == REGULAR_ACTION_SUMMARY_V6)
+                                    complete_risk=presentation_version in {REGULAR_ACTION_SUMMARY_V6, REGULAR_ACTION_SUMMARY_V7})
               for ticker in subjects if ticker in b2_rows}
-    if presentation_version in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6}:
+    if presentation_version in {REGULAR_ACTION_SUMMARY_V4, REGULAR_ACTION_SUMMARY_V5, REGULAR_ACTION_SUMMARY_V6, REGULAR_ACTION_SUMMARY_V7}:
         for ticker, stock in stocks.items():
             accepted = (b2_rows[ticker].get('result', {}).get('output') or {}).get('new_buyer_shadow') or {}
             valuation = accepted.get('valuation_context') or {}
             refs = (*valuation.get('valuation_evidence_refs', ()),
                     *valuation.get('business_evidence_refs', ()), *accepted.get('reason_evidence_refs', ()))
             stock['economic_reason'] = _quote(accepted.get('economic_reason'),
-                f'B2/{ticker}/output/new_buyer_shadow/economic_reason', refs, 600)
+                f'B2/{ticker}/output/new_buyer_shadow/economic_reason', refs,
+                None if presentation_version == REGULAR_ACTION_SUMMARY_V7 else 600)
+            if presentation_version == REGULAR_ACTION_SUMMARY_V7:
+                # row.economic is the accepted new_buyer action. Preserve the
+                # distinct accepted valuation context in this new view only.
+                state_refs = (*valuation.get('valuation_evidence_refs', ()),
+                              *valuation.get('business_evidence_refs', ()))
+                if proof := valuation.get('all_metrics_unusable_proof_ref'):
+                    state_refs += (proof,)
+                state = valuation.get('state')
+                stock['valuation_state'] = (dict(state=state,
+                    path=f'B2/{ticker}/output/new_buyer_shadow/valuation_context/state',
+                    refs=list(dict.fromkeys(state_refs)), authority=valuation.get('authority'))
+                    if state in {'SUPPORTIVE', 'NEUTRAL', 'BURDENSOME', 'UNRESOLVED'} and state_refs else None)
+    if presentation_version == REGULAR_ACTION_SUMMARY_V7:
+        # Whole accepted reasons are bounded by their model contract. A display
+        # length target must not remove the holder alternatives or macro risk.
+        for ticker, stock in stocks.items():
+            decision = decisions.get(ticker) or {}
+            stock['holder_reason'] = _quote(decision.get('holder_reason'),
+                f'B/decisions/{ticker}/holder_axis/holder_reason',
+                (*decision.get('holder_reason_evidence_refs', ()),
+                 *(decision.get('business_reason_refs') or {}).get('holder', ()),
+                 *decision.get('holder_valuation_refs', ())), None)
+        market_view['leadership'] = _quote(market_decision.get('leadership'),
+                                           'MARKET/leadership', market_refs, None)
     result = dict(market=market, generation=generation, roster_sha256=roster['sha256'], names=names,
                   market_view=market_view, stocks=stocks)
     if quality:
@@ -210,6 +238,62 @@ def supplement_regular_context(context, completed):
         partial = result['partials'].pop(ticker, None)
         if partial is not None:
             result['stocks'][ticker] = dict(business=partial['business'], holder_risk=None, economic_check=None)
+    return result
+
+
+def bind_v7_detail_quotes(context, messages):
+    """Reuse accepted display text, including provider-native US forward P/E.
+
+    US forward ratios can be display-eligible in the detailed plan while their
+    generic numeric registry row is audit-only. Reusing the accepted line keeps
+    that distinction; it does not promote a registry field to prose or derive
+    an EPS. The existing Summary binding still owns the complete stock rows.
+    """
+    from copy import deepcopy
+
+    if context.get('projection_version') != REGULAR_ACTION_SUMMARY_V7:
+        return context
+    result = deepcopy(context)
+    # Reconstruct these display-only quotes on every readback; a retained quote
+    # is never a replacement for its accepted detailed message.
+    for stock in result['stocks'].values():
+        stock.pop('valuation_lines', None)
+        if (stock.get('holder_reason') or {}).get('path', '').startswith('DETAIL/'):
+            stock.pop('holder_reason', None)
+    for message in messages:
+        ticker = message.get('message_id')
+        row = message.get('summary_row') or {}
+        text = message.get('text')
+        if (ticker not in result['stocks'] or row.get('status') != 'COMPLETE'
+                or row.get('ticker') != ticker or not isinstance(text, str)
+                or message.get('generation_id') != result['generation']
+                or not message.get('plan_sha256')
+                or row.get('plan_sha256') != message['plan_sha256']
+                or message.get('content_sha256') != digest(text)):
+            continue
+        stock = result['stocks'][ticker]
+        lines = text.splitlines()
+        quotes = []
+        # Exact labels are already produced by the existing detailed renderer.
+        # Ambiguous repeated labels are not silently resolved by this view.
+        for label in ('PER:', 'PBR:', 'fPER(FY1):'):
+            matches = [(index, line) for index, line in enumerate(lines) if line.startswith(label)]
+            if len(matches) != 1:
+                continue
+            index, line = matches[0]
+            quotes.append(dict(text=line, path=f'DETAIL/{ticker}/lines/{index}',
+                parent_plan_sha256=message['plan_sha256'],
+                parent_content_sha256=message['content_sha256'],
+                source_kind='ACCEPTED_DETAIL_DISPLAY'))
+        stock['valuation_lines'] = quotes
+        if not stock.get('holder_reason'):
+            marker = '\n기업 기준 보유 판단: ' + str(row.get('holder')) + '\n'
+            if text.count(marker) == 1:
+                paragraph, end, _ = text.partition(marker)[2].partition('\n판단 균형:')
+                if end and paragraph.strip() and '\n\n' not in paragraph:
+                    stock['holder_reason'] = dict(text=paragraph.strip(),
+                        path=f'DETAIL/{ticker}/holder_reason', refs=[message['plan_sha256']],
+                        parent_content_sha256=message['content_sha256'])
     return result
 
 
@@ -336,6 +420,10 @@ def _action_line(row):
 
 
 def render_regular_summary(*, market, completed, cutoff, rows, context, market_message, omission_labels):
+    if context.get('projection_version') == REGULAR_ACTION_SUMMARY_V7:
+        from app.services.regular_summary_compact import render_v7
+        return render_v7(market=market, completed=completed, cutoff=cutoff, rows=rows,
+            context=context, market_message=market_message, omission_labels=omission_labels)
     if context.get('projection_version') == REGULAR_ACTION_SUMMARY_V6:
         from app.services.regular_summary_compact import render_v6
         return render_v6(market=market, completed=completed, cutoff=cutoff, rows=rows,

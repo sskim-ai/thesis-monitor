@@ -560,7 +560,7 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
         with _prepared_source(cfg, config, origin, deadline, configuration_sha256) as (_,owner,cohort,plan,approval):
             research = bool(row['proof'].get('exact_research_scope_sha256'))
             child = MarketResearchChild(plan,owner,include_summary=not research,
-                summary_presentation_version='regular-action-summary-v6' if not research else None)
+                summary_presentation_version='regular-action-summary-v7' if not research else None)
             campaign_maximum = roster_model_ceiling(selected,core_timeout_retry_mode=config.core_timeout_retry_mode,
                 retry_policy=config.model_execution_policy,topology=plan.topology,
                 execution_profile=profile)
