@@ -190,26 +190,29 @@ class ProductionRuntimeBridgeV1:
                         receipt[key]=getattr(exc,key)
                 if getattr(exc, 'confirmed_timeout', None) is not None and getattr(budget, 'split_core', False) and is_business(stage):
                     receipt['confirmed_timeout'] = exc.confirmed_timeout
-                # A locally reaped provider usage-limit is not a timeout or an
-                # unknown pending dispatch. Keep the original transport receipt.
+                # Close only a proved, reaped local failure; never retry it.
                 ledger = getattr(budget, 'run_ledger', None)
                 if (dynamic and isinstance(exc, ModelTransportError)
                         and ledger is not None and ledger.identity.get('quality_source')
                         and budget.plan.topology == INTEGRATED and not getattr(exc, 'confirmed_timeout', None)):
-                    from app.services.quality_comparison_failure import usage_limit_proof, USAGE_LIMIT
+                    from app.services.quality_comparison_failure import (
+                        pre_cli_failure_proof, usage_limit_proof, WORKER_PRE_CLI_REJECTED)
                     slot = scope['slot_scope']
                     attempt = budget.active_attempts.get(slot['slot_id'])
                     obs = receipt.get('execution_observation')
                     if attempt and obs:
-                        proof = usage_limit_proof(Path(self.model.runtime_root)/attempt['attempt_id'],
+                        inspect_failure = (pre_cli_failure_proof if str(exc) == WORKER_PRE_CLI_REJECTED
+                                           else usage_limit_proof)
+                        proof = inspect_failure(Path(self.model.runtime_root)/attempt['attempt_id'],
                             scope=slot, attempt=attempt, observation=obs)
                         if proof is not None:
                             receipt['local_failure'] = proof
                             durable_json(path/'receipt.json', receipt, exclusive=True)
-                            budget.record_local_usage_limit(slot['slot_id'], proof)
-                            error = ModelTransportError(USAGE_LIMIT)
-                            error.diagnosis = dict(classification=USAGE_LIMIT, provider_text_exported=False,
-                                remote_completion_and_billing='UNOBSERVED')
+                            budget.record_local_qc_failure(slot['slot_id'], proof)
+                            error = ModelTransportError(proof['classification'])
+                            error.diagnosis = dict(classification=proof['classification'], provider_text_exported=False,
+                                remote_completion_and_billing='UNOBSERVED',
+                                **{k: proof[k] for k in ('boundary', 'reason') if k in proof})
                             raise error from exc
             else:
                 if not isinstance(raw, bytes):

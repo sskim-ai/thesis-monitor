@@ -818,12 +818,12 @@ class SelectedRunLedger:
                 from app.services.model_execution_plan import _sha
                 s['model_outputs'][call['slot']] = _sha(v['model_output_sha256'])
             if failure := v.get('model_failure'):
-                from app.services.quality_comparison_failure import validate_usage_limit_proof
+                from app.services.quality_comparison_failure import validate_local_model_failure
                 if (not self.identity.get('quality_source') or call.get('kind') != 'MODEL'
                         or v['ok'] is not False or v.get('optional_unavailable') is not None
                         or (s.get('runtime') or {}).get('pending')):
                     raise ValueError('qc_local_failure_campaign_scope')
-                validate_usage_limit_proof(failure, call['slot_scope'], call['attempt'])
+                validate_local_model_failure(failure, call['slot_scope'], call['attempt'])
                 s.setdefault('local_model_failures', {})[v['key']] = failure
             optional = v.get('optional_unavailable')
             if optional is not None:

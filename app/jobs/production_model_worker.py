@@ -7,21 +7,38 @@ import sys
 from app.services.official_codex_shadow_transport_service import OfficialShadowError
 from app.services.official_codex_production_executor import invoke_official_bound
 from app.services.official_transport_input_preflight import PREFLIGHT_REJECT_EXIT, preflight_official_input
-from app.services.production_model_transport import SAVED_B2_CONTRACT, request_from_frame
+from app.services.production_model_transport import CONTRACT_V3, SAVED_B2_CONTRACT, request_from_frame
 from app.services.unified_run_artifacts import durable_bytes, sha256_bytes
 from app.services.unified_snapshot_contract import encoded
 
 
+def _reject_before_cli(frame, boundary, exc):
+    if frame.get('contract') != CONTRACT_V3:
+        return PREFLIGHT_REJECT_EXIT
+    from app.services.quality_comparison_failure import worker_pre_cli_receipt
+
+    receipt = worker_pre_cli_receipt(frame, boundary, exc)
+    if receipt is not None:
+        path = Path(frame["directory"])
+        durable_bytes(path / "transport-receipt.json", encoded(receipt) + b'\n', exclusive=True)
+    return PREFLIGHT_REJECT_EXIT
+
+
 def main():
     frame = json.loads(sys.stdin.buffer.read())
-    request = request_from_frame(frame)
+    try:
+        request = request_from_frame(frame)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        if frame.get('contract') != CONTRACT_V3:
+            raise
+        return _reject_before_cli(frame, 'WORKER_AUTHORIZATION', exc)
     path = Path(frame["directory"])
     binding = request.binding
     try:
         preflight_official_input(prompt=path / "approved-input/prompt.txt",
             schema=path / "approved-input/provider-wire-schema.json", cwd=path / "approved-input", request=request)
-    except (OfficialShadowError, ValueError):
-        return PREFLIGHT_REJECT_EXIT
+    except (OfficialShadowError, ValueError) as exc:
+        return _reject_before_cli(frame, 'INPUT_PREFLIGHT', exc)
     try:
         receipt = invoke_official_bound(codex_bin=str(binding.executable), prompt=path / "approved-input/prompt.txt",
             schema=path / "approved-input/provider-wire-schema.json", output=path / "raw-output.json",

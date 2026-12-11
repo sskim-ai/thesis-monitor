@@ -515,7 +515,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             raise
         return result
 
-    def record_local_usage_limit(self, slot_id, proof):
+    def record_local_qc_failure(self, slot_id, proof):
         """Settle the QC's local failed dispatch, preserving physical usage."""
         self._verify_plan()
         if (self.journal is None or self.run_ledger is None
@@ -523,7 +523,8 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
                 or slot_id not in self.run_intents or slot_id not in self.active_attempts):
             raise ValueError('qc_local_failure_requires_active_attempt')
         key = self.run_intents[slot_id]
-        if self.run_ledger.state()['pending'] != key:
+        campaign = self.run_ledger.state()
+        if campaign['pending'] != key or (campaign.get('runtime') or {}).get('pending'):
             raise ValueError('qc_local_failure_campaign_pending_drift')
         self._journal_state('STOP', local_failure=proof)
         self.run_ledger.result(key, ok=False, model_failure=proof)
