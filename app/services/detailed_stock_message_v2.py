@@ -2,6 +2,7 @@
 from decimal import Decimal
 import re
 from typing import Literal
+from pydantic import model_serializer
 
 from app.services.detailed_stock_message_service import (
     DetailedStockMessagePlan, DetailedRow, _render_rows, _row, _source_number, detailed_render,
@@ -23,6 +24,9 @@ from app.services.entry_execution_context import (
 from app.services.filing_excerpt_display import ordinary_filing_quote, qualitative_filing_excerpt
 from app.services import decision_presentation
 from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
+from app.services.investor_display import (
+    AXIS_LABELS, DISPLAY_REVISION, NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
+)
 
 
 class DetailedStockMessagePlanV2(ContractModel):
@@ -33,6 +37,15 @@ class DetailedStockMessagePlanV2(ContractModel):
     authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV4 | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
+    display_revision: Literal['investor-clarity-20261211'] | None = None
+
+    @model_serializer(mode='wrap')
+    def _serialize_revision(self, handler):
+        value = handler(self)
+        if self.display_revision is None:
+            # The original serialized plan shape is part of archived readback.
+            value.pop('display_revision', None)
+        return value
 
 
 
@@ -387,7 +400,8 @@ def final_entry_action(output, model_input, assessment):
     return action
 
 
-def _entry_lines(output, model_input, entry_context, market, session, *, assessment=None):
+def _entry_lines(output, model_input, entry_context, market, session, *, assessment=None,
+                 investor_clarity=False):
     timing = output["timing_context"]
     result = assessment or _entry_assessment(model_input, timing, entry_context, market, session)
     technical = output.get('technical_assessment')
@@ -416,7 +430,8 @@ def _entry_lines(output, model_input, entry_context, market, session, *, assessm
         detail += '\n가격 확인 조건: 추가 확인 조건 미정'
     if result.failure_condition:
         detail += '\n구조 재검토 조건: ' + result.failure_condition
-    lines = [f"신규매수 근거: {reason}"]
+    reason_heading = AXIS_LABELS['new_buyer'] + ' 근거' if investor_clarity else '신규매수 근거'
+    lines = [f"{reason_heading}: {reason}"]
     refs = set(result.evidence_refs)
     if 'economic_reason' in output:
         valuation = output['valuation_context']
@@ -425,7 +440,10 @@ def _entry_lines(output, model_input, entry_context, market, session, *, assessm
         explanation = b2.economic_reason(output['economic_reason'], economic_refs | b2.historical_price_refs(model_input))
         label = {'SUPPORTIVE':'경제적 가격 지지','NEUTRAL':'중립','BURDENSOME':'가격 부담',
                  'UNRESOLVED':'적격 배수 자료 부족'}[valuation['state']]
-        lines.append(f'기업·가격 판단: {label} — {_sentence_lines(explanation)}')
+        if investor_clarity:
+            label = VALUATION_LABELS[valuation['state']]
+        heading = AXIS_LABELS['valuation'] if investor_clarity else '기업·가격 판단'
+        lines.append(f'{heading}: {label} — {_sentence_lines(explanation)}')
         refs.update(economic_refs)
         refs.update(output.get('provider_reference_refs', ()))
     lines.append(detail)
@@ -434,7 +452,8 @@ def _entry_lines(output, model_input, entry_context, market, session, *, assessm
         label = _technical_label(technical)
         lines.append(f'기술지표 판단: {label} — {_sentence_lines(explanation)}')
         refs.update(technical['evidence_refs'])
-    lines.append(f'최종 신규매수 행동: {action}')
+    action_heading = AXIS_LABELS['action'] if investor_clarity else '최종 신규매수 행동'
+    lines.append(f'{action_heading}: {action}')
     return tuple(lines), tuple(sorted(refs))
 
 
@@ -995,7 +1014,8 @@ def _candidate_denominator_period_line(candidate):
     return f"산출에 사용한 공시 {metric} 기간 {interval} · 공개 {period['publication_date']}"
 
 
-def _economic_price_lines(projection, *, compact=False, merge_summary_repeats=False):
+def _economic_price_lines(projection, *, compact=False, merge_summary_repeats=False,
+                          investor_clarity=False):
     from decimal import ROUND_FLOOR
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
@@ -1003,7 +1023,7 @@ def _economic_price_lines(projection, *, compact=False, merge_summary_repeats=Fa
     from app.services.integrated_valuation_policy import history_enabled, current_denominator_lines
     if not history_enabled(projection):
         return ([_official_value_line(row) for row in projection['official_values']]
-                + current_denominator_lines(projection))
+                + current_denominator_lines(projection, investor_clarity=investor_clarity))
 
     candidate = projection['candidate']
     methods = projection['methods']
@@ -1090,7 +1110,7 @@ def _business_reason_label(assessment):
             'UNRESOLVED': '사업 위험의 중요도 미확정'}.get(assessment.get('assessment'), '사업 판단 근거')
 
 
-def _historical_price_row(context, output, assessment, *, scenario_row=None):
+def _historical_price_row(context, output, assessment, *, scenario_row=None, investor_clarity=False):
     """Render only the exact frozen deterministic candidates, never model numbers."""
     historical = context.get('historical_price_context')
     projection = _economic_price_projection(context, output)
@@ -1111,7 +1131,7 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
         if projection is None:
             return None
         from app.services.integrated_valuation_policy import history_enabled
-        lines = _economic_price_lines(projection)
+        lines = _economic_price_lines(projection, investor_clarity=investor_clarity)
         if not lines:
             return None
         thesis = projection['business'] or {}
@@ -1165,7 +1185,7 @@ def _historical_price_row(context, output, assessment, *, scenario_row=None):
     if historical.get('provider_method_conflict'):
         lines.append('공급자 PER·PBR 참고 범위 상충 · 단일 가치 범위 미확정')
     if projection is not None:
-        lines.extend(_economic_price_lines(projection))
+        lines.extend(_economic_price_lines(projection, investor_clarity=investor_clarity))
     if selected is not None:
         used.append(selected)
         label = methods[selected['method_family']]
@@ -1236,7 +1256,7 @@ def _sentence_lines(text):
     return re.sub(r'(?<=[.!?]) (?=[^\s])', '\n', text) if len(text) > 240 else text
 
 
-def _cited_filing_rows(context, output, source):
+def _cited_filing_rows(context, output, source, *, investor_clarity=False):
     """Only show filing evidence used by the accepted economic judgment."""
     version = context.get('prompt_version', '')
     causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in version
@@ -1276,9 +1296,13 @@ def _cited_filing_rows(context, output, source):
             if (record.get('selection_version') != COVERAGE_VERSION or digest(record) != ref
                     or coverage != item['observation'].get('comparison_coverage')):
                 continue
-            text = display_comparison_coverage(coverage)
+            text = (comparison_limit_text(coverage) if investor_clarity
+                    else display_comparison_coverage(coverage))
+            if not text:
+                continue
             rows.append(_row('business', 'comparative-coverage-' + ref, text, facts=(ref,),
-                hashes=(ref, record['raw_artifact_sha256']), formatting='source-selection-coverage-v1'))
+                hashes=(ref, record['raw_artifact_sha256']),
+                formatting='investor-coverage-limits-v1' if investor_clarity else 'source-selection-coverage-v1'))
             continue
         if ref in comparative:
             table = record.get('comparison_table')
@@ -1400,13 +1424,24 @@ def _cited_filing_rows(context, output, source):
     return rows
 
 
-def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None, presentation_v2=False):
+def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None, presentation_v2=False,
+                   investor_clarity=False):
     score = decision["directional_buy_score"]
     if step2:
         from app.services.detailed_stock_message_service import reference_price_display
         quote = ('기준가격: '+reference_price_display(price.price,price.currency)
                  if price is not None and price.price is not None else '기준가격: 미확보')
         if presentation_v2:
+            if investor_clarity:
+                return '\n'.join([entry_lines[-1], quote,
+                    AXIS_LABELS['overall'] + ': ' + decision['overall_direction'],
+                    AXIS_LABELS['valuation'] + ': ' + VALUATION_LABELS[axes['valuation_judgment']],
+                    AXIS_LABELS['new_buyer'] + ': ' + NEW_BUYER_LABELS[axes['fundamental_attractiveness']],
+                    AXIS_LABELS['holder'] + ': ' + {'HOLDABLE': 'HOLD', 'REVIEW': 'REVIEW',
+                                                   'REDUCE': 'REDUCE'}[decision['holder']],
+                    decision['holder_reason'],
+                    f'판단 균형: BUY {score:.1f} : SELL {10-score:.1f} (상승 확률 아님)',
+                    '판단 확신도: ' + {'HIGH': '높음', 'MEDIUM': '중간', 'LOW': '낮음'}[decision['confidence']]])
             economic = {'ATTRACTIVE': '투자 매력 있음', 'WAIT': '조건 확인 대기',
                         'AVOID': '신규 노출 회피'}[axes['fundamental_attractiveness']]
             return '\n'.join([entry_lines[-1], quote,
@@ -1455,7 +1490,11 @@ def _method_scenario_row(context, output):
                     else 'accepted-independent-economic-method-v1'))
 
 
-def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization, entry_context=None):
+def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization, entry_context=None,
+                           display_revision=None):
+    if display_revision not in (None, DISPLAY_REVISION):
+        raise ValueError('detailed_display_revision_unknown')
+    investor_clarity = display_revision == DISPLAY_REVISION
     presentation = base
     if isinstance(base, KrForwardMessagePlan):
         render_kr(packet, base)
@@ -1497,16 +1536,17 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     price_session = _completed_price_session(packet, base, authorization.security_id)
     assessment = _entry_assessment(context, output['timing_context'], entry_context, packet.market, price_session)
     entry_lines, entry_refs = _entry_lines(output, context, entry_context, packet.market, price_session,
-                                         assessment=assessment)
+                                         assessment=assessment, investor_clarity=investor_clarity)
     step2 = context.get('step2_quality_version') == 1
     presentation_v2 = decision_presentation.enabled(context)
     text = _judgment_text(decision, axes, entry_lines, step2=step2, price=base.valuation,
-        presentation_v2=presentation_v2)
+        presentation_v2=presentation_v2, investor_clarity=investor_clarity)
     row = _row("judgment", "axes-v2", text,
         facts=tuple(sorted(set(output["reason_evidence_refs"] + output["active_risk_refs"]
             + output["valuation_context"]["valuation_evidence_refs"] + axes["entry_timing"]["evidence_refs"]) | set(entry_refs))),
         hashes=(base.acceptance_sha256, digest(b2_result), digest(authorization.model_dump(mode="json"))),
-        formatting="accepted-independent-b2-axes-v3" if presentation_v2 else "accepted-independent-b2-axes-v2")
+        formatting=('investor-independent-axes-v1' if investor_clarity else
+                    "accepted-independent-b2-axes-v3" if presentation_v2 else "accepted-independent-b2-axes-v2"))
     rows = (row, *(r for r in presentation.rows if r.section != "judgment"))
     from app.services.source_quality_presentation import verify as source_quality, presentation_lines
     quality = source_quality(context)
@@ -1516,14 +1556,15 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             rows += (_row('price', 'source-quality', '\n'.join(lines),
                 hashes=(quality['sha256'], digest(b2_request)), formatting=quality['contract']),)
     if step2:
-        rows += tuple(_cited_filing_rows(context, output, base.source_stock))
+        rows += tuple(_cited_filing_rows(context, output, base.source_stock, investor_clarity=investor_clarity))
         from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows
         rows += tuple(_row('business', row['key'], row['text'], facts=tuple(row['source_refs']),
             hashes=(row['sha256'], digest(b2_request)), formatting='dart-economic-derived-context-v1')
             for row in dart_economic_rows(context.get('economic_context', {})))
         # These are the exact accepted entry/economic lines, not a second model.
         for i, line in enumerate(entry_lines[:-1]):
-            section = 'valuation' if line.startswith(('신규매수 근거:', '기업·가격 판단:')) else 'price'
+            section = 'valuation' if line.startswith(('신규매수 근거:', '기업·가격 판단:',
+                AXIS_LABELS['new_buyer'] + ' 근거:', AXIS_LABELS['valuation'] + ':')) else 'price'
             rows += (_row(section, 'step2-entry-'+str(i), line, facts=tuple(entry_refs),
                 hashes=(digest(b2_result),digest(authorization.model_dump(mode='json'))),
                 formatting='accepted-independent-b2-axes-v2'),)
@@ -1554,7 +1595,8 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             facts=tuple(vintage['fact_refs']), hashes=tuple(vintage['hashes']),
             formatting='reported-fy1-filing-chronology-v1'),)
     from app.services.integrated_valuation_policy import history_enabled
-    historical = _historical_price_row(context, output, assessment, scenario_row=scenario_row)
+    historical = _historical_price_row(context, output, assessment, scenario_row=scenario_row,
+                                       investor_clarity=investor_clarity)
     if historical is not None:
         if 'valuation_method_owner' in context and not context.get('historical_price_context', {}).get('candidates'):
             # The historical path is unavailable, not every economic method.
@@ -1572,13 +1614,17 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         rows += (method,)
     binding = dict(base=presentation.acceptance_sha256, request=digest(b2_request), result=digest(b2_result),
         authorization=digest(authorization.model_dump(mode="json")), rows=[r.model_dump(mode="json") for r in rows])
+    if display_revision is not None:
+        binding['display_revision'] = display_revision
     return DetailedStockMessagePlanV2(base=presentation, b2_request=b2_request, b2_result=b2_result,
-        authorization=authorization, rows=rows, acceptance_sha256=digest(binding))
+        authorization=authorization, rows=rows, acceptance_sha256=digest(binding),
+        display_revision=display_revision)
 
 
 def render_detailed_v2(packet, plan, *, entry_context=None):
     expected = build_detailed_plan_v2(packet=packet, base=plan.base, b2_request=plan.b2_request,
-        b2_result=plan.b2_result, authorization=plan.authorization, entry_context=entry_context)
+        b2_result=plan.b2_result, authorization=plan.authorization, entry_context=entry_context,
+        display_revision=plan.display_revision)
     if expected != plan:
         raise ValueError("detailed_v2_plan_changed")
     model_input = canonical.semantic_input(plan.b2_request)
@@ -1602,6 +1648,8 @@ def render_detailed_v2(packet, plan, *, entry_context=None):
     base = plan.base.base if isinstance(plan.base, KrForwardMessagePlan) else plan.base
     result = {"text": text, "generation_id": base.execution_generation_id,
               "plan_sha256": plan.acceptance_sha256, "content_sha256": digest(text), "status": "PASS"}
+    if plan.display_revision is not None:
+        result['display_revision'] = plan.display_revision
     # Reviewed research wire profiles carry NO_SEND_RESEARCH. Keep
     # exact-type admission: an unknown subclass gains no render permission.
     if _sol_authorization(plan.authorization) or type(plan.authorization) is IntegratedDecisionRenderReceipt:

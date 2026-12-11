@@ -92,7 +92,7 @@ def current_only_projection(context):
     return result
 
 
-def current_denominator_lines(projection):
+def current_denominator_lines(projection, *, investor_clarity=False):
     """Describe today's actual denominator limits without history-gap wording."""
     result = []
     states = projection.get('current_denominator_diagnostics') or {}
@@ -109,7 +109,11 @@ def current_denominator_lines(projection):
         for reason in state.get('current_reasons') or ():
             # Preserve unknown current owner codes; never translate them into a
             # historical or company-quality assertion by guess.
-            facts.append(CURRENT_DENOMINATOR_REASON_LABELS.get(reason, reason))
+            if investor_clarity:
+                from app.services.investor_display import reason_label
+                facts.append(reason_label(reason))
+            else:
+                facts.append(CURRENT_DENOMINATOR_REASON_LABELS.get(reason, reason))
         if state.get('quote_comparable') is False:
             facts.append('현재 가격·주식 기준 비교 제한')
         if facts:

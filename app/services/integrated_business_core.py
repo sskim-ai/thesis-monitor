@@ -121,7 +121,7 @@ def classification_row_schema(context, *, claim_count=8):
     return {'anyOf': branches}
 
 
-def classification_input(session, ticker):
+def classification_input(session, ticker, *, include_reported_per_share=False):
     """Expose original non-price evidence before model-selected claims exist.
 
 The ordinary A preflight requires already accepted claims. Its source-only
@@ -144,7 +144,8 @@ preflight still runs on the model's actual claims during acceptance.
         raise ValueError('business_core_classification_input_price_or_visibility_leak')
     exclusions = {}
     filings = pre.pass_a_filing_context(data['view'], filtered, exclusions=exclusions,
-                                       prohibited_refs=prohibited)
+                                       prohibited_refs=prohibited,
+                                       include_reported_per_share=include_reported_per_share)
     permissions = chain['projection'].get('source_permissions', ())
     # The full owner projection keeps authoritative records in source_records;
     # the model projection exposes source_permissions as a list.
@@ -185,9 +186,13 @@ def build_request_parts(session, spec):
         context = deepcopy(session.prepared[ticker]['core_input'])
         context['authority'] = deepcopy(session.chains[ticker]['authority'])
         if context.get('economic_context'):
+            context['economic_context'] = pre.with_reported_per_share_context(
+                context['economic_context'], session.prepared[ticker]['view'])
             from app.services.decision_comparison_guidance import MARKER, VERSION
             context[MARKER] = VERSION
-        context['classification_input'] = classification_input(session, ticker)
+        context['classification_input'] = classification_input(session, ticker,
+            include_reported_per_share=context.get('economic_context', {}).get(
+                'reported_per_share_context_version') == pre.REPORTED_PER_SHARE_CONTEXT)
         contexts[ticker] = regular[ticker] = context
         classifications[ticker] = classification_row_schema(context['classification_input'])
         from app.services.integrated_investment_decision import prepare_business_valuation
@@ -278,7 +283,9 @@ owned by their existing functions.
     data = session.prepared[ticker]
     gate = pre.a_input(data['view'], session.catalogs[ticker], session.subjects[ticker],
         session.chains[ticker], data['source_authority'],
-        business_assessment=core.get('business_assessment'))
+        business_assessment=core.get('business_assessment'),
+        include_reported_per_share=context.get('economic_context', {}).get(
+            'reported_per_share_context_version') == pre.REPORTED_PER_SHARE_CONTEXT)
     durable_json(destination/'classification-input-validation.json', gate['receipt'], exclusive=True)
     if gate['receipt'].get('status') != 'PASS':
         reasons = set(gate['receipt'].get('denial_reason_counts', {}))

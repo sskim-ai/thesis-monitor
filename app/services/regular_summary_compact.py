@@ -76,7 +76,7 @@ def _method_reviews(row):
     return lines
 
 
-def _coverage_lines(rows):
+def _coverage_lines(rows, *, purpose_specific=False):
     """Count typed observations separately from completed model processing."""
     count = len(rows)
     if not count:
@@ -87,9 +87,13 @@ def _coverage_lines(rows):
                     and bool(p.get('close_ref')) and bool(p.get('close_session'))
                     for p in prices)
     denied = sum(p.get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE' for p in prices)
-    lines = [f'완료가격 확인 {confirmed}/{count} · 가격 사용 제한 {denied}/{count}'
+    label = '차트 기준가격 확인' if purpose_specific else '완료가격 확인'
+    restriction = '차트 가격 사용 제한' if purpose_specific else '가격 사용 제한'
+    lines = [f'{label} {confirmed}/{count} · {restriction} {denied}/{count}'
              + (f' · 가격 범위 미확인 {count - confirmed - denied}/{count}'
                 if confirmed + denied < count else '')]
+    if purpose_specific:
+        lines.extend(_official_comparison_coverage(rows))
     periods = [((row.get('source_quality') or {}).get('technical') or {}).get('periods')
                for row in rows]
     observed = [value for value in periods if value]
@@ -103,6 +107,40 @@ def _coverage_lines(rows):
     else:
         lines.append(f'기술지표 범위 미확인 {count}/{count} · 처리 완료와 자료 범위는 별도')
     return lines
+
+
+def _official_comparison_coverage(rows):
+    """Count the existing denominator and quote states without equating them.
+
+    A usable chart close does not approve an official multiple. Conversely a
+    quote conflict does not erase a qualified filing denominator.
+    """
+    result = []
+    total = len(rows)
+    for family, denominator in (('PER', 'EPS'), ('PBR', 'BPS')):
+        items = [((row.get('price_review') or {}).get('current_denominator_diagnostics') or {}).get(family) or {}
+                 for row in rows]
+        if not any(items):
+            continue
+        qualified = [item for item in items if item.get('status') == 'QUALIFIED']
+        comparable = sum(item.get('quote_comparable') is True for item in qualified)
+        restricted = sum(item.get('quote_comparable') is False for item in qualified)
+        quote_unknown = len(qualified) - comparable - restricted
+        parts = [f'공시 {family} · {denominator} 적격 {len(qualified)}/{total}',
+                 f'가격 비교 가능 {comparable} · 가격 비교 제한 {restricted}']
+        if quote_unknown:
+            parts.append(f'가격 비교 미확인 {quote_unknown}')
+        for status, label in (('BASIS_UNRESOLVED', '분모 기준 미확정'),
+                              ('MISSING', '분모 미확보'), ('NONPOSITIVE', '분모 비양수')):
+            count = sum(item.get('status') == status for item in items)
+            if count:
+                parts.append(f'{label} {count}')
+        unknown = sum(item.get('status') not in {'QUALIFIED', 'BASIS_UNRESOLVED', 'MISSING', 'NONPOSITIVE'}
+                      for item in items)
+        if unknown:
+            parts.append(f'분모 상태 미확인 {unknown}')
+        result.append(' · '.join(parts))
+    return result
 
 
 def _technical(row):
@@ -546,7 +584,7 @@ def _valuation_state_v7(stock):
     return state if state in _V7_VALUATION_LABELS and accepted.get('refs') else 'UNKNOWN'
 
 
-def _current_inputs_v7(row):
+def _current_inputs_v7(row, *, investor_clarity=False):
     """State current inputs without confusing source gaps and model decisions."""
     if history_enabled(row):
         # Retained legacy material keeps its historical and current dimensions.
@@ -559,7 +597,9 @@ def _current_inputs_v7(row):
         item = diagnostics.get(family) or {}
         status = item.get('status')
         facts = [names.get(status, str(status) if status else '미관측')]
-        facts.extend(_V7_CURRENT_REASONS.get(code, code) for code in item.get('current_reasons', ()))
+        from app.services.investor_display import reason_label
+        facts.extend(_V7_CURRENT_REASONS.get(code, reason_label(code) if investor_clarity else code)
+                     for code in item.get('current_reasons', ()))
         if item.get('quote_comparable') is False:
             facts.append('현재 가격·주식 기준 비교 제한')
         parts.append(name + ' ' + ' · '.join(dict.fromkeys(facts)))
@@ -599,7 +639,7 @@ def _price_v7(value, currency):
     return _price_display(value, currency) if currency in {'USD', 'KRW'} else None
 
 
-def _prices_v7(row):
+def _prices_v7(row, *, barrier_sensitivity=None):
     """Format existing P/I/T/RR owners; choose and calculate no new number."""
     projection = row.get('preopen') or {}
     current = projection.get('current_scenario') or {}
@@ -639,6 +679,10 @@ def _prices_v7(row):
             reason = hypothetical['reason']
             parts.append('지지 진입 가정 RR≥2 구간 미산출 (' + reasons.get(reason, reason) + ')')
     result = ['가격 조건 · ' + ' · '.join(filter(None, parts))]
+    if barrier_sensitivity:
+        # This exact line is rebound to the accepted detailed content upstream.
+        # No fallback calculation, target replacement or action authority.
+        result.append(barrier_sensitivity['text'])
     current_barrier = current.get('possible_barrier_basis') or {}
     support_barrier = hypothetical.get('blocker_basis') or {}
 
@@ -732,10 +776,13 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
     limited = [row for row in rows if row['status'] == 'UNKNOWN_LIMIT']
     pending = [row for row in rows if row['status'] not in {'COMPLETE', 'UNKNOWN_LIMIT'}]
     names, stocks = context['names'], context['stocks']
+    from app.services.investor_display import DISPLAY_REVISION, AXIS_LABELS, VALUATION_LABELS
+    clarity = context.get('market_view', {}).get('display_revision') == DISPLAY_REVISION
+    valuation_labels = {**_V7_VALUATION_LABELS, **VALUATION_LABELS} if clarity else _V7_VALUATION_LABELS
     lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
         f'기준 완료장 {completed} · 분석 기준일 {stamp} KST',
         f'일반 분석 완료 {len(done)} · 제한 분석 {len(limited)} · 미발행 {len(pending)} / 전체 {len(rows)}',
-        *_coverage_lines(done), '']
+        *_coverage_lines(done, purpose_specific=clarity), '']
     view = context['market_view']
     lines.append('시장 · ' + _MARKET_REGIME[view['regime']])
     for key, label in (('breadth', '시장 범위'), ('leadership', '업종'), ('caution', '금융 여건')):
@@ -750,24 +797,34 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
     lines.extend(('', '신규·보유 인덱스'))
     counts = {state: sum(_valuation_state_v7(stocks.get(row['ticker']) or {}) == state for row in done)
               for state in _V7_VALUATION_LABELS}
-    labels = [f'{_V7_VALUATION_LABELS[state]} {counts[state]}'
+    labels = [f'{valuation_labels[state]} {counts[state]}'
               for state in ('SUPPORTIVE', 'NEUTRAL', 'BURDENSOME', 'UNRESOLVED')]
     if counts['UNKNOWN']:
         labels.append(f"근거 미확인 {counts['UNKNOWN']}")
-    lines.append('경제 상태 · ' + ' · '.join(labels))
+    lines.append((AXIS_LABELS['valuation'] if clarity else '경제 상태') + ' · ' + ' · '.join(labels))
     actions = {state: sum(row['economic'] == state for row in done) for state in ('ATTRACTIVE', 'WAIT', 'AVOID')}
-    lines.append('신규 판단 · ' + ' · '.join(f'{state} {count}' for state, count in actions.items()))
+    lines.append((AXIS_LABELS['new_buyer'] if clarity else '신규 판단') + ' · '
+                 + ' · '.join(f'{state} {count}' for state, count in actions.items()))
     action_names = {'REVIEW_NOW': '신규 검토', 'CONDITIONAL': '조건부 진입', 'WAIT': '진입 대기', 'AVOID': '신규 회피'}
     holder_names = {'HOLD': '보유 유지', 'REVIEW': '보유 재검토', 'REDUCE': '보유 축소'}
+    if clarity:
+        execution_counts = {key: sum(row['action_class'] == key for row in done) for key in action_names}
+        lines.append(AXIS_LABELS['action'] + ' · ' + ' · '.join(
+            f'{action_names[key]} {count}' for key, count in execution_counts.items()))
     groups = {}
     for row in done:
         state = _valuation_state_v7(stocks.get(row['ticker']) or {})
         groups.setdefault((state, row['economic'], row['action_class'], row['holder']), []).append(row['ticker'])
     for (state, new_buyer, action, holder), tickers in groups.items():
-        labels = (f'경제 {_V7_VALUATION_LABELS[state]}', f'신규 {new_buyer}',
-                  action_names.get(action, action), holder_names.get(holder, holder))
+        labels = ((f"{AXIS_LABELS['valuation']} {valuation_labels[state]}",
+                   f"{AXIS_LABELS['new_buyer']} {new_buyer}",
+                   f"{AXIS_LABELS['action']} {action_names.get(action, action)}",
+                   f"{AXIS_LABELS['holder']} {holder_names.get(holder, holder)}")
+                  if clarity else (f'경제 {valuation_labels[state]}', f'신규 {new_buyer}',
+                                   action_names.get(action, action), holder_names.get(holder, holder)))
         lines.append(' / '.join(labels) + f' {len(tickers)} · ' + ', '.join(tickers))
-    lines.append('Overall은 기업 방향이며 신규 진입·보유 판단과 별도입니다.')
+    lines.append('기업 방향은 현재 가격 경제성·경제적 신규 매력·현재 진입 행동·기업 기준 보유와 별도입니다.'
+                 if clarity else 'Overall은 기업 방향이며 신규 진입·보유 판단과 별도입니다.')
     for row in done:
         stock = stocks.get(row['ticker']) or {}
         projection = row.get('preopen') or {}
@@ -775,9 +832,12 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
                  'regular_close': '정규장 종가'}.get(projection.get('price_basis'))
         price_label = row['price'] + (f" · {projection.get('close_session') or completed} {basis}" if basis else '')
         state = _valuation_state_v7(stock)
-        lines.extend(('', f"{_label(row, names)} · {price_label}",
-            f"Overall {row['overall']} · 경제 {_V7_VALUATION_LABELS[state]} · 신규 {row['economic']} · 보유 {row['holder']}",
-            '행동 · ' + _text(row['action']).removeprefix('신규 ')))
+        axes = (f"{AXIS_LABELS['overall']} {row['overall']} · {AXIS_LABELS['valuation']} {valuation_labels[state]}"
+                f" · {AXIS_LABELS['new_buyer']} {row['economic']} · {AXIS_LABELS['holder']} {row['holder']}"
+                if clarity else
+                f"Overall {row['overall']} · 경제 {valuation_labels[state]} · 신규 {row['economic']} · 보유 {row['holder']}")
+        lines.extend(('', f"{_label(row, names)} · {price_label}", axes,
+            (AXIS_LABELS['action'] if clarity else '행동') + ' · ' + _text(row['action']).removeprefix('신규 ')))
         reason = (stock.get('economic_reason') or {}).get('text')
         if reason:
             lines.append('경제 판단 · ' + reason)
@@ -796,9 +856,11 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
             lines.extend(_registered_metric_lines(metrics))
         if row.get('fper_basis') and not any(item['text'].startswith('fPER(FY1):') for item in quotes):
             lines.append(row['fper_basis'])
-        lines.extend(_current_inputs_v7(row))
+        if clarity and stock.get('price_basis_lines'):
+            lines.append(stock['price_basis_lines']['text'])
+        lines.extend(_current_inputs_v7(row, investor_clarity=clarity))
         lines.extend(_methods_v7(row))
-        lines.extend(_prices_v7(row))
+        lines.extend(_prices_v7(row, barrier_sensitivity=stock.get('barrier_sensitivity') if clarity else None))
         holder = (stock.get('holder_reason') or {}).get('text')
         if holder:
             lines.append('보유 판단 · ' + holder)

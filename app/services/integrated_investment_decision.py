@@ -230,7 +230,7 @@ def prepare_decision_context(session, ticker):
     ctx, entries, _ = pre.b_input(session.prepared[ticker]['view'], session.catalogs[ticker],
         session.subjects[ticker], session.chains[ticker], session.arows[ticker], cap,
         business_assessment=session.cores[ticker].get('business_assessment'),
-        current_diagnostic_details=True)
+        current_diagnostic_details=True, include_reported_per_share=True)
     ctx = current_only_projection(ctx)
     # Source transformations are verified against original catalogs first.
     # Policy selection then operates on a copied, explicitly reduced catalog.
