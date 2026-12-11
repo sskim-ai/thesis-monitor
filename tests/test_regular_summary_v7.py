@@ -154,8 +154,8 @@ def test_v7_missing_valuation_context_is_unknown_and_not_inferred_from_action():
     details, market, args = cohort(count=1, version=REGULAR_ACTION_SUMMARY_V7)
     details[0]['summary_row']['economic'] = 'WAIT'
     text = checked(details, market, args)['text']
-    assert '경제 상태 · 지지 0 · 중립 0 · 부담 0 · 미확정 0 · 근거 미확인 1' in text
-    assert '경제 근거 미확인 · 신규 WAIT' in text
+    assert '현재 가격 경제성 · 지지 0 · 중립 0 · 부담 0 · 미확정 0 · 근거 미확인 1' in text
+    assert '현재 가격 경제성 근거 미확인 · 경제적 신규 매력 WAIT' in text
     assert '경제 WAIT' not in text
 
 
@@ -204,11 +204,11 @@ def test_retained_p0_v6_unchanged_and_v7_restores_actual_information():
     projected = new['summary_binding']['regular_context']['stocks']
     states = {ticker: stock['valuation_state']['state'] for ticker, stock in projected.items()}
     assert Counter(states.values()) == dict(SUPPORTIVE=3, NEUTRAL=1, BURDENSOME=5, UNRESOLVED=4)
-    assert '경제 상태 · 지지 3 · 중립 1 · 부담 5 · 미확정 4' in new['text']
-    assert '신규 판단 · ATTRACTIVE 0 · WAIT 10 · AVOID 3' in new['text']
+    assert '현재 가격 경제성 · 지지 3 · 중립 1 · 부담 5 · 미확정 4' in new['text']
+    assert '경제적 신규 매력 · ATTRACTIVE 0 · WAIT 10 · AVOID 3' in new['text']
     assert '경제 매력 0' not in new['text'] and '경제 WAIT' not in new['text']
     by_ticker = {row['ticker']: row for row in binding['rows']}
     assert all(by_ticker[ticker]['economic'] == 'WAIT' for ticker, state in states.items() if state == 'SUPPORTIVE')
-    assert new['text'].count('경제 지지 · 신규 WAIT') == 3
+    assert new['text'].count('현재 가격 경제성 지지 · 경제적 신규 매력 WAIT') == 3
     assert new['summary_binding']['rows'] == binding['rows']
     assert all(len(p.encode('utf-16-le')) // 2 <= 4096 for p in telegram_message_parts(new))

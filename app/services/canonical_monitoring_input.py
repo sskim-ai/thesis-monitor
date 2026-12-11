@@ -154,7 +154,8 @@ def subject_inputs(view, authority, receipt, *, generation, atomic=()):
         directional_disclosure_quality_refs=sorted(set(cat["material_disclosure_failure_refs"] + cat["positive_quality_refs"])))
     return cat, sub, chain
 
-def a_input(view, cat, sub, chain, authority, *, business_assessment=None):
+def a_input(view, cat, sub, chain, authority, *, business_assessment=None,
+            include_reported_per_share=False):
     gate = preflight_current_pass_a_subject(ticker=view["ticker"], source_generation_id=chain["source_generation_id"],
         execution_generation_id=chain["execution_generation_id"], catalog=cat, source_packet=sub,
         authority=chain["authority"], projection=chain["projection"], binding=chain["binding"], expectation=chain["expectation"],
@@ -166,7 +167,8 @@ def a_input(view, cat, sub, chain, authority, *, business_assessment=None):
         exclusions = {}
         compatible = pass_a_filing_context(view, final, exclusions=exclusions,
                                            prohibited_refs=set(authority['pass_a_visibility_exclusions']),
-                                           assessment=business_assessment)
+                                           assessment=business_assessment,
+                                           include_reported_per_share=include_reported_per_share)
         if compatible:
             final['filing_context_only'] = compatible
         if business_assessment:
@@ -219,7 +221,8 @@ def _pass_a_assessment_coverage(assessment, scoped, exclusions):
     return result
 
 
-def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=(), assessment=None):
+def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=(), assessment=None,
+                         include_reported_per_share=False):
     from scripts.m12cq_two_pass_contract import pass_a_leakage_scan
 
     # A filing observation can explain the archetype without becoming a supporting claim.
@@ -241,6 +244,9 @@ def pass_a_filing_context(view, final, *, exclusions=None, prohibited_refs=(), a
         filings = _pass_a_sec_context(view, stock, owner, parents, filings, exclusions)
     else:
         filings = [row for row in filings if row['observation']['source_document_id'] in documents]
+    if include_reported_per_share:
+        filings.extend(row for row in reported_per_share_observations(view)
+                       if row['observation']['accession'] in documents)
     referenced = {ref for rows in (assessment or {}).values() for row in rows for ref in row['evidence_refs']}
     balances = _pass_a_dart_balance_context(view, stock, owner, parents, referenced, exclusions)
     for row in (*filings, *_pass_a_cash_flow(view, parents), *balances):
@@ -723,7 +729,51 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
     return result
 
 
-def economic_context(view, context, classification, *, original_rows=None):
+REPORTED_PER_SHARE_CONTEXT = 'dart-reported-per-share-business-context-v1'
+
+
+def reported_per_share_observations(view):
+    """Place the existing official owner's selected reported EPS in business context.
+
+    The selected source and its official per-share owner are already bound by
+    the session. Reuse the same selector used by price diagnostics; no new EPS,
+    TTM, denominator qualification or directional proposition is constructed.
+    The US filing context keeps its existing separate path.
+    """
+    owner = view.get('selected_financial_owner') or {}
+    if (view.get('market') != 'kr' or owner.get('owner_type') != 'direct_opendart'
+            or owner.get('bridge_receipt') or owner.get('monitored_security') != view.get('ticker')):
+        return []
+    proof = ((view.get('valuation_view') or {}).get('official_per_share') or {}).get('PER') or {}
+    if 'annual_references' not in proof:
+        return []
+    from app.services.new_buyer_input_owner import _filing_eps_observations
+    return [dict(ref_id=row['occurrence_id'], as_of=row['period_end'],
+                 kind='REPORTED_EPS_CONTEXT_ONLY', observation=row)
+            for row in _filing_eps_observations(proof)]
+
+
+def with_reported_per_share_context(economic, view):
+    """Extend only a new model context, leaving the frozen Source untouched."""
+    result = deepcopy(economic)
+    rows = reported_per_share_observations(view)
+    if rows:
+        refs = {row['ref_id'] for row in result.get('observations', ())}
+        result.setdefault('observations', []).extend(row for row in rows if row['ref_id'] not in refs)
+        result['reported_per_share_context_version'] = REPORTED_PER_SHARE_CONTEXT
+        result['reported_per_share_scope'] = (
+            'Original reported EPS from the existing official owner. Keep basic/diluted, '
+            'ordinary share class, consolidated scope, quarter/cumulative/annual periods '
+            'and the current filing comparative distinct. Interpret only the supplied '
+            'same-method periods; do not sum or annualize them, infer TTM/FY1 or recurring '
+            'EPS, or promote these context refs to directional claims, tier support or '
+            'valuation denominator authority. PER_SHARE remains optional when the '
+            'reported observations do not support a useful business interpretation.')
+    return result
+
+
+def economic_context(view, context, classification, *, original_rows=None,
+                     include_reported_per_share=False):
     """Compact existing, eligible business observations, not additional votes.
 
     The frozen Source and existing source-use projection own the values. Do
@@ -888,17 +938,20 @@ def economic_context(view, context, classification, *, original_rows=None):
             'and financing. Its sign does not establish recurring earnings, valuation, or action.').strip()
     frozen_classification = {k: deepcopy(classification[k]) for k in ('archetype', 'valuation_regime_tier')
                              if k in classification}
-    refs = classification.get('archetype_context_refs') or []
-    if refs and set(refs) <= {r['ref_id'] for r in observed}:
-        frozen_classification['archetype_context_refs'] = list(refs)
-    return dict(observations=observed, relationships=relations,
+    result = dict(observations=observed, relationships=relations,
                 **({'unverified_headlines_to_check': leads[:2]} if leads else {}),
                 **scope,
                 classification=frozen_classification)
+    if include_reported_per_share:
+        result = with_reported_per_share_context(result, view)
+    refs = classification.get('archetype_context_refs') or []
+    if refs and set(refs) <= {r['ref_id'] for r in result['observations']}:
+        result['classification']['archetype_context_refs'] = list(refs)
+    return result
 
 
 def b_input(view, cat, sub, chain, classification, capability, *, business_assessment=None,
-            current_diagnostic_details=False):
+            current_diagnostic_details=False, include_reported_per_share=False):
     range_subject, entries, exclusions = eligible_range_inputs(sub, cat["entry_catalog"], chain)
     valuation = valuation_policy(range_subject, classification, sub["security_valuation_basis_state"],
         historical_context_only=view.get('contract') == 'fresh-financial-stock-owner-v1')
@@ -937,7 +990,8 @@ def b_input(view, cat, sub, chain, classification, capability, *, business_asses
         from app.services.new_buyer_input_owner import official_price_diagnostics
         ctx['official_price_diagnostics'] = official_price_diagnostics(view, sub,
             current_diagnostic_details=current_diagnostic_details)
-        economic = economic_context(view, ctx, classification, original_rows=sub['decision_evidence'])
+        economic = economic_context(view, ctx, classification, original_rows=sub['decision_evidence'],
+                                    include_reported_per_share=include_reported_per_share)
         if business_assessment is not None:
             economic['business_assessment'] = c.policy.visible_business_assessment(
                 business_assessment, {r['ref_id'] for r in economic['observations']})

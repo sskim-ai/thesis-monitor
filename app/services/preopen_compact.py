@@ -89,8 +89,13 @@ def _accepted_sections(row, detail, *, modern=False):
         if paragraph.strip() and end and '\n\n' not in paragraph:
             found['holder'] = paragraph.strip()
     if modern and 'holder' not in found:
-        marker = '\n기업 기준 보유 판단: ' + str(row.get('holder')) + '\n'
-        if text.count(marker) == 1:
+        from app.services.investor_display import AXIS_LABELS, DISPLAY_REVISION
+        markers = ['\n기업 기준 보유 판단: ' + str(row.get('holder')) + '\n']
+        if detail.get('display_revision') == DISPLAY_REVISION:
+            markers.append('\n' + AXIS_LABELS['holder'] + ': ' + str(row.get('holder')) + '\n')
+        matches = [marker for marker in markers if text.count(marker) == 1]
+        if len(matches) == 1:
+            marker, = matches
             paragraph, end, _ = text.partition(marker)[2].partition('\n판단 균형:')
             if paragraph.strip() and end and '\n\n' not in paragraph:
                 found['holder'] = paragraph.strip()

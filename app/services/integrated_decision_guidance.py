@@ -9,7 +9,7 @@ from copy import deepcopy
 from app.services.provider_native_technical import INDICATORS
 
 
-VERSION = 'integrated-decision-explanation-v2'
+VERSION = 'integrated-decision-explanation-v3'
 
 NATIVE_REASON = '''Use qualitative Korean prose and the exact supplied indicator keys.
 If an indicator name contains digits, copy its full key, including the period,
@@ -52,11 +52,18 @@ using supplied evidence. Keep a complete short conclusion; generic improvement
 and uncertainty labels alone do not explain the chosen direction. Do not invent
 a driver or change the judgment merely to lengthen this field.'''
 
-HOLDER_REASON = '''Explain the company's holding case and the relevant alternative.
-When current reward or price burden matters, compare conditional holding with
-proactive partial reduction in qualitative forward reward, risk and opportunity
-cost. Unknown personal purpose, horizon and exposure prevent a suitability or
-quantity recommendation, but do not prevent a general conditional comparison.
+HOLDER_REASON = '''Lead with the evidence-based reason for the current company-level
+holding assessment and why that case is preferred now. When eligible valuation
+evidence supports the holding case or shows price burden, connect that assessment
+to holding versus proactive partial reduction in qualitative forward reward,
+risk and opportunity cost, using the holder axis's own allowed valuation refs.
+Do not defer an available assessment to the reader with a vague condition such
+as "if you think the expected reward is small". State which supplied business,
+cash or eligible valuation evidence favors the present comparison, its strongest
+counterpoint, and a concrete condition that would make the alternative preferable.
+If that evidence is unavailable, state the limitation without inventing a price
+judgment. Unknown personal purpose, horizon and exposure prevent a suitability or
+quantity recommendation, but do not prevent this company-level comparison.
 Distinguish proactive exposure review from defensive reduction after a thesis
 failure. If an alternative is not favored, explain why. Keep the existing
 fundamental Holder predicate: price/technical evidence alone cannot create its

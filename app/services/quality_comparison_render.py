@@ -124,6 +124,12 @@ def _detail(record, reader, ticker, *, include_summary):
         private_holder = (deepcopy(record["holder_context"]), deepcopy(record["stock_reference"]))
     holder_status, holder_error = "NOT_APPLICABLE", None
     kwargs = dict(include_summary=include_summary)
+    # A saved display revision belongs to that message. Old acceptances without
+    # one retain their original detail presentation during a pure replay.
+    original_message = next((message for message in record["terminal"]["messages"]
+                             if message.get("message_id") == ticker), {})
+    if original_message.get("display_revision") is not None:
+        kwargs["display_revision"] = original_message["display_revision"]
     if private_holder is not None and not include_summary:
         kwargs["private_holder"] = private_holder
         holder_status = "RENDERED_FROM_ORIGINAL_ACCEPTED_CONTEXT"
@@ -134,7 +140,8 @@ def _detail(record, reader, ticker, *, include_summary):
         # company message; its old holder finding stays a separately labelled file.
         if "private_holder" not in kwargs or not str(exc).startswith("exact_holder_"):
             raise
-        message = finish_stock_message(prepared, request, authorization, result, include_summary=include_summary)
+        fallback = {key: value for key, value in kwargs.items() if key != "private_holder"}
+        message = finish_stock_message(prepared, request, authorization, result, **fallback)
         holder_status, holder_error = "ORIGINAL_HOLDER_UNCHANGED_SEPARATE", str(exc)
     if private_holder is None and any(m.get("message_id") == ticker and "personal_holder" in m
                                       for m in record["terminal"]["messages"]):

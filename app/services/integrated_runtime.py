@@ -75,6 +75,7 @@ def _messages(bridge, request, session, output):
         prepare_stock_message, finish_stock_message, limitation_message,
     )
     from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt
+    from app.services.investor_display import DISPLAY_REVISION
     from app.services.model_timeout_retry import verify_tail_coverage
     from app.services.model_execution_plan import verify_mixed_render
     budget = bridge.model.call_budget
@@ -102,7 +103,8 @@ def _messages(bridge, request, session, output):
             row = rows[ticker]
             message = finish_stock_message(prepare_stock_message(session, ticker),
                 session.b2_request(ticker), IntegratedDecisionRenderReceipt.model_validate(row['render_receipt']),
-                row['result'], include_summary=summary, private_holder=holder)
+                row['result'], include_summary=summary, private_holder=holder,
+                display_revision=DISPLAY_REVISION)
         messages.append(message)
     if summary:
         from app.services.monitoring_summary import summary_message, telegram_message_parts

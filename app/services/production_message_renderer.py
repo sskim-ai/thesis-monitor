@@ -111,10 +111,12 @@ def prepare_stock_message(session, ticker):
         market_context=getattr(session, 'projected', {}).get(session.market, {}).get('context', {}))
 
 
-def finish_stock_message(prepared, request, authorization, result, *, include_summary, private_holder=None):
+def finish_stock_message(prepared, request, authorization, result, *, include_summary, private_holder=None,
+                         display_revision=None):
     packet, entry_context = prepared.packet, prepared.entry_context
     plan = build_detailed_plan_v2(packet=packet, base=prepared.base, b2_request=request,
-        entry_context=entry_context, b2_result=result, authorization=authorization)
+        entry_context=entry_context, b2_result=result, authorization=authorization,
+        display_revision=display_revision)
     message = dict(message_id=packet.ticker, **render_detailed_v2(packet, plan, entry_context=entry_context))
     if include_summary:
         from app.services.monitoring_summary import accepted_stock_summary

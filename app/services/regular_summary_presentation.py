@@ -175,6 +175,10 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
                  *decision.get('holder_valuation_refs', ())), None)
         market_view['leadership'] = _quote(market_decision.get('leadership'),
                                            'MARKET/leadership', market_refs, None)
+        # New views opt into investor-facing clarifications. Retained V7
+        # contexts have no marker and continue to reconstruct their own bytes.
+        from app.services.investor_display import DISPLAY_REVISION
+        market_view['display_revision'] = DISPLAY_REVISION
     result = dict(market=market, generation=generation, roster_sha256=roster['sha256'], names=names,
                   market_view=market_view, stocks=stocks)
     if quality:
@@ -254,10 +258,15 @@ def bind_v7_detail_quotes(context, messages):
     if context.get('projection_version') != REGULAR_ACTION_SUMMARY_V7:
         return context
     result = deepcopy(context)
+    from app.services.investor_display import DISPLAY_REVISION, AXIS_LABELS
+    clarity = result.get('market_view', {}).get('display_revision') == DISPLAY_REVISION
     # Reconstruct these display-only quotes on every readback; a retained quote
     # is never a replacement for its accepted detailed message.
     for stock in result['stocks'].values():
         stock.pop('valuation_lines', None)
+        if clarity:
+            stock.pop('barrier_sensitivity', None)
+            stock.pop('price_basis_lines', None)
         if (stock.get('holder_reason') or {}).get('path', '').startswith('DETAIL/'):
             stock.pop('holder_reason', None)
     for message in messages:
@@ -286,9 +295,29 @@ def bind_v7_detail_quotes(context, messages):
                 parent_content_sha256=message['content_sha256'],
                 source_kind='ACCEPTED_DETAIL_DISPLAY'))
         stock['valuation_lines'] = quotes
+        if clarity:
+            # Both passages already belong to the detailed accepted plan.
+            # Copy their exact numbers and role qualifiers; this view does
+            # not call a ratio owner or combine chart and valuation prices.
+            for prefix, key in (
+                ('중간 관찰 장벽 기준 RR 민감도 ', 'barrier_sensitivity'),
+                ('가격 기준 제한 · ', 'price_basis_lines'),
+            ):
+                matches = [(index, line) for index, line in enumerate(lines) if line.startswith(prefix)]
+                if len(matches) != 1:
+                    continue
+                index, line = matches[0]
+                stock[key] = dict(text=line, path=f'DETAIL/{ticker}/lines/{index}',
+                    parent_plan_sha256=message['plan_sha256'],
+                    parent_content_sha256=message['content_sha256'],
+                    source_kind='ACCEPTED_DETAIL_DISPLAY')
         if not stock.get('holder_reason'):
-            marker = '\n기업 기준 보유 판단: ' + str(row.get('holder')) + '\n'
-            if text.count(marker) == 1:
+            markers = ['\n기업 기준 보유 판단: ' + str(row.get('holder')) + '\n']
+            if clarity:
+                markers.append('\n' + AXIS_LABELS['holder'] + ': ' + str(row.get('holder')) + '\n')
+            matches = [marker for marker in markers if text.count(marker) == 1]
+            if len(matches) == 1:
+                marker, = matches
                 paragraph, end, _ = text.partition(marker)[2].partition('\n판단 균형:')
                 if end and paragraph.strip() and '\n\n' not in paragraph:
                     stock['holder_reason'] = dict(text=paragraph.strip(),
