@@ -198,7 +198,7 @@ def _attempt_artifacts(reader: _Reader, stage: str) -> list[dict[str, Any]]:
     if stage in ("b2", "investment_decision"):
         patterns = ("*/request.json", "*/accepted.json", "*/attempt-*/*")
     else:
-        patterns = ("model-*/attempt-*/*",)
+        patterns = ("model-*/attempt-*/*", "model-*/retained-*")
     for pattern in patterns:
         for path in directory.glob(pattern):
             checked = _safe_path(path)
@@ -404,6 +404,73 @@ def _read_run(reader: _Reader) -> dict[str, Any]:
                 messages=messages, logical_views_are_separate_model_calls=not integrated)
 
 
+def _integrated_progress(run, reader, runtime_reader):
+    """Partial acceptance is observed from per-attempt evidence, not a stage PASS."""
+    if run['logical_views_are_separate_model_calls']:
+        return None
+    binding = run['binding']
+    subjects = {t for t in binding.get('message_ids', ())
+                if not t.startswith(('MARKET_', 'SUMMARY_'))} - set(run['limited'])
+    accepted, failed, dispatched, other = {}, {}, set(), {}
+    for artifact in run['attempts'].get('investment_decision', ()):
+        relative = artifact['relative_path']
+        if not relative.endswith('/receipt.json'):
+            continue
+        receipt = _mapping(reader.json(relative))
+        ticker = _safe_subject(relative.split('/')[1])
+        if ticker not in subjects:
+            continue
+        obs = _mapping(receipt.get('execution_observation'))
+        if obs.get('cli_started') is True:
+            dispatched.add(ticker)
+        folder = relative.rsplit('/', 1)[0]
+        if receipt.get('classification') == 'ACCEPTED':
+            raw = reader.artifact(folder+'/response.raw')
+            report = _mapping(reader.json(folder+'/partition-validation.json'))
+            if (not raw or raw['sha256'] != receipt.get('raw_sha256')
+                    or report.get('requested_subjects') != [ticker]
+                    or report.get('accepted_subjects') != [ticker] or report.get('rejected') != {}
+                    or report.get('stage') != 'INVESTMENT_DECISION'
+                    or report.get('request_sha256') != receipt.get('request_sha256')):
+                other[ticker] = 'ACCEPTANCE_EVIDENCE_INCOMPLETE'
+                continue
+            value = reader.json(folder+'/response.raw')
+            if ticker in accepted:
+                raise _error('duplicate_integrated_raw_acceptance:'+ticker)
+            accepted[ticker] = dict(semantic=value, provenance=dict(receipt_path=relative,
+                raw_sha256=raw['sha256'], request_sha256=receipt['request_sha256'],
+                stage_aggregate_complete=run['stages']['investment_decision'] is not None),
+                kind='RECORDED_ACCEPTED_RAW')
+        elif receipt.get('classification') == 'TRANSPORT_FAILURE':
+            classification = _mapping(receipt.get('local_failure')).get('classification')
+            if not classification and runtime_reader is not None and obs.get('invocation'):
+                from app.services.quality_comparison_failure import usage_limit_event, USAGE_LIMIT
+                invocation = _safe_subject(obs['invocation'])
+                events_path = invocation+'/events.jsonl'
+                event_pin = runtime_reader.artifact(events_path)
+                if event_pin and obs.get('completed_turns') == 0 and obs.get('timeout_layer') is None:
+                    event_bytes = runtime_reader._path(events_path).read_bytes()
+                    if hashlib.sha256(event_bytes).hexdigest() == event_pin['sha256'] and usage_limit_event(event_bytes):
+                        classification = USAGE_LIMIT
+            failed[ticker] = classification or 'TRANSPORT_FAILURE'
+        else:
+            other[ticker] = receipt.get('classification', 'UNKNOWN')
+    for ticker in accepted:
+        failed.pop(ticker, None)
+        other.pop(ticker, None)
+    run['raw_decision_records'] = accepted
+    retained = {stage: sum(a['relative_path'].endswith('/retained-revalidation.json') for a in run['attempts'].get(stage, ()))
+                for stage in ('market','business_core')}
+    return dict(planned_subjects=sorted(subjects), accepted_subjects=sorted(accepted),
+        retained_prefix_receipts=retained,
+        failed_subjects=failed, other_attempts=other, observed_dispatched_subjects=sorted(dispatched),
+        no_recorded_dispatch_subjects=sorted(subjects-dispatched-set(accepted)-set(other)-set(failed)),
+        aggregate_complete=run['stages']['investment_decision'] is not None,
+        validate_complete=run['stages']['validate'] is not None,
+        render_complete=run['stages']['render'] is not None,
+        note='개별 raw 수락 영수증의 관측이며 전체 단계 수락·최종 문안·재개 권한이 아니다.')
+
+
 def _observed_model(run: dict[str, Any], reader: _Reader | None) -> dict[str, Any]:
     """Observe requested model/effort from scoped CLI evidence, never a label.
 
@@ -487,6 +554,7 @@ def _observations(run: dict[str, Any]) -> dict[str, Any]:
         stage_statuses={s: _mapping(run["stages"][s]).get("status") for s in run["actual_stages"]},
         logical_views_are_separate_model_calls=run['logical_views_are_separate_model_calls'],
         model_counters_as_recorded=counts,
+        integrated_partial_progress=run.get("integrated_progress"),
         ordinary_b2_outputs=sum(k[2] == "b2" and v["kind"] == "ORDINARY" for k, v in run["records"].items()),
         limited_subjects=run["limited"], message_count=len(run["messages"]),
         message_no_send_values=sorted({str(m.get("NO_SEND")) for m in run["messages"]}),
@@ -553,6 +621,12 @@ def _markdown(report: dict[str, Any]) -> str:
                        ("기록된 완료 시각", "completed_at")):
         values = [report["observations"][side].get(key) for side in ("baseline", "candidate")]
         lines.append("| " + label + " | " + " | ".join(str(v).replace("|", "\\|") for v in values) + " |")
+    for side, label in (("baseline", "기준본"), ("candidate", "후보본")):
+        progress = report['observations'][side].get('integrated_partial_progress')
+        if progress is not None:
+            lines.extend(["", f"- {label} 개별 투자판단 수락: {len(progress['accepted_subjects'])}/{len(progress['planned_subjects'])} (전체 단계 완료: {progress['aggregate_complete']})",
+                f"  - 실패: {progress['failed_subjects']} / 전송 기록 없음: {progress['no_recorded_dispatch_subjects']}",
+                f"  - VALIDATE: {progress['validate_complete']} / RENDER: {progress['render_complete']}"])
     if report["mode"] == "RENDER":
         observed = report["observations"]["candidate"]
         lines.extend(["", "렌더 COMPLETE는 요청 범위의 처리 완료만 뜻한다. 비선택·제한 경로만 포함하면 새 렌더가 0개일 수 있다.",
@@ -653,7 +727,15 @@ def write_comparison_report(*, baseline_root: Path, candidate_root: Path,
     runs = {name: _read_run(reader) for name, reader in readers.items()}
     for side, run in runs.items():
         run["model_observation"] = _observed_model(run, runtime_readers.get(side))
+        run["integrated_progress"] = _integrated_progress(run, readers[side], runtime_readers.get(side))
     baseline, candidate = runs["baseline"], runs["candidate"]
+    # Add raw-to-raw comparison only when an integrated stage is incomplete.
+    # Never label a partial wire response as a completed derived B/B2 result.
+    if any(run.get('integrated_progress') and not run['integrated_progress']['aggregate_complete']
+           for run in runs.values()):
+        for run in runs.values():
+            for ticker, record in run.get('raw_decision_records', {}).items():
+                run['records'][(run['market'], ticker, 'investment_decision')] = record
     rows, files = [], {}
     keys = baseline["records"].keys() | candidate["records"].keys()
     for key in sorted(keys, key=lambda k: (STAGES.index(k[2]), k[0], k[1])):

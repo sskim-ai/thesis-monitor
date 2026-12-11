@@ -39,6 +39,8 @@ def parser():
                          default='CANONICAL_PRODUCTION')
     prepare.add_argument('--through-stage',choices=(*run.MODEL_STAGES,'BUSINESS_CORE','INVESTMENT_DECISION'))
     prepare.add_argument('--subjects',nargs='+',dest='selected_subjects')
+    prepare.add_argument('--resume-from', help='Original failed, locally closed integrated QC run root; new ID required')
+    prepare.add_argument('--restart-stage', choices=('BUSINESS_CORE','INVESTMENT_DECISION'))
     prepare.add_argument('--execution-profile', choices=('SOL_62_HIGH_EXECUTION_V1',),
                          help='Explicit isolated model policy; omit to preserve the existing configuration')
     prepare.add_argument('--model-binding', help='Separately prepared private binding; existing file is preserved')

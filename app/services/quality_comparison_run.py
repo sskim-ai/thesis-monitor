@@ -263,7 +263,7 @@ def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, con
                  test_id, not_before, deadline, mode='FULL', through_stage=None, selected_subjects=None,
                  mcp_source, mcp_python, policy, consumer_pid, job_root, base_catalog,
                  consumer_wrapper_observation=None, execution_profile=None,
-                 model_binding=None, model_binding_sha256=None):
+                 model_binding=None, model_binding_sha256=None, resume_from=None, restart_stage=None):
     """Prepare a concrete opt-in local plan. This never executes a model."""
     from app.jobs.unified_market_snapshot import read_local_configuration
     from app.services.analysis_topology import model_stages, INTEGRATED
@@ -287,11 +287,17 @@ def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, con
              or (mode == 'FULL' and through_stage is None)), 'mode_stage_mismatch')
     _require(re.fullmatch(r'qc-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}', test_id) is not None,
              'new_qc_test_id_required')
-    _selection(manifest['origin'], selected_subjects)
+    selected = _selection(manifest['origin'], selected_subjects)
+    resume = None
+    if resume_from is not None or restart_stage is not None:
+        from app.services.quality_comparison_resume import inspect_parent
+        _require(resume_from is not None and restart_stage is not None and mode == 'FULL'
+                 and analysis_topology == INTEGRATED, 'resume_full_integrated_only')
+        resume = inspect_parent(resume_from, restart_stage, origin=_origin(manifest), selected_subjects=selected).proof
     begins, ends = (datetime.fromisoformat(v) for v in (not_before, deadline))
     _require(begins.utcoffset() is not None and ends.utcoffset() is not None
              and 0 < (ends-begins).total_seconds() <= MAX_SECONDS, 'bounded_aware_execution_window_required')
-    originals = _original_roots(manifest['original'])
+    originals = (*_original_roots(manifest['original']), *((_path(resume_from),) if resume else ()))
     protected = (config.run_root, job_root)
     output = _isolation(output_root, originals=originals, protected=protected)
     path = _isolation(configuration_path, originals=originals, protected=(*protected,output))
@@ -312,10 +318,14 @@ def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, con
         document['analysis_topology'] = analysis_topology
     if override is not None:
         document['execution_override'] = override
+    if resume is not None:
+        document['quality_resume'] = resume
     durable_json(path, document, exclusive=True)
     return dict(status='PREPARED_NOT_EXECUTED', configuration=str(path),
         configuration_sha256=_pin(path), mode=mode, through_stage=through_stage,
-        candidate=candidate, model_calls=0, financial_calls=0, NO_SEND=True)
+        candidate=candidate, model_calls=0, financial_calls=0, NO_SEND=True,
+        **({'resume_from':resume['parent_run_id'], 'restart_stage':resume['restart_stage'],
+            'retained_first_attempts':resume['retained_count'], 'new_first_attempts':resume['new_first_attempts']} if resume else {}))
 
 
 def _read_live(configuration, expected_configuration_sha256):
@@ -331,6 +341,9 @@ def _read_live(configuration, expected_configuration_sha256):
         keys.add('analysis_topology')
     if 'execution_override' in cfg:
         keys.add('execution_override')
+    if 'quality_resume' in cfg:
+        keys.add('quality_resume')
+        _require(cfg['mode']=='FULL' and cfg.get('analysis_topology')==INTEGRATED, 'resume_full_integrated_only')
     _require(set(cfg) == keys and cfg['contract'] == CONTRACT and cfg['enabled'] is True
              and cfg['NO_SEND'] is True and _pin(configuration) == expected_configuration_sha256,
              'explicit_current_execution_configuration_required')
@@ -350,7 +363,8 @@ def _read_live(configuration, expected_configuration_sha256):
     # The operating config's code pin is provenance only. The trial checkout
     # deliberately has its own exact committed identity, and is not installed.
     _selection(manifest['origin'], cfg['selected_subjects'])
-    _isolation(cfg['output_root'], originals=_original_roots(manifest['original']),
+    _isolation(cfg['output_root'], originals=(*_original_roots(manifest['original']),
+        *((_path(cfg['quality_resume']['parent_root']),) if 'quality_resume' in cfg else ())),
                protected=(config.run_root, cfg['queue']['job_root']))
     return cfg, config, manifest
 
@@ -385,12 +399,20 @@ async def execute(configuration, *, expected_configuration_sha256, preflight_onl
             finance_allowed=False, publication_allowed=False, NO_SEND=True)
         if selected_binding is not None:
             guards['runtime_policy'] = cfg['execution_override']['runtime_policy']
+        resume = None
+        if 'quality_resume' in cfg:
+            from app.services.quality_comparison_resume import inspect_parent
+            expected = cfg['quality_resume']
+            resume = inspect_parent(expected['parent_root'], expected['restart_stage'], origin=origin,
+                                    selected_subjects=_selection(row['proof'], cfg['selected_subjects']))
+            _require(resume.proof == expected and resume.proof['execution_profile']==profile.contract, 'resume_parent_changed')
         if preflight_only:
             source_read = _source_preflight(cfg, config, origin, deadline, expected_configuration_sha256)
             return dict(status='PREFLIGHT_PASS_NOT_EXECUTED', guards=guards, origin=row['proof'],
-                source_read=source_read, model_calls=0, financial_calls=0, NO_SEND=True)
+                source_read=source_read, model_calls=0, financial_calls=0, NO_SEND=True,
+                **({'quality_resume':resume.proof} if resume else {}))
         outcome = await _execute_prepared(cfg, config, origin, binding, spacing_root, deadline, guards,
-            configuration, expected_configuration_sha256)
+            configuration, expected_configuration_sha256, resume=resume)
     # All workers have returned to the official transport before this point.
     # Its unconfirmed-worker state is preserved, never treated as a cleanup PASS.
     # Local rehashing/diff generation must not extend the protected model lease.
@@ -453,6 +475,10 @@ def _cleanup_observation(ledger, bridge):
                 http_total=state['http_total'],db_connection_attempts=state['db_connection_attempts'],
                 pending=state['pending'],runtime_pending=(state.get('runtime') or {}).get('pending'),
                 ledger_state=state['state'])
+            if getattr(ledger, 'identity', {}).get('quality_resume'):
+                observation['retained_model_acceptances'] = len(state.get('retained_models', {}))
+            if state.get('local_model_failures'):
+                observation['local_model_failures'] = deepcopy(state['local_model_failures'])
         except (OSError,ValueError,KeyError,TypeError) as error:
             observation.update(ledger_observation='UNOBSERVED',error_type=type(error).__name__)
     model = getattr(bridge, 'model', None)
@@ -482,6 +508,8 @@ def _finish_comparison(cfg, origin, outcome):
     result, error, accounting = outcome['result'], outcome['error'], outcome['accounting']
     unchanged = False
     try:
+        if outcome.get('resume') is not None:
+            outcome['resume'].verify()
         verify_origin(origin, full_source=True)
         unchanged = True
         _require(_git_identity() == cfg['candidate'], 'candidate_code_changed_during_execution')
@@ -500,9 +528,14 @@ def _finish_comparison(cfg, origin, outcome):
         new_financial_calls=accounting['http_total'],operating_database_connections=accounting['db_connection_attempts'],
         original_bytes_unchanged=unchanged,candidate=cfg['candidate'],quality_status='HUMAN_REVIEW_PENDING',
         parent_shared_lease_released=True,accounting=accounting)
+    if outcome.get('resume') is not None:
+        quality['resume'] = outcome['resume'].proof
     terminal = dict(result or {},status=status,engine_status=engine_status,quality_comparison=quality,NO_SEND=True)
     if error is not None:
         terminal.update(error_type=type(error).__name__,error=str(error)[:2000],automatic_retry=False)
+    elif failures := accounting.get('local_model_failures'):
+        terminal.update(error_type='ModelTransportError',
+            error=next(reversed(failures.values()))['classification'], automatic_retry=False)
     candidate_root = output/'results/unified-snapshot-runs'/(cfg['test_id']+'-consumer')
     if candidate_root.is_dir():
         try:
@@ -531,7 +564,7 @@ def _finish_comparison(cfg, origin, outcome):
 
 
 async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline, guards,
-                            configuration, configuration_sha256):
+                            configuration, configuration_sha256, resume=None):
     from app.config import Settings
     from app.services.model_timeout_retry import roster_model_ceiling, b2_retry_binding, b2_retry_budget_bounds
     from app.services.research_no_send_run import (MarketResearchChild, build_research_no_send_adapter,
@@ -544,7 +577,8 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
     market, master = row['proof']['market'], cfg['test_id']
     execution = master + '-consumer'
     selected = _selection(row['proof'], cfg['selected_subjects'])
-    _isolation(output, originals=_original_roots(_json(cfg['manifest'])['original']),
+    _isolation(output, originals=(*_original_roots(_json(cfg['manifest'])['original']),
+        *((_path(resume.proof['parent_root']),) if resume else ())),
                protected=(config.run_root,cfg['queue']['job_root']))
     output.mkdir(parents=True, mode=0o700)
     durable_json(output/'intent.json',dict(contract=CONTRACT,status='QUALITY_TEST_STARTED',
@@ -575,7 +609,7 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 runtime_cap=dict(endpoints=json.loads(config.endpoint_rules.read()),market_subjects={'us':[],'kr':[]},
                                  stop_on_first_external_failure=True),quality_origin=origin,
                 quality_selected_subjects=cfg['selected_subjects'],quality_through_stage=cfg['through_stage'],
-                analysis_topology=plan.topology,
+                analysis_topology=plan.topology, quality_resume=resume,
                 **({'execution_profile': profile} if cfg.get('execution_override') is not None else {}))
             ledger.admit_quality_source(child)
             ledger.bind_model_plan(child)
@@ -591,7 +625,9 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 runtime_root=runtime,journal_path=runtime/'invocation-ledger'/execution/'events.jsonl',
                 spacing_root=spacing_root,approved_max_invocations=maximum,approved_plan_sha256=plan.sha256,
                 clock=Clock(),run_ledger=ledger,artifact_budget=artifacts,timeout_retry_cap=0,
-                b2_retry_policy=config.model_execution_policy)
+                b2_retry_policy=config.model_execution_policy, retained_origin=resume)
+            if resume is not None:
+                bridge.quality_resume = resume.proof
             if research:
                 bridge.exact_research_compact = True
                 bridge.model.exact_research_model_window = True
@@ -605,6 +641,10 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 new_financial_calls=0,operating_database_connections=0,old_model_acceptances_inherited=0,
                 original_model_plan_sha256=row['proof']['original_plan_sha256'],
                 execution_profile=plan.execution_profile,candidate=cfg['candidate'],NO_SEND=True)
+            if resume is not None:
+                plan_receipt['quality_resume'] = resume.proof
+                plan_receipt['planned_retained_model_acceptances'] = resume.proof['retained_count']
+                plan_receipt['new_first_attempt_slots'] = len(plan.slots)-resume.proof['retained_count']
             durable_json(output/'comparison-plan.json',plan_receipt,exclusive=True)
             _require(_git_identity() == cfg['candidate'] and _pin(configuration) == configuration_sha256
                      and _pin(cfg['regular_configuration']) == cfg['regular_configuration_sha256'],
@@ -635,4 +675,4 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
         error_type=type(error).__name__ if error is not None else None,
         error=str(error)[:2000] if error is not None else None,NO_SEND=True),exclusive=True)
     return dict(result=result,error=error,accounting=accounting,selected_subjects=selected,
-                execution_profile=profile)
+                execution_profile=profile,resume=resume)

@@ -189,7 +189,10 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         self.used, self.bound, self.accepted = set(), {}, {}
         self.stopped = False
         if retained_origin is not None:
-            from app.services.retained_regular_resume import retained_slot_bindings
+            if run_ledger is not None and run_ledger.identity.get('quality_resume'):
+                from app.services.quality_comparison_resume import retained_slot_bindings
+            else:
+                from app.services.retained_regular_resume import retained_slot_bindings
             if market_origin is not None or run_ledger is None or journal_path is None:
                 raise ValueError('retained_resume_live_model_ledger_required')
             self.retained_slots = retained_slot_bindings(retained_origin, plan, run_ledger)
@@ -198,7 +201,9 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.journal = ModelInvocationJournal(journal_path, plan_sha256=plan.sha256, maximum=self.maximum,
                 inherited_market_slot=self.inherited_market_slot, retry_cap=timeout_retry_cap,
                 b2_retry_policy=self.b2_retry_policy,retry_market=self.retry_market,
-                retained_slots=self.retained_slots or None)
+                retained_slots=self.retained_slots or None,
+                quality_comparison=bool(run_ledger is not None and run_ledger.identity.get('quality_source')
+                                        and plan.topology == 'INTEGRATED_ANALYSIS_V1'))
             self._journal_state('OPEN')
             if self.retry_enabled and self.physical_calls:
                 raise ValueError('model_timeout_campaign_restart_not_allowed')
@@ -215,6 +220,7 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.deferred_not_attempted = state.get('deferred_not_attempted', {})
             self.not_attempted = state.get('not_attempted', {})
             self.subject_partitions = state.get('subject_partitions', {})
+            self.local_failures = state.get('local_failures', {})
 
     @property
     def split_core(self):
@@ -494,7 +500,10 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             if set(self.retained_slots) - self.inherited.keys():
                 raise ValueError('retained_resume_prefix_not_revalidated')
             return None
-        from app.services.retained_regular_resume import replay_retained_response
+        if self.run_ledger is not None and self.run_ledger.identity.get('quality_resume'):
+            from app.services.quality_comparison_resume import replay_retained_response
+        else:
+            from app.services.retained_regular_resume import replay_retained_response
         result, lineage = replay_retained_response(self.retained_origin, session=session, stage=stage,
             request=request, scope=self.bound[slot.slot_id], binding=self.retained_slots[slot.slot_id],
             directory=directory)
@@ -505,6 +514,19 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             self.stop()
             raise
         return result
+
+    def record_local_usage_limit(self, slot_id, proof):
+        """Settle the QC's local failed dispatch, preserving physical usage."""
+        self._verify_plan()
+        if (self.journal is None or self.run_ledger is None
+                or not self.run_ledger.identity.get('quality_source')
+                or slot_id not in self.run_intents or slot_id not in self.active_attempts):
+            raise ValueError('qc_local_failure_requires_active_attempt')
+        key = self.run_intents[slot_id]
+        if self.run_ledger.state()['pending'] != key:
+            raise ValueError('qc_local_failure_campaign_pending_drift')
+        self._journal_state('STOP', local_failure=proof)
+        self.run_ledger.result(key, ok=False, model_failure=proof)
 
     def record_semantic_rejection(self, slot_id, evidence):
         self.record_b2_rejection(slot_id, evidence, format_failure=False)
@@ -539,6 +561,8 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
             result.update(physical_attempts=self.physical_calls, remaining=self.maximum-self.physical_calls,
                           timeout_retries=self.retry_used,
                           unissued=len(self.exhausted) + len(self.semantic_rejected) + len(self.format_rejected))
+        if getattr(self, 'local_failures', {}):
+            result['local_failures'] = self.local_failures
         if self.semantic_rejected:
             result['semantic_rejected'] = self.semantic_rejected
         if self.format_rejected:

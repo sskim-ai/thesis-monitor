@@ -25,7 +25,8 @@ def _empty():
 
 def running_slots(state, policy):
     unresolved = (state['used'] - state['accepted'].keys() - state['exhausted']
-                  - state['semantic_rejected'].keys() - state['format_rejected'].keys())
+                  - state['semantic_rejected'].keys() - state['format_rejected'].keys()
+                  - state.get('local_failures', {}).keys())
     if not stage_tail_retry(policy):
         return unresolved
     return {s for s in unresolved if len(state['attempts'].get(s,()))!=len(state['timeouts'].get(s,()))}
@@ -75,16 +76,21 @@ def read_invocation_journal(raw, identity=None):
 
 class ModelInvocationJournal:
     def __init__(self, path, *, plan_sha256, maximum, inherited_market_slot=None, retry_cap=0, b2_retry_policy=None,
-                 retry_market='us', retained_slots=None):
+                 retry_market='us', retained_slots=None, quality_comparison=False):
         self.path = Path(path)
         if any(p.is_symlink() for p in (self.path, *self.path.parents)):
             raise ValueError('model_journal_symlink')
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.identity = dict(contract='model-invocation-journal-v1', plan_sha256=plan_sha256, maximum=maximum)
+        if quality_comparison:
+            self.identity['quality_comparison'] = True
         if inherited_market_slot is not None:
             self.identity['inherited_market_slot'] = inherited_market_slot
         if retained_slots is not None:
-            from app.services.retained_regular_resume import validate_retained_slots
+            if quality_comparison:
+                from app.services.quality_comparison_resume import validate_retained_slots
+            else:
+                from app.services.retained_regular_resume import validate_retained_slots
             validate_retained_slots(retained_slots)
             if inherited_market_slot is not None:
                 raise ValueError('retained_resume_legacy_market_inheritance_conflict')
@@ -141,7 +147,10 @@ def _apply(state, event, value, identity):
         policy = identity.get('b2_retry_policy')
         retained = identity.get('retained_slots', {})
         if retained:
-            from app.services.retained_regular_resume import validate_retained_slots
+            if identity.get('quality_comparison'):
+                from app.services.quality_comparison_resume import validate_retained_slots
+            else:
+                from app.services.retained_regular_resume import validate_retained_slots
             validate_retained_slots(retained)
         if policy is not None:
             validate_b2_retry_binding(policy)
@@ -156,6 +165,15 @@ def _apply(state, event, value, identity):
         if event == 'OPEN':
             return
         if event == 'STOP':
+            if proof := value.get('local_failure'):
+                from app.services.quality_comparison_failure import validate_usage_limit_proof
+                slot = proof['slot_id']
+                attempts = state['attempts'].get(slot, ())
+                if (identity.get('quality_comparison') is not True or state['stopped']
+                        or not attempts or slot not in running_slots(state, policy)):
+                    raise ValueError('qc_local_failure_not_pending')
+                validate_usage_limit_proof(proof, state['bound'][slot], attempts[-1])
+                state.setdefault('local_failures', {})[slot] = proof
             state['stopped'] = True
             return
         if state['stopped']:
@@ -164,7 +182,8 @@ def _apply(state, event, value, identity):
         cap = identity.get('timeout_retry_cap', 0)
         retry_enabled = bool(cap or policy)
         unresolved = (state['used'] - state['accepted'].keys() - state['exhausted']
-                      - state['semantic_rejected'].keys() - state['format_rejected'].keys())
+                      - state['semantic_rejected'].keys() - state['format_rejected'].keys()
+                  - state.get('local_failures', {}).keys())
         tail = stage_tail_retry(policy)
         split_core = split_core_retry(policy)
         child = policy['core_recovery_slots'].get(slot) if split_core else None
@@ -201,7 +220,10 @@ def _apply(state, event, value, identity):
             state['inherited'][slot] = lineage
             state['accepted'][slot] = lineage['output_sha256']
         elif event == 'RETAINED_ACCEPT':
-            from app.services.retained_regular_resume import validate_retained_lineage
+            if identity.get('quality_comparison'):
+                from app.services.quality_comparison_resume import validate_retained_lineage
+            else:
+                from app.services.retained_regular_resume import validate_retained_lineage
             scope = state['bound'].get(slot, {})
             lineage = value['lineage']
             if slot in state['used'] or slot in state['accepted'] or running or slot not in retained:

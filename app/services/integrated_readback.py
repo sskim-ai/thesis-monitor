@@ -91,7 +91,8 @@ def _read_journal(path, *, plan, terminal):
             or retry != b2_retry_binding(plan, policy_for_plan(plan))
             or identity.get('timeout_retry_cap', 0) != 0
             or identity.get('timeout_retry_market', 'us') != market
-            or identity.get('retained_slots') or identity.get('inherited_market_slot')):
+            or identity.get('inherited_market_slot')
+            or identity.get('retained_slots') and identity.get('quality_comparison') is not True):
         raise ValueError('integrated_cold_fresh_retry_scope')
     minimum, maximum = b2_retry_budget_bounds(retry, retry_cap=0, retry_market=market)
     approved = terminal.get('model_acceptances', {}).get('approved_max_invocations')
@@ -101,8 +102,20 @@ def _read_journal(path, *, plan, terminal):
         maximum=approved, b2_retry_policy=retry)
     if market == 'kr':
         expected['timeout_retry_market'] = market
+    if identity.get('quality_comparison') is True:
+        expected['quality_comparison'] = True
+    retained = identity.get('retained_slots', {})
+    if retained:
+        from app.services.quality_comparison_resume import map_retained_bindings, prefix_stages
+        stages = {r['stage'] for r in retained.values()}
+        restart = DECISION if BUSINESS in stages else BUSINESS
+        if (map_retained_bindings(plan, list(retained.values())) != retained
+                or set(retained) != {s.slot_id for s in plan.slots if s.stage in prefix_stages(restart)}):
+            raise ValueError('integrated_cold_retained_prefix_scope')
+        expected['retained_slots'] = retained
     journal = read_invocation_journal(raw, expected)
-    if journal['inherited'] or journal['semantic_rejected'] or journal['format_rejected']:
+    if (set(journal['inherited']) != set(retained) or journal.get('local_failures')
+            or journal['semantic_rejected'] or journal['format_rejected']):
         # Output-local rejection is recorded by the actual integrated slot's
         # subject partition, not by a fabricated legacy B2 authorization.
         raise ValueError('integrated_cold_legacy_acceptance_or_authority')
@@ -204,6 +217,30 @@ def _verify_attempts(cycle, *, outputs, journal):
                                                or report.get('rejected') != {}))):
                     raise ValueError('integrated_cold_validation_receipt_drift')
             by_slot[slot_id] = row
+    for slot_id, lineage in journal['inherited'].items():
+        scope = journal['bound'][slot_id]
+        batch = 1 if scope['stage']=='MARKET' else scope['batch_id']
+        folder = plain_path(cycle/scope['stage'].lower()/f'model-{batch}')
+        receipt = _json(folder/'retained-revalidation.json')
+        raw = plain_path(folder/'retained-response.raw').read_bytes()
+        matching = [r for r in _model_rows(outputs, scope['stage'])
+                    if r['batch']==batch and r['subjects']==scope['subjects']]
+        if (slot_id in journal['used'] or len(matching)!=1
+                or receipt != dict(status='RETAINED_REVALIDATED',lineage=lineage,lineage_sha256=digest(lineage),
+                    raw_sha256=lineage['output_sha256'],new_model_invocations=0)
+                or hashlib.sha256(raw).hexdigest()!=journal['accepted'][slot_id]
+                or matching[0]['raw_sha256']!=journal['accepted'][slot_id]
+                or matching[0]['payload_sha256']!=scope['payload_sha256']
+                or matching[0]['output']!=decode_response(raw,stage=scope['stage'],output_projection=matching[0].get('output_projection'))):
+            raise ValueError('integrated_cold_retained_response_drift')
+        if scope['stage']==BUSINESS:
+            report=_json(folder/'retained-validation.json')
+            if (digest(report)!=matching[0].get('subject_validation_sha256')
+                    or report.get('stage')!=BUSINESS or report.get('request_sha256')!=scope['payload_sha256']
+                    or report.get('requested_subjects')!=scope['subjects']
+                    or report.get('accepted_subjects')!=scope['subjects'] or report.get('rejected')!={}):
+                raise ValueError('integrated_cold_retained_validation_drift')
+        by_slot[slot_id]=matching[0]
     for stage in ('MARKET', BUSINESS, DECISION):
         if len(_model_rows(outputs, stage)) != sum(
                 scope['stage'] == stage for slot_id, scope in journal['bound'].items()
@@ -308,5 +345,6 @@ def read_integrated_partition(cycle, *, plan, invocation_journal):
     return dict(status=terminal['status'], count=len(messages), expected=len(binding['message_ids']),
         unissued=sorted(omitted), message_sha256={m['message_id']: digest(m) for m in messages},
         physical_attempts=journal['physical_calls'], timeout_retries=journal['retry_used'],
+        **({'retained_model_acceptances':len(journal['inherited'])} if journal['inherited'] else {}),
         analysis_topology=INTEGRATED, separate_classification_model_calls=0, separate_b2_model_calls=0,
         actual_model_stages=['MARKET', BUSINESS, DECISION])
