@@ -2,7 +2,9 @@
 
 The default inspection is read-only. Execution requires the exact inspection
 input hash, the existing worker lock and shared lease, two process observations,
-and the unchanged original ledger. The original error cause remains unknown.
+and the unchanged original evidence. The default requires a proven zero-model
+ledger. The explicitly selected pre-intent case closes only the local dispatch;
+historical external usage and the execution outcome remain unverified.
 """
 
 import argparse
@@ -23,6 +25,9 @@ from app.services.unified_run_artifacts import durable_json
 
 CLOSURE_FILE = 'OPERATOR_PRE_MODEL_CLOSURE.json'
 CLOSURE_CODE = 'OPERATOR_CLOSED_PRE_MODEL_CAUSE_UNAVAILABLE'
+PRE_INTENT_CODE = 'OPERATOR_CLOSED_PRE_INTENT_OUTCOME_UNVERIFIED'
+PRE_INTENT_CONTRACT = 'tm-operator-pre-intent-closure-v1'
+PRE_INTENT_KIND = 'BEFORE_PROCESS_INTENT_EVIDENCE_ONLY'
 _FILES = ('PLAN.json', 'COMMON_TRANSPORT.json', 'common/campaign.jsonl',
           'common/source-seal.json', 'common/model-window.json')
 _EVENTS = {'OPEN', 'EXACT_RESEARCH_ADMITTED', 'PLAN', 'INTENT', 'PHYSICAL_INTENT',
@@ -128,14 +133,14 @@ def observe_processes(scope, ledger):
     while current > 0 and current not in control:
         control.add(current)
         current = parents.get(current, 0)
-    last_at = datetime.fromisoformat(ledger['last_at'])
+    last_at = datetime.fromisoformat(ledger['last_at']) if ledger is not None else None
     matches = []
     for pid, ppid, started, command in processes:
         if pid in control:
             continue
-        if (scope['run_id'] in command or ledger['execution_generation'] in command
-                or 'app.jobs.exact_research' in command
-                or pid in ledger['source_worker_pids'] and started <= last_at):
+        if (scope['run_id'] in command or 'app.jobs.exact_research' in command
+                or ledger is not None and (ledger['execution_generation'] in command
+                    or pid in ledger['source_worker_pids'] and started <= last_at)):
             matches.append(dict(pid=pid, ppid=ppid, started_at=started.isoformat(),
                                 command_sha256=digest(command.encode())))
     if matches:
@@ -170,30 +175,120 @@ def _inputs(jobs, record, state, scope, *, closed_dispatch_sha256=None):
     return root, transport, ledger, pins
 
 
+def _pre_intent_inputs(jobs, record, state, scope, *, closed_dispatch_sha256=None, recovering=False):
+    """Strictly inspect the pre-intent shape; missing ledger alone is never sufficient."""
+    from app.services.common_research_policy import COMMON_ENGINE
+    from app.services.research_stock_transport_limits import decode_common_transport
+    from scripts.common_research_execution import common_transport
+    from scripts.research_job_worker import DISPATCH_RECEIPT, _dispatch_receipt
+
+    request = record['execution']
+    root = plain_path(jobs.runs / request['run_id'])
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError('closure_private_original_required')
+    required = {'PLAN.json', 'COMMON_TRANSPORT.json'}
+    allowed = required | {'DISPATCH_FAILURE.json'}
+    if recovering:
+        allowed.add(CLOSURE_FILE)
+    actual = {p.name for p in root.iterdir()}
+    # Reject every additional artifact, even a symlink, empty common directory,
+    # pending temporary write, process intent/exit, or partial result.
+    if not required <= actual or not actual <= allowed:
+        raise ValueError('closure_pre_intent_artifact_set_changed')
+    active_path = jobs.root / DISPATCH_RECEIPT
+    if closed_dispatch_sha256 is not None and not os.path.lexists(active_path):
+        active_sha = closed_dispatch_sha256
+    else:
+        active_raw = private_file(active_path)
+        if active_raw != encoded(_dispatch_receipt(record, scope)) + b'\n':
+            raise ValueError('closure_active_dispatch_changed')
+        active_sha = digest(active_raw)
+    originals = {name: _read(root / name) for name in sorted(actual - {CLOSURE_FILE})}
+    plan = json.loads(originals['PLAN.json'])
+    transport = decode_common_transport(originals['COMMON_TRANSPORT.json'])
+    if (plan.get('engine_version') != COMMON_ENGINE or request.get('engine_version') != COMMON_ENGINE
+            or plan.get('NO_SEND') is not True or digest(encoded(plan)) != scope
+            or plan['request_sha256'] != digest(encoded(request))
+            or state.get('NO_SEND') is not True or state.get('admitted_plan_sha256') != scope
+            or record['public'].get('research_reference') != request['run_id']
+            or state.get('research_reference') != request['run_id']
+            or (state.get('missing') != [PRE_INTENT_CODE]
+                and (state.get('status') != 'FAILED'
+                     or state.get('missing') != ['EXECUTION_OUTCOME_UNVERIFIED']
+                     or (state.get('queue_approval') or {}).get('request_sha256') != plan['request_sha256']))):
+        raise ValueError('closure_original_plan_changed')
+    lane = transport['request_scope']['kiwoom_lane_start_sequence']
+    if transport != common_transport(request, plan, scope, lane):
+        raise ValueError('closure_original_transport_changed')
+    if 'DISPATCH_FAILURE.json' in originals:
+        failure = json.loads(originals['DISPATCH_FAILURE.json'])
+        if (failure.get('contract') != 'tm-research-dispatch-first-error-v1'
+                or failure.get('request_id') != record['selection']['request_id']
+                or failure.get('run_id') != request['run_id'] or failure.get('admitted_plan_sha256') != scope
+                or failure.get('NO_SEND') is not True
+                or not isinstance(failure.get('observed_artifacts'), list)
+                or set(failure['observed_artifacts']) != required):
+            raise ValueError('closure_pre_intent_prior_process_evidence')
+    catalog, _ = jobs.catalog_snapshot(strict=True)
+    if request['run_id'] in catalog['research'].get(request['ticker'], {}):
+        raise ValueError('closure_existing_model_or_result_requires_original_reconciliation')
+    state_raw = private_file(jobs.states / (record['selection']['request_id'] + '.json'))
+    if state_raw != encoded(state) + b'\n':
+        raise ValueError('closure_original_state_changed')
+    request_raw = private_file(jobs.requests / (record['selection']['request_id'] + '.json'))
+    if json.loads(request_raw) != record:
+        raise ValueError('closure_original_request_changed')
+    pins = dict(proof_kind=PRE_INTENT_KIND,
+        request_sha256=digest(request_raw),
+        state_sha256=digest(state_raw), dispatch_sha256=active_sha,
+        files={name: digest(raw) for name, raw in originals.items()})
+    # No synthetic ledger, observed usage counts, source seal or ModelPlan.
+    return root, transport, None, pins
+
+
 def _write_closed_state(jobs, record, scope, receipt, path):
     from scripts.research_job_worker import _clear_dispatch
-    result = jobs.state(record, 'FAILED', admitted_plan_sha256=scope, missing=[CLOSURE_CODE],
+    result = jobs.state(record, 'FAILED', admitted_plan_sha256=scope, missing=[receipt['disposition']],
         operator_closure=dict(path=str(path), sha256=digest(encoded(receipt))))
     _clear_dispatch(jobs, record, scope)
     return result
 
 
-def recover_operator_closure(jobs, record, state, scope):
+def recover_operator_closure(jobs, record, state, scope, *, expected_input_sha256=None, before_process_intent=None):
     """Finish only an already-authorized immutable closure after a local crash."""
     path = jobs.runs/record['execution']['run_id']/CLOSURE_FILE
     if not path.exists():
         return None
     receipt = json.loads(private_file(path))
-    if (receipt.get('contract') != 'tm-operator-pre-model-closure-v1'
+    pre_intent = receipt.get('contract') == PRE_INTENT_CONTRACT
+    disposition = PRE_INTENT_CODE if pre_intent else CLOSURE_CODE
+    if (receipt.get('contract') not in ('tm-operator-pre-model-closure-v1', PRE_INTENT_CONTRACT)
+            or receipt.get('disposition') != disposition
             or receipt.get('request_id') != record['selection']['request_id']
             or receipt.get('run_id') != record['execution']['run_id']
             or receipt.get('admitted_plan_sha256') != scope or receipt.get('NO_SEND') is not True):
         raise ValueError('closure_saved_receipt_scope_changed')
     expected = receipt['input_pins']
-    closed = (state.get('status') == 'FAILED' and state.get('missing') == [CLOSURE_CODE]
+    if pre_intent and (expected.get('proof_kind') != PRE_INTENT_KIND
+            or receipt.get('ledger') is not None
+            or receipt.get('historical_usage') != 'UNVERIFIED_NO_LEDGER'
+            or receipt.get('automatic_replay') is not False or receipt.get('accepted_research') is not False
+            or digest(encoded(receipt.get('original_dispatch')) + b'\n') != expected['dispatch_sha256']
+            or receipt.get('original_state', {}).get('status') != 'FAILED'
+            or receipt['original_state'].get('missing') != ['EXECUTION_OUTCOME_UNVERIFIED']
+            or digest(encoded(receipt['original_state']) + b'\n') != expected['state_sha256']):
+        raise ValueError('closure_saved_pre_intent_evidence_changed')
+    if before_process_intent is not None and pre_intent != before_process_intent:
+        raise ValueError('closure_saved_receipt_mode_changed')
+    if expected_input_sha256 is not None and digest(encoded(expected)) != expected_input_sha256:
+        raise ValueError('closure_inspected_inputs_changed')
+    closed = (state.get('status') == 'FAILED' and state.get('missing') == [disposition]
               and state.get('operator_closure') == dict(path=str(path), sha256=digest(encoded(receipt))))
-    root, transport, ledger, pins = _inputs(jobs, record, state, scope,
-        closed_dispatch_sha256=expected['dispatch_sha256'] if closed else None)
+    read_inputs = _pre_intent_inputs if pre_intent else _inputs
+    root, transport, ledger, pins = read_inputs(jobs, record, state, scope,
+        closed_dispatch_sha256=expected['dispatch_sha256'] if closed else None,
+        **({'recovering': True} if pre_intent else {}))
     if (any(pins[key] != expected[key] for key in ('request_sha256','dispatch_sha256','files'))
             or not closed and pins['state_sha256'] != expected['state_sha256']):
         raise ValueError('closure_saved_inputs_changed')
@@ -201,8 +296,8 @@ def recover_operator_closure(jobs, record, state, scope):
     return _write_closed_state(jobs, record, scope, receipt, path)
 
 
-def close_pre_model(jobs, request_id, *, shared_lease, expected_input_sha256=None):
-    from scripts.research_job_worker import UNVERIFIED_OUTCOME, _pinned_plan, _worker_lock
+def close_pre_model(jobs, request_id, *, shared_lease, expected_input_sha256=None, before_process_intent=False):
+    from scripts.research_job_worker import UNVERIFIED_OUTCOME, _pinned_plan, _worker_lock, _dispatch_receipt
     with _worker_lock(jobs), shared_lease.acquire() as acquired:
         if not acquired:
             raise ValueError('closure_shared_execution_still_active')
@@ -210,29 +305,37 @@ def close_pre_model(jobs, request_id, *, shared_lease, expected_input_sha256=Non
         state = jobs.read_state(record)
         _, scope = _pinned_plan(jobs, record)
         if expected_input_sha256 is not None:
-            recovered = recover_operator_closure(jobs, record, state, scope)
+            recovered = recover_operator_closure(jobs, record, state, scope,
+                expected_input_sha256=expected_input_sha256, before_process_intent=before_process_intent)
             if recovered is not None:
                 return recovered
         if state.get('status') != 'FAILED' or state.get('missing') != [UNVERIFIED_OUTCOME]:
             raise ValueError('closure_only_failed_unverified_pre_model')
-        root, transport, ledger, pins = _inputs(jobs, record, state, scope)
+        read_inputs = _pre_intent_inputs if before_process_intent else _inputs
+        root, transport, ledger, pins = read_inputs(jobs, record, state, scope)
         first = observe_processes(transport['request_scope'], ledger)
         input_sha = digest(encoded(pins))
         if expected_input_sha256 is None:
-            return dict(status='ELIGIBLE_FOR_EXPLICIT_PRE_MODEL_CLOSURE', request_id=request_id,
-                        input_sha256=input_sha, ledger=ledger, process_observation=first, NO_SEND=True)
+            return dict(status=('ELIGIBLE_FOR_EXPLICIT_PRE_INTENT_CLOSURE' if before_process_intent
+                                else 'ELIGIBLE_FOR_EXPLICIT_PRE_MODEL_CLOSURE'), request_id=request_id,
+                        input_sha256=input_sha, ledger=ledger, process_observation=first, NO_SEND=True,
+                        **({'historical_usage': 'UNVERIFIED_NO_LEDGER'} if before_process_intent else {}))
         if expected_input_sha256 != input_sha:
             raise ValueError('closure_inspected_inputs_changed')
         second = observe_processes(transport['request_scope'], ledger)
-        _, _, _, current_pins = _inputs(jobs, record, state, scope)
+        _, _, _, current_pins = read_inputs(jobs, record, state, scope)
         if current_pins != pins:
             raise ValueError('closure_inputs_changed_after_process_observation')
-        receipt = dict(contract='tm-operator-pre-model-closure-v1', request_id=request_id,
+        receipt = dict(contract=PRE_INTENT_CONTRACT if before_process_intent else 'tm-operator-pre-model-closure-v1',
+            request_id=request_id,
             run_id=record['execution']['run_id'], admitted_plan_sha256=scope,
             recorded_at=datetime.now(timezone.utc).isoformat(), input_pins=pins,
-            original_state=state, original_cause='UNAVAILABLE', disposition=CLOSURE_CODE,
+            original_state=state, original_cause='UNAVAILABLE',
+            disposition=PRE_INTENT_CODE if before_process_intent else CLOSURE_CODE,
             ledger=ledger, process_observations=[first,second], NO_SEND=True,
-            automatic_replay=False, accepted_research=False)
+            automatic_replay=False, accepted_research=False,
+            **({'historical_usage': 'UNVERIFIED_NO_LEDGER',
+                'original_dispatch': _dispatch_receipt(record, scope)} if before_process_intent else {}))
         path = root/CLOSURE_FILE
         durable_json(path, receipt, exclusive=True)
         return _write_closed_state(jobs, record, scope, receipt, path)
@@ -244,6 +347,8 @@ def main():
         parser.add_argument('--'+name, type=Path, required=True)
     for name in ('policy-sha256','base-catalog-sha256','request-id'):
         parser.add_argument('--'+name, required=True)
+    parser.add_argument('--before-process-intent', action='store_true',
+        help='Explicit pre-intent evidence-only mode; operator must verify the original intent-before-spawn release. Never claims zero historical calls.')
     parser.add_argument('--close-input-sha256', help='Exact hash returned by the preceding read-only inspection')
     args = parser.parse_args()
     if args.close_input_sha256 and not re.fullmatch(r'[a-f0-9]{64}', args.close_input_sha256):
@@ -253,7 +358,7 @@ def main():
     jobs = ResearchJobs(args.job_root, policy=policy,
         base_catalog=dict(path=str(args.base_catalog), sha256=args.base_catalog_sha256))
     result = close_pre_model(jobs, args.request_id, shared_lease=SharedResearchLease(args.shared_lease),
-                            expected_input_sha256=args.close_input_sha256)
+                            expected_input_sha256=args.close_input_sha256, before_process_intent=args.before_process_intent)
     print(encoded(result).decode())
 
 

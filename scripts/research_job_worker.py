@@ -347,6 +347,62 @@ def _needs_reconciliation(state):
             [UNVERIFIED_OUTCOME], ["GENERATION_ALREADY_CLAIMED"]))
 
 
+def _record_dispatch_failure(jobs, record, scope, error, *, persist=True):
+    """Keep first-error evidence without exporting exception arguments or private inputs."""
+    try:
+        message = str(error).encode('utf-8', errors='replace')
+        frames = []
+        trace = error.__traceback__
+        while trace is not None:
+            code = trace.tb_frame.f_code
+            frames.append(dict(file=Path(code.co_filename).name, function=code.co_name, line=trace.tb_lineno))
+            trace = trace.tb_next
+        receipt = dict(contract='tm-research-dispatch-first-error-v1',
+            request_id=record['selection']['request_id'], run_id=record['execution']['run_id'],
+            admitted_plan_sha256=scope, recorded_at=datetime.now(timezone.utc).isoformat(),
+            exception_type=type(error).__name__, errno=error.errno if isinstance(error, OSError) else None,
+            exception_message_sha256=digest(message), exception_message_bytes=len(message),
+            traceback_frames=frames[-24:], NO_SEND=True)
+        # Only fixed, code-owned messages are safe to include verbatim. Never persist
+        # arbitrary subprocess arguments, paths, transport bodies or exception text.
+        known = {'common_research_file_pin_changed', 'common_research_runtime_entry_changed',
+            'common_research_release_changed', 'common_research_stderr_stream_unsettled',
+            'common_research_child_failed', 'common_research_transport_changed',
+            'research_common_transport_too_large', 'research_control_document_too_large',
+            'common_research_lane_sequence_required', 'common_research_stock_pin_changed',
+            'common_research_context_pin_changed', 'approved_common_research_window_closed',
+            'not enough values to unpack (expected 1, got 0)', 'too many values to unpack (expected 1)'}
+        if type(error) is ValueError and str(error) in known:
+            receipt['guard_message'] = str(error)
+    except Exception:
+        receipt = dict(contract='tm-research-dispatch-first-error-v1',
+            request_id=record['selection']['request_id'], run_id=record['execution']['run_id'],
+            admitted_plan_sha256=scope, exception_type=type(error).__name__,
+            diagnostic_detail_unavailable=True, NO_SEND=True)
+    try:
+        if persist:
+            root = plain_path(jobs.runs / record['execution']['run_id'])
+            if root.is_dir():
+                receipt['observed_artifacts'] = [name for name in (
+                    'PLAN.json', 'COMMON_TRANSPORT.json', 'COMMON_PROCESS_INTENT.json',
+                    'COMMON_PROCESS_STDERR.txt', 'COMMON_PROCESS_EXIT.json', 'common', 'RESULT.json')
+                    if os.path.lexists(root / name)]
+                try:
+                    durable_json(root / 'DISPATCH_FAILURE.json', receipt, exclusive=True)
+                    return
+                except FileExistsError:
+                    # Never replace earlier evidence, including a prior torn/invalid record.
+                    return
+    except Exception as save_error:
+        receipt['diagnostic_write_error_type'] = type(save_error).__name__
+    # Missing generation directory or a failed local receipt write: preserve
+    # bounded diagnostics on the existing private Consumer stderr instead.
+    try:
+        print(encoded(receipt).decode(), file=sys.stderr, flush=True)
+    except Exception:
+        pass  # A diagnostic sink failure must not change reconciliation semantics.
+
+
 def _record_unverified_outcome(jobs, record, state):
     if state.get("missing") == [UNVERIFIED_OUTCOME]:
         return state
@@ -377,6 +433,8 @@ def _reconcile_started(jobs, record, state, plan, scope, publisher):
             from scripts.common_research_execution import recover_completed_common_research
 
             result = recover_completed_common_research(request, plan=plan, root=root)
+            if result is None:
+                return _record_unverified_outcome(jobs, record, state)
         else:
             result = json.loads(private_file(root / "RESULT.json"))
         if (result["plan_sha256"] != scope or result["ticker"] != request["ticker"]
@@ -493,8 +551,10 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
             try:
                 current_state = jobs.read_state(record)
             except _QUEUE_READ_ERRORS as error:
+                _record_dispatch_failure(jobs, record, scope, dispatch_error, persist=False)
                 raise ResearchReconciliationRequired(record["selection"]["request_id"]) from error
             if current_state["status"] == "RUNNING":
+                _record_dispatch_failure(jobs, record, scope, dispatch_error)
                 return _reconcile_started(jobs, record, current_state, plan, scope, publisher)
             if (isinstance(dispatch_error, ResearchPriorityDeferred)
                     or freeze_pending and isinstance(dispatch_error, ValueError)
