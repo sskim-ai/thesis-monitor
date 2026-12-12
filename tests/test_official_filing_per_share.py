@@ -140,6 +140,46 @@ def test_verified_registered_shares_keep_eps_bps_and_share_count_gates(tmp_path,
         assert result['PBR']['value'] == 10
 
 
+@pytest.mark.parametrize('security_type', ['common_stock', 'ordinary_shares'])
+@pytest.mark.parametrize('title,eligible', [
+    ('Common Stock', True),
+    ('Capital Stock, par value $.20 per share', True),
+    ('Registered Shares, $0.01 par value per share', True),
+    ('Subscription Receipts for Common Stock', False),
+    ('Common Stock represented by Subscription Receipts', False),
+    ('Depositary Receipts for Common Stock', False),
+    ('Common Stock represented by Depositary Receipts', False),
+    ('Certificates Representing Common Stock', False),
+    ('Common Stock represented by Certificates', False),
+])
+def test_foreign_direct_historical_filing_requires_whole_share_title(
+        tmp_path, security_type, title, eligible):
+    # A valid current direct-share identity does not qualify a different
+    # instrument named on an older filing used for its per-share denominator.
+    fin, scope = inputs(tmp_path, 2)
+    security = dict(ticker='EXAMPLE', cik='0000000042', issuer_type=FOREIGN_US_REPORTING,
+        security_type=security_type, identity_provider='sec_official_identity', identity_quality='verified')
+    fin['plan'].update(issuer=security['cik'], security=security, identity_sha256=digest(security))
+    path = tmp_path / 'annual'
+    wire = path.read_bytes().replace(b'>Common Stock<', f'>{title}<'.encode())
+    path.write_bytes(wire)
+    fin['receipts'][0]['raw_sha256'] = sha256_bytes(wire)
+
+    methods = official_methods(fin, scope, security, dict(currency='USD', price_basis='close'))
+
+    assert methods['PER']['qualified'] is eligible
+    assert not any(row['quote_basis_comparable'] for row in methods.values())
+    if eligible:
+        assert methods['PER']['value'] == 2
+        assert methods['PER']['observations'][0]['title'] == title
+    else:
+        for row in methods.values():
+            assert not row['qualified']
+            assert row['value'] is None
+            assert row['observations'] == []
+            assert 'FILING_COMMON_SECURITY_TITLE_AND_TRADING_SYMBOL_UNMATCHED' in row['reasons']
+
+
 @pytest.mark.parametrize('mismatch', ['issuer', 'filing_receipt', 'currency'])
 def test_foreign_primary_filing_cannot_qualify_companyfacts(tmp_path, mismatch):
     fin, scope = inputs(tmp_path, 2)

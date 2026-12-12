@@ -10,7 +10,10 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from app.services.bounded_financial_projection import _raw, sec_base
-from app.services.official_security_identity_service import is_direct_ordinary_share_title
+from app.services.official_security_identity_service import (
+    is_direct_common_stock_title,
+    is_direct_ordinary_share_title,
+)
 from app.services.security_identity_service import is_foreign_us_reporting_direct_share
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import digest
@@ -187,8 +190,9 @@ def _reported(raw, plan, filing, candidates):
     tick = plan['ticker']
     foreign_direct = is_foreign_us_reporting_direct_share(plan.get('security', {}))
     equity = {key:r for key,r in listings.items()
-              if (_CLASS.search(r.get('Security12bTitle','')) or
-                  foreign_direct and is_direct_ordinary_share_title(r.get('Security12bTitle','')))
+              if ((is_direct_common_stock_title(r.get('Security12bTitle','')) or
+                   is_direct_ordinary_share_title(r.get('Security12bTitle','')))
+                  if foreign_direct else _CLASS.search(r.get('Security12bTitle','')))
               and not re.search(r'preferred|preference|depositary|depository|warrant|rights?\b', r['Security12bTitle'], re.I)}
     target = [k for k,r in equity.items() if r.get('TradingSymbol') == tick]
     if not target:

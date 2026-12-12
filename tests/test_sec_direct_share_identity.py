@@ -149,3 +149,83 @@ def test_per_share_basis_does_not_apply_adr_scaling_or_cross_currency_to_direct_
     foreign = _normalize_per_share_value(2.0, value_currency="CHF", security_basis="ordinary_share", context=context)
     assert direct.value == 2 and direct.status == "directly_comparable" and direct.ratio_used is None
     assert foreign.value is None and foreign.status == "currency_mismatch"
+
+
+@pytest.mark.parametrize("title,share_class", [
+    ("Common Stock", None),
+    ("Class A Common Stock, $0.001 par value", "Class A"),
+    ("Class B Capital Stock, par value $.20 per share", "Class B"),
+    ("Common Stock, no par value", None),
+    ("  Class A\n Common Stock,\t par value USD 0.01 per share  ", "Class A"),
+])
+def test_foreign_common_stock_title_accepts_complete_class_and_par_value(title, share_class):
+    evidence = parse(cover(title, jurisdiction="Ireland"))
+    assert (evidence.issuer_type, evidence.security_type, evidence.share_class) == (
+        FOREIGN_US_REPORTING, "common_stock", share_class)
+    assert evidence.adr_identifier is None and evidence.adr_ratio is None
+
+
+@pytest.mark.parametrize("form,jurisdiction", [("10-Q", "Ireland"), ("20-F", "Canada")])
+@pytest.mark.parametrize("title", [
+    "Subscription Receipts for Class A Common Stock",
+    "Depositary Receipts for Common Stock",
+    "Certificates Representing Common Stock",
+    "Common Stock Subscription Receipts",
+    "Class A Capital Stock Certificates",
+])
+def test_foreign_stock_substring_never_promotes_another_instrument(title, form, jurisdiction):
+    with pytest.raises(ValueError, match="^official_security_type_not_supported$"):
+        parse(cover(title, jurisdiction=jurisdiction, form=form), form=form)
+
+
+@pytest.mark.parametrize("form,jurisdiction", [("10-Q", "Ireland"), ("20-F", "Canada")])
+def test_foreign_common_stock_requires_same_listing_context(form, jurisdiction):
+    venue = "New York Stock Exchange"
+    raw = facts("issuer", EntityCentralIndexKey=CIK, DocumentType=form,
+                EntityRegistrantName="Example", EntityIncorporationStateCountryCode=jurisdiction)
+    raw += facts("symbol", TradingSymbol="ABC", SecurityExchangeName=venue)
+    raw += facts("title", Security12bTitle="Class A Common Stock", SecurityExchangeName=venue)
+    with pytest.raises(ValueError, match="^official_direct_listing_context_unproven$"):
+        parse(raw, form=form)
+
+
+@pytest.mark.parametrize("field,valid,conflicting", [
+    ("TradingSymbol", "ABC", "OTHER"),
+    ("Security12bTitle", "Class A Common Stock", "Subscription Receipts for Class A Common Stock"),
+    ("SecurityExchangeName", "New York Stock Exchange", "Nasdaq"),
+])
+@pytest.mark.parametrize("conflict_first", [False, True])
+def test_foreign_listing_conflict_cannot_be_overwritten(field, valid, conflicting, conflict_first):
+    raw = facts("issuer", EntityCentralIndexKey=CIK, DocumentType="10-Q",
+                EntityRegistrantName="Example", EntityIncorporationStateCountryCode="Ireland")
+    listing = dict(TradingSymbol="ABC", Security12bTitle="Class A Common Stock",
+                   SecurityExchangeName="New York Stock Exchange")
+    listing[field] = conflicting if conflict_first else valid
+    raw += facts("listing", **listing)
+    raw += facts("listing", **{field: valid if conflict_first else conflicting})
+    # A later identical copy must not clear the earlier conflict.
+    raw += facts("listing", **{field: valid})
+    with pytest.raises(ValueError, match="^official_direct_listing_context_unproven$"):
+        parse(raw)
+
+
+def test_foreign_listing_identical_fact_repetition_and_unrelated_class_remain_eligible():
+    raw = cover("Class A Common Stock", jurisdiction="Ireland")
+    raw += facts("listing", TradingSymbol="ABC", Security12bTitle="Class A Common Stock",
+                 SecurityExchangeName="New York Stock Exchange")
+    raw += facts("another", TradingSymbol="XYZ", Security12bTitle="Class B Common Stock",
+                 SecurityExchangeName="Nasdaq")
+    evidence = parse(raw)
+    assert (evidence.ticker, evidence.share_class, evidence.issuer_type) == (
+        "ABC", "Class A", FOREIGN_US_REPORTING)
+
+
+@pytest.mark.parametrize("clean_first", [False, True])
+def test_foreign_listing_tuple_deduplication_keeps_a_conflicting_context(clean_first):
+    bad = cover("Subscription Receipts for Class A Common Stock", jurisdiction="Ireland")
+    bad += facts("listing", Security12bTitle="Class A Common Stock")
+    clean = facts("copy", TradingSymbol="ABC", Security12bTitle="Class A Common Stock",
+                  SecurityExchangeName="New York Stock Exchange")
+    raw = clean + bad if clean_first else bad + clean
+    with pytest.raises(ValueError, match="^official_direct_listing_context_unproven$"):
+        parse(raw)

@@ -1,8 +1,10 @@
 """New symbols resolve from shared retained maps, not per-ticker engine policy."""
 import asyncio
 from datetime import datetime, timedelta, timezone
+from html import escape
 from io import BytesIO
 import json
+import socket
 from types import SimpleNamespace
 from zipfile import ZipFile
 
@@ -11,7 +13,9 @@ import pytest
 
 from app.services import exact_research_admission as exact
 from app.services import prospective_class_c_owner as registration
-from app.services.exact_research_source import discover_identity, shared_identity_route
+from app.services.exact_research_source import (
+    ExactResearchSourceRefusal, discover_identity, shared_identity_route,
+)
 from app.services.model_timeout_retry import ALL_MODEL_STAGE_ONE_RETRY_V1, roster_model_ceiling
 from app.services.selected_run_lifecycle import SelectedRunLedger
 from app.services.selected_source_context import freeze_exact_child
@@ -153,6 +157,72 @@ def test_shared_source_rejects_unqualified_security_class_without_ticker_fallbac
     with pytest.raises(ValueError,match='listing_basis_unqualified'):
         shared_identity_route(scope,{'identity_routing':routing})
     registration.revoke_approval(approval)
+
+
+@pytest.mark.parametrize('title,split_context,kind,share_class,error', [
+    ('Class A Common Stock', False, 'common_stock', 'Class A', None),
+    ('Registered Shares', False, 'ordinary_shares', None, None),
+    ('Class A Common Stock', True, None, None, 'official_direct_listing_context_unproven'),
+    ('Subscription Receipts for Class A Common Stock', False, None, None,
+     'official_security_type_not_supported'),
+    ('Depositary Receipts for Common Stock', False, None, None,
+     'official_security_type_not_supported'),
+])
+def test_foreign_direct_source_uses_complete_title_and_listing_context(
+        tmp_path, monkeypatch, title, split_context, kind, share_class, error):
+    """Exercise the real Source boundary with one synthetic, offline response."""
+    def no_network(*_args, **_kwargs):
+        raise AssertionError('real network is forbidden in this synthetic Source test')
+
+    monkeypatch.setattr(socket.socket, 'connect', no_network)
+    monkeypatch.setattr(socket.socket, 'connect_ex', no_network)
+    monkeypatch.setattr(socket, 'getaddrinfo', no_network)
+    ticker = 'NEWX'
+    now, scope, approval = _scope('us', ticker)
+    calls = []
+
+    def facts(context, **values):
+        return ''.join(f'<ix:nonNumeric name="dei:{key}" contextRef="{context}">'
+                       f'{escape(value)}</ix:nonNumeric>' for key, value in values.items())
+
+    raw = facts('issuer', EntityCentralIndexKey='0000001234', DocumentType='10-K',
+                EntityRegistrantName='Synthetic Shared Co', EntityIncorporationStateCountryCode='Ireland')
+    if split_context:
+        raw += facts('symbol', TradingSymbol=ticker, SecurityExchangeName='Nasdaq')
+        raw += facts('title', Security12bTitle=title, SecurityExchangeName='Nasdaq')
+    else:
+        raw += facts('listing', TradingSymbol=ticker, Security12bTitle=title, SecurityExchangeName='Nasdaq')
+
+    def respond(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=raw)
+
+    try:
+        policy = {'identity_routing': _shared_us(tmp_path, now, ticker)}
+        directory = tmp_path / 'request'
+        directory.mkdir()
+
+        def run():
+            return asyncio.run(discover_identity(scope, policy, approval=approval, directory=directory,
+                settings=SimpleNamespace(sec_user_agent='fixture@example.invalid'),
+                inner=httpx.MockTransport(respond)))
+
+        if error:
+            with pytest.raises(ExactResearchSourceRefusal,
+                               match='^EXACT_RESEARCH_OFFICIAL_IDENTITY_UNQUALIFIED$') as raised:
+                run()
+            assert isinstance(raised.value.__cause__, ValueError)
+            assert str(raised.value.__cause__) == error
+        else:
+            security, receipt = run()
+            assert (security.ticker, security.cik, security.exchange) == (ticker, '0000001234', 'NASDAQ')
+            assert (security.issuer_type, security.security_type, security.share_class) == (
+                'foreign_us_reporting', kind, share_class)
+            assert security.adr_identifier is None and security.adr_ratio is None
+            assert receipt['identity_sha256'] == digest(security.model_dump(mode='json'))
+        assert len(calls) == 1
+    finally:
+        registration.revoke_approval(approval)
 
 
 @pytest.mark.parametrize('change', [dict(identity_provider='stock_reference'),
