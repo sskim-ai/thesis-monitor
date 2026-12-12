@@ -325,13 +325,17 @@ def _sec_filings(payload, cik, *, first, today):
             continue
         if not first <= published <= today:
             continue
-        if (not re.fullmatch(r'[0-9]{10}-[0-9]{2}-[0-9]{6}', str(receipt))
-                or not re.fullmatch(r'[A-Za-z0-9_.-]+', str(document)) or document in {'.','..'}):
+        if not re.fullmatch(r'[0-9]{10}-[0-9]{2}-[0-9]{6}', str(receipt)):
             gap = True
             continue
         if category not in SEC_REVIEW_FORMS:
             name = str(form) if re.fullmatch(r'[A-Z0-9][A-Z0-9 -]{0,17}(?:/A)?', str(form)) else 'UNKNOWN'
             unsupported.append(_event_row('sec_edgar', receipt, name, None, published, at, official=True))
+            continue
+        # Only reviewed forms link a primary document. Unsupported forms keep
+        # their identity and pass through the existing incremental window.
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', str(document)) or document in {'.','..'}:
+            gap = True
             continue
         values = items[index].split(',') if index < len(items) and isinstance(items[index], str) else ()
         section = {part for value in values if re.fullmatch(r'[0-9]+\.[0-9]{2}', part := value.strip())}
@@ -344,6 +348,26 @@ def _sec_filings(payload, cik, *, first, today):
                 filing_primary_document=document, filing_report_end=_iso(period), filing_date=_iso(_day(filed)),
                 materiality_basis=('FILING_FORM' if category in SEC_REPORTS else 'FILING_ITEM') if material else None)))
     return candidates, gap or (bool(times) and len(times) != count), unsupported
+
+
+def _saved_etf_level(fact, source):
+    """Read a newly unit-bound ETF level through its existing numeric owner."""
+    fields = fact['fields']
+    if (fact.get('fact_type') not in {'market_sector', 'market_style'}
+            or fields.get('observation_unit') != 'usd' or fields.get('currency') != 'USD'):
+        return None, None
+    rows = [row for row in source.get('numeric_registry', ())
+            if row.get('fact_id') == fact['fact_id'] and row.get('field_path') == 'fields.level']
+    if len(rows) != 1:
+        return None, None
+    row, = rows
+    value = row.get('value')
+    if (row.get('registered') is not True or row.get('prose_allowed') is not True
+            or row.get('scope') not in {'market', 'both'} or row.get('unit') != fields['currency']
+            or type(value) not in {int, float} or not isfinite(value)
+            or value != fields.get('level')):
+        return None, None
+    return value, row['unit']
 
 
 def saved_market_rows(display, source):
@@ -367,6 +391,8 @@ def saved_market_rows(display, source):
         fact = catalog[fact_id]
         fields = fact['fields']
         level, unit = next((values[key] for key in OBSERVATION_LEVELS if key in values), (None, None))
+        if level is None:
+            level, unit = _saved_etf_level(fact, source)
         pct = values.get('return_pct', values.get('change_pct', (None, None)))[0]
         bp = values.get('change_bp', (None, None))[0]
         night = _saved_night_basis(fact)
@@ -385,12 +411,17 @@ def saved_market_rows(display, source):
             continue
         publication_sha256 = (fields.get('publication_context') or {}).get('response_sha256')
         source_sha256 = fields.get('night_source_payload_sha256') or publication_sha256
+        # A new observation carries its original unit/basis metadata. Missing
+        # metadata in old accepted facts is never filled retrospectively.
+        observation = ({key: fields.get(key) for key in (
+            'observation_unit', 'currency', 'price_basis', 'return_basis', 'adjustment_basis', 'market_session')}
+            if 'observation_unit' in fields else {})
         results.append(dict(series=fields.get('series_code') or fields.get('symbol') or fields.get('sector_code'),
             provider=fields.get('provider') or ('krx_night_futures' if night else '기존 시장 분석'),
             observed_date=night['night_end_date'] if night else fact['as_of_date'],
             value=level, unit=unit, change_pct=pct, change_bp=bp,
             previous_observed_date=fields.get('previous_observation_date'),
-            source_ref=fact_id, source_url=None, **(night or {}), **comparison,
+            source_ref=fact_id, source_url=None, **(night or {}), **comparison, **observation,
             **({'source_sha256': source_sha256} if source_sha256 else {})))
     return results
 

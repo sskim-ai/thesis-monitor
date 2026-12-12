@@ -17,6 +17,7 @@ from app.jobs.unified_market_snapshot import (
 from app.services.kis_night_collection import KisNightCustodyError, record_kis_night_custody_failure
 from app.services.preopen_base import read_preopen_base
 from app.services.preopen_briefing import PREOPEN_COMPACT_V3, effective_view, preopen_window, render_briefing
+from app.services.investor_display import DISPLAY_REVISION
 from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
 from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
 from app.services.preopen_retained_filing import RetainedSecFiling, attach_retained_sec_filing
@@ -249,7 +250,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             cutoff=min(window.collection_end, generated_at))
     view = effective_view(market, base, supplements)
     messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster,
-                              presentation_version=PREOPEN_COMPACT_V3)
+                              presentation_version=PREOPEN_COMPACT_V3, display_revision=DISPLAY_REVISION)
     return await freeze_opening(
         opening=opening, **delivery_scope, messages=messages,
         metadata=dict(
@@ -274,7 +275,7 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                 sources.get('collection_report', {}).get('prior_collector_outcome') == 'UNCONFIRMED'
                 else 'COLLECTOR_REPORTED'),
             source_execution=source_execution, source_collection_report=sources.get('collection_report'),
-            presentation_version=PREOPEN_COMPACT_V3,
+            presentation_version=PREOPEN_COMPACT_V3, display_revision=DISPLAY_REVISION,
             briefing_subjects=[m['message_id'] for m in messages if m['message_id'] not in
                                {f'MARKET_{market.upper()}', f'SUMMARY_{market.upper()}'}],
             source_receipts=sources.get('source_receipts', []),

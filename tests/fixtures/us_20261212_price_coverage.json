@@ -1,0 +1,1103 @@
+{
+  "kind": "OFFLINE_DISPLAY_EXCERPT_NOT_ADMITTED_SOURCE",
+  "snapshot_sha256": "5ead8d3a0b51d9cadafa1c7b445b62adc3ad9b17b95ca9fc5e25ddacba3dc404",
+  "render_response_sha256": "1c65f88122b734da136c6b2c89eafdcd4a501991171f3322834b17e74f233c59",
+  "rows": [
+    {
+      "ticker": "CORZ",
+      "preopen": {
+        "close": 10.85,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "ffba4cc71384019c57f8aee9a9b427e77b689b0b3f1a83205cda2390c60adab5",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "545127eadee1f00d215520c5121e62dccab288c23e4113949435d559576c9f65",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "9a8ac8e569b78759627bc9a63fcb0b89aad4b8186a93d0d5deb32990311ab766",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "73399fda47890e3b89be3db6dda166e573174c70ce770e95e4d281bdaf6d756f",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "30b683194c7e828ee1b0e5469c1e20644d60cb2f8af5f7a9584ae699a2dff8fe",
+                "rows_sha256": "73399fda47890e3b89be3db6dda166e573174c70ce770e95e4d281bdaf6d756f",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "CPNG",
+      "preopen": {
+        "close": 17.47,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "cea599a20925e9fc5248a109ba30ac1f5ecb9d64c59441309e3f0f0d657c7d4d",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "1d99a35e0078c3a72a12e5a97a8ba691dd574c5848b827defed37bfdaaee1d9d",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "8485c1b4dbbd1c8c9bc75d78dc8ce22b497ce4b0b477fcdf4211b0df62914beb",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "66ebe6959b72cb39382c6212230fd8cff5dc599d1f836af7c0f0002d955d674e",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "ddd636537906158e1c80955987b55837de33d49ca7d87759812c9290ad6f9997",
+                "rows_sha256": "66ebe6959b72cb39382c6212230fd8cff5dc599d1f836af7c0f0002d955d674e",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "CRCL",
+      "preopen": {
+        "close": 44.56,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "17c811b41946f231a6790a054edb869fab6ef22b601648d2c6b1881927c246aa",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "d20128b98510cbe525e19f73a76bee38c90b6061254827ac717d4abd414b44c9",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "aff6acc0fe6dca44b94207b7872354062a19a830587307a7432ef2721ee0ae29",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "647fa56a1691ff251941bb7bc97ad84f70a37b8d5cfd4413f50f592977704b27",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "5764355579cc14990275ad4195cad2eb64046047bcc0cd54b0e9b8dd4ad17c0a",
+                "rows_sha256": "647fa56a1691ff251941bb7bc97ad84f70a37b8d5cfd4413f50f592977704b27",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "GOOGL",
+      "preopen": {
+        "close": null,
+        "close_ref": null,
+        "close_session": null,
+        "close_reason": "COMPLETED_CLOSE_UNAVAILABLE",
+        "price_basis": null
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {},
+            "current_reasons": [],
+            "diagnostic_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "diagnostics_sha256": "ff3e7a3a23e3a9fa9f2f2d742beedb6f6786cc3b139cb244486610781201bac4",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "MISSING"
+          },
+          "PER": {
+            "current_basis": {},
+            "current_reasons": [],
+            "diagnostic_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "diagnostics_sha256": "ff3e7a3a23e3a9fa9f2f2d742beedb6f6786cc3b139cb244486610781201bac4",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "MISSING"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 1,
+                  "issues": [
+                    {
+                      "bar_date": "2026-12-11",
+                      "field_values": {
+                        "close": "270.21",
+                        "date": "2026-12-11",
+                        "high": "269.72",
+                        "low": "262.07",
+                        "open": "266.02",
+                        "value": "9638438308.0",
+                        "volume": "36016312.0"
+                      },
+                      "row_fingerprint": "4fe258d9944624927baef778e148b16e85e7e17f57bd9f7ae12d171afdcb04a2",
+                      "timeframe": "daily",
+                      "violation": "HIGH_LT_CLOSE"
+                    }
+                  ],
+                  "payload_fingerprint": "f025683d46ca0f5c049119cd2eaa45fe4d10ae321136d3b9297c610a79d41ad2",
+                  "valid": false
+                },
+                "reason": "EXACT_US_SECURITY_ADJUSTMENT_COMPATIBILITY_UNPROVEN",
+                "receipt_sha256": "7531373a54fe9bc71ff380867741a6f54f19bc8529f555645ab08445bbbce989",
+                "rows_sha256": "f025683d46ca0f5c049119cd2eaa45fe4d10ae321136d3b9297c610a79d41ad2",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "DENIED_TARGET_ROW_INTEGRITY",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "HUT",
+      "preopen": {
+        "close": 55.697,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "6d6afebc6b134a883fbe16047d385d2be6bc51774c11a12b62921c849f22549a",
+            "diagnostics_sha256": "30b5b51efea9ca259057b1371dc1bf2616b7342cc1e7a20ded2c1cd5f5fd8bba",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING"
+            ],
+            "diagnostic_sha256": "fba04afcff502c29ae581ab346ec6d77889f5c13fb6f42bcc6a93e1524196b5c",
+            "diagnostics_sha256": "f5cb2ce36a5e4378a5118188995d0f55ca1f93efc29db59a17fd1302337f8f6a",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "c48fd56d8c7237115b864af1a85bd6977ab8333a3a1da85c73f121078934968d",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "a74315b9808208144820f7cc20642a177e24f37703e8d3ecc189aab2e2073d09",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "872107677577e2bffbebec5ce1a28fd63acdabf4ac8b77d398f60cbbfc001c18",
+                "rows_sha256": "a74315b9808208144820f7cc20642a177e24f37703e8d3ecc189aab2e2073d09",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "IBM",
+      "preopen": {
+        "close": 276.66,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED",
+              "SAME_INSTANT_OUTSTANDING_COMMON_SHARES_UNPROVEN"
+            ],
+            "diagnostic_sha256": "0af5ad526f75076168f3497a9a39bdd65182e8a166022d8f5a123f690250c3dd",
+            "diagnostics_sha256": "6477c65a9f7b4c6497badfae385914addadb1bd0388e9e166e0218714f89cc77",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING"
+            ],
+            "diagnostic_sha256": "33c0d67c7257d07895029186ad9cad401e30cf36c0cdf3ea2b90e0c3613f2251",
+            "diagnostics_sha256": "fa4fd69fc832164fae292017a3100591c187d42598626d07df249755e0ed8eab",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "d7a1cee99b416b51fcf4aa4aa2a07abe5e12bafc27907a61ace6721ada556b01",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "54d9afeb53ece14c4952f3abae01ae085080d9cbe8d075618eb65879aebcaf52",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "fef5c24629b3b9fb79e1cfe0bda6c55835e8f5eb859103b3927404503dc7c087",
+                "rows_sha256": "54d9afeb53ece14c4952f3abae01ae085080d9cbe8d075618eb65879aebcaf52",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "MU",
+      "preopen": {
+        "close": 763.72,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "0942121a99d545e134f22b7f88762a72392966bf2571023f4ace163a96fc88e5",
+            "diagnostics_sha256": "13a84da75de8ecdd786b0ddf4809e375884c7f73131006f1d307282cfa59fa26",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": "USD",
+              "evidence_refs": [
+                "56d14301d93e62b0bef324765be8c70ac7519413b0ba005836886532ceb2aa5f",
+                "6aff59434633ef34c9eb336c7802be7c4efc63cbcf40d1968a7d37d86ee7e9d1"
+              ],
+              "method": "ANNUAL_REPORTED_DILUTED_EPS",
+              "occurrence_ids": [
+                "valuation-occurrence:696d671000b1c4bfe97b9b2f637ef8f428fd5aec9f1317bbb62705542e697c5f"
+              ],
+              "period_end": "2026-09-03",
+              "period_start": "2025-08-29",
+              "publication_date": "2026-10-09"
+            },
+            "current_reasons": [
+              "UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING"
+            ],
+            "diagnostic_sha256": "be51780d7cf88296ab0153bc2025ac478e01fdce8025426ecbd30e8fa8dbbed3",
+            "diagnostics_sha256": "1eab4daa189d801dda62fff3cf97954f04271a71b2dddcaedd5ebed3949db621",
+            "quote_comparable": false,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "QUALIFIED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "6efb25e45efd1d7469d4c5f1d0d80ff30d3c92670d9a7839d090dd7eb8b16fd9",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "698e7cedc3356222a6f8978266ca8003af3ae5327dcbf827b543dbd7d5d00de1",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "6ad519a30899e5e82181b0a10cc1c56c5dfba7aadd0e69033f84a4bf0ca61e42",
+                "rows_sha256": "698e7cedc3356222a6f8978266ca8003af3ae5327dcbf827b543dbd7d5d00de1",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "RXRX",
+      "preopen": {
+        "close": 2.8184,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "545127eadee1f00d215520c5121e62dccab288c23e4113949435d559576c9f65",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "SECURITY_CLASS_DIMENSIONS_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "b578077a967b39ad501b215a9416c273acddcab5abf3c726cf178b497bc8d402",
+            "diagnostics_sha256": "8d12ad7ba884fec0f2fd3e31adc074dfc2d69db76f3eaee70420f6ee9fd5d900",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "677169b5e0f7a41882e9ff1f08aa54fc0068cf3718e1be93c36ccb607aac1a06",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "00c7fa3c43bd75c8f946c346191bc165e998f0f02b0d9a37110addf6ec112f96",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "54e101dc349799653e457dc77a4e974aae38757358bc91023c9f96ba6d52f7bb",
+                "rows_sha256": "00c7fa3c43bd75c8f946c346191bc165e998f0f02b0d9a37110addf6ec112f96",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "SKHY",
+      "preopen": {
+        "close": 129.0801,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "regular_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION"
+            ],
+            "diagnostic_sha256": "661eabda8686286ad69c9760a49fb6a747bc95dcb289f18b2d0f857bf560b256",
+            "diagnostics_sha256": "e87f309cd23efb9b4a740e79485fa4bf341efa6e06baaf6930048ddb45ef63cd",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "MISSING"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION"
+            ],
+            "diagnostic_sha256": "661eabda8686286ad69c9760a49fb6a747bc95dcb289f18b2d0f857bf560b256",
+            "diagnostics_sha256": "e87f309cd23efb9b4a740e79485fa4bf341efa6e06baaf6930048ddb45ef63cd",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "MISSING"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 1,
+                  "issues": [
+                    {
+                      "bar_date": "2026-12-11",
+                      "field_values": {
+                        "close": "129.44",
+                        "date": "2026-12-11",
+                        "high": "129.0999",
+                        "low": "123.37",
+                        "open": "124.48",
+                        "value": "1711831574.0",
+                        "volume": "13467194.0"
+                      },
+                      "row_fingerprint": "d481d5836bcfa3f5faa604130b347d559192bd594e85152d338d2c28bdf8bc90",
+                      "timeframe": "daily",
+                      "violation": "HIGH_LT_CLOSE"
+                    }
+                  ],
+                  "payload_fingerprint": "f5718cd24baefbc6e0d249b42a03105cd80fe01cea9ec4c9830375c20a3e1512",
+                  "valid": false
+                },
+                "reason": "EXACT_US_SECURITY_ADJUSTMENT_COMPATIBILITY_UNPROVEN",
+                "receipt_sha256": "e16ea6f47ef6dc395efa78bddf5335bc7026620afbc485e2fe032b812efe0ae1",
+                "rows_sha256": "f5718cd24baefbc6e0d249b42a03105cd80fe01cea9ec4c9830375c20a3e1512",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "DENIED_TARGET_ROW_INTEGRITY",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "SNDK",
+      "preopen": {
+        "close": 86.3607,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED"
+            ],
+            "diagnostic_sha256": "da4bb2a6565b9285ef7cda59ec6874a4c5bcf93c5a0c16abb0eebf56bfb6f564",
+            "diagnostics_sha256": "130f463c453d8799d53b7928562bd573f9ae7ffc7852a5da71b63644a051ab29",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING"
+            ],
+            "diagnostic_sha256": "3726fc343b29999ac32153b8a9398f8bc7c1a16942743146ecdf442589d0ff73",
+            "diagnostics_sha256": "c88895df287cc1a72dd0553df3756ac21a2f078c92874c0e3bef7b7fe1a6284a",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "86a09e597f88e935c6fa2ae0ef91fd3fd9d50b4f38d85f29aa73148662e27520",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "85d24670aa07c9a8e084c2bd0ec945556a07a7b704fd768d61f2704c49b1e9eb",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "13da16b24f874a09d868ab1dc327999033ca6b139f900d043a812f5215da9540",
+                "rows_sha256": "85d24670aa07c9a8e084c2bd0ec945556a07a7b704fd768d61f2704c49b1e9eb",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "TSLA",
+      "preopen": {
+        "close": 350.5914,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": "USD",
+              "evidence_refs": [
+                "c951e0ae2402dd8cf8f39319928adccc4196b997941fe40b0d4d6b8060802db1",
+                "f26518fdcad03ce05f68c9c7959bc0c450e89ef4a29f754cf67b157a63161600"
+              ],
+              "method": "SAME_INSTANT_COMMON_EQUITY_OVER_OUTSTANDING",
+              "occurrence_ids": [
+                "valuation-occurrence:6e69b380c1c34711e557e267c138770ed446bbbbe2354761defb6b792c6cbe4b",
+                "valuation-occurrence:7c439d7f9dd7956de02cfef42c8d303d0d6fe016545bfdb89fcedbe3dc298bfa"
+              ],
+              "period_end": "2026-09-30",
+              "period_start": null,
+              "publication_date": "2026-10-22"
+            },
+            "current_reasons": [
+              "UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING"
+            ],
+            "diagnostic_sha256": "688001d8e961049a9399ae4c295aef1f3e7d070c13d52972aec5c8df8d8a3b3f",
+            "diagnostics_sha256": "a5aacba097b48efb31cbb7642eee07c7906fe1008a56375448c1393812553a52",
+            "quote_comparable": false,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "QUALIFIED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING"
+            ],
+            "diagnostic_sha256": "4563aacf9410aff9e12d58b54d51628ca753abc1de4eef3cb9eb498951e962bc",
+            "diagnostics_sha256": "1e40675ca93b5a8cda56ed939c228de32fc786cffc89f29365695eac2c110703",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "f7917551f4bd09733c40219c2369b46534f15cbf191d935682f26a7a267e94bf",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "8747d483c1da10d6a3abc2e3a35c3ba53a7356044f981a31f845e03c701a9539",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "071de294133d814ca4fef27d56210d072dee9730ed59c161e02856c8410cb758",
+                "rows_sha256": "8747d483c1da10d6a3abc2e3a35c3ba53a7356044f981a31f845e03c701a9539",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "TSM",
+      "preopen": {
+        "close": 331.95,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "regular_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION"
+            ],
+            "diagnostic_sha256": "661eabda8686286ad69c9760a49fb6a747bc95dcb289f18b2d0f857bf560b256",
+            "diagnostics_sha256": "0c9d577b5b8e70af8c6bf1c77909e22fc4961dd9dec4c9316f0aa6cb83ebbbfc",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "BASIS_UNRESOLVED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION"
+            ],
+            "diagnostic_sha256": "661eabda8686286ad69c9760a49fb6a747bc95dcb289f18b2d0f857bf560b256",
+            "diagnostics_sha256": "7feb94cede47565d7c34805d9febfc640752dcd46a2dee75660aad32a9f81611",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 1,
+                  "issues": [
+                    {
+                      "bar_date": "2026-12-11",
+                      "field_values": {
+                        "close": "332.15",
+                        "date": "2026-12-11",
+                        "high": "332.0699",
+                        "low": "321.81",
+                        "open": "323.21",
+                        "value": "2375248814.0",
+                        "volume": "7219318.0"
+                      },
+                      "row_fingerprint": "181d9fe10f4de729d59812876f6e256ca22a6cc345564f5b073caa3227c78df4",
+                      "timeframe": "daily",
+                      "violation": "HIGH_LT_CLOSE"
+                    }
+                  ],
+                  "payload_fingerprint": "c52bed56a9792baf239fe59452a5c53bbcc7722531f63820514d19fd6b4a23ad",
+                  "valid": false
+                },
+                "reason": "EXACT_US_SECURITY_ADJUSTMENT_COMPATIBILITY_UNPROVEN",
+                "receipt_sha256": "c3cb9ec6b686ffabc3cb8b05e55ff24789a9dc4bf27654e1731f1eb9a48316e1",
+                "rows_sha256": "c52bed56a9792baf239fe59452a5c53bbcc7722531f63820514d19fd6b4a23ad",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "DENIED_TARGET_ROW_INTEGRITY",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    },
+    {
+      "ticker": "WULF",
+      "preopen": {
+        "close": 9.3049,
+        "close_ref": "price:current:fields.current_price",
+        "close_session": "2026-12-11",
+        "close_reason": null,
+        "price_basis": "adjusted_close"
+      },
+      "price_review": {
+        "current_denominator_diagnostics": {
+          "PBR": {
+            "current_basis": {
+              "currency": "USD",
+              "evidence_refs": [
+                "668c1c6a997667c49149018340ac1b33e868652fe592ecdb0898b941972305fa",
+                "d4c269d1e99ae5bf69ed0c02785c985de8e8065548b9172ccdf4a5db424b6c9e"
+              ],
+              "method": "SAME_INSTANT_COMMON_EQUITY_OVER_OUTSTANDING",
+              "occurrence_ids": [
+                "valuation-occurrence:fe4f4e9d050d5eb70d4e8231cc5fd148b4ad097e484dbc27e1228489399773e5",
+                "valuation-occurrence:3c73c734c092b7847798a8a696c0cfa1fc7b22c888d4c2f34ef9737fbfdc2c11"
+              ],
+              "period_end": "2026-09-30",
+              "period_start": null,
+              "publication_date": "2026-11-06"
+            },
+            "current_reasons": [
+              "UNADJUSTED_CLOSE_OR_FILING_PERIOD_PRICE_ANCHOR_MISSING"
+            ],
+            "diagnostic_sha256": "4e2b47bc520c2e3f004bfbda9f271dd759848295cdf00929116bbfb4f7e6a926",
+            "diagnostics_sha256": "943af1829fd1a12db104467b60010a63e20ba223630220af5325f94164321b37",
+            "quote_comparable": false,
+            "source_path": "economic_price_diagnostics.official.PBR",
+            "status": "QUALIFIED"
+          },
+          "PER": {
+            "current_basis": {
+              "currency": null,
+              "evidence_refs": [],
+              "method": null,
+              "occurrence_ids": [],
+              "period_end": null,
+              "period_start": null,
+              "publication_date": null
+            },
+            "current_reasons": [
+              "ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING"
+            ],
+            "diagnostic_sha256": "7727088f9acfc8a764379e54d95554c8ee5038a9d339b147741d0305436815cc",
+            "diagnostics_sha256": "fbcb40ebf2e8881b0e78c0f180874253d397a5270e032e0d4e768bedbe2b6bbf",
+            "quote_comparable": null,
+            "source_path": "economic_price_diagnostics.official.PER",
+            "status": "BASIS_UNRESOLVED"
+          }
+        }
+      },
+      "source_stock": {
+        "packet": {
+          "stocks": [
+            {
+              "technical_chart_state": {
+                "completed_bar_reference_price_sha256": "6a41500a604bc1a61dddc2c69dfd1383a10213c2ef0a72697056112ba147cfd5",
+                "contract": "chart-target-availability-v1",
+                "current_price_authority": false,
+                "integrity": {
+                  "bar_count": 1,
+                  "contract": "ohlcv-provider-integrity-v1",
+                  "invalid_row_count": 0,
+                  "issues": [],
+                  "payload_fingerprint": "462d76f08cb64edd537673b5b10f3b273072c07f0e35acc8c51eaa82961d2f37",
+                  "valid": true
+                },
+                "reason": "COMPLETED_ADJUSTED_BAR_REFERENCE_ENTRY_PERMISSION_SEPARATE",
+                "receipt_sha256": "f97210f1ade959256d77fc99ded6fefcffd90377b42c69473063a08e11f104d0",
+                "rows_sha256": "462d76f08cb64edd537673b5b10f3b273072c07f0e35acc8c51eaa82961d2f37",
+                "source_role": "usa06012_CHART_HISTORY_TECHNICAL",
+                "state": "TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE",
+                "target_session": "2026-12-11",
+                "timing_state": "UNRESOLVED"
+              }
+            }
+          ]
+        }
+      },
+      "separate_raw_technical_injection": false
+    }
+  ]
+}

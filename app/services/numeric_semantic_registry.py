@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal
 
 from app.services.canonical_fact_service import compact_krw_amount
@@ -86,6 +87,33 @@ _DART_BUSINESS_MEASURES = {
     'contract_payments_made': ('실제 누적 지급액', _REPORT_CURRENCIES),
     'contract_payments_received': ('실제 누적 수취액', _REPORT_CURRENCIES),
     'net_order_change': ('공시 수주 증감', _REPORT_CURRENCIES),
+}
+
+# Display-only copies of already selected reported observations. This fact type
+# is created by the detailed renderer, never added to the sealed Source catalog
+# or used as a valuation denominator. Existing fact-type resolution is unchanged.
+_ABSOLUTE_CURRENCIES = ('KRW', 'USD', 'TWD', 'JPY', 'EUR')
+_REPORTED_ABSOLUTE_DISPLAY_MEASURES = {
+    **{metric: (label, _ABSOLUTE_CURRENCIES) for metric, label in {
+        'revenue': '매출', 'operating_income': '영업손익', 'net_income': '순손익',
+        'owners_parent_net_income': '지배기업 소유주 귀속 순손익',
+        'operating_cash_flow': '영업현금흐름', 'operating_cashflow': '영업현금흐름',
+        'ppe_capex_cash_outflow': '유형자산 취득 현금지출',
+        'cash_and_cash_equivalents': '현금및현금성자산 잔액',
+        'share_repurchases': '자사주 매입 현금지출', 'dividends': '배당 현금지출',
+        'assets': '자산', 'liabilities': '부채', 'equity': '자본',
+        'stockholders_equity': '주주자본', 'noncontrolling_interest': '비지배지분',
+        'debt_including_current': '유동분 포함 부채',
+        'interest_bearing_debt_total': '이자부 부채 합계', 'inventory': '재고자산',
+    }.items()},
+    **{metric: (label, tuple(currency + suffix for currency in _ABSOLUTE_CURRENCIES
+                            for suffix in ('/shares', '/share')))
+       for metric, label in {'basic_eps': '공시 기본 EPS', 'diluted_eps': '공시 희석 EPS'}.items()},
+    **{metric: (label, ('shares',)) for metric, label in {
+        'diluted_shares': '희석 주식수',
+        'weighted_average_basic_shares': '가중평균 기본 주식수',
+        'weighted_average_diluted_shares': '가중평균 희석 주식수',
+    }.items()},
 }
 
 NUMERIC_SEMANTICS = {
@@ -507,7 +535,7 @@ NUMERIC_SEMANTICS = {
     ),
     "sector_proxy_level": _spec(
         "sector_proxy_level",
-        ("index",),
+        ("index", "USD"),
         ("섹터 ETF 수준", "sector proxy level"),
         (r"(?:soxx|xl[a-z]{1,2}|섹터).*(?:수준|종가|level|close)",),
         "index",
@@ -523,7 +551,7 @@ NUMERIC_SEMANTICS = {
     ),
     "style_proxy_level": _spec(
         "style_proxy_level",
-        ("index",),
+        ("index", "USD"),
         ("S&P500 동일가중 수준", "RSP level"),
         (r"(?:s&p\s*500\s*동일가중|rsp).*(?:수준|종가|level|close)",),
         "index",
@@ -2241,6 +2269,18 @@ def resolve_numeric_semantic(
     field_path: str,
     fields: dict[str, object],
 ) -> tuple[NumericSemanticSpec | None, str]:
+    if fact_type == 'reported_absolute_display':
+        metric, unit = fields.get('metric'), fields.get('unit')
+        measure = _REPORTED_ABSOLUTE_DISPLAY_MEASURES.get(metric)
+        if field_path == 'fields.value' and measure and unit in measure[1]:
+            label, units = measure
+            return _spec('reported_absolute_' + metric, units, (label,),
+                         (re.escape(label),), 'reported_absolute_display'), unit
+        return None, 'unknown'
+    if (fact_type in {'market_sector', 'market_style'} and field_path == 'fields.level'
+            and fields.get('observation_unit') == 'usd' and fields.get('currency') == 'USD'):
+        semantic = 'sector_proxy_level' if fact_type == 'market_sector' else 'style_proxy_level'
+        return semantic_spec(semantic), 'USD'
     if fact_type == 'dart_business_metric':
         metric = field_path.removeprefix('fields.')
         unit = fields.get('unit')
@@ -2718,6 +2758,15 @@ def canonical_display_value(
 ) -> str | None:
     """Render the single backend-owned display value used by numeric binding."""
     formatter = spec.formatter
+    if formatter == 'reported_absolute_display':
+        # Decimal formatting changes only the printed scale, never the original
+        # value, sign or period. In particular, this does not construct FCF/EPS.
+        amount = Decimal(str(value))
+        scale = Decimal(1_000_000) if unit in _ABSOLUTE_CURRENCIES and abs(amount) >= 1_000_000 else Decimal(1)
+        rendered = format(amount / scale, ',f')
+        if '.' in rendered:
+            rendered = rendered.rstrip('0').rstrip('.')
+        return rendered + ('백만 ' if scale != 1 else ' ') + unit
     if formatter == "reported_measure":
         # The original unit and precision distinguish e.g. a production quantity from utilization.
         rendered = f"{int(value):,}" if int(value) == value else f"{value:,}"
@@ -2777,7 +2826,7 @@ def approved_display_variants(
     value: float,
     unit: str,
 ) -> list[str]:
-    if spec.formatter == "reported_measure":
+    if spec.formatter in {'reported_measure', 'reported_absolute_display'}:
         return [canonical_display_value(spec, value, unit)]
     variants = [_plain_number(value), f"{value:,.12g}"]
     if unit == "pct":
@@ -3011,7 +3060,8 @@ def build_numeric_registry(
                     and quality_state in {"verified_usable", "caution_usable"}
                     and quality_prose_eligible
                 )
-                display_value = value if fact_type == "dart_business_metric" or not prose_allowed else float(value)
+                display_value = (value if fact_type in {'dart_business_metric', 'reported_absolute_display'}
+                                 or not prose_allowed else float(value))
                 registry.append(
                     {
                         "fact_id": fact_id,

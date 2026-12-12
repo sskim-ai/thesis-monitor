@@ -528,12 +528,14 @@ PREOPEN_COMPACT_V3 = 'PREOPEN_COMPACT_V3'
 
 
 def render_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
-                    presentation_version=None):
+                    presentation_version=None, display_revision=None):
     if presentation_version in {PREOPEN_COMPACT_V1, PREOPEN_COMPACT_V2, PREOPEN_COMPACT_V3}:
         from app.services.preopen_compact import render_compact_briefing
         return render_compact_briefing(market, window, base, sources, generated_at,
                                        effective=effective, roster=roster,
-                                       presentation_version=presentation_version)
+                                       presentation_version=presentation_version, display_revision=display_revision)
+    if display_revision is not None:
+        raise ValueError('preopen_display_revision')
     if presentation_version is not None:
         raise ValueError('preopen_presentation_version_unknown')
     country = '한국' if market == 'kr' else '미국'

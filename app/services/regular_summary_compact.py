@@ -87,12 +87,12 @@ def _coverage_lines(rows, *, purpose_specific=False):
                     and bool(p.get('close_ref')) and bool(p.get('close_session'))
                     for p in prices)
     denied = sum(p.get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE' for p in prices)
-    label = '차트 기준가격 확인' if purpose_specific else '완료가격 확인'
-    restriction = '차트 가격 사용 제한' if purpose_specific else '가격 사용 제한'
-    lines = [f'{label} {confirmed}/{count} · {restriction} {denied}/{count}'
+    lines = [f'완료가격 확인 {confirmed}/{count} · 가격 사용 제한 {denied}/{count}'
              + (f' · 가격 범위 미확인 {count - confirmed - denied}/{count}'
                 if confirmed + denied < count else '')]
     if purpose_specific:
+        from app.services.price_coverage_display import coverage_lines
+        lines = coverage_lines(rows)
         lines.extend(_official_comparison_coverage(rows))
     periods = [((row.get('source_quality') or {}).get('technical') or {}).get('periods')
                for row in rows]

@@ -224,6 +224,21 @@ def _observation_fact(
         fields["market_session"] = str(item["market_session"])
 
     if fact_type in {"market_index", "market_sector", "market_style"}:
+        raw = item.get('raw_payload') or {}
+        # Carry the unit and comparison dates from this observation, rather
+        # than inferring currency from a ticker or a previous calendar day.
+        fields['observation_unit'] = item.get('unit')
+        unit = str(item.get('unit') or '').upper()
+        if unit in {'USD', 'KRW', 'EUR', 'JPY', 'TWD'}:
+            fields['currency'] = unit
+        fields['previous_observation_date'] = raw.get('previous_observation_date')
+        fields['return_basis'] = raw.get('return_basis')
+        explicit_basis = item.get('price_basis') or raw.get('price_basis')
+        if explicit_basis in {'adjusted_close', 'unadjusted_close'}:
+            fields['price_basis'] = explicit_basis
+        if raw.get('return_basis') == 'same_response_adjacent_adjusted_regular_closes':
+            fields.setdefault('price_basis', 'adjusted_close')
+            fields['adjustment_basis'] = 'adjusted'
         if fact_type == 'market_index':
             if value is not None:
                 fields['close'] = value
@@ -231,8 +246,6 @@ def _observation_fact(
                 fields['change_value'] = change_value
             if _number(item, 'previous_value') is not None:
                 fields['previous_close'] = item['previous_value']
-            fields['currency'] = 'USD'
-            fields['previous_observation_date'] = (item.get('raw_payload') or {}).get('previous_observation_date')
         if value is not None and fact_type in {"market_sector", "market_style"}:
             fields["level"] = value
         if change_pct is not None:

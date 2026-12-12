@@ -81,7 +81,8 @@ def test_retained_v7_reconstructs_original_text_and_binding(retained_run):
 def test_new_summary_separates_chart_denominator_and_quote_coverage(retained_run):
     new = _new_summary(retained_run)
     text = new['text']
-    assert '차트 기준가격 확인 8/8 · 차트 가격 사용 제한 0/8' in text
+    assert '표시용 완료종가 8/8 · 표시가격 미확보 0/8' in text
+    assert '차트 기준 상태 미확인 8/8' in text
     assert '공시 PER · EPS 적격 1/8 · 가격 비교 가능 1 · 가격 비교 제한 0 · 분모 기준 미확정 7' in text
     assert '공시 PBR · BPS 적격 6/8 · 가격 비교 가능 2 · 가격 비교 제한 4 · 분모 기준 미확정 2' in text
     stock = new['summary_binding']['regular_context']['stocks']

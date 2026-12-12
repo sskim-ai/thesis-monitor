@@ -254,7 +254,8 @@ def _prior_limitation_lines(row):
     return ['기준본 당시 자료 제한 · ' + line for line in limitation_lines(view, compact=True)]
 
 
-def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=False, modern=False):
+def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=False, modern=False,
+                 preserve_avoid_reason=False):
     observation, waiting, holder_risks = [], defaultdict(list), []
     method_notes = defaultdict(list)
     held, limited = defaultdict(list), defaultdict(list)
@@ -308,6 +309,11 @@ def _stock_lines(stocks, labels, *, current, full_risk=False, clarify_scopes=Fal
                     '기업·가격 회피 조건 재검토')
             if thesis.get('assessment') == 'CURRENT_MATERIAL' and thesis_risk:
                 risk = thesis_risk
+            if preserve_avoid_reason:
+                details = [item.economic_reason,
+                           '기존 중대 위험' if projection.get('active_material_risk') else None,
+                           thesis_risk]
+                risk = ' · '.join(dict.fromkeys(part for part in details if part)) or risk
             waiting['신규 회피', risk].append(subject)
         elif economic == 'WAIT':
             economic_reason = item.economic_reason if modern else _ECONOMIC_LIMITS.get(review.get('archive_outcome'))
@@ -381,7 +387,7 @@ def _coverage_line(coverage, topic, denominator, *, clarify_scope=False):
 
 def render_opening_summary(market, window, base, sources, generated_at, *,
                            stocks, labels, changes, base_status, supplemented=0, compact=False,
-                           clarify_scopes=False, modern=False):
+                           clarify_scopes=False, modern=False, preserve_avoid_reason=False):
     country, zone, clock_name = ('한국', SEOUL, 'KST') if market == 'kr' else ('미국', NEW_YORK, 'ET')
     total = len(stocks)
     completed = sum(stock.row['status'] in {'COMPLETE', 'LEGACY', 'UNKNOWN_LIMIT'} for stock in stocks)
@@ -403,7 +409,7 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
         heading.append('대상·미발행 수 미확인')
 
     observations, disposition = _stock_lines(stocks, labels, current=base.is_current, full_risk=compact,
-                                            clarify_scopes=clarify_scopes, modern=modern)
+        clarify_scopes=clarify_scopes, modern=modern, preserve_avoid_reason=preserve_avoid_reason)
     if not base.is_current:
         observations.append('현재 적용할 본 분석 미확보 · 현재 신규 후보 확인 보류')
     statuses = [item.applicability for item in stocks if item.applicability and not item.synthetic_price]

@@ -8,6 +8,7 @@ Soft size targets never truncate a material event or an accepted risk reason.
 
 from collections import defaultdict
 
+from app.services.investor_display import AXIS_LABELS, DISPLAY_REVISION
 from app.services.market_session import NEW_YORK, SEOUL
 from app.services.new_buyer_base_contract import number
 from app.services.preopen_applicability import assess_stock, confirmed_material_event, timely_material_filing
@@ -277,7 +278,7 @@ def _collection_lines(sources, *, modern=False):
 
 
 def render_compact_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
-                           presentation_version=PRESENTATION):
+                           presentation_version=PRESENTATION, display_revision=None):
     from app.services.preopen_briefing import (
         _event_line, _news_coverage_line, _price_line, _quote_from_capture, _stock_coverage,
         _summary_changes, _supplement_line,
@@ -285,6 +286,9 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
 
     zone, clock_name, country = (SEOUL, 'KST', '한국') if market == 'kr' else (NEW_YORK, 'ET', '미국')
     modern = presentation_version == 'PREOPEN_COMPACT_V3'
+    if display_revision is not None and (display_revision != DISPLAY_REVISION or not modern):
+        raise ValueError('preopen_display_revision')
+    investor_clarity = display_revision == DISPLAY_REVISION
     clarify = presentation_version in {'PREOPEN_COMPACT_V2', 'PREOPEN_COMPACT_V3'}
     rows, universe = _display_rows(base, effective, roster)
     labels = opening_stock_labels(market, rows, roster)
@@ -329,8 +333,10 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         if row.get('status') != 'COMPLETE':
             heading.append('본 분석 상태 · ' + _omission(row.get('status', 'NO_BASE_ANALYSIS'), modern=modern))
         else:
-            decisions = [label + ' ' + row[key] for key, label in (
-                ('overall', '종합'), ('economic', '신규'), ('holder', '보유')) if row.get(key)]
+            axes = (('overall', AXIS_LABELS['overall']), ('economic', AXIS_LABELS['new_buyer']),
+                    ('holder', AXIS_LABELS['holder'])) if investor_clarity else (
+                        ('overall', '종합'), ('economic', '신규'), ('holder', '보유'))
+            decisions = [label + ' ' + row[key] for key, label in axes if row.get(key)]
             heading.append('기존 판단 · ' + ' / '.join(decisions))
             projection = row.get('preopen') or {}
             price_basis = {'adjusted_close': '조정종가', 'unadjusted_close': '비조정종가',
@@ -395,12 +401,14 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     summary = render_opening_summary(market, window, base, sources, generated_at, stocks=summary_stocks,
         labels=labels, changes=changes, base_status=_STATUS_LABELS.get(selected_status, '미확보'),
         supplemented=effective.metadata['rendered_completed'] if effective else 0,
-        compact=True, clarify_scopes=clarify, modern=modern)
+        compact=True, clarify_scopes=clarify, modern=modern, preserve_avoid_reason=investor_clarity)
 
     def message(message_id, sections):
         original = original_base.get(message_id)
         output = dict(message_id=message_id, text='\n\n'.join(sections), presentation_version=presentation_version,
                       base_reference=_base_reference(base, original), universe_source=universe)
+        if display_revision is not None:
+            output['display_revision'] = display_revision
         if original:
             output['base_content_sha256'] = digest(original['text'])
         if message_id in supplements and message_id in originals:

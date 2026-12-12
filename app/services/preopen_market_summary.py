@@ -216,7 +216,8 @@ def _return_basis(row):
     unit = _UNITS.get(str(row.get('unit', '')).casefold())
     basis = row.get('price_basis')
     adjustment = str(row.get('adjustment_basis') or '').casefold()
-    if (not basis and row.get('provider') == 'ohlcv_analyst' and row.get('series') in _ETFS
+    if (not basis and 'observation_unit' not in row
+            and row.get('provider') == 'ohlcv_analyst' and row.get('series') in _ETFS
             and unit == 'USD' and row.get('observation_origin') in _ORIGIN_ORDER):
         # Legacy rows from the admitted regular/opening collectors predate this
         # display field. Both paths bound adjusted=True: the regular receipt's
