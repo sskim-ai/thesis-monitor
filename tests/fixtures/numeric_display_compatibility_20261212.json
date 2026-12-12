@@ -1,0 +1,544 @@
+{
+  "scope": "Original candidate numeric registry outputs before display-only extension.",
+  "facts": [
+    {
+      "fact_id": "old-ocf",
+      "fact_type": "cash_flow_ocf",
+      "fields": {
+        "value": -178948000,
+        "currency": "USD"
+      }
+    },
+    {
+      "fact_id": "old-ppe",
+      "fact_type": "cash_flow_ppe_capex",
+      "fields": {
+        "value": 2230788000,
+        "currency": "USD"
+      }
+    },
+    {
+      "fact_id": "old-earnings",
+      "fact_type": "earnings",
+      "fields": {
+        "revenue": {
+          "value": 131953000000,
+          "currency": "USD"
+        }
+      }
+    },
+    {
+      "fact_id": "old-valuation",
+      "fact_type": "valuation",
+      "fields": {
+        "ttm_eps": 2.3,
+        "trailing_pe": 25,
+        "currency": "USD"
+      }
+    },
+    {
+      "fact_id": "old-sector",
+      "fact_type": "market_sector",
+      "fields": {
+        "series_code": "SOXX",
+        "level": 123.45,
+        "return_pct": 1.23
+      }
+    },
+    {
+      "fact_id": "old-style",
+      "fact_type": "market_style",
+      "fields": {
+        "series_code": "RSP",
+        "level": 234.56,
+        "return_pct": -0.21
+      }
+    },
+    {
+      "fact_id": "old-unknown",
+      "fact_type": "unregistered-amount",
+      "fields": {
+        "value": 10,
+        "unit": "USD"
+      }
+    }
+  ],
+  "expected_registry": [
+    {
+      "fact_id": "old-ocf",
+      "fact_type": "cash_flow_ocf",
+      "field_path": "fields.value",
+      "value": -178948000,
+      "unit": "USD",
+      "semantic_type": "operating_cash_flow",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "currency_amount",
+      "scope": "stock",
+      "approved_labels": [
+        "영업현금흐름",
+        "OCF",
+        "operating cash flow"
+      ],
+      "canonical_label": null,
+      "canonical_label_required": false,
+      "canonical_label_kind": null,
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "-178948000",
+        "-178,948,000",
+        "$-178948000",
+        "-178948000 USD",
+        "$-178.95M"
+      ],
+      "canonical_display_value": "$-178.95M",
+      "declaration_fact_ids": [
+        "old-ocf"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-ocf",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-ppe",
+      "fact_type": "cash_flow_ppe_capex",
+      "field_path": "fields.value",
+      "value": 2230788000,
+      "unit": "USD",
+      "semantic_type": "ppe_capex_cash_outflow",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "currency_amount",
+      "scope": "stock",
+      "approved_labels": [
+        "PPE 취득 현금지출",
+        "PPE CAPEX",
+        "PPE cash outflow"
+      ],
+      "canonical_label": null,
+      "canonical_label_required": false,
+      "canonical_label_kind": null,
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "2230788000",
+        "2,230,788,000",
+        "$2230788000",
+        "2230788000 USD",
+        "$2.23B"
+      ],
+      "canonical_display_value": "$2.23B",
+      "declaration_fact_ids": [
+        "old-ppe"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-ppe",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-earnings",
+      "fact_type": "earnings",
+      "field_path": "fields.revenue.value",
+      "value": 131953000000,
+      "unit": "USD",
+      "semantic_type": "revenue",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "currency_amount",
+      "scope": "stock",
+      "approved_labels": [
+        "매출",
+        "매출액",
+        "revenue"
+      ],
+      "canonical_label": null,
+      "canonical_label_required": false,
+      "canonical_label_kind": null,
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "131953000000",
+        "131,953,000,000",
+        "$131953000000",
+        "131953000000 USD",
+        "$131.95B"
+      ],
+      "canonical_display_value": "$131.95B",
+      "declaration_fact_ids": [
+        "old-earnings"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-earnings",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-valuation",
+      "fact_type": "valuation",
+      "field_path": "fields.ttm_eps",
+      "value": 2.3,
+      "unit": "USD",
+      "semantic_type": "ttm_eps",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "currency",
+      "scope": "stock",
+      "approved_labels": [
+        "TTM EPS",
+        "최근 4개 분기 EPS"
+      ],
+      "canonical_label": null,
+      "canonical_label_required": false,
+      "canonical_label_kind": null,
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "2.3",
+        "$2.3",
+        "2.3 USD"
+      ],
+      "canonical_display_value": "$2.3",
+      "declaration_fact_ids": [
+        "old-valuation"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-valuation",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-valuation",
+      "fact_type": "valuation",
+      "field_path": "fields.trailing_pe",
+      "value": 25,
+      "unit": "x",
+      "semantic_type": "trailing_pe",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "multiple",
+      "scope": "stock",
+      "approved_labels": [
+        "현재 PER",
+        "trailing PE",
+        "PER"
+      ],
+      "canonical_label": null,
+      "canonical_label_required": false,
+      "canonical_label_kind": null,
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "25",
+        "25배"
+      ],
+      "canonical_display_value": "25배",
+      "declaration_fact_ids": [
+        "old-valuation"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-valuation",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-sector",
+      "fact_type": "market_sector",
+      "field_path": "fields.level",
+      "value": 123.45,
+      "unit": "index",
+      "semantic_type": "sector_proxy_level",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "index",
+      "scope": "market",
+      "approved_labels": [
+        "섹터 ETF 수준",
+        "sector proxy level"
+      ],
+      "canonical_label": "SOXX 수준",
+      "canonical_label_required": true,
+      "canonical_label_kind": "instrument",
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "123.45",
+        "123.45포인트"
+      ],
+      "canonical_display_value": "123.45",
+      "declaration_fact_ids": [
+        "old-sector"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-sector",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-sector",
+      "fact_type": "market_sector",
+      "field_path": "fields.return_pct",
+      "value": 1.23,
+      "unit": "pct",
+      "semantic_type": "sector_return_pct",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "signed_percentage",
+      "scope": "both",
+      "approved_labels": [
+        "반도체 업종 등락률",
+        "SOXX 등락률",
+        "섹터 ETF 등락률"
+      ],
+      "canonical_label": "반도체 업종 등락률",
+      "canonical_label_required": true,
+      "canonical_label_kind": "instrument",
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "1.23",
+        "1.2%",
+        "약 1.2%",
+        "1.23%",
+        "약 1.23%",
+        "+1.2%"
+      ],
+      "canonical_display_value": "+1.2%",
+      "declaration_fact_ids": [
+        "old-sector"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-sector",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-style",
+      "fact_type": "market_style",
+      "field_path": "fields.level",
+      "value": 234.56,
+      "unit": "index",
+      "semantic_type": "style_proxy_level",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "index",
+      "scope": "market",
+      "approved_labels": [
+        "S&P500 동일가중 수준",
+        "RSP level"
+      ],
+      "canonical_label": "S&P500 동일가중 수준",
+      "canonical_label_required": true,
+      "canonical_label_kind": "instrument",
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "234.56",
+        "234.56포인트"
+      ],
+      "canonical_display_value": "234.56",
+      "declaration_fact_ids": [
+        "old-style"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-style",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-style",
+      "fact_type": "market_style",
+      "field_path": "fields.return_pct",
+      "value": -0.21,
+      "unit": "pct",
+      "semantic_type": "style_return_pct",
+      "comparison_role": null,
+      "registered": true,
+      "prose_allowed": true,
+      "formatter": "signed_percentage",
+      "scope": "market",
+      "approved_labels": [
+        "S&P500 동일가중 등락률",
+        "RSP 등락률"
+      ],
+      "canonical_label": "S&P500 동일가중 등락률",
+      "canonical_label_required": true,
+      "canonical_label_kind": "instrument",
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [
+        "-0.21",
+        "-0.2%",
+        "약 -0.2%",
+        "-0.21%",
+        "약 -0.21%"
+      ],
+      "canonical_display_value": "-0.2%",
+      "declaration_fact_ids": [
+        "old-style"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "REGISTERED_PROSE_ELIGIBLE",
+      "canonical_fact_or_relation_ref": "old-style",
+      "audit_only": false,
+      "allowed_sections": []
+    },
+    {
+      "fact_id": "old-unknown",
+      "fact_type": "unregistered-amount",
+      "field_path": "fields.value",
+      "value": 10,
+      "unit": "number",
+      "semantic_type": "unregistered:unregistered-amount:fields.value",
+      "comparison_role": null,
+      "registered": false,
+      "prose_allowed": false,
+      "formatter": null,
+      "scope": null,
+      "approved_labels": [],
+      "canonical_label": null,
+      "canonical_label_required": false,
+      "canonical_label_kind": null,
+      "financial_quality_state": "verified_usable",
+      "financial_quality_reason_codes": [],
+      "dependency_fields": [],
+      "dependency_periods": [],
+      "denominator_period": null,
+      "financial_source_period": null,
+      "financial_source_type": null,
+      "financial_source_provider": null,
+      "lineage_verification_status": null,
+      "denial_reason": null,
+      "quality_decision_version": null,
+      "approved_display_variants": [],
+      "canonical_display_value": null,
+      "declaration_fact_ids": [
+        "old-unknown"
+      ],
+      "consumer_scopes": null,
+      "consumer_scope_source": "LEGACY_UNCLASSIFIED_STRICT",
+      "user_visible": null,
+      "registry_class": "UNSUPPORTED_BLOCKING",
+      "canonical_fact_or_relation_ref": "old-unknown",
+      "audit_only": false,
+      "allowed_sections": []
+    }
+  ]
+}

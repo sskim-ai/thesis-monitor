@@ -307,7 +307,12 @@ def accepted_stock_summary(packet, plan, entry_context):
     from app.services.source_quality_presentation import verify as source_quality
     quality = source_quality(context)
     from app.services.integrated_valuation_policy import CURRENT_ONLY, history_enabled
+    from app.services.investor_display import DISPLAY_REVISION
+    from app.services.price_coverage_display import chart_reference_projection
+    chart_reference = (chart_reference_projection(base.source_stock)
+                       if plan.display_revision == DISPLAY_REVISION else None)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
+        **({'chart_reference': chart_reference} if chart_reference is not None else {}),
         **({'valuation_history_policy': CURRENT_ONLY} if not history_enabled(context) else {}),
         **({'financial_limitation': base.acceptance['financial_limitation']}
            if base.acceptance.get('financial_limitation') else {}),

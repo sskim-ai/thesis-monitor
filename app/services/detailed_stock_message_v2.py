@@ -1285,6 +1285,11 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False):
     comparison_coverage = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
                            and item['observation'].get('selection_version')==COVERAGE_VERSION}
     cited.extend(ref for ref in available if ref in supplemental or ref in comparative or ref in comparison_coverage)
+    if investor_clarity:
+        from app.services.reported_absolute_display import presentation_rows as absolute_rows
+        rows.extend(_row('business', row['key'], row['text'], facts=row['source_refs'],
+            hashes=row['source_hashes'], numeric=row['numeric_keys'], formatting=row['formatting'])
+            for row in absolute_rows(context, cited, source))
     for ref in dict.fromkeys(cited):
         item = available.get(ref)
         if ref not in native or item is None or item['kind'] != native[ref]['kind']:
@@ -1548,13 +1553,17 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         formatting=('investor-independent-axes-v1' if investor_clarity else
                     "accepted-independent-b2-axes-v3" if presentation_v2 else "accepted-independent-b2-axes-v2"))
     rows = (row, *(r for r in presentation.rows if r.section != "judgment"))
-    from app.services.source_quality_presentation import verify as source_quality, presentation_lines
+    from app.services.source_quality_presentation import (
+        DISPLAY_CONTRACT as SOURCE_QUALITY_DISPLAY, verify as source_quality, presentation_lines,
+    )
     quality = source_quality(context)
     if quality is not None:
-        lines = presentation_lines(quality)
+        lines = presentation_lines(quality, investor_clarity=investor_clarity, source_stock=base.source_stock)
         if lines:
             rows += (_row('price', 'source-quality', '\n'.join(lines),
-                hashes=(quality['sha256'], digest(b2_request)), formatting=quality['contract']),)
+                hashes=(quality['sha256'], digest(b2_request))
+                    + ((digest(base.source_stock),) if investor_clarity else ()),
+                formatting=SOURCE_QUALITY_DISPLAY if investor_clarity else quality['contract']),)
     if step2:
         rows += tuple(_cited_filing_rows(context, output, base.source_stock, investor_clarity=investor_clarity))
         from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows

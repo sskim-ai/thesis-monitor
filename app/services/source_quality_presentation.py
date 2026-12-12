@@ -10,6 +10,7 @@ CONTRACT = 'source-quality-presentation-v1'
 CONTRACT_V2 = 'source-quality-presentation-v2'
 CONTRACT_V3 = 'source-quality-presentation-v3'
 CONTRACT_V4 = 'source-quality-presentation-v4'
+DISPLAY_CONTRACT = 'investor-source-quality-display-v1'
 _LABELS = {'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}
 
 
@@ -71,7 +72,9 @@ def limitation_periods(value):
                 and row['usable_indicator_count'] < row['indicator_count'])]
 
 
-def presentation_lines(value):
+def presentation_lines(value, *, investor_clarity=False, source_stock=None):
+    if investor_clarity:
+        return _investor_presentation_lines(value, source_stock or {})
     if value.get('contract') == CONTRACT_V4:
         return _presentation_lines_v3(value, explain_required_history=True)
     if value.get('contract') == CONTRACT_V3:
@@ -107,6 +110,123 @@ def presentation_lines(value):
         remaining.append('별도 수락된 가격 구조')
     if remaining:
         lines.append('사용 범위 · ' + '와 '.join(remaining) + '는 각 근거 범위에서 참고합니다.')
+    return lines
+
+
+def _source_states(value, source):
+    """Read original typed owners only from this already-bound Source subject."""
+    stocks = source.get('packet', {}).get('stocks') or ()
+    if (len(stocks) != 1 or source.get('ticker') != value.get('ticker')
+            or stocks[0].get('ticker') != value.get('ticker')
+            or source.get('fresh_run_id') != value.get('source_generation')):
+        return {}, {}
+    stock = stocks[0]
+    chart = stock.get('technical_chart_state') or {}
+    price = stock.get('current_price_state') or {}
+    if chart.get('contract') != 'chart-target-availability-v1':
+        chart = {}
+    if (price.get('contract') != 'completed-current-price-state-v1'
+            or price.get('ticker') != value.get('ticker')
+            or price.get('source_generation') != value.get('source_generation')):
+        price = {}
+    return chart, price
+
+
+def _period_reason(row):
+    reasons = set(row.get('reasons', ()))
+    if row.get('status') == 'INVALID':
+        return ('원본 가격 자료 검증 실패' if 'NATIVE_INDICATOR_SOURCE_ROWS_INVALID' in reasons
+                else '원본 지표 검증 실패')
+    if 'daily_last_completed_session_mismatch' in reasons:
+        return '적격 일봉의 기준일이 현재 대상 세션과 다름'
+    if 'COMPLETED_NATIVE_ROWS_UNAVAILABLE' in reasons:
+        if type(row.get('calculation_row_count')) is int and row['calculation_row_count'] > 0:
+            return '원본 이력은 있으나 현재 적격 완료봉이 없음'
+        return '현재 적격 완료봉 미확보'
+    if 'NATIVE_INDICATOR_ARTIFACT_UNAVAILABLE' in reasons:
+        return '원본 지표 자료 미확보'
+    if 'FINALITY_OR_PERIOD_LABEL_UNPROVEN' in reasons:
+        return '봉 완료 또는 기간 기준 미확정'
+    if 'NATIVE_SCOPE_NOT_MONITORING' in reasons:
+        return '현재 모니터링용 사용 범위 미충족'
+    if 'NATIVE_COMPLETED_ROW_INDICATORS_UNAVAILABLE' in reasons:
+        return '선택 완료봉의 지표 미확보'
+    return '현재 적격 지표 미확보, 세부 원인 미제공'
+
+
+def _partial_indicator_reasons(row):
+    groups = {}
+    for field, code in row.get('unavailable_indicators', {}).items():
+        reason = ('필요한 선행 이력 부족' if _required_history_reason(row, field, code)
+                  else _INDICATOR_LIMIT_LABELS.get(code, '사용 제한의 세부 원인 미확인'))
+        groups[reason] = groups.get(reason, 0) + 1
+    return ' · '.join(f'{reason} {count}개' for reason, count in groups.items())
+
+
+def _investor_presentation_lines(value, source):
+    """Compact explanation, leaving original projection/Native eligibility intact."""
+    limited = limitation_periods(value)
+    if not limited:
+        return []
+    technical = value.get('technical') or {}
+    periods = {row['timeframe']: row for row in technical.get('periods', ())}
+    chart, price = _source_states(value, source)
+    integrity = chart.get('integrity') or {}
+    daily_limited = any(row['timeframe'] == 'daily' and not row['usable_indicator_count'] for row in limited)
+    chart_invalid = (daily_limited and chart.get('state') == 'DENIED_TARGET_ROW_INTEGRITY'
+                     and integrity.get('valid') is False)
+    lines, handled = [], set()
+    if chart_invalid:
+        high_close = any(issue.get('timeframe') == 'daily'
+                         and issue.get('bar_date') == chart.get('target_session')
+                         and issue.get('violation') == 'HIGH_LT_CLOSE'
+                         for issue in integrity.get('issues', ()))
+        reason = ('당일 조정 일봉에서 종가가 고가보다 높게 기록돼' if high_close
+                  else '당일 조정 일봉의 원본 가격 검증을 통과하지 못해')
+        lines.append('자료 제한 · ' + reason + ' 현재 일봉을 진입 판단에 사용하지 않습니다.')
+        handled.add('daily')
+        weekly = periods.get('weekly') or {}
+        if (not weekly.get('usable_indicator_count') and weekly.get('completed_row_count') == 0
+                and 'COMPLETED_NATIVE_ROWS_UNAVAILABLE' in weekly.get('reasons', ())):
+            prefix = ('주봉 원본 이력은 있지만' if type(weekly.get('calculation_row_count')) is int
+                      and weekly['calculation_row_count'] > 0 else '주봉은')
+            lines.append('자료 제한 · ' + prefix + ' 현재 적격 완료봉이 없어 같은 기간의 진입 판단에 쓰지 않습니다.')
+            handled.add('weekly')
+        if price.get('state') == 'AVAILABLE' and price.get('field_eligibility', {}).get('current_price') is True:
+            compatibility = (price.get('numeric_owner') or {}).get('technical_compatibility') or {}
+            if (compatibility.get('status') == 'UNPROVEN'
+                    and compatibility.get('technical_target_injection_allowed') is False):
+                lines.append('가격 범위 · 정규장 종가는 별도로 확보했으나 조정 차트와의 연결은 미확정입니다.')
+            else:
+                lines.append('가격 범위 · 정규장 종가는 별도로 확보했습니다. 현재 차트 사용 제한은 유지합니다.')
+        elif (price.get('state') == 'DENIED_TARGET_ROW_INTEGRITY'
+              and price.get('reason_code') == 'completed_close_own_ohlc_integrity_failed'):
+            lines.append('가격 범위 · 별도 정규장 종가도 원본 가격 범위 검증을 통과하지 못해 표시를 보류합니다.')
+    for row in limited:
+        if row['timeframe'] in handled:
+            continue
+        label = _LABELS[row['timeframe']]
+        if row['status'] == 'AVAILABLE' and row['usable_indicator_count']:
+            text = f"사용 범위 · {label} 적격 지표 {row['usable_indicator_count']}/{row['indicator_count']}개"
+            reason = _partial_indicator_reasons(row)
+            lines.append(text + (f' · {reason}' if reason else '') + '.')
+        else:
+            lines.append('자료 제한 · ' + label + ': ' + _period_reason(row) + '.')
+    # Recorded collection boundaries remain visible once per actual reason.
+    collection = {}
+    for row in limited:
+        if {'PROVIDER_END', 'PAGE_BUDGET_REACHED'}.intersection(row.get('reasons', ())):
+            collection.setdefault(_collection_limit_line(row), []).append(_LABELS[row['timeframe']])
+    lines.extend('·'.join(labels) + ' ' + reason for reason, labels in collection.items())
+    available = [row for row in technical.get('periods', ())
+                 if row['status'] == 'AVAILABLE' and row['usable_indicator_count']]
+    if available:
+        labels = '·'.join(_LABELS[row['timeframe']] for row in available)
+        lines.append('참고 범위 · ' + labels + '의 제공된 적격 지표만 각 시간축에서 참고합니다.')
+    if technical.get('price_structure_available'):
+        lines.append('참고 범위 · 별도 수락된 가격 구조는 그 근거 범위에서 유지합니다.')
+    elif chart_invalid and {'daily', 'weekly'} <= handled:
+        lines.append('판단 범위 · 현재 일·주봉을 통한 진입 구간·RR 확정은 보류합니다.')
     return lines
 
 
