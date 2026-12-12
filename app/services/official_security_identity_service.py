@@ -44,12 +44,18 @@ _US_REPORT_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A"}
 _FPI_REPORT_FORMS = {"20-F", "6-K", "20-F/A", "6-K/A"}
 _NOT_DIRECT_OR_ADS = re.compile(r"\b(?:preferred|preference|warrants?|rights?|units?|notes?|debentures?|bonds?)\b", re.I)
 _DEPOSITARY_TITLE = re.compile(r"american\s+depositary\s+(?:share|receipt)s?", re.I)
-_ORDINARY_SHARE_TITLE = re.compile(
-    r"(?:class [a-z0-9]+ )?(?:registered|ordinary|common) shares"
+_DIRECT_SHARE_PAR_VALUE = (
     r"(?:, (?:no par value|(?:par value |nominal value )?(?:[a-z]{3} ?|[$\u00a3\u20ac])?"
-    r"\.?\d+(?:[.,]\d+)?(?: (?:par|nominal) value)?(?: per share)?))?",
-    re.I,
+    r"\.?\d+(?:[.,]\d+)?(?: (?:par|nominal) value)?(?: per share)?))?"
 )
+_ORDINARY_SHARE_TITLE = re.compile(
+    r"(?:class [a-z0-9]+ )?(?:registered|ordinary|common) shares" + _DIRECT_SHARE_PAR_VALUE, re.I,
+)
+_COMMON_STOCK_TITLE = re.compile(
+    r"(?:class [a-z0-9]+ )?(?:common|capital) stock" + _DIRECT_SHARE_PAR_VALUE, re.I,
+)
+_FOREIGN_DIRECT_ISSUERS = {FOREIGN_US_REPORTING, "foreign_private_issuer"}
+_LISTING_FIELDS = {"TradingSymbol", "Security12bTitle", "SecurityExchangeName"}
 
 
 def _clean_text(value: str) -> str:
@@ -63,6 +69,10 @@ def is_direct_ordinary_share_title(title: str) -> bool:
     return _ORDINARY_SHARE_TITLE.fullmatch(" ".join(title.split())) is not None
 
 
+def is_direct_common_stock_title(title: str) -> bool:
+    return _COMMON_STOCK_TITLE.fullmatch(" ".join(title.split())) is not None
+
+
 def _normalized_security_type(title: str, *, direct_issuer: str | None) -> tuple[str, str, str | None]:
     normalized = re.sub(r"\s+", " ", title).strip()
     if _NOT_DIRECT_OR_ADS.search(normalized):
@@ -74,8 +84,12 @@ def _normalized_security_type(title: str, *, direct_issuer: str | None) -> tuple
     if class_match:
         share_class = f"Class {class_match.group(1).upper()}"
     if re.search(r"\b(?:common|capital)\s+stock\b", normalized, re.I):
+        # A receipt or certificate may name its underlying common stock.
+        # Only a complete direct-share title enables the foreign issuer route.
+        if direct_issuer in _FOREIGN_DIRECT_ISSUERS and not is_direct_common_stock_title(normalized):
+            raise ValueError("official_security_type_not_supported")
         return "common_stock", direct_issuer or "domestic_us", share_class
-    if direct_issuer in {FOREIGN_US_REPORTING, "foreign_private_issuer"} and is_direct_ordinary_share_title(normalized):
+    if direct_issuer in _FOREIGN_DIRECT_ISSUERS and is_direct_ordinary_share_title(normalized):
         return "ordinary_shares", direct_issuer, share_class
     raise ValueError("official_security_type_not_supported")
 
@@ -132,6 +146,11 @@ def _inline_xbrl_facts(html: str) -> dict[str, dict[str, str]]:
         field = name_match.group(1).split(":")[-1]
         row = contexts.setdefault(context_match.group(1), {})
         value = _clean_text(match.group("value"))
+        if field in _LISTING_FIELDS and field in row:
+            normalize = _exchange_code if field == "SecurityExchangeName" else str.casefold
+            if normalize(row[field]) != normalize(value):
+                # Keep the conflict even if a later duplicate repeats one value.
+                row["_conflicting_listing"] = "true"
         if field == "EntityIncorporationStateCountryCode" and row.get(field, value) != value:
             value = "!conflicting_jurisdiction"
         row[field] = value
@@ -247,6 +266,9 @@ def _parse_sec_cover_page_identity(
         and fields.get("Security12bTitle")
         and fields.get("SecurityExchangeName")
     ]
+    # Record this before identical listing tuples are deduplicated; a clean
+    # duplicate context must not erase another context's contradictory facts.
+    conflicting_listing = any(fields.get("_conflicting_listing") for fields in matches)
     unique_matches = {
         (
             fields["Security12bTitle"],
@@ -295,7 +317,9 @@ def _parse_sec_cover_page_identity(
         # independent of the underlying issuer's domicile or reporting family.
         direct_issuer = None if _DEPOSITARY_TITLE.search(title) else _direct_issuer_type(fact_values, cik, source_form)
         security_type, issuer_type, share_class = _normalized_security_type(title, direct_issuer=direct_issuer)
-        if security_type == "ordinary_shares" and not unique_matches:
+        if (issuer_type in _FOREIGN_DIRECT_ISSUERS
+                and security_type in {"common_stock", "ordinary_shares"}
+                and (not unique_matches or conflicting_listing)):
             raise ValueError("official_direct_listing_context_unproven")
     issuer_name = next(
         (
