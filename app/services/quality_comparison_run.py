@@ -614,8 +614,7 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 runtime_cap=dict(endpoints=json.loads(config.endpoint_rules.read()),market_subjects={'us':[],'kr':[]},
                                  stop_on_first_external_failure=True),quality_origin=origin,
                 quality_selected_subjects=cfg['selected_subjects'],quality_through_stage=cfg['through_stage'],
-                analysis_topology=plan.topology, quality_resume=resume,
-                **({'execution_profile': profile} if cfg.get('execution_override') is not None else {}))
+                analysis_topology=plan.topology, quality_resume=resume, execution_profile=profile)
             ledger.admit_quality_source(child)
             ledger.bind_model_plan(child)
             runtime = output/'model-runtime'
