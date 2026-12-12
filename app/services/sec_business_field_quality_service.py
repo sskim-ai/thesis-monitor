@@ -21,7 +21,7 @@ def sha(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def field_quality_receipt(*, ticker, issuer, field, errors, selected, occurrence_ids):
+def field_quality_receipt(*, ticker, issuer, field, errors, selected, occurrence_ids, scope_evidence=None):
     value = {"contract": CONTRACT, "ticker": ticker, "issuer_cik": issuer,
              "field": field, "errors": errors, "selected_occurrence": selected,
              "candidate_occurrences": occurrence_ids,
@@ -29,6 +29,8 @@ def field_quality_receipt(*, ticker, issuer, field, errors, selected, occurrence
     # Roles describe taxonomy meaning, not a verified issuer statement total.
     if selected:
         value["semantic_role"] = SEMANTICS.get(tuple(selected["taxonomy_concept"]), "UNRESOLVED")
+    if scope_evidence is not None:
+        value['revenue_scope_evidence_sha256'] = sha(scope_evidence)
     value["receipt_sha256"] = sha(value)
     return value
 
@@ -60,6 +62,20 @@ def field_errors(row, field):
         if len(witnesses) != 1 or not selected:
             return original or ["sec_field_lineage_unverified"]
         witness = witnesses[0]
+        scope = witness.get('revenue_scope_evidence')
+        if ((scope is not None or 'revenue_scope_evidence_sha256' in receipt) and
+                (normalized != 'revenue' or not isinstance(scope, dict)
+                 or receipt.get('revenue_scope_evidence_sha256') != sha(scope)
+                 or scope.get('reason') != 'DISTINCT_REPORTED_REVENUE_SCOPES'
+                 or tuple(selected['taxonomy_concept']) != ('us-gaap', 'Revenues')
+                 or scope.get('period_start') != selected['start'] or scope.get('period_end') != selected['end']
+                 or scope.get('currency') != selected['currency']
+                 or scope.get('filing', {}).get('accessionNumber') != selected['accn']
+                 or scope.get('filing', {}).get('filingDate') != selected['filed']
+                 or scope.get('primary_total', {}).get('value') is None
+                 or not math.isfinite(float(scope['primary_total']['value']))
+                 or float(scope['primary_total']['value']) != selected['value'])):
+            return original or ['sec_field_lineage_unverified']
         expected = {
             "source_row_identity": witness["source_row_identity"],
             "source_payload_sha256": witness["source_payload_sha256"],

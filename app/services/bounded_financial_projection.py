@@ -818,7 +818,13 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 raise ValueError("issuer_mismatch")
             selected = {f["accessionNumber"]: f for f in filings}
             document_ids = {d["filing"]["accessionNumber"] for d in source_documents}
-            for row in _companyfacts_snapshots(payload, plan["ticker"]):
+            # Only the already verified selected primary document may explain
+            # the two different revenue scopes. No fetch or filing substitution.
+            primary_documents = [d for d in source_documents if d['filing']['accessionNumber'] in selected
+                and d['filing'] == selected[d['filing']['accessionNumber']]
+                and d['filing']['form'] in {'10-Q', '10-K'}
+                and d['url'] == sec_base(plan, d['filing']) + d['filing']['primaryDocument']]
+            for row in _companyfacts_snapshots(payload, plan["ticker"], primary_documents=primary_documents):
                 filing = selected.get(row.source_filing_id)
                 if not filing or row.source_filing_id not in document_ids:
                     continue

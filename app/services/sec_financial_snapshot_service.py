@@ -709,13 +709,51 @@ _INCOME_ATTRIBUTION = {
 }
 
 
+def _documentary_revenue_selection(entries, *, fy, fp, filed, end, row, payload, documents, cache):
+    """Reconcile only a genuine cross-scope conflict at the existing duration."""
+    from app.services.sec_revenue_scope import primary_revenue_cells, resolve_revenue_scope
+    # Match the original selector's exact period and duration first. Never
+    # rescue an invalid duration, mixed filing, unit, or same-concept conflict.
+    candidates = [item for item in entries if item.get('fy') == fy
+                  and item.get('fp') == fp and _parse_date(item.get('filed')) == filed
+                  and _parse_date(item.get('end')) == end]
+    if not candidates or any(not isinstance(item.get('val'), (int, float)) for item in candidates):
+        return None
+    duration = (max if fp == 'FY' else min)(_duration_days(item) for item in candidates)
+    if not 0 < duration < 9999 or (fp != 'FY' and duration > 130):
+        return None
+    peers = [item for item in candidates if _duration_days(item) == duration]
+    if (any(item.get('accn') != row.source_filing_id for item in peers)
+            or _business_occurrence_error(peers, fy, fp, filed, end) != 'sec_business_occurrence_conflict'):
+        return None
+    matches = [d for d in documents if d['filing']['accessionNumber'] == row.source_filing_id
+               and d['filing']['filingDate'] == filed.isoformat()]
+    if len(matches) != 1 or not str(payload.get('cik', '')).isdigit():
+        return None
+    doc = matches[0]
+    accession = row.source_filing_id
+    if accession not in cache:
+        cache[accession] = primary_revenue_cells(doc['raw'], issuer=payload['cik'], filing=doc['filing'])
+    resolved = resolve_revenue_scope(peers, cache[accession])
+    if resolved is None:
+        return None
+    scope, proof = resolved
+    # Continue through the same producer validation on the proved scope.
+    if _business_occurrence_error(scope, fy, fp, filed, end):
+        return None
+    chosen = _select_fact(scope, fy, fp, filed, end)
+    return (chosen, proof) if chosen is not None else None
+
+
 def _companyfacts_snapshots(
     payload: dict[str, object],
     ticker: str,
+    *, primary_documents=(),
 ) -> list[FinancialSnapshot]:
     facts = {field: _facts(payload, field) for field in _CONCEPTS}
     payload_sha = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     built: list[FinancialSnapshot] = []
+    revenue_document_cache = {}
     for period in _period_entries(payload):
         fy = int(period["fy"])
         fp = str(period["fp"])
@@ -749,6 +787,14 @@ def _companyfacts_snapshots(
             field: [error] if (error := _business_occurrence_error(facts[field], fy, fp, filed, end)) else []
             for field in ("revenue", "operating_income")
         }
+        revenue_resolution = None
+        if (primary_documents and business_field_errors['revenue'] == ['sec_business_occurrence_conflict']
+                and _select_fact(facts['revenue'], fy, fp, filed, end) is None):
+            revenue_resolution = _documentary_revenue_selection(facts['revenue'], fy=fy, fp=fp,
+                filed=filed, end=end, row=row, payload=payload, documents=primary_documents,
+                cache=revenue_document_cache)
+            if revenue_resolution is not None:
+                business_field_errors['revenue'] = []
         business_errors = sorted(set().union(*map(set, business_field_errors.values())))
         row.financial_hard_errors = json.dumps(business_errors)
         for field in (
@@ -759,7 +805,8 @@ def _companyfacts_snapshots(
             "common_net_income",
             "diluted_eps",
         ):
-            selected_facts[field] = _select_fact(facts[field], fy, fp, filed, end)
+            selected_facts[field] = (revenue_resolution[0] if field == 'revenue' and revenue_resolution
+                                     else _select_fact(facts[field], fy, fp, filed, end))
             selected = selected_facts[field]
             setattr(row, field, float(selected["val"]) if selected else None)
         revenue_fact = selected_facts.get("revenue")
@@ -841,6 +888,8 @@ def _companyfacts_snapshots(
             ]
         )
         records = json.loads(row.raw_financial_fields)
+        if revenue_resolution is not None:
+            next(r for r in records if r['field'] == 'revenue')['revenue_scope_evidence'] = revenue_resolution[1]
         for field, errors in business_field_errors.items():
             witness = next((r for r in records if r.get("field") == field), None)
             selection = None if witness is None else {
@@ -860,6 +909,7 @@ def _companyfacts_snapshots(
             records.append({"field": "sec_business_quality", "field_quality": field_quality_receipt(
                 ticker=row.ticker, issuer=payload.get("cik"), field=field, errors=errors,
                 selected=selection, occurrence_ids=identities,
+                scope_evidence=(revenue_resolution[1] if field == 'revenue' and revenue_resolution else None),
             )})
         row.raw_financial_fields = json.dumps(records)
         if fp == "FY":
