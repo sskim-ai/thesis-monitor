@@ -5,6 +5,8 @@ underlying decision, Source eligibility, valuation or entry calculations.
 """
 
 DISPLAY_REVISION = 'investor-clarity-20261211'
+REFINED_DISPLAY_REVISION = 'investor-clarity-20261212-f01-f03'
+INVESTOR_DISPLAY_REVISIONS = (DISPLAY_REVISION, REFINED_DISPLAY_REVISION)
 
 AXIS_LABELS = {
     'overall': '기업 방향',

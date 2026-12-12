@@ -13,12 +13,24 @@ from app.services.unified_snapshot_contract import digest
 
 
 CONTRACT = 'cited-reported-absolute-display-v1'
+PAIRED_CONTRACT = 'paired-reported-absolute-display-v1'
 _SCOPE_LABELS = {
     'sec_companyfacts_entity_wide': 'SEC 회사 전체',
     'consolidated': '연결', 'separate': '별도', 'CFS': '연결', 'OFS': '별도',
 }
 _ORDER = {'operating_cashflow': 0, 'operating_cash_flow': 0,
           'ppe_capex_cash_outflow': 1, 'share_repurchases': 2, 'dividends': 3}
+_CASHFLOW_METRICS = {'operating_cashflow', 'operating_cash_flow'}
+_CAPEX_METRICS = {'ppe_capex_cash_outflow'}
+_PAIR_OBSERVATION_KEYS = (
+    'source_provider', 'source_document_id', 'filing_date',
+    'period_start', 'period_end', 'period_kind', 'period_role',
+    'current_prior_role', 'statement_basis', 'currency', 'unit',
+)
+_PAIR_RECORD_KEYS = (
+    'canonical_company_id', 'canonical_security_id', 'ticker',
+    'source_document_type', *_PAIR_OBSERVATION_KEYS,
+)
 
 
 def _same_observation(record, observation):
@@ -101,10 +113,64 @@ def _period_label(record):
     return record['period_start'] + '~' + record['period_end'] + ' ' + label
 
 
-def presentation_rows(context, cited_refs, source):
-    """Group only equal-period/equal-scope cited amounts; perform no arithmetic."""
+def _paired_bindings(context, cited_bindings, source):
+    """Find a single existing counterpart for each exact cited CFO/PPE amount.
+
+    Both amounts must already occur in the accepted economic input and in the
+    Source. This adds display evidence only; it does not add a model citation,
+    combine cash-flow measures or choose between competing reported amounts.
+    """
+    observations = {}
+    for row in context.get('economic_context', {}).get('observations', ()):
+        if row.get('kind') == 'REPORTED_ABSOLUTE_CONTEXT_ONLY' and row.get('ref_id'):
+            observations.setdefault(row['ref_id'], []).append(row)
+    available = {item['fact']['fact_id']: item
+                 for item in numeric_bindings(context, observations, source)}
+    cited = {item['fact']['fact_id'] for item in cited_bindings}
+    supplements = OrderedDict()
+    for anchor in cited_bindings:
+        record = anchor['record']
+        metric = record.get('metric')
+        target_metrics = (_CAPEX_METRICS if metric in _CASHFLOW_METRICS else
+                          _CASHFLOW_METRICS if metric in _CAPEX_METRICS else ())
+        if not target_metrics or not all(record.get(key) for key in _PAIR_RECORD_KEYS):
+            continue
+        anchor_rows = observations.get(anchor['fact']['fact_id'], ())
+        if not anchor_rows or any(row != anchor_rows[0] for row in anchor_rows):
+            continue
+        # Count matching input candidates before validity filtering: a bad or
+        # conflicting second candidate must not make the other look unique.
+        candidates = [ref for ref, rows in observations.items() if any(
+            row.get('observation', {}).get('metric') in target_metrics
+            and all(row.get('observation', {}).get(key) == record.get(key)
+                    for key in _PAIR_OBSERVATION_KEYS)
+            for row in rows)]
+        if len(candidates) != 1:
+            continue
+        ref = candidates[0]
+        rows = observations[ref]
+        counterpart = available.get(ref)
+        if (ref in cited or counterpart is None
+                or any(row != rows[0] for row in rows)
+                or any(counterpart['record'].get(key) != record[key]
+                       for key in _PAIR_RECORD_KEYS)):
+            continue
+        supplements.setdefault(ref, counterpart)
+    return list(supplements.values())
+
+
+def presentation_rows(context, cited_refs, source, *, include_paired=False):
+    """Group equal-period/equal-scope amounts; perform no arithmetic.
+
+    The default retains the original cited-only presentation. New display plans
+    may explicitly include a same-filing counterpart, labelled as supplemental
+    source evidence rather than a citation made by the model.
+    """
+    cited_bindings = numeric_bindings(context, cited_refs, source)
+    supplements = _paired_bindings(context, cited_bindings, source) if include_paired else []
+    supplemental_refs = {item['fact']['fact_id'] for item in supplements}
     groups = OrderedDict()
-    for binding in numeric_bindings(context, cited_refs, source):
+    for binding in (*cited_bindings, *supplements):
         record = binding['record']
         key = tuple(record.get(k) for k in ('period_start', 'period_end', 'period_kind', 'period_role',
             'statement_basis', 'source_document_id', 'filing_date', 'current_prior_role', 'currency', 'unit'))
@@ -115,10 +181,18 @@ def presentation_rows(context, cited_refs, source):
                                                       item['record']['metric'], item['fact']['fact_id']))
         record = bindings[0]['record']
         refs = tuple(item['fact']['fact_id'] for item in bindings)
-        amounts = [item['registry']['approved_labels'][0] + ' ' + item['registry']['canonical_display_value']
-                   for item in bindings]
+        def amount(item):
+            return item['registry']['approved_labels'][0] + ' ' + item['registry']['canonical_display_value']
+        added = [item for item in bindings if item['fact']['fact_id'] in supplemental_refs]
+        if added:
+            cited_amounts = [amount(item) for item in bindings
+                             if item['fact']['fact_id'] not in supplemental_refs]
+            amount_text = ('공시 비교 수치 · 모델 인용: ' + ' / '.join(cited_amounts)
+                           + '\n같은 공시 보완: ' + ' / '.join(amount(item) for item in added))
+        else:
+            amount_text = '공시 인용 수치 · ' + ' / '.join(amount(item) for item in bindings)
         document = ' '.join(str(record[k]) for k in ('source_document_type', 'source_document_id') if record.get(k))
-        text = ('공시 인용 수치 · ' + ' / '.join(amounts) + '\n'
+        text = (amount_text + '\n'
                 + _period_label(record) + ' · ' + _SCOPE_LABELS[record['statement_basis']]
                 + ' · ' + document + ' (공시 ' + record['filing_date'] + ')')
         hashes = []
@@ -129,5 +203,6 @@ def presentation_rows(context, cited_refs, source):
                 hashes.append(item['record']['raw_artifact_sha256'])
         result.append(dict(key='cited-absolute-' + refs[0], text=text, source_refs=refs,
             source_hashes=tuple(dict.fromkeys(hashes)),
-            numeric_keys=tuple(ref + ':fields.value' for ref in refs), formatting=CONTRACT))
+            numeric_keys=tuple(ref + ':fields.value' for ref in refs),
+            formatting=PAIRED_CONTRACT if added else CONTRACT))
     return result

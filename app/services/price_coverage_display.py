@@ -8,16 +8,104 @@ from copy import deepcopy
 from math import isfinite
 
 
-def chart_reference_projection(source):
+KR_DISPLAY_CONTRACT = 'kr-completed-chart-reference-display-v1'
+_NATIVE_QUALITY_FIELDS = (
+    'status', 'usable_for_current_reasoning', 'source_integrity_state',
+    'bar_finality_state', 'expected_completed_bar', 'last_completed_bar',
+    'feature_count', 'safe_feature_count', 'invalid_feature_count',
+    'dependency_blocked_count',
+)
+
+
+def chart_reference_projection(source, *, include_kr=False):
     stocks = (source.get('packet') or {}).get('stocks') or []
     if len(stocks) != 1:
         return None
     owner = stocks[0].get('technical_chart_state') or {}
-    if owner.get('contract') != 'chart-target-availability-v1':
+    if owner.get('contract') == 'chart-target-availability-v1':
+        return deepcopy({key: owner[key] for key in (
+            'contract', 'state', 'target_session', 'reason', 'receipt_sha256',
+        ) if key in owner})
+    if not include_kr or source.get('market') != 'kr':
         return None
-    return deepcopy({key: owner[key] for key in (
-        'contract', 'state', 'target_session', 'reason', 'receipt_sha256',
-    ) if key in owner})
+    price_owner = source.get('completed_session_current_price') or {}
+    if (price_owner.get('contract') != 'completed-session-current-price-v1'
+            or price_owner.get('market') != 'kr'
+            or price_owner.get('ticker') != source.get('ticker')
+            or stocks[0].get('ticker') != source.get('ticker')):
+        return None
+    # Copy the existing completed-row inspection, not the positive price. Native
+    # usability is a separate, already-owned observation and cannot approve ENTRY.
+    projection = dict(contract=KR_DISPLAY_CONTRACT, completed_row={
+        key: price_owner[key] for key in (
+            'contract', 'availability', 'source_role', 'adjustment_basis',
+            'target_session', 'price_as_of', 'denial_reasons', 'projection_sha256',
+            'source_receipt_sha256',
+        ) if key in price_owner})
+    integrity = price_owner.get('target_integrity') or {}
+    projection['completed_row']['target_integrity'] = {
+        key: integrity[key] for key in ('contract', 'valid', 'bar_count') if key in integrity}
+    native = stocks[0].get('technical_context') or {}
+    if (native.get('contract') == 'packet-owned-native-technical-context-v2'
+            and native.get('market') == 'kr' and native.get('ticker') == source.get('ticker')):
+        projection['native'] = dict(contract=native['contract'],
+            status=native.get('status'), quality={
+                timeframe: {key: quality[key] for key in _NATIVE_QUALITY_FIELDS if key in quality}
+                for timeframe, quality in (native.get('quality') or {}).items()
+                if timeframe in ('D', 'W', 'M') and isinstance(quality, dict)})
+    return deepcopy(projection)
+
+
+def _chart_reference_state(owner):
+    if owner.get('contract') == 'chart-target-availability-v1':
+        return owner.get('state')
+    if owner.get('contract') != KR_DISPLAY_CONTRACT:
+        return None
+    completed = owner.get('completed_row') or {}
+    integrity = completed.get('target_integrity') or {}
+    if (completed.get('contract') != 'completed-session-current-price-v1'
+            or completed.get('source_role') != 'adjusted_daily'
+            or completed.get('adjustment_basis') != 'adjusted_close'
+            or not completed.get('target_session')
+            or integrity.get('contract') != 'ohlcv-provider-integrity-v1'):
+        return None
+    if (completed.get('availability') == 'AVAILABLE'
+            and completed.get('price_as_of') == completed['target_session']
+            and not completed.get('denial_reasons')
+            and integrity.get('valid') is True and integrity.get('bar_count') == 1):
+        return 'TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE'
+    if completed.get('availability') != 'UNAVAILABLE':
+        return None
+    if 'TARGET_ROW_MISSING' in (completed.get('denial_reasons') or ()):
+        return 'TARGET_ROW_UNAVAILABLE'
+    if integrity.get('valid') is False and integrity.get('bar_count', 0) > 0:
+        return 'DENIED_TARGET_ROW_INTEGRITY'
+    return None
+
+
+def _kr_native_lines(owners):
+    scoped = [owner for owner in owners if owner.get('contract') == KR_DISPLAY_CONTRACT]
+    if not scoped:
+        return []
+    count = len(scoped)
+    native = [owner.get('native') or {} for owner in scoped]
+    parts = []
+    for timeframe, label in (('D', '일봉'), ('W', '주봉'), ('M', '월봉')):
+        quality = [(item.get('quality') or {}).get(timeframe) or {} for item in native]
+        usable = sum(item.get('usable_for_current_reasoning') is True for item in quality)
+        restricted = sum(item.get('usable_for_current_reasoning') is False for item in quality)
+        unknown = count - usable - restricted
+        part = f'{label} 사용 가능 {usable}/{count}'
+        if restricted:
+            part += f'(사용 제한 {restricted})'
+        if unknown:
+            part += f'(상태 미확인 {unknown})'
+        parts.append(part)
+    partial = sum(item.get('status') == 'PARTIAL_SAFE' for item in native)
+    if partial:
+        parts.append(f'원본 부분 사용 상태 {partial}/{count}')
+    return ['한국 Native 지표 · ' + ' · '.join(parts)
+            + ' · 시간축별 허용 범위이며 전체 지표 완비·진입 적격성과 별도']
 
 
 def completed_price_present(price):
@@ -50,8 +138,7 @@ def coverage_lines(rows):
         parts.append(f'표시종가 없음 {count-len(confirmed)}')
     lines.append('표시가격 구성 · ' + ' · '.join(parts))
     owners = [row.get('chart_reference') or {} for row in rows]
-    states = [o.get('state') if o.get('contract') == 'chart-target-availability-v1'
-              else None for o in owners]
+    states = [_chart_reference_state(owner) for owner in owners]
     usable = states.count('TARGET_ROW_INTEGRITY_PASS_AUTHORITY_SEPARATE')
     restricted = states.count('DENIED_TARGET_ROW_INTEGRITY')
     unavailable = states.count('TARGET_ROW_UNAVAILABLE')
@@ -62,4 +149,5 @@ def coverage_lines(rows):
     if unknown:
         parts.append(f'차트 기준 상태 미확인 {unknown}/{count}')
     lines.append(' · '.join(parts) + ' · 표시종가와 진입 적격성은 별도')
+    lines.extend(_kr_native_lines(owners))
     return lines

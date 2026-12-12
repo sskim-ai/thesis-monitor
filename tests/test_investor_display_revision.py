@@ -14,7 +14,7 @@ import pytest
 from app.services.detailed_stock_message_v2 import _cited_filing_rows, _judgment_text
 from app.services.integrated_valuation_policy import current_denominator_lines
 from app.services.investor_display import (
-    AXIS_LABELS, DISPLAY_REVISION, NEW_BUYER_LABELS, VALUATION_LABELS,
+    AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISION, NEW_BUYER_LABELS, VALUATION_LABELS,
     comparison_limit_text, reason_label,
 )
 from app.services.unified_snapshot_contract import digest
@@ -132,7 +132,7 @@ def test_material_comparison_limits_survive_audit_compaction():
     assert limited == before
 
 
-@pytest.mark.parametrize('revision', [None, DISPLAY_REVISION])
+@pytest.mark.parametrize('revision', [None, DISPLAY_REVISION, REFINED_DISPLAY_REVISION])
 def test_real_plan_serialization_keeps_legacy_shape_and_new_revision_binding(monkeypatch, tmp_path, revision):
     from tests.test_integrated_runtime import accepted_decision_fixture, fictional_render_source
     from app.services import integrated_runtime
@@ -157,7 +157,7 @@ def test_real_plan_serialization_keeps_legacy_shape_and_new_revision_binding(mon
         assert 'display_revision' not in plan.model_dump()
         assert 'display_revision' not in json.loads(encoded)
     else:
-        assert json.loads(encoded)['display_revision'] == DISPLAY_REVISION
+        assert json.loads(encoded)['display_revision'] == revision
     cold = DetailedStockMessagePlanV2.model_validate_json(encoded)
     message = finish_stock_message(prepared, request, receipt, row['result'], include_summary=False,
                                    display_revision=revision)

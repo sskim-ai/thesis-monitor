@@ -776,8 +776,9 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
     limited = [row for row in rows if row['status'] == 'UNKNOWN_LIMIT']
     pending = [row for row in rows if row['status'] not in {'COMPLETE', 'UNKNOWN_LIMIT'}]
     names, stocks = context['names'], context['stocks']
-    from app.services.investor_display import DISPLAY_REVISION, AXIS_LABELS, VALUATION_LABELS
-    clarity = context.get('market_view', {}).get('display_revision') == DISPLAY_REVISION
+    from app.services.investor_display import INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISION, AXIS_LABELS, VALUATION_LABELS
+    revision = context.get('market_view', {}).get('display_revision')
+    clarity = revision in INVESTOR_DISPLAY_REVISIONS
     valuation_labels = {**_V7_VALUATION_LABELS, **VALUATION_LABELS} if clarity else _V7_VALUATION_LABELS
     lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
         f'기준 완료장 {completed} · 분석 기준일 {stamp} KST',
@@ -838,6 +839,8 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
                 f"Overall {row['overall']} · 경제 {valuation_labels[state]} · 신규 {row['economic']} · 보유 {row['holder']}")
         lines.extend(('', f"{_label(row, names)} · {price_label}", axes,
             (AXIS_LABELS['action'] if clarity else '행동') + ' · ' + _text(row['action']).removeprefix('신규 ')))
+        if revision == REFINED_DISPLAY_REVISION and stock.get('judgment_price_scope'):
+            lines.append(stock['judgment_price_scope']['text'])
         reason = (stock.get('economic_reason') or {}).get('text')
         if reason:
             lines.append('경제 판단 · ' + reason)

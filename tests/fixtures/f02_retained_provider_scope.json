@@ -1,0 +1,698 @@
+{
+  "status": "RETAINED_DISPLAY_TEST_INPUT_ONLY",
+  "source_files": [
+    "archives/TM_QC_PROFILE_FORWARDING_HOTFIX_20261212_MAC_INDEPENDENT_RAW_REVIEW/qc/us/stages/investment_decision/GOOGL",
+    "archives/TM_QC_PROFILE_FORWARDING_HOTFIX_20261212_MAC_INDEPENDENT_RAW_REVIEW/qc/us/stages/investment_decision/MU",
+    "archives/TM_QC_PROFILE_FORWARDING_HOTFIX_20261212_MAC_INDEPENDENT_RAW_REVIEW/qc/kr/stages/investment_decision/047810"
+  ],
+  "rows": [
+    {
+      "context": {
+        "ticker": "GOOGL",
+        "source_generation": "local-us-2026-12-11-source",
+        "security_id": "a7f76a2ac082be327e68",
+        "provider_reference_context": {
+          "as_of": "2026-12-11",
+          "currency": "USD",
+          "direct": [
+            {
+              "currency": "USD",
+              "field": "epsTTM",
+              "metric": "PER",
+              "own_denominator_basis_resolved": false,
+              "period": "PROVIDER_TTM",
+              "period_end": null,
+              "period_equivalence": "NOT_ESTABLISHED_PROVIDER_TTM_VS_REPORTED_DURATION",
+              "ref_id": "native-reference:a7f76a2ac082be327e68:epsTTM",
+              "reported_diluted_eps_context_refs": [
+                "070eebbf11040e0185909ca8455471cb79950565ffa005ead5d233dafe90a1ff",
+                "a886399c0aae79038e3f3470bde08e483b7fceb429e9356eb25a3c0da34fdec9",
+                "b0428e55b54a856d3a08fa2a340eaa337fbb19c8c3f0f3117cc07fd56e00ad53",
+                "ce33528bd52f39a977e9a7df9237912773977f0e855e9b190d6ee76b856cf3eb"
+              ],
+              "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+              "value": 19.185399999999998,
+              "zero_is_provider_observation_not_proven_zero_earnings": false
+            },
+            {
+              "currency": "USD",
+              "field": "bookValuePerShareQuarterly",
+              "metric": "PBR",
+              "own_denominator_basis_resolved": false,
+              "period": "PROVIDER_QUARTERLY",
+              "period_end": null,
+              "ref_id": "native-reference:a7f76a2ac082be327e68:bookValuePerShareQuarterly",
+              "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+              "value": 55.1122,
+              "zero_is_provider_observation_not_proven_zero_earnings": false
+            }
+          ],
+          "economic_qualification": {
+            "contract": "provider-valuation-economic-model-context-v1",
+            "decisions": [
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [
+                    {
+                      "currency": "USD",
+                      "field": "epsTTM",
+                      "metric": "PER",
+                      "own_denominator_basis_resolved": false,
+                      "period": "PROVIDER_TTM",
+                      "period_end": null,
+                      "ref_id": "native-reference:a7f76a2ac082be327e68:epsTTM",
+                      "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+                      "value": 19.185399999999998,
+                      "zero_is_provider_observation_not_proven_zero_earnings": false
+                    }
+                  ],
+                  "quote_comparison": [],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:a7f76a2ac082be327e68:PER",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "PER",
+                "native_snapshot_sha256": "b1843b9ca09453ba1322ed36934271fd46fc13100a062572badd1983661c5f85",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "31a70b9769b3487c962455e00e6fb2f8937aa9d49357ab43c14ac7accf7090a5",
+                "reason_codes": [],
+                "run_id": "local-us-2026-12-11-source",
+                "security_id": "a7f76a2ac082be327e68",
+                "source_binding_sha256": "5891610127b4f7f7b57148850ee01a4cabe11a511718f92071016ab7d08ca110",
+                "source_decision_sha256": "8de3ec5a1a9105e68336c6a715e15418793d79192495cbbaebd4411e4350dd35",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "GOOGL",
+                "value": 14.2618
+              },
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [
+                    {
+                      "currency": "USD",
+                      "field": "bookValuePerShareQuarterly",
+                      "metric": "PBR",
+                      "own_denominator_basis_resolved": false,
+                      "period": "PROVIDER_QUARTERLY",
+                      "period_end": null,
+                      "ref_id": "native-reference:a7f76a2ac082be327e68:bookValuePerShareQuarterly",
+                      "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+                      "value": 55.1122,
+                      "zero_is_provider_observation_not_proven_zero_earnings": false
+                    }
+                  ],
+                  "quote_comparison": [],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:a7f76a2ac082be327e68:PBR",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "PBR",
+                "native_snapshot_sha256": "57f71918d37361a55e6e1f6bf74d82369d1ce1d005efcc6fd4bb24f57fbea7a2",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "31a70b9769b3487c962455e00e6fb2f8937aa9d49357ab43c14ac7accf7090a5",
+                "reason_codes": [],
+                "run_id": "local-us-2026-12-11-source",
+                "security_id": "a7f76a2ac082be327e68",
+                "source_binding_sha256": "5891610127b4f7f7b57148850ee01a4cabe11a511718f92071016ab7d08ca110",
+                "source_decision_sha256": "94dddfe4ac81a439ea5c02807ea6a25feb084592a90a0c60b854cc6b18fc0bdd",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "GOOGL",
+                "value": 6.1835
+              },
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [],
+                  "quote_comparison": [],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:a7f76a2ac082be327e68:FORWARD_PE",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "FORWARD_PE",
+                "native_snapshot_sha256": "97ab1f99e3c78fa561f8de33d39b7bc08e4dc6032bdd2838f11ccbae76c9b9f7",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "31a70b9769b3487c962455e00e6fb2f8937aa9d49357ab43c14ac7accf7090a5",
+                "reason_codes": [],
+                "run_id": "local-us-2026-12-11-source",
+                "security_id": "a7f76a2ac082be327e68",
+                "source_binding_sha256": "5891610127b4f7f7b57148850ee01a4cabe11a511718f92071016ab7d08ca110",
+                "source_decision_sha256": "efd0da82b3a4b2fbfa340a3bceaf0737fbdd1efa28e9d3c1d38ff10e6404c79c",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "GOOGL",
+                "value": 17.65699
+              }
+            ],
+            "display_restricted_refs": [],
+            "overall_direction_use": false,
+            "projection_sha256": "e8cb8478afa2c7ee1d56bd1bd594126c55938bef2d5dbf5bc3b14540a63b74c4",
+            "run_id": "local-us-2026-12-11-source",
+            "security_id": "a7f76a2ac082be327e68",
+            "source_receipt_mutated": false,
+            "source_receipt_sha256": "a51c62c58a1939e55e9500c1f04b13930794c5aed0201fcbfd6a1ed05b127cef",
+            "ticker": "GOOGL"
+          },
+          "history": [],
+          "metric_asof": null,
+          "overall_direction_use": false,
+          "provider": "finnhub",
+          "quote_basis_comparable": false,
+          "raw_sha256": "31a70b9769b3487c962455e00e6fb2f8937aa9d49357ab43c14ac7accf7090a5",
+          "retrieval_timestamp": "2026-12-11T23:28:15.561195+00:00",
+          "run_id": "local-us-2026-12-11-source",
+          "scope": "PROVIDER_NATIVE_REFERENCE_NOT_OWN_DENOMINATOR",
+          "security_id": "a7f76a2ac082be327e68",
+          "snapshot_sha256": [
+            "b1843b9ca09453ba1322ed36934271fd46fc13100a062572badd1983661c5f85",
+            "57f71918d37361a55e6e1f6bf74d82369d1ce1d005efcc6fd4bb24f57fbea7a2"
+          ],
+          "source_receipt_sha256": "36fe513f56cedcea2f2c5f02e0b276a7909d0652c11bd621b954ec571c115837",
+          "ticker": "GOOGL"
+        },
+        "qualified_usable_valuation_facts": {
+          "current-valuation:a7f76a2ac082be327e68:FORWARD_PE": {
+            "metric": "FORWARD_PE"
+          },
+          "current-valuation:a7f76a2ac082be327e68:PBR": {
+            "metric": "PBR"
+          },
+          "current-valuation:a7f76a2ac082be327e68:PER": {
+            "metric": "PER"
+          }
+        }
+      },
+      "output": {
+        "new_buyer": "ATTRACTIVE",
+        "economic_reason": "핀허브 스냅샷의 현재 PER과 사용자 승인 기준에 따라 FY1으로 분류한 애널리스트 추정 선행 PER을 감안하면, 알파벳의 이익 기반 대비 가격은 합리적이고 신규 매수 매력이 있다. 회사는 구글 클라우드 매출 증가가 TPU 판매 관련 원가와 인프라 사용비 증가를 흡수하며 분기 사업부 이익을 높였다고 설명했다. 선행 배수는 후행보다 높고 분기 장부가 기준 PBR을 뒷받침할 투자 수익성은 추가 확인이 필요하며, 연결 누적 유형자산 취득 지출은 같은 기간 영업현금흐름을 웃돌았다. 고객 수취 증가에 따른 영업현금흐름 개선과 기말 현금이 투자 부담을 완충해 현 배수에서 이익 성장에 참여할 매력이 있으며, 수취 증가세가 둔화되고 설비 지출이 계속 영업현금을 웃돌면 재평가한다.",
+        "valuation_context": {
+          "all_metrics_unusable_proof_ref": null,
+          "authority": "MODEL_JUDGED",
+          "business_evidence_refs": [
+            "maturity-claim:4e8697f0a0f7551e5414961ce68cfb8dcf7ba2fadf002e3b270754c868e99140",
+            "maturity-claim:85edbc55c8c7c22c6ac7e9f8c8288ec3995e64833d1e4155c9800bc9d2f01a56",
+            "048d101d82024da4c107afb25287a63aa8caf91289b170ef0cf805e93189ed9c",
+            "efd053c5395059a50d7bad3f25b3eaba85fae697397c7defd65ddb35f3e39ba9",
+            "24678f4ce38e9c9002e37e8f9feb619264fb4636eec36506efa89bb76e2613f5",
+            "3f2a6a9aedeb1dd46efe90ab07af481e48c657f3b3268c1da90e5911434cbc07",
+            "3d30f81e1a402db61c7b0057122906f5e5f62fbe0b9e01830d8b6d7d3f654b23",
+            "070eebbf11040e0185909ca8455471cb79950565ffa005ead5d233dafe90a1ff",
+            "a886399c0aae79038e3f3470bde08e483b7fceb429e9356eb25a3c0da34fdec9",
+            "b0428e55b54a856d3a08fa2a340eaa337fbb19c8c3f0f3117cc07fd56e00ad53",
+            "ce33528bd52f39a977e9a7df9237912773977f0e855e9b190d6ee76b856cf3eb"
+          ],
+          "state": "SUPPORTIVE",
+          "valuation_evidence_refs": [
+            "current-valuation:a7f76a2ac082be327e68:PER",
+            "current-valuation:a7f76a2ac082be327e68:FORWARD_PE",
+            "current-valuation:a7f76a2ac082be327e68:PBR"
+          ]
+        },
+        "reason_evidence_refs": [
+          "maturity-claim:4e8697f0a0f7551e5414961ce68cfb8dcf7ba2fadf002e3b270754c868e99140",
+          "maturity-claim:85edbc55c8c7c22c6ac7e9f8c8288ec3995e64833d1e4155c9800bc9d2f01a56"
+        ]
+      },
+      "completed_price_available": false
+    },
+    {
+      "context": {
+        "ticker": "MU",
+        "source_generation": "local-us-2026-12-11-source",
+        "security_id": "d2d9c866655e3dd91198",
+        "provider_reference_context": {
+          "as_of": "2026-12-11",
+          "currency": "USD",
+          "direct": [
+            {
+              "comparison_metric_ref": "current-valuation:d2d9c866655e3dd91198:PER",
+              "currency": "USD",
+              "field": "epsTTM",
+              "metric": "PER",
+              "own_denominator_basis_resolved": false,
+              "period": "PROVIDER_TTM",
+              "period_end": null,
+              "period_equivalence": "NOT_ESTABLISHED_PROVIDER_TTM_VS_REPORTED_DURATION",
+              "ref_id": "native-reference:d2d9c866655e3dd91198:epsTTM",
+              "reference_quote_quotient": 10.2912,
+              "reported_diluted_eps_context_refs": [
+                "4cff561bdb5f058881a5a26bd8b75ee039178ae16e06e0990a7687a7baf3d614",
+                "fa56c8315e4a0ef74a17ae760acc74847180cb15cb7e32461cf6171490c3b4a9"
+              ],
+              "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+              "value": 74.2111,
+              "zero_is_provider_observation_not_proven_zero_earnings": false
+            },
+            {
+              "comparison_metric_ref": "current-valuation:d2d9c866655e3dd91198:PBR",
+              "currency": "USD",
+              "field": "bookValuePerShareQuarterly",
+              "metric": "PBR",
+              "own_denominator_basis_resolved": false,
+              "period": "PROVIDER_QUARTERLY",
+              "period_end": null,
+              "ref_id": "native-reference:d2d9c866655e3dd91198:bookValuePerShareQuarterly",
+              "reference_quote_quotient": 6.2332,
+              "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+              "value": 122.5242,
+              "zero_is_provider_observation_not_proven_zero_earnings": false
+            }
+          ],
+          "economic_qualification": {
+            "contract": "provider-valuation-economic-model-context-v1",
+            "decisions": [
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [
+                    {
+                      "currency": "USD",
+                      "field": "epsTTM",
+                      "metric": "PER",
+                      "own_denominator_basis_resolved": false,
+                      "period": "PROVIDER_TTM",
+                      "period_end": null,
+                      "ref_id": "native-reference:d2d9c866655e3dd91198:epsTTM",
+                      "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+                      "value": 74.2111,
+                      "zero_is_provider_observation_not_proven_zero_earnings": false
+                    }
+                  ],
+                  "quote_comparison": [
+                    {
+                      "arithmetic_error_proven": false,
+                      "denominator_ref": "native-reference:d2d9c866655e3dd91198:epsTTM",
+                      "provider_multiple": 11.3032,
+                      "reference_quote_quotient": 10.291182855394947,
+                      "replacement_ratio_authorized": false,
+                      "scope": "DIAGNOSTIC_ONLY_NOT_SAME_BASIS_RECOMPUTATION"
+                    }
+                  ],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:d2d9c866655e3dd91198:PER",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "PER",
+                "native_snapshot_sha256": "41da0e1091b84cc32b79a3b910e8a7527d387b4592e94455f0c903ed1570c9de",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "fa3c53377ced00369ecec4a284184a3a6a26fff25f94fcc5aa02fd1a2f3682fc",
+                "reason_codes": [],
+                "run_id": "local-us-2026-12-11-source",
+                "security_id": "d2d9c866655e3dd91198",
+                "source_binding_sha256": "7b1e2e4c4935cd3cc8792287d425a8cae8ccdd906f28880b774affbe3371c805",
+                "source_decision_sha256": "a0048eef4e7017a1d5a5b65edb8c336cff48a047780ccadc4858107838be8528",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "MU",
+                "value": 11.3032
+              },
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [
+                    {
+                      "currency": "USD",
+                      "field": "bookValuePerShareQuarterly",
+                      "metric": "PBR",
+                      "own_denominator_basis_resolved": false,
+                      "period": "PROVIDER_QUARTERLY",
+                      "period_end": null,
+                      "ref_id": "native-reference:d2d9c866655e3dd91198:bookValuePerShareQuarterly",
+                      "unit_context": "USD_PER_SHARE_PROVIDER_FILING_CURRENCY_CONTEXT",
+                      "value": 122.5242,
+                      "zero_is_provider_observation_not_proven_zero_earnings": false
+                    }
+                  ],
+                  "quote_comparison": [
+                    {
+                      "arithmetic_error_proven": false,
+                      "denominator_ref": "native-reference:d2d9c866655e3dd91198:bookValuePerShareQuarterly",
+                      "provider_multiple": 7.8202,
+                      "reference_quote_quotient": 6.2332176010943146,
+                      "replacement_ratio_authorized": false,
+                      "scope": "DIAGNOSTIC_ONLY_NOT_SAME_BASIS_RECOMPUTATION"
+                    }
+                  ],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:d2d9c866655e3dd91198:PBR",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "PBR",
+                "native_snapshot_sha256": "f8d12d53e80ecac8b0d80ea063f62488a6cb448f16993e59a7d89693c721fe68",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "fa3c53377ced00369ecec4a284184a3a6a26fff25f94fcc5aa02fd1a2f3682fc",
+                "reason_codes": [],
+                "run_id": "local-us-2026-12-11-source",
+                "security_id": "d2d9c866655e3dd91198",
+                "source_binding_sha256": "7b1e2e4c4935cd3cc8792287d425a8cae8ccdd906f28880b774affbe3371c805",
+                "source_decision_sha256": "676c93212c1fa07c002075b5349a1b9f68e877f0d2deb376db4cd246ef8918cd",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "MU",
+                "value": 7.8202
+              },
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [],
+                  "quote_comparison": [],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:d2d9c866655e3dd91198:FORWARD_PE",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "FORWARD_PE",
+                "native_snapshot_sha256": "8b4ffddb9365348d4a23e7055eede86cf39c7e24db91ce4e366e1ef6d0d506c2",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "fa3c53377ced00369ecec4a284184a3a6a26fff25f94fcc5aa02fd1a2f3682fc",
+                "reason_codes": [],
+                "run_id": "local-us-2026-12-11-source",
+                "security_id": "d2d9c866655e3dd91198",
+                "source_binding_sha256": "7b1e2e4c4935cd3cc8792287d425a8cae8ccdd906f28880b774affbe3371c805",
+                "source_decision_sha256": "0a7743d95702412d814344453756c66d3c70bd86a5c587c587af401a42b8a26b",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "MU",
+                "value": 4.94962
+              }
+            ],
+            "display_restricted_refs": [],
+            "overall_direction_use": false,
+            "projection_sha256": "2fdebf4c20fea00504a22a7b9de5393a040eb07f77e5aaff31cffce0596d3b35",
+            "run_id": "local-us-2026-12-11-source",
+            "security_id": "d2d9c866655e3dd91198",
+            "source_receipt_mutated": false,
+            "source_receipt_sha256": "dec3fd74643428d4c2887b74cf672eafd230015bdd3963cf7637669330360004",
+            "ticker": "MU"
+          },
+          "history": [],
+          "metric_asof": null,
+          "overall_direction_use": false,
+          "provider": "finnhub",
+          "quote_basis_comparable": false,
+          "raw_sha256": "fa3c53377ced00369ecec4a284184a3a6a26fff25f94fcc5aa02fd1a2f3682fc",
+          "reference_quote": {
+            "as_of": "2026-12-11",
+            "basis": "adjusted_close",
+            "currency": "USD",
+            "scope": "DIAGNOSTIC_NOT_PROVIDER_SAME_SESSION_RECOMPUTATION",
+            "value": 763.72
+          },
+          "retrieval_timestamp": "2026-12-11T23:28:28.951592+00:00",
+          "run_id": "local-us-2026-12-11-source",
+          "scope": "PROVIDER_NATIVE_REFERENCE_NOT_OWN_DENOMINATOR",
+          "security_id": "d2d9c866655e3dd91198",
+          "snapshot_sha256": [
+            "41da0e1091b84cc32b79a3b910e8a7527d387b4592e94455f0c903ed1570c9de",
+            "f8d12d53e80ecac8b0d80ea063f62488a6cb448f16993e59a7d89693c721fe68"
+          ],
+          "source_receipt_sha256": "fdae3177495d26062f5513ad5cb3cb21b434489bedab6c1d00886b4f15040cec",
+          "ticker": "MU"
+        },
+        "qualified_usable_valuation_facts": {
+          "current-valuation:d2d9c866655e3dd91198:FORWARD_PE": {
+            "metric": "FORWARD_PE"
+          },
+          "current-valuation:d2d9c866655e3dd91198:PBR": {
+            "metric": "PBR"
+          },
+          "current-valuation:d2d9c866655e3dd91198:PER": {
+            "metric": "PER"
+          }
+        }
+      },
+      "output": {
+        "new_buyer": "WAIT",
+        "economic_reason": "Finnhub 스냅샷의 낮은 TTM PER와 그보다 낮은 정책상 FY1 fPER는 현재 가격을 뒷받침하지만, 신규 매수는 관망한다. 회사에 따르면 클라우드 AI 수요로 CMBU의 고대역폭 메모리 등 서버용 디램 단가와 출하가 늘었고, 연간 연결 영업이익률이 개선된 가운데 영업현금은 유형자산 취득 지출을 웃돌았다. 다만 디램과 낸드 매출은 출하보다 단가 상승에 더 크게 기댔고 미지급액 증가도 영업현금을 높여, 분기 PBR의 장부가 대비 프리미엄을 뒷받침할 수익력의 지속성이 더 중요하다. 선행 배수의 추정 기준일과 대상 회계연도 말은 확인되지 않았으며, 단가 둔화에도 서버용 출하와 마진이 유지되고 채권 회수와 미지급액 결제 이후에도 영업현금이 설비 지출을 감당하면 재평가한다.",
+        "valuation_context": {
+          "all_metrics_unusable_proof_ref": null,
+          "authority": "MODEL_JUDGED",
+          "business_evidence_refs": [
+            "maturity-claim:fbd0ea903c0ebfef742702c60ff570ec509e2b96e1933b19a85d608454013242",
+            "maturity-claim:e91ca485b894f618000bb9afcaaaba4260937c4064b852acb78bdcdd38382667",
+            "3a4dbf36d2d6c5110062d515b533f9139a31e7f5aa0ffdee86e1a80885883198",
+            "e45895c169286be47b55d25bf20d092dc54ee619cf9cb3a795fc441e8b14293e",
+            "0ab42feb62e5ad99af0dde67db124d9e83273acbe2fcace268e06662973c51aa",
+            "74c421efd1c5909db7e4db86342df4cc515187e0bd46d36c8cdc1362a2a3d257",
+            "3bf4f2179700cef8eb111ae30ecd58a3a89e100eeea6d289b6bbd4a11ac1f34e",
+            "7462904ee16b891dfa6e73f6088bc1fa1e71533669ad4053adbe2117902e0551",
+            "c9c2a7e262dc2568e74b876ed26ee206131f3c5a5d053e88cde1325197586b38"
+          ],
+          "state": "SUPPORTIVE",
+          "valuation_evidence_refs": [
+            "current-valuation:d2d9c866655e3dd91198:PER",
+            "current-valuation:d2d9c866655e3dd91198:FORWARD_PE",
+            "current-valuation:d2d9c866655e3dd91198:PBR"
+          ]
+        },
+        "reason_evidence_refs": [
+          "3a4dbf36d2d6c5110062d515b533f9139a31e7f5aa0ffdee86e1a80885883198",
+          "0ab42feb62e5ad99af0dde67db124d9e83273acbe2fcace268e06662973c51aa",
+          "74c421efd1c5909db7e4db86342df4cc515187e0bd46d36c8cdc1362a2a3d257",
+          "c9c2a7e262dc2568e74b876ed26ee206131f3c5a5d053e88cde1325197586b38",
+          "3bf4f2179700cef8eb111ae30ecd58a3a89e100eeea6d289b6bbd4a11ac1f34e",
+          "7462904ee16b891dfa6e73f6088bc1fa1e71533669ad4053adbe2117902e0551"
+        ]
+      },
+      "completed_price_available": true
+    },
+    {
+      "context": {
+        "ticker": "047810",
+        "source_generation": "local-kr-2026-12-11-source",
+        "security_id": "cbb805674950d8bbcaad",
+        "provider_reference_context": {
+          "as_of": "2026-12-11",
+          "currency": "KRW",
+          "direct": [
+            {
+              "comparison_metric_ref": "current-valuation:cbb805674950d8bbcaad:PER",
+              "currency": "KRW",
+              "field": "eps",
+              "metric": "PER",
+              "own_denominator_basis_resolved": false,
+              "period": "PROVIDER_PERIOD_UNSPECIFIED",
+              "period_end": null,
+              "ref_id": "native-reference:cbb805674950d8bbcaad:eps",
+              "reference_quote_quotient": 53.225,
+              "unit_context": "KRW_PER_SHARE_PROVIDER_FIELD",
+              "value": 1907.0,
+              "zero_is_provider_observation_not_proven_zero_earnings": false
+            },
+            {
+              "comparison_metric_ref": "current-valuation:cbb805674950d8bbcaad:PBR",
+              "currency": "KRW",
+              "field": "bps",
+              "metric": "PBR",
+              "own_denominator_basis_resolved": false,
+              "period": "PROVIDER_PERIOD_UNSPECIFIED",
+              "period_end": null,
+              "ref_id": "native-reference:cbb805674950d8bbcaad:bps",
+              "reference_quote_quotient": 5.4058,
+              "unit_context": "KRW_PER_SHARE_PROVIDER_FIELD",
+              "value": 18776.0,
+              "zero_is_provider_observation_not_proven_zero_earnings": false
+            }
+          ],
+          "economic_qualification": {
+            "contract": "provider-valuation-economic-model-context-v1",
+            "decisions": [
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [
+                    {
+                      "currency": "KRW",
+                      "field": "eps",
+                      "metric": "PER",
+                      "own_denominator_basis_resolved": false,
+                      "period": "PROVIDER_PERIOD_UNSPECIFIED",
+                      "period_end": null,
+                      "ref_id": "native-reference:cbb805674950d8bbcaad:eps",
+                      "unit_context": "KRW_PER_SHARE_PROVIDER_FIELD",
+                      "value": 1907.0,
+                      "zero_is_provider_observation_not_proven_zero_earnings": false
+                    }
+                  ],
+                  "quote_comparison": [
+                    {
+                      "arithmetic_error_proven": false,
+                      "denominator_ref": "native-reference:cbb805674950d8bbcaad:eps",
+                      "provider_multiple": 57.0,
+                      "reference_quote_quotient": 53.22496067121133,
+                      "replacement_ratio_authorized": false,
+                      "scope": "DIAGNOSTIC_ONLY_NOT_SAME_BASIS_RECOMPUTATION"
+                    }
+                  ],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:cbb805674950d8bbcaad:PER",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "PER",
+                "native_snapshot_sha256": "d82441c6f18530f8779ede9fc2397adbfaf67b87bf4d5f1df859a32fcca35514",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "a789f5a7d5f37e2c6ac49c3b4ee9d4ccffc7a89535523466747190fbb7f48281",
+                "reason_codes": [],
+                "run_id": "local-kr-2026-12-11-source",
+                "security_id": "cbb805674950d8bbcaad",
+                "source_binding_sha256": "1bc3e1ac599374467212776edffc9eb02d416444e11abcdc0281cce33777d659",
+                "source_decision_sha256": "0d9d5defcffe139730c1d43934f371e8f9feca5ca46713fa38d710bd5e0a1434",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "047810",
+                "value": 57.0
+              },
+              {
+                "contract": "provider-valuation-economic-model-decision-v1",
+                "diagnostics": {
+                  "provider_direct": [
+                    {
+                      "currency": "KRW",
+                      "field": "bps",
+                      "metric": "PBR",
+                      "own_denominator_basis_resolved": false,
+                      "period": "PROVIDER_PERIOD_UNSPECIFIED",
+                      "period_end": null,
+                      "ref_id": "native-reference:cbb805674950d8bbcaad:bps",
+                      "unit_context": "KRW_PER_SHARE_PROVIDER_FIELD",
+                      "value": 18776.0,
+                      "zero_is_provider_observation_not_proven_zero_earnings": false
+                    }
+                  ],
+                  "quote_comparison": [
+                    {
+                      "arithmetic_error_proven": false,
+                      "denominator_ref": "native-reference:cbb805674950d8bbcaad:bps",
+                      "provider_multiple": 5.79,
+                      "reference_quote_quotient": 5.405837239028547,
+                      "replacement_ratio_authorized": false,
+                      "scope": "DIAGNOSTIC_ONLY_NOT_SAME_BASIS_RECOMPUTATION"
+                    }
+                  ],
+                  "reported_equity": []
+                },
+                "display_eligible": true,
+                "fact_ref": "current-valuation:cbb805674950d8bbcaad:PBR",
+                "holder_valuation_context_eligible": true,
+                "judgment_eligible": true,
+                "metric": "PBR",
+                "native_snapshot_sha256": "7bb611d67bbe699b568c9b735b67c6a4199cdcd5b602b0629191b0bbdba4cdc1",
+                "new_buyer_valuation_context_eligible": true,
+                "overall_direction_use": false,
+                "raw_sha256": "a789f5a7d5f37e2c6ac49c3b4ee9d4ccffc7a89535523466747190fbb7f48281",
+                "reason_codes": [],
+                "run_id": "local-kr-2026-12-11-source",
+                "security_id": "cbb805674950d8bbcaad",
+                "source_binding_sha256": "1bc3e1ac599374467212776edffc9eb02d416444e11abcdc0281cce33777d659",
+                "source_decision_sha256": "bc1a1879c9485137873bdc64350b2bdc99417b9041401412ef0e232a3eddd964",
+                "status": "JUDGMENT_ELIGIBLE",
+                "ticker": "047810",
+                "value": 5.79
+              }
+            ],
+            "display_restricted_refs": [],
+            "overall_direction_use": false,
+            "projection_sha256": "e4b98f544392303ed895c0e8635eab7e35cc164ea86fac9b43e9f334fdb830b7",
+            "run_id": "local-kr-2026-12-11-source",
+            "security_id": "cbb805674950d8bbcaad",
+            "source_receipt_mutated": false,
+            "source_receipt_sha256": "51761f3b3814f47681244c468f0d4814be4b9d20f5802f3896543ae3ec15f605",
+            "ticker": "047810"
+          },
+          "history": [],
+          "metric_asof": null,
+          "overall_direction_use": false,
+          "provider": "kiwoom",
+          "quote_basis_comparable": false,
+          "raw_sha256": "a789f5a7d5f37e2c6ac49c3b4ee9d4ccffc7a89535523466747190fbb7f48281",
+          "reference_quote": {
+            "as_of": "2026-12-11",
+            "basis": "adjusted_close",
+            "currency": "KRW",
+            "scope": "DIAGNOSTIC_NOT_PROVIDER_SAME_SESSION_RECOMPUTATION",
+            "value": 101500.0
+          },
+          "retrieval_timestamp": "2026-12-11T07:04:05.713875+00:00",
+          "run_id": "local-kr-2026-12-11-source",
+          "scope": "PROVIDER_NATIVE_REFERENCE_NOT_OWN_DENOMINATOR",
+          "security_id": "cbb805674950d8bbcaad",
+          "snapshot_sha256": [
+            "d82441c6f18530f8779ede9fc2397adbfaf67b87bf4d5f1df859a32fcca35514",
+            "7bb611d67bbe699b568c9b735b67c6a4199cdcd5b602b0629191b0bbdba4cdc1"
+          ],
+          "source_receipt_sha256": "6858694f8d3fa93ceaac73a20736635fa82191d90b5eab4906494a403baf260a",
+          "ticker": "047810"
+        },
+        "qualified_usable_valuation_facts": {
+          "current-valuation:cbb805674950d8bbcaad:PBR": {
+            "metric": "PBR"
+          },
+          "current-valuation:cbb805674950d8bbcaad:PER": {
+            "metric": "PER"
+          },
+          "kr-forward-valuation:cbb805674950d8bbcaad:CURRENT_FY1_FPER": {
+            "metric": "CURRENT_FY1_FPER"
+          }
+        }
+      },
+      "output": {
+        "new_buyer": "WAIT",
+        "economic_reason": "산정 시점과 분모 기간이 명시되지 않은 키움 최신 PER·PBR과 2026년 11월 30일 KIS 단일 증권사의 2026년 12월 결산 추정치를 적용한 평가용 종가 기준 fPER을 함께 보면, 현재 가격은 이익과 자본 수익성 개선을 요구해 신규 매수는 관망한다. 연결 3분기 매출 확대와 판관비율 하락은 영업이익 증가에 기여했지만, 매출총이익률 하락이 더 커 영업이익률이 낮아졌고 공시 보통주 기본주당이익도 분기와 누적 모두 전년 동기보다 줄었다. 별도 해외사업 수주잔고는 납품 기회를 뒷받침하지만, 연결 누적 영업현금 순유출이 크게 줄었어도 무형자산 취득 지출이 크게 늘어 유형·무형자산 취득액 차감 후 현금 부족은 소폭 완화에 그쳤다. 후속 납품에서 이익률이 회복되고 실제 수금이 늘어 영업현금으로 해당 취득 지출을 감당할 수 있게 되면 가격 부담을 재평가한다.",
+        "valuation_context": {
+          "all_metrics_unusable_proof_ref": null,
+          "authority": "MODEL_JUDGED",
+          "business_evidence_refs": [
+            "maturity-claim:ac3beb69f95596fc1f7166366a00b35045fda12dd2c9a8bfd3f7c2c7ef131826",
+            "maturity-claim:755edbb41b84a0a077b25042c2564e22eace7bd96f88951772b6540fce8c8af6",
+            "canonical:earnings_comparison:047810:operating_income:9dad83324b01af59d02bdc08",
+            "canonical:earnings_comparison:047810:revenue:de21a84cc9260e5ced505477",
+            "ad8edeb8530719b546e32b0ec5e6b794fea68bcc48c62753c45d70ad9dcea7e6",
+            "fb557af32155dd38784a30fc86d1821f8c7d559b0cbbed0c21688b486b552487",
+            "85ab90279737677329e4a473532ed06a6af45a8ce5de57968553e6bf6b09c747",
+            "4fede5af5b9fc6478a74b70db82aaa8833168b9558db70175925a507b0680c1d",
+            "306c839e51b72022cde491cd6c086335e8f0664bb1f3424a16b536a004f79678",
+            "6b217926096c73b05a22e96ccba744debebc8d2c89fd07498250796d7b155309",
+            "392e441a888452637b62586a6585b32862831b0bdc1d61bd2a8b7a744d1f4931",
+            "428300a559d5fc679407c7d1e7e71f21c72916a2d49d88ce1a77d5e4a57786af",
+            "6ecfdf7469c99ccf5ad42f00fa8a439b9353807ce23cb4b402cd951f7f8a821b",
+            "f7585da5bfbc3cea8ff86bef5b7fbe569e53c0ca97016e12b39b44f3b8cf06da",
+            "d202476a35087ae7de3cad9f789aa0683d6928801449891d44b6fc452386321d",
+            "eec0464676b47ee43aa61acc31dab2b6971bfbbc997f3361ca7334cb10f97da7",
+            "e9ff7395f247b4d80d3c6b4d0039dbf90bde95a6083bf39e7066a9fd25bf0ff9",
+            "valuation-occurrence:1858b33d30b07d9c811eac2f0be0e7a402e78baf2dfdbf2660917a16915b6546",
+            "valuation-occurrence:61eea4e5e1efd826382768aca0496a90d5654e2b254bab012f5c35178a5ed542",
+            "valuation-occurrence:66bef348691c1f3cac3cc96915f492a8293ede3f293f0e20ca88474617c426ba",
+            "valuation-occurrence:bfa7b3377c02c845685dd78e1d8eac02e6e600f3600103011b02f62ea271187c"
+          ],
+          "state": "BURDENSOME",
+          "valuation_evidence_refs": [
+            "current-valuation:cbb805674950d8bbcaad:PER",
+            "current-valuation:cbb805674950d8bbcaad:PBR",
+            "kr-forward-valuation:cbb805674950d8bbcaad:CURRENT_FY1_FPER"
+          ]
+        },
+        "reason_evidence_refs": [
+          "current-valuation:cbb805674950d8bbcaad:PER",
+          "current-valuation:cbb805674950d8bbcaad:PBR",
+          "kr-forward-valuation:cbb805674950d8bbcaad:CURRENT_FY1_FPER"
+        ]
+      },
+      "completed_price_available": true
+    }
+  ]
+}

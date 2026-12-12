@@ -5,6 +5,7 @@ from math import isfinite
 from zoneinfo import ZoneInfo
 
 from app.services.unified_snapshot_contract import digest
+from app.services.investor_display import DISPLAY_REVISION, REFINED_DISPLAY_REVISION, INVESTOR_DISPLAY_REVISIONS
 
 REGULAR_ACTION_SUMMARY = 'regular-action-summary-v1'
 REGULAR_ACTION_SUMMARY_V2 = 'regular-action-summary-v2'
@@ -111,7 +112,7 @@ def _stock_context(ticker, core, decision, b2, limit, *, quality=False, investor
 
 
 def project_regular_summary(*, market, generation, subjects, roster, market_decision, cores, decisions, b2_rows,
-                            presentation_version=REGULAR_ACTION_SUMMARY):
+                            presentation_version=REGULAR_ACTION_SUMMARY, display_revision=DISPLAY_REVISION):
     """Take bounded quotations and parent references, without changing detailed plan rows."""
     if (presentation_version not in REGULAR_ACTION_SUMMARIES
             or market_decision.get('market') != market.upper() or market_decision.get('regime') not in _MARKET_REGIME
@@ -177,8 +178,9 @@ def project_regular_summary(*, market, generation, subjects, roster, market_deci
                                            'MARKET/leadership', market_refs, None)
         # New views opt into investor-facing clarifications. Retained V7
         # contexts have no marker and continue to reconstruct their own bytes.
-        from app.services.investor_display import DISPLAY_REVISION
-        market_view['display_revision'] = DISPLAY_REVISION
+        if display_revision not in INVESTOR_DISPLAY_REVISIONS:
+            raise ValueError('regular_summary_display_revision')
+        market_view['display_revision'] = display_revision
     result = dict(market=market, generation=generation, roster_sha256=roster['sha256'], names=names,
                   market_view=market_view, stocks=stocks)
     if quality:
@@ -258,8 +260,10 @@ def bind_v7_detail_quotes(context, messages):
     if context.get('projection_version') != REGULAR_ACTION_SUMMARY_V7:
         return context
     result = deepcopy(context)
-    from app.services.investor_display import DISPLAY_REVISION, AXIS_LABELS
-    clarity = result.get('market_view', {}).get('display_revision') == DISPLAY_REVISION
+    from app.services.investor_display import AXIS_LABELS
+    revision = result.get('market_view', {}).get('display_revision')
+    clarity = revision in INVESTOR_DISPLAY_REVISIONS
+    refined = revision == REFINED_DISPLAY_REVISION
     # Reconstruct these display-only quotes on every readback; a retained quote
     # is never a replacement for its accepted detailed message.
     for stock in result['stocks'].values():
@@ -267,6 +271,8 @@ def bind_v7_detail_quotes(context, messages):
         if clarity:
             stock.pop('barrier_sensitivity', None)
             stock.pop('price_basis_lines', None)
+        if refined:
+            stock.pop('judgment_price_scope', None)
         if (stock.get('holder_reason') or {}).get('path', '').startswith('DETAIL/'):
             stock.pop('holder_reason', None)
     for message in messages:
@@ -295,6 +301,15 @@ def bind_v7_detail_quotes(context, messages):
                 parent_content_sha256=message['content_sha256'],
                 source_kind='ACCEPTED_DETAIL_DISPLAY'))
         stock['valuation_lines'] = quotes
+        if refined:
+            from app.services.judgment_price_scope_display import PREFIX
+            matches = [(index, line) for index, line in enumerate(lines) if line.startswith(PREFIX)]
+            if len(matches) == 1:
+                index, line = matches[0]
+                stock['judgment_price_scope'] = dict(text=line, path=f'DETAIL/{ticker}/lines/{index}',
+                    parent_plan_sha256=message['plan_sha256'],
+                    parent_content_sha256=message['content_sha256'],
+                    source_kind='ACCEPTED_DETAIL_DISPLAY')
         if clarity:
             # Both passages already belong to the detailed accepted plan.
             # Copy their exact numbers and role qualifiers; this view does
