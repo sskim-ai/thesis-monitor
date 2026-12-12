@@ -12,7 +12,7 @@ from pathlib import Path
 from app.services.analysis_report_service import telegram_render_parts
 from app.services.market_session import preceding_exchange_session_date
 from app.services.research_artifact_budget import plain_path
-from app.services.production_delivery import ProductionDelivery, destination_fingerprint
+from app.services.production_delivery import ProductionDelivery, destination_fingerprint, report_delivery_plan
 from app.services.unified_run_artifacts import durable_json, load_json, sanitized
 from app.services.unified_snapshot_contract import digest
 
@@ -65,6 +65,16 @@ def _session_path(root, market, opening_session, fingerprint, dry_run):
     return scope, session_key, path
 
 
+def _report_items(root, scope, session_key, messages, metadata):
+    if metadata.get('investor_report') is None:
+        return None
+    relative = Path('openings') / scope['market'] / scope['opening_session'] / 'investor-report'
+    if metadata.get('investor_report_directory') != relative.as_posix():
+        raise ValueError('preopen_report_directory_changed')
+    return report_delivery_plan(bundle_root=Path(root) / relative, receipt=metadata['investor_report'],
+        canonical_messages=messages, generation_id=session_key)
+
+
 def _delivery_status(path, scope, session_key, *, dry_run, duplicate, failure_type=None):
     manifest = load_json(path)
     mode = "NO_SEND" if dry_run else "LIVE_AUTHORIZED"
@@ -78,31 +88,42 @@ def _delivery_status(path, scope, session_key, *, dry_run, duplicate, failure_ty
             or render_preopen_messages(messages) != messages):
         raise ValueError("preopen_prior_manifest_content_mismatch")
 
+    metadata = manifest.get('metadata') or {}
+    report_items = _report_items(Path(path).parents[2], scope, session_key, messages, metadata)
+    report_fields = {}
+    if report_items is not None:
+        if manifest.get('report_delivery_items') != report_items:
+            raise ValueError('preopen_report_delivery_plan_changed')
+        physical = report_items
+        report_fields = dict(investor_report=metadata['investor_report'],
+            investor_report_directory=metadata['investor_report_directory'],
+            presentation_count=2, report_delivery_items=report_items)
+    else:
+        physical = [part for message in messages for part in message['telegram_parts']]
     expected = "DRY_RUN_NOT_SENT" if dry_run else "SENT"
     parts = []
-    for message in messages:
-        for part in message["telegram_parts"]:
-            identity = {
-                "run_id": session_key,
-                "generation_id": session_key,
-                "message_id": part["message_id"],
-                "destination_fingerprint": scope["destination_fingerprint"],
-                "content_sha256": part["content_sha256"],
-            }
-            key = digest(identity)
-            base = path.parent / "parts" / key
-            try:
-                receipt = load_json(base.with_suffix(".result.json"))
-            except FileNotFoundError:
-                if base.with_suffix(".intent.json").exists():
-                    status = "DRY_RUN_INCOMPLETE" if dry_run else "OUTCOME_UNCERTAIN"
-                else:
-                    status = "NOT_ATTEMPTED"
+    for part in physical:
+        identity = {
+            "run_id": session_key,
+            "generation_id": session_key,
+            "message_id": part["message_id"],
+            "destination_fingerprint": scope["destination_fingerprint"],
+            "content_sha256": part["content_sha256"],
+        }
+        key = digest(identity)
+        base = path.parent / "parts" / key
+        try:
+            receipt = load_json(base.with_suffix(".result.json"))
+        except FileNotFoundError:
+            if base.with_suffix(".intent.json").exists():
+                status = "DRY_RUN_INCOMPLETE" if dry_run else "OUTCOME_UNCERTAIN"
             else:
-                if receipt != {**identity, "dedup_sha256": key, "status": expected}:
-                    raise ValueError("preopen_prior_part_receipt_mismatch")
-                status = expected
-            parts.append({**identity, "dedup_sha256": key, "status": status})
+                status = "NOT_ATTEMPTED"
+        else:
+            if receipt != {**identity, "dedup_sha256": key, "status": expected}:
+                raise ValueError("preopen_prior_part_receipt_mismatch")
+            status = expected
+        parts.append({**identity, "dedup_sha256": key, "status": status})
 
     completed = sum(part["status"] == expected for part in parts)
     uncertain = sum(part["status"] == "OUTCOME_UNCERTAIN" for part in parts)
@@ -128,6 +149,7 @@ def _delivery_status(path, scope, session_key, *, dry_run, duplicate, failure_ty
         "uncertain_parts": uncertain,
         "receipts": parts,
         "failure_type": failure_type,
+        **report_fields,
     }
 
 
@@ -176,6 +198,7 @@ async def deliver_preopen(
         if path.exists():
             return _delivery_status(path, scope, key, dry_run=dry_run, duplicate=True)
         rendered = render_preopen_messages(messages)
+        report_items = _report_items(root, scope, key, rendered, metadata or {})
         durable_json(path, {
             "scope": scope,
             "session_sha256": key,
@@ -183,10 +206,12 @@ async def deliver_preopen(
             "metadata": sanitized(metadata or {}),
             "messages": rendered,
             "messages_sha256": digest(rendered),
+            **({'report_delivery_items': report_items} if report_items is not None else {}),
         }, exclusive=True)
         delivery = ProductionDelivery(
             root=path.parent / "parts", fingerprint=recipient_fingerprint,
-            dry_run=dry_run, live_authorized=live_authorized, notifier=transport,
+            dry_run=dry_run, live_authorized=live_authorized,
+            notifier=transport.notifier if report_items is not None and transport else transport,
         )
         physical = [
             {**part, "generation_id": key}
@@ -194,7 +219,12 @@ async def deliver_preopen(
         ]
         failure_type = None
         try:
-            await delivery.deliver(run_id=key, generation_id=key, messages=physical)
+            if report_items is not None:
+                await delivery.deliver_report(run_id=key, generation_id=key,
+                    bundle_root=Path(root) / metadata['investor_report_directory'],
+                    receipt=metadata['investor_report'], canonical_messages=rendered)
+            else:
+                await delivery.deliver(run_id=key, generation_id=key, messages=physical)
         except Exception as exc:
             failure_type = type(exc).__name__
         return _delivery_status(
@@ -338,6 +368,9 @@ async def freeze_opening(*, opening, root, market, opening_session, recipient_fi
     messages = render_preopen_messages(messages)
     manifest = dict(scope=scope, session_sha256=key, mode="NO_SEND", metadata=sanitized(metadata),
                     messages=messages, messages_sha256=digest(messages))
+    report_items = _report_items(root, scope, key, messages, metadata)
+    if report_items is not None:
+        manifest['report_delivery_items'] = report_items
     intent = dict(preview=path.relative_to(root).as_posix(), manifest=manifest, manifest_sha256=digest(manifest))
     durable_json(plain_path(opening / "freeze-intent.json"), intent, exclusive=True)
     return await reconcile_opening(opening=opening, root=root, market=market, opening_session=opening_session,

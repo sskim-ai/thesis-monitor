@@ -548,6 +548,8 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     include_summary=include_summary,
                     summary_presentation_version=bridge.child_binding.get('summary_presentation_version'))
             state.update(status=PARTIAL if omitted else TERMINAL,messages=messages,messages_sha256=digest(messages))
+            from app.services.investor_report_integration import retain_terminal_report
+            retain_terminal_report(state, outputs['RENDER']['output'])
             if bridge.child.plan.cohort.limitation_subjects:
                 from app.services.model_execution_plan import verify_mixed_render
 
@@ -571,7 +573,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
             from app.services.unified_market_run import UnifiedMarketRun
             state.update(status='FAILED_NO_SEND',error_chain=UnifiedMarketRun._error(exc),
                 first_failure=_first_failure(exc, stage))
-            for key in ('messages', 'messages_sha256', 'limitation_receipts'):
+            for key in ('messages', 'messages_sha256', 'limitation_receipts', 'investor_report'):
                 state.pop(key, None)
             if isinstance(exc, ArtifactCapacityError):
                 state['storage_failure'] = exc.receipt
@@ -599,7 +601,7 @@ async def _run(bridge, path, *, local_output_rejection, artifacts, campaign_end=
                     bridge.model.call_budget.stop(global_stop=True)
                 except Exception as ledger_error:
                     state['ledger_failure'] = UnifiedMarketRun._error(ledger_error)
-            for key in ('messages', 'messages_sha256', 'limitation_receipts'):
+            for key in ('messages', 'messages_sha256', 'limitation_receipts', 'investor_report'):
                 state.pop(key, None)
         if state['status'] in (PARTIAL, TERMINAL) and state.get('retained_context_index_sha256'):
             from app.services.stock_render_context import cleanup_render_contexts

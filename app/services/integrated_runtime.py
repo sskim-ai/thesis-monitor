@@ -124,6 +124,8 @@ def _messages(bridge, request, session, output):
         messages.insert(1, message)
         for message in messages:
             message['telegram_parts'] = telegram_message_parts(message)
+    from app.services.investor_report_integration import attach_stock_report_context, session_report_context
+    attach_stock_report_context(messages, session_report_context(session, request, include_summary=summary))
     for message in messages:
         message.update(snapshot_sha256=request['snapshot_sha256'], NO_SEND=True)
     receipts = {m['message_id']: dict(plan_sha256=m['plan_sha256'], content_sha256=digest(m['text']),
@@ -192,6 +194,11 @@ async def stage(bridge, request, directory):
             raise ValueError('integrated_render_validation_changed')
         output = dict(messages=deepcopy(validated['prepared_messages']), generation_id=session.gen,
             finality_claim='NOT_CLAIMED', limitation_receipts=deepcopy(validated['limitation_receipts']))
+        from app.services.investor_report import write_report_bundle
+        from app.services.investor_report_integration import session_report_context
+
+        output['investor_report'] = write_report_bundle(directory / 'investor-report', output['messages'],
+            report_context=session_report_context(session, request, include_summary=bridge.child.include_summary))
     else:
         raise ValueError('integrated_stage_unknown')
     result = result.model_copy(update={'output': output})

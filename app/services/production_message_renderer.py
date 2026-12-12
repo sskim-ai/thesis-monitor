@@ -1,4 +1,5 @@
 """Current-session rendering through accepted Market, business and valuation owners."""
+from copy import deepcopy
 from dataclasses import dataclass
 
 from app.services.accepted_calibration_message_service import AcceptedMarketCalibration
@@ -48,6 +49,9 @@ def market_message(session, *, sector_taxonomy_version=None, macro_display_captu
         numeric_catalog=context['numeric_catalog'], display_plan=display)
     message = dict(message_id='MARKET_'+session.market.upper(), generation_id=session.gen,
         text=render_daily_digest(None, accepted_market=plan), plan_sha256=digest(plan.model_dump(mode='json')))
+    from app.services.investor_report_data import project_market_display
+
+    message['report_market'] = project_market_display(display.model_dump(mode='json'), source, output)
     completed_night = []
     for claim in context['numeric_catalog']['claims']:
         if claim['claim_type'] != 'COMPLETED_KR_NIGHT':
@@ -118,9 +122,22 @@ def finish_stock_message(prepared, request, authorization, result, *, include_su
         entry_context=entry_context, b2_result=result, authorization=authorization,
         display_revision=display_revision)
     message = dict(message_id=packet.ticker, **render_detailed_v2(packet, plan, entry_context=entry_context))
+    from app.services.monitoring_summary import accepted_stock_summary
+
+    report_row = accepted_stock_summary(packet, plan, entry_context)
+    message['report_row'] = deepcopy(report_row)
+    base = plan.base.base if isinstance(plan.base, KrForwardMessagePlan) else plan.base
+    decision = base.accepted_calibration.decision
+    buyer = plan.b2_result['output']['new_buyer_shadow']
+    message['report_detail'] = dict(
+        valuation_state=(buyer.get('valuation_context') or {}).get('state'),
+        overall_reason=decision.get('overall_reason'), holder_reason=decision.get('holder_reason'),
+        economic_reason=buyer.get('economic_reason'),
+        technical_reason=(buyer.get('technical_assessment') or {}).get('reason'),
+        sections=[row.model_dump(mode='json') for row in plan.rows],
+    )
     if include_summary:
-        from app.services.monitoring_summary import accepted_stock_summary
-        message['summary_row'] = accepted_stock_summary(packet, plan, entry_context)
+        message['summary_row'] = report_row
     if packet.market == 'us':
         context = {'korean_night_futures': prepared.market_guard}
         if market_owner.excluded_night_narrative_errors(message, context, fields=('text',)):
@@ -164,15 +181,17 @@ def limitation_message(session, ticker, *, include_summary=False):
     message = dict(message_id=ticker, generation_id=session.gen,
         decision_mode='UNKNOWN_LIMIT', text=rendered.text, plan_sha256=plan.acceptance_sha256,
         limitation_decision_sha256=digest(decision))
-    if include_summary:
-        from app.services.detailed_stock_message_service import reference_price_display
-        from app.services.monitoring_summary import preopen_source_context
+    from app.services.detailed_stock_message_service import reference_price_display
+    from app.services.monitoring_summary import preopen_source_context
 
-        message['summary_row'] = dict(ticker=ticker, status='UNKNOWN_LIMIT',
-            price=reference_price_display(plan.valuation.price,plan.valuation.currency) if plan.valuation.price is not None else '미확보',
-            plan_sha256=plan.acceptance_sha256,
-            preopen=dict(version=1, market=session.market, security_id=plan.valuation.security_id,
-                         **preopen_source_context(source)))
-        if limited_financial := plan.acceptance.get('financial_limitation'):
-            message['summary_row']['financial_limitation'] = limited_financial
+    report_row = dict(ticker=ticker, status='UNKNOWN_LIMIT',
+        price=reference_price_display(plan.valuation.price,plan.valuation.currency) if plan.valuation.price is not None else '미확보',
+        plan_sha256=plan.acceptance_sha256,
+        preopen=dict(version=1, market=session.market, security_id=plan.valuation.security_id,
+                     **preopen_source_context(source)))
+    if limited_financial := plan.acceptance.get('financial_limitation'):
+        report_row['financial_limitation'] = limited_financial
+    message['report_row'] = deepcopy(report_row)
+    if include_summary:
+        message['summary_row'] = report_row
     return disclose(message, [source.get('event_view', {})], expected_count=1,allow_partition=include_summary)

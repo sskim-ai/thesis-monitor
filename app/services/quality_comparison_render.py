@@ -322,6 +322,9 @@ def render_preserved(*, origin, output_root, selected_subjects=None, display_rev
         replacements, outcomes, preserved_holders, messages, summary_status = _render_scope(
             record, reader, selected, original,
             **({"display_revision": display_revision} if display_revision is not None else {}))
+        from app.services.investor_report_integration import attach_stock_report_context, preserved_report_context
+        report_context = preserved_report_context(record, reader)
+        attach_stock_report_context(list(replacements.values()), report_context)
     failed = any(row["status"] in {"RENDER_FAILED_ORIGINAL_UNCHANGED", "ORIGINAL_UNISSUED_UNCHANGED"}
                  or row.get("holder_status") == "ORIGINAL_HOLDER_UNCHANGED_SEPARATE" for row in outcomes)
     failed = failed or summary_status["status"] == "RENDER_FAILED_ORIGINAL_SUMMARY_UNCHANGED"
@@ -354,15 +357,22 @@ def render_preserved(*, origin, output_root, selected_subjects=None, display_rev
         note="COMPLETE는 요청한 렌더 범위를 처리했다는 뜻이다. 새 문안이 0개일 수도 있으며, 현재 공통 렌더러로 기존 수락 판단을 표시한 격리 시험을 새 모델 지침·새 판단의 품질 검증으로 해석하지 않는다. 변경하지 못한 항목은 원문 보존으로 명시했다.")
     if display_revision is not None:
         result["requested_display_revision"] = display_revision
+    from app.services.investor_report import prepare_report_bundle
+
+    report_receipt, report_files = prepare_report_bundle(messages, report_context=report_context)
+    result['investor_report'] = report_receipt
     files = {
         "terminal.json": result,
         "render/response.json": dict(contract="isolated-quality-render-response-v1", stage="RENDER", status=status,
             generation_id=output.name, output=dict(messages=messages, finality_claim="NOT_CLAIMED",
-                                                    newly_added_model_guidance_applied=False)),
+                investor_report=report_receipt, newly_added_model_guidance_applied=False)),
         "render-report.json": {k: v for k, v in result.items() if k != "messages"},
     }
     for ticker, finding in preserved_holders.items():
         files["preserved-holders/" + _safe_subject(ticker) + ".json"] = dict(
             status="ORIGINAL_HOLDER_UNCHANGED_SEPARATE", newly_rendered=False, original=finding)
-    _write_private_files(output, {relative: _json(value) for relative, value in files.items()})
+    rendered_files = {relative: _json(value) for relative, value in files.items()}
+    rendered_files.update({'render/investor-report/' + name: body.decode('utf-8')
+                           for name, body in report_files.items()})
+    _write_private_files(output, rendered_files)
     return result
