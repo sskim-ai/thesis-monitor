@@ -7,6 +7,7 @@ Soft size targets never truncate a material event or an accepted risk reason.
 """
 
 from collections import defaultdict
+from copy import deepcopy
 
 from app.services.investor_display import AXIS_LABELS, DISPLAY_REVISION
 from app.services.market_session import NEW_YORK, SEOUL
@@ -302,6 +303,7 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         if record.get('ticker'):
             by_ticker[record['ticker']].append(record)
     summary_stocks, stock_sections, detailed_events = [], {}, {}
+    report_openings, report_rows = {}, {}
     selected_status = getattr(base, 'selected_status', None) or (base.status if base.is_current else None)
     selected_kind = getattr(base, 'selected_kind', 'REGULAR' if base.is_current else 'HISTORICAL_REGULAR')
     selected_label = _BASE_LABELS.get(selected_kind, '저장 본 분석')
@@ -322,6 +324,21 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
                               prior_reference=not base.is_current)
         synthetic = bool(result.price.confirmed and quote and quote.get('evidence_class') == SYNTHETIC)
         price_line = _price_line(result.price, zone, clock_name) if result.price.confirmed else None
+        if modern:
+            observed = result.price
+            report_openings[ticker] = dict(
+                state=result.state, action=result.action, review=result.review,
+                price_status=observed.status, confirmed=observed.confirmed,
+                value=float(observed.value) if observed.value is not None else None,
+                currency=observed.currency, source=observed.source,
+                observed_at=observed.observed_at.isoformat() if observed.observed_at else None,
+                close_change_pct=float(observed.close_change_pct) if observed.close_change_pct is not None else None,
+                reference_rr=float(observed.reference_rr) if observed.reference_rr is not None else None,
+                rr_label=observed.rr_label, price_line=price_line, synthetic_price=synthetic,
+                base_is_current=base.is_current, base_session=base.session.isoformat() if base.session else None,
+                opening_session=window.opening_session.isoformat(),
+            )
+            report_rows[ticker] = deepcopy(row)
         supplement = _supplement_line(supplements[ticker], base, zone, clock_name) if ticker in supplements else None
         accepted = _accepted_sections(row, originals.get(ticker), modern=modern)
         context = _accepted_context(row, originals.get(summary_id)) if modern else {}
@@ -384,7 +401,9 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         header.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {clock_name}')
     header.append(f'종목 범위 {len(rows)}개 · ' + ('검증된 종목 명단' if universe == 'VERIFIED_LOOKUP_ROSTER'
                                                 else '기준본 명단 참고 · 현재 조회 명단 미확인'))
-    market_lines = market_environment_lines(market, window, base, sources, compact=True, as_of=cutoff, modern=modern)
+    report_opening_market = {} if modern else None
+    market_lines = market_environment_lines(market, window, base, sources, compact=True, as_of=cutoff,
+        modern=modern, report_capture=report_opening_market)
     actual_prices = sum(stock.applicability.price.confirmed and not stock.synthetic_price for stock in summary_stocks)
     checks = [f'장전 실제 가격 확인 {actual_prices}/{len(rows)}종목' if actual_prices else '장전 실제 주식 가격 미확보']
     checks.extend(_collection_lines(sources, modern=modern))
@@ -409,6 +428,11 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
                       base_reference=_base_reference(base, original), universe_source=universe)
         if display_revision is not None:
             output['display_revision'] = display_revision
+        if message_id in report_openings:
+            output['report_opening'] = report_openings[message_id]
+            output['report_row'] = report_rows[message_id]
+        if message_id == market_id and report_opening_market is not None:
+            output['report_opening_market'] = report_opening_market
         if original:
             output['base_content_sha256'] = digest(original['text'])
         if message_id in supplements and message_id in originals:

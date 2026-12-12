@@ -1,5 +1,6 @@
 """Read the regular market projection and qualified opening observations for display."""
 
+from copy import deepcopy
 from datetime import date, datetime
 from math import isfinite
 
@@ -127,8 +128,17 @@ def _level(row):
     return f'{amount}{unit if unit in {"%", "pt", "원"} else " " + unit}'.rstrip()
 
 
-def _point(row):
+def _capture_observation(row, state, report_capture):
+    if report_capture is None:
+        return None
+    projected = dict(deepcopy(row), report_observation_state=state, change_bp=None, change_pct=None)
+    report_capture['selected_rows'].append(projected)
+    return projected
+
+
+def _point(row, report_capture=None):
     series = row['series']
+    projected = _capture_observation(row, 'DATED', report_capture)
     values = [_LABELS.get(series, series)]
     if amount := _level(row):
         values.append(amount)
@@ -136,8 +146,12 @@ def _point(row):
                                  and series in (*_ETFS, *_KR_INDICES)):
         if _finite(row.get('change_bp')):
             values.append(f"{row['change_bp']:+.1f}bp")
+            if projected is not None:
+                projected['change_bp'] = row['change_bp']
         elif _finite(row.get('change_pct')):
             values.append(f"{row['change_pct']:+.2f}%")
+            if projected is not None:
+                projected['change_pct'] = row['change_pct']
     return ' '.join(values)
 
 
@@ -146,7 +160,7 @@ def _comparison_date(row):
     return previous if previous and previous < _date(row['observed_date']) else None
 
 
-def _dated_lines(rows, label):
+def _dated_lines(rows, label, report_capture=None):
     groups = {}
     for row in rows:
         previous = _comparison_date(row)
@@ -159,13 +173,14 @@ def _dated_lines(rows, label):
         origin = {'OPENING_HTTP': '장전 조회', 'REUSED_ORIGINAL': '보존 원문 재사용',
                   'SAVED_REGULAR': '본 분석 보존'}.get(row.get('observation_origin'), '확보 경로 미확인')
         key = (row['observed_date'], comparison, row['provider'], origin)
-        groups.setdefault(key, []).append(_point(row))
+        groups.setdefault(key, []).append(_point(row, report_capture))
     return [f'{label} {day} · ' + ' / '.join(points)
             + f' ({_PROVIDERS.get(provider, provider)} · {origin}{comparison})'
             for (day, comparison, provider, origin), points in groups.items()]
 
 
-def _night_text(row):
+def _night_text(row, report_capture=None):
+    projected = _capture_observation(row, 'COMPLETED_NIGHT', report_capture)
     label = _NIGHTS[row['series']]
     if row.get('evidence_class') in {SYNTHETIC, 'SYNTHETIC'}:
         label = '합성 · ' + label
@@ -179,6 +194,8 @@ def _night_text(row):
     if (row.get('comparison_reference_session') == 'NIGHT'
             and _finite(row.get('change_pct')) and previous and previous < _date(row['night_end_date'])):
         label += f" · 같은 계약 {night_comparison_label('NIGHT')} {row['change_pct']:+.2f}% ({previous} 종료)"
+        if projected is not None:
+            projected['change_pct'] = row['change_pct']
     else:
         label += ' · 같은 계약 직전 야간 비교 미확보'
     names = {'W': '주봉', 'M': '월봉'}
@@ -316,11 +333,14 @@ def _conditions(etfs, expected, korea, macro, coverage, *, modern=False):
     return [*lines, etf_scope]
 
 
-def market_environment_lines(market, window, base, sources, *, compact=False, as_of=None, modern=False):
+def market_environment_lines(market, window, base, sources, *, compact=False, as_of=None, modern=False,
+                             report_capture=None):
     """Return dated environment and limited observations mapped to the two sessions."""
     regular = _regular_market(market, base)
     conflicts = []
     selected = _selected_observations(regular, sources, window, conflicts=conflicts, not_after=as_of, modern=modern)
+    if report_capture is not None:
+        report_capture.update(selected_rows=[], conflicts=deepcopy(conflicts))
     dated = {series: row for (series, state), row in selected.items() if state == 'DATED'}
     etfs = [dated[series] for series in _ETFS if series in dated]
     korea = [dated[series] for series in _KR_INDICES if series in dated]
@@ -342,13 +362,13 @@ def market_environment_lines(market, window, base, sources, *, compact=False, as
          '개장 전 확인한 한국 완료장' if market == 'us' else '한국 완료장'),
         (macro, '금융 여건 관측일'),
     ):
-        lines.extend(_dated_lines(rows, label))
+        lines.extend(_dated_lines(rows, label, report_capture))
     night_rows = {series: row for (series, state), row in selected.items() if state == 'COMPLETED_NIGHT'}
     missing_night = {row.get('series') for row in sources['coverage']
                      if row.get('reason') == 'ELIGIBLE_COMPLETED_NIGHT_UNAVAILABLE'}
     for series, label in _NIGHTS.items():
         if row := night_rows.get(series):
-            text = _night_text(row)
+            text = _night_text(row, report_capture)
         elif series in missing_night:
             text = label + ' 완료 종가 자료 부족'
         else:
@@ -368,6 +388,7 @@ def market_environment_lines(market, window, base, sources, *, compact=False, as
             lines.append(text)
     trades = [row for (_, state), row in sorted(selected.items()) if state == _CURRENT_TRADE]
     for row in trades:
+        _capture_observation(row, _CURRENT_TRADE, report_capture)
         at = _instant(row['observation_timestamp']).astimezone(NEW_YORK)
         provider = _PROVIDERS.get(row['provider'], row['provider'])
         prefix = '합성 ' if row.get('evidence_class') == SYNTHETIC else ''

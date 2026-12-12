@@ -2855,6 +2855,27 @@ class TelegramNotifier:
         async with httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
             return await self._send_chunk(client, text)
 
+    async def send_document(self, *, filename: str, body: bytes,
+                            mime_type: str = 'text/html') -> TelegramChunkResult:
+        """One document attempt; durable delivery intent owns uncertain outcomes."""
+        token, chat_id = self.settings.telegram_bot_token, self.settings.telegram_chat_id
+        if not token or not chat_id:
+            raise TelegramDeliveryError('Telegram credentials are not configured')
+        timeout = httpx.Timeout(30.0, connect=10.0)
+        try:
+            async with httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
+                response = await client.post(f'https://api.telegram.org/bot{token}/sendDocument',
+                    data={'chat_id': chat_id, 'disable_content_type_detection': 'true'},
+                    files={'document': (filename, body, mime_type)})
+            payload = response.json()
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            raise TelegramDeliveryError(f'Telegram document failure: {type(exc).__name__}') from None
+        if response.status_code >= 400 or not isinstance(payload, dict) or not payload.get('ok'):
+            raise TelegramDeliveryError(f'Telegram sendDocument failed with HTTP {response.status_code}')
+        result = payload.get('result')
+        message_id = result.get('message_id') if isinstance(result, dict) else None
+        return TelegramChunkResult(message_id=message_id if type(message_id) is int else None)
+
     async def send(self, payload: dict[str, object]) -> str:
         if self.settings.notification_dry_run:
             return "dry_run"

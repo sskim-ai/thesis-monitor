@@ -251,6 +251,13 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
     view = effective_view(market, base, supplements)
     messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster,
                               presentation_version=PREOPEN_COMPACT_V3, display_revision=DISPLAY_REVISION)
+    from app.services.investor_report import write_report_bundle
+    from app.services.investor_report_integration import opening_report_context
+    from app.services.preopen_delivery import render_preopen_messages
+
+    messages = render_preopen_messages([dict(message, NO_SEND=True) for message in messages])
+    investor_report = write_report_bundle(opening / 'investor-report', messages,
+        report_context=opening_report_context(market, window, base, sources, generated_at, view))
     return await freeze_opening(
         opening=opening, **delivery_scope, messages=messages,
         metadata=dict(
@@ -276,6 +283,9 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                 else 'COLLECTOR_REPORTED'),
             source_execution=source_execution, source_collection_report=sources.get('collection_report'),
             presentation_version=PREOPEN_COMPACT_V3, display_revision=DISPLAY_REVISION,
+            investor_report=investor_report,
+            investor_report_directory=(opening / 'investor-report').relative_to(
+                plain_path(delivery_scope['root'])).as_posix(),
             briefing_subjects=[m['message_id'] for m in messages if m['message_id'] not in
                                {f'MARKET_{market.upper()}', f'SUMMARY_{market.upper()}'}],
             source_receipts=sources.get('source_receipts', []),

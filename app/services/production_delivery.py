@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+from copy import copy
 from pathlib import Path
 
 from app.services.unified_run_artifacts import durable_json
@@ -18,6 +19,27 @@ def destination_fingerprint(*, recipient, token):
     return hmac.new(token.encode(), recipient.encode(), hashlib.sha256).hexdigest()
 
 
+def report_delivery_plan(*, bundle_root, receipt, canonical_messages, generation_id):
+    """Resolve the two presentation items into their actual physical slots."""
+    from app.services.analysis_report_service import telegram_render_parts
+    from app.services.investor_report import verify_report_bundle
+    from app.services.research_artifact_budget import plain_path
+
+    root = plain_path(bundle_root)
+    verify_report_bundle(root, receipt, canonical_messages)
+    brief = receipt['files']['brief']
+    html = receipt['files']['html']
+    text = plain_path(root / brief['path']).read_text(encoding='utf-8')
+    if hashlib.sha256(text.encode('utf-8')).hexdigest() != brief['sha256']:
+        raise ValueError('report_delivery_brief_changed')
+    items = [dict(message_id=f'REPORT_BRIEF:part:{index}', generation_id=generation_id,
+                  kind='text', text=part, content_sha256=digest(part))
+             for index, part in enumerate(telegram_render_parts(text), 1)]
+    items.append(dict(message_id='REPORT_HTML', generation_id=generation_id, kind='document',
+        filename=html['path'], mime_type='text/html', content_sha256=html['sha256']))
+    return items
+
+
 class ProductionDelivery:
     def __init__(self, *, root: Path, fingerprint: str, dry_run: bool, live_authorized: bool, notifier):
         if not fingerprint or not dry_run and not live_authorized:
@@ -26,14 +48,52 @@ class ProductionDelivery:
         self.dry_run, self.notifier = dry_run, notifier
 
     async def deliver(self, *, run_id, generation_id, messages):
-        receipts = []
         if not messages or len({m["message_id"] for m in messages}) != len(messages):
             raise ValueError("delivery_message_identity_invalid")
         for message in messages:
             if not message["text"] or message["generation_id"] != generation_id:
                 raise ValueError("delivery_generation_or_content_mismatch")
+        async def send(message):
+            return await self.notifier.send({"text": message["text"], "use_llm": False})
+        return await self._deliver_items(run_id=run_id, generation_id=generation_id,
+            items=[dict(m, content_sha256=digest(m['text'])) for m in messages], send=send)
+
+    async def deliver_report(self, *, run_id, generation_id, bundle_root, receipt, canonical_messages):
+        """Use the existing journal for brief parts plus one HTML document.
+
+        No caller's send authorization or NO_SEND policy is changed. Each
+        physical slot has its own intent and success; uncertain slots stay locked.
+        """
+        from app.services.research_artifact_budget import plain_path
+
+        items = report_delivery_plan(bundle_root=bundle_root, receipt=receipt,
+            canonical_messages=canonical_messages, generation_id=generation_id)
+        notifier = None
+        if not self.dry_run:
+            notifier = copy(self.notifier)
+            if notifier.settings.notification_dry_run:
+                raise ValueError('production_delivery_not_authorized')
+            notifier.settings = notifier.settings.model_copy(update={'telegram_retry_attempts': 1})
+        async def send(item):
+            if item['kind'] == 'text':
+                result = await notifier.send_chunk(item['text'])
+            else:
+                body = plain_path(Path(bundle_root) / item['filename']).read_bytes()
+                if hashlib.sha256(body).hexdigest() != item['content_sha256']:
+                    raise ValueError('report_delivery_document_changed')
+                result = await notifier.send_document(filename=item['filename'], body=body,
+                                                       mime_type=item['mime_type'])
+            return 'sent' if type(result.message_id) is int else 'uncertain'
+        result = await self._deliver_items(run_id=run_id, generation_id=generation_id,
+                                           items=items, send=send)
+        return dict(result, presentation='investor-report-v1', logical_count=len(canonical_messages),
+                    presentation_count=2, physical_count=len(items))
+
+    async def _deliver_items(self, *, run_id, generation_id, items, send):
+        receipts = []
+        for message in items:
             identity = dict(run_id=run_id, generation_id=generation_id, message_id=message["message_id"],
-                destination_fingerprint=self.fingerprint, content_sha256=digest(message["text"]))
+                destination_fingerprint=self.fingerprint, content_sha256=message['content_sha256'])
             key = digest(identity)
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
             with (self.root / (key + ".lock")).open("a") as lock:
@@ -56,7 +116,7 @@ class ProductionDelivery:
                 if self.dry_run:
                     row["status"] = "DRY_RUN_NOT_SENT"
                 else:
-                    outcome = await self.notifier.send({"text": message["text"], "use_llm": False})
+                    outcome = await send(message)
                     if outcome != "sent":
                         raise RuntimeError("delivery_outcome_uncertain_no_automatic_resend")
                     row["status"] = "SENT"

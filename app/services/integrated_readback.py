@@ -72,6 +72,8 @@ def _read_stages(cycle, plan):
             or outputs[BUSINESS]['output'].get('actual_model_stage') != BUSINESS
             or outputs[BUSINESS]['output'].get('separate_classification_model_calls') != 0):
         raise ValueError('integrated_cold_render_drift')
+    from app.services.investor_report_integration import verify_terminal_report
+    verify_terminal_report(cycle, terminal, outputs['RENDER']['output'], messages)
     return terminal, binding, outputs, decision, messages, omitted
 
 
