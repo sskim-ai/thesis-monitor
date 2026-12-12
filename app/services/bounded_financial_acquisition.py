@@ -19,6 +19,7 @@ from app.services.opendart_financial_recovery_service import (
     LIST_ENDPOINT, STATEMENT_ENDPOINT, authoritative_filings,
 )
 from app.services.sec_financial_snapshot_service import _linked_documents
+from app.services.security_identity_service import is_foreign_us_reporting_direct_share
 from app.services.unified_run_artifacts import durable_bytes, durable_json, sha256_bytes
 from app.services.unified_snapshot_contract import digest
 
@@ -74,9 +75,11 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
     if market == "us":
         issuer = str(security.get("cik") or "")
         kind = security.get("issuer_type")
-        if kind not in {"domestic_us", "foreign_private_issuer", "adr"} or not re.fullmatch(r"\d{1,10}", issuer):
+        us_form_filer = kind == "domestic_us" or is_foreign_us_reporting_direct_share(security)
+        if (not us_form_filer and kind not in {"foreign_private_issuer", "adr"}
+                or not re.fullmatch(r"\d{1,10}", issuer)):
             raise AcquisitionDenied("SECURITY_IDENTITY_UNRESOLVED")
-        limits = DOMESTIC if kind == "domestic_us" else FOREIGN
+        limits = DOMESTIC if us_form_filer else FOREIGN
         forms = ["10-Q", "10-K", "10-Q/A", "10-K/A"] if limits == DOMESTIC else ["6-K", "20-F", "6-K/A", "20-F/A"]
         provider = "sec_edgar"
         issuer = issuer.zfill(10)

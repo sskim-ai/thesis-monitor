@@ -10,6 +10,7 @@ VERIFIED_DEPOSITARY = "verified_depositary"
 VERIFIED_NON_DEPOSITARY = "verified_non_depositary"
 IDENTITY_CONFLICT = "conflict"
 IDENTITY_UNKNOWN = "unknown"
+FOREIGN_US_REPORTING = "foreign_us_reporting"
 
 TIER_A_AUTHORITATIVE = "tier_a_authoritative"
 TIER_B_DETERMINISTIC_REFERENCE = "tier_b_deterministic_reference"
@@ -28,6 +29,7 @@ _NON_DEPOSITARY_ISSUER_TYPES = {
     "domestic_us",
     "krx",
     "foreign_private_issuer",
+    FOREIGN_US_REPORTING,
     "other_foreign",
 }
 _DEPOSITARY_SECURITY_TYPES = {
@@ -56,6 +58,17 @@ _CONFLICT_WARNING = re.compile(
     re.IGNORECASE,
 )
 _ADR_RATIO_DIRECTION = "ordinary_shares_per_adr"
+
+
+def is_foreign_us_reporting_direct_share(security):
+    """Require an SEC-verified direct share, not a generic foreign issuer label."""
+    return (
+        security.get("issuer_type") == FOREIGN_US_REPORTING
+        and security.get("identity_provider") == "sec_official_identity"
+        and security.get("identity_quality") in {"verified", "full"}
+        and security.get("security_type") in {"common_stock", "ordinary_shares"}
+        and not any(security.get(key) for key in ("adr_identifier", "adr_ratio", "ordinary_share_identifier"))
+    )
 
 
 def _normalized(value: object) -> str:

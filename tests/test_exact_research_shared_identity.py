@@ -73,8 +73,9 @@ def _shared_us(tmp_path,now,ticker):
     return dict(contract='tm-shared-identity-routing-v1',us=dict(ticker_exchange_map=listed,submissions_root=str(root)))
 
 
-@pytest.mark.parametrize(('market','ticker'), [('kr','123456'),('us','XACT')])
-def test_shared_unregistered_symbol_routes_through_official_body_admission_and_source_plan(tmp_path,market,ticker):
+@pytest.mark.parametrize(('market','ticker','direct_foreign'),
+    [('kr','123456',False),('us','XACT',False),('us','NEWX',True)])
+def test_shared_unregistered_symbol_routes_through_official_body_admission_and_source_plan(tmp_path,market,ticker,direct_foreign):
     now,scope,approval=_scope(market,ticker)
     routing=(_shared_kr if market=='kr' else _shared_us)(tmp_path,now,ticker)
     policy={'identity_routing':routing}
@@ -88,6 +89,8 @@ def test_shared_unregistered_symbol_routes_through_official_body_admission_and_s
         fields=dict(EntityCentralIndexKey='0000001234',DocumentType='10-K',
             EntityRegistrantName='Synthetic Shared Co',TradingSymbol=ticker,Security12bTitle='Common stock',
             SecurityExchangeName='Nasdaq')
+        if direct_foreign:
+            fields.update(EntityIncorporationStateCountryCode='Ireland', Security12bTitle='Registered Shares')
         html=''.join(f'<ix:nonNumeric name="dei:{key}" contextRef="identity">{value}</ix:nonNumeric>'
                      for key,value in fields.items())
         return httpx.Response(200,text=html)
@@ -97,6 +100,9 @@ def test_shared_unregistered_symbol_routes_through_official_body_admission_and_s
     security,receipt=asyncio.run(discover_identity(scope,policy,approval=approval,directory=directory,
         settings=SimpleNamespace(opendart_api_key='synthetic',sec_user_agent='fixture@example.invalid'),
         inner=httpx.MockTransport(respond)))
+    if direct_foreign:
+        assert (security.issuer_type, security.security_type, security.share_class) == (
+            'foreign_us_reporting', 'ordinary_shares', None)
     assert len(calls)==1
     assert not policy.get('identity_discovery')
     frozen=json.loads((directory/'identity-route.json').read_bytes())

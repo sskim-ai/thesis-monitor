@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 
 from app.models.security import ProviderResponseCache, SecurityMaster
 from app.services.security_identity_service import (
+    FOREIGN_US_REPORTING,
     TIER_A_AUTHORITATIVE,
     identity_source_tier,
 )
@@ -21,6 +22,35 @@ OFFICIAL_IDENTITY_CACHE_PROVIDER = "official_security_identity"
 OFFICIAL_IDENTITY_CONTRACT = "authoritative-security-identity-v1"
 ADR_RATIO_DIRECTION = "ordinary_shares_per_adr"
 
+_US_DOMICILES = frozenset("""
+alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|district of columbia|florida|
+georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|
+michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|
+new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|
+south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|
+american samoa|guam|northern mariana islands|puerto rico|u.s. virgin islands|united states|usa
+""".replace("\n", "").split("|")) | frozenset("""
+AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM
+NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY AS GU MP PR VI US
+""".lower().split())
+# The DEI text is a jurisdiction, not a mailing address. Unknown spellings
+# fail closed rather than turning every value outside the US list into a country.
+_SUPPORTED_FOREIGN_DOMICILES = frozenset("""
+alberta|australia|bermuda|british columbia|british virgin islands|canada|cayman islands|
+china|england and wales|france|germany|hong kong|ireland|israel|japan|jersey|luxembourg|
+netherlands|ontario|quebec|singapore|south korea|sweden|switzerland|taiwan|united kingdom
+""".replace("\n", "").split("|"))
+_US_REPORT_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A"}
+_FPI_REPORT_FORMS = {"20-F", "6-K", "20-F/A", "6-K/A"}
+_NOT_DIRECT_OR_ADS = re.compile(r"\b(?:preferred|preference|warrants?|rights?|units?|notes?|debentures?|bonds?)\b", re.I)
+_DEPOSITARY_TITLE = re.compile(r"american\s+depositary\s+(?:share|receipt)s?", re.I)
+_ORDINARY_SHARE_TITLE = re.compile(
+    r"(?:class [a-z0-9]+ )?(?:registered|ordinary|common) shares"
+    r"(?:, (?:no par value|(?:par value |nominal value )?(?:[a-z]{3} ?|[$\u00a3\u20ac])?"
+    r"\.?\d+(?:[.,]\d+)?(?: (?:par|nominal) value)?(?: per share)?))?",
+    re.I,
+)
+
 
 def _clean_text(value: str) -> str:
     value = re.sub(r"<script\b.*?</script>", " ", value, flags=re.IGNORECASE | re.DOTALL)
@@ -29,17 +59,50 @@ def _clean_text(value: str) -> str:
     return re.sub(r"\s+", " ", unescape(value)).strip()
 
 
-def _normalized_security_type(title: str) -> tuple[str, str, str | None]:
+def is_direct_ordinary_share_title(title: str) -> bool:
+    return _ORDINARY_SHARE_TITLE.fullmatch(" ".join(title.split())) is not None
+
+
+def _normalized_security_type(title: str, *, direct_issuer: str | None) -> tuple[str, str, str | None]:
     normalized = re.sub(r"\s+", " ", title).strip()
-    if re.search(r"american\s+depositary\s+(?:share|receipt)s?", normalized, re.I):
+    if _NOT_DIRECT_OR_ADS.search(normalized):
+        raise ValueError("official_security_type_not_supported")
+    if _DEPOSITARY_TITLE.search(normalized):
         return "ads", "adr", None
     share_class = None
     class_match = re.search(r"\bClass\s+([A-Z0-9]+)\b", normalized, re.I)
     if class_match:
         share_class = f"Class {class_match.group(1).upper()}"
     if re.search(r"\b(?:common|capital)\s+stock\b", normalized, re.I):
-        return "common_stock", "domestic_us", share_class
+        return "common_stock", direct_issuer or "domestic_us", share_class
+    if direct_issuer in {FOREIGN_US_REPORTING, "foreign_private_issuer"} and is_direct_ordinary_share_title(normalized):
+        return "ordinary_shares", direct_issuer, share_class
     raise ValueError("official_security_type_not_supported")
+
+
+def _direct_issuer_type(facts, cik, source_form):
+    domiciles = {v.casefold() for v in facts("EntityIncorporationStateCountryCode")}
+    forms = facts("DocumentType")
+    if not domiciles:
+        if forms & _FPI_REPORT_FORMS:
+            raise ValueError("official_cover_incorporation_scope_unqualified")
+        return None
+    if len(domiciles) != 1:
+        raise ValueError("official_cover_incorporation_scope_unqualified")
+    domicile, = domiciles
+    if domicile in _US_DOMICILES and not forms & _FPI_REPORT_FORMS:
+        return "domestic_us"
+    if (domicile not in _SUPPORTED_FOREIGN_DOMICILES or not cik
+            or facts("EntityCentralIndexKey") != {cik} or len(forms) != 1):
+        raise ValueError("official_cover_incorporation_scope_unqualified")
+    form, = forms
+    if source_form is not None and source_form != form:
+        raise ValueError("official_cover_document_type_mismatch")
+    if form in _US_REPORT_FORMS:
+        return FOREIGN_US_REPORTING
+    if form in _FPI_REPORT_FORMS:
+        return "foreign_private_issuer"
+    raise ValueError("official_cover_direct_reporting_family_unqualified")
 
 
 def _exchange_code(value: str) -> str:
@@ -67,9 +130,11 @@ def _inline_xbrl_facts(html: str) -> dict[str, dict[str, str]]:
         if not name_match or not context_match:
             continue
         field = name_match.group(1).split(":")[-1]
-        contexts.setdefault(context_match.group(1), {})[field] = _clean_text(
-            match.group("value")
-        )
+        row = contexts.setdefault(context_match.group(1), {})
+        value = _clean_text(match.group("value"))
+        if field == "EntityIncorporationStateCountryCode" and row.get(field, value) != value:
+            value = "!conflicting_jurisdiction"
+        row[field] = value
     return contexts
 
 
@@ -163,10 +228,11 @@ def _parse_sec_cover_page_identity(
     annual_ads_footnote: bool = False,
 ) -> OfficialSecurityIdentityEvidence:
     contexts = _inline_xbrl_facts(html)
-    if source_form is not None:
-        def fact_values(key: str) -> set[str]:
-            return {row[key] for row in contexts.values() if row.get(key)}
 
+    def fact_values(key: str) -> set[str]:
+        return {row[key] for row in contexts.values() if row.get(key)}
+
+    if source_form is not None:
         if not cik or fact_values("EntityCentralIndexKey") != {cik}:
             raise ValueError("official_cover_cik_mismatch")
         if fact_values("DocumentType") != {source_form}:
@@ -220,11 +286,17 @@ def _parse_sec_cover_page_identity(
         raise ValueError("official_cover_security_not_unique")
     fields = matches[0]
     title = fields["Security12bTitle"]
-    annual_ads = annual_ads_footnote and re.search(r"\bcommon shares\b", title, re.I)
+    annual_ads = (annual_ads_footnote and re.search(r"\bcommon shares\b", title, re.I)
+                  and not _NOT_DIRECT_OR_ADS.search(title))
     if annual_ads:
         security_type, issuer_type, share_class = "ordinary_shares", "foreign_private_issuer", None
     else:
-        security_type, issuer_type, share_class = _normalized_security_type(title)
+        # Depositary identification remains based on the listed instrument,
+        # independent of the underlying issuer's domicile or reporting family.
+        direct_issuer = None if _DEPOSITARY_TITLE.search(title) else _direct_issuer_type(fact_values, cik, source_form)
+        security_type, issuer_type, share_class = _normalized_security_type(title, direct_issuer=direct_issuer)
+        if security_type == "ordinary_shares" and not unique_matches:
+            raise ValueError("official_direct_listing_context_unproven")
     issuer_name = next(
         (
             item.get("EntityRegistrantName", "")

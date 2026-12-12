@@ -9,7 +9,9 @@ from app.services.filing_per_share import (
     _eps_check, _quote_basis, _ttm, official_methods, period_role, sec_methods,
 )
 from app.services.bounded_financial_acquisition import sec_base
+from app.services.security_identity_service import FOREIGN_US_REPORTING
 from app.services.unified_run_artifacts import sha256_bytes
+from app.services.unified_snapshot_contract import digest
 
 
 def inputs(tmp_path, value=0):
@@ -77,6 +79,65 @@ def test_class_specific_listing_needs_matching_earnings_class(tmp_path):
     path.write_bytes(wire)
     fin['receipts'][0]['raw_sha256']=sha256_bytes(wire)
     assert not sec_methods(fin,scope)['PER']['qualified']
+
+
+@pytest.mark.parametrize("change", [
+    None, "wrong_identity", "wrong_amount", "unproved_class", "missing_preferred_proof", "wrong_currency",
+])
+def test_verified_registered_shares_keep_eps_bps_and_share_count_gates(tmp_path, change):
+    fin, scope = inputs(tmp_path, 2)
+    path = tmp_path / 'annual'
+    issuer = '0000000042'
+    security = dict(ticker='EXAMPLE', cik=issuer, issuer_type=FOREIGN_US_REPORTING,
+        security_type='ordinary_shares', identity_provider='sec_official_identity', identity_quality='verified')
+    fin['plan'].update(issuer=issuer, security=security, identity_sha256=digest(security))
+    title = 'Class A Registered Shares' if change == 'unproved_class' else 'Registered Shares'
+    book = '''
+      <xbrli:context id="balance"><xbrli:entity><xbrli:identifier scheme="https://www.sec.gov/CIK">42</xbrli:identifier>
+          </xbrli:entity><xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period></xbrli:context>
+      <xbrli:unit id="usd"><xbrli:measure>iso:USD</xbrli:measure></xbrli:unit>
+      <xbrli:unit id="shares"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+      <ix:nonFraction name="g:NetIncomeLossAvailableToCommonStockholdersDiluted" unitRef="usd"
+          contextRef="c" decimals="INF">100</ix:nonFraction>
+      <ix:nonFraction name="g:WeightedAverageNumberOfDilutedSharesOutstanding" unitRef="shares"
+          contextRef="c" decimals="INF">50</ix:nonFraction>
+      <ix:nonFraction name="g:StockholdersEquity" unitRef="usd" contextRef="balance" decimals="INF">750</ix:nonFraction>
+      <ix:nonFraction name="g:CommonStockSharesOutstanding" unitRef="shares"
+          contextRef="balance" decimals="INF">75</ix:nonFraction>
+      <ix:nonFraction name="g:PreferredStockSharesOutstanding" unitRef="shares"
+          contextRef="balance" decimals="INF">0</ix:nonFraction>'''
+    wire = path.read_bytes().replace(b'>Common Stock<', f'>{title}<'.encode()).replace(
+        b'</html>', book.encode() + b'</html>')
+    if change == 'missing_preferred_proof':
+        wire = wire.replace(b'name="g:PreferredStockSharesOutstanding"', b'name="g:PreferredStockParValue"')
+    if change == 'wrong_currency':
+        wire = wire.replace(b'iso:USD', b'iso:CHF')
+    path.write_bytes(wire)
+    fin['receipts'][0]['raw_sha256'] = sha256_bytes(wire)
+    for concept, metric, unit, value in [
+        ('StockholdersEquity', 'common_equity', 'USD', 750),
+        ('CommonStockSharesOutstanding', 'common_shares_outstanding', 'shares', 75),
+    ]:
+        candidate = deepcopy(scope['candidate_occurrences'][0])
+        candidate.update(metric=metric, semantic='us-gaap:' + concept, unit=unit)
+        candidate['source_occurrence'].update(start=None, val=value)
+        scope['candidate_occurrences'].append(candidate)
+    if change == 'wrong_identity':
+        security = {**security, 'cik': '0000000099'}
+    if change == 'wrong_amount':
+        scope['candidate_occurrences'][0]['source_occurrence']['val'] = 5
+        scope['candidate_occurrences'][-1]['source_occurrence']['val'] = 76
+    result = official_methods(fin, scope, security, dict(currency='USD', price_basis='close'))
+    good_eps = change in (None, 'missing_preferred_proof')
+    assert result['PER']['qualified'] is good_eps
+    assert result['PBR']['qualified'] is (change is None)
+    assert not any(r['quote_basis_comparable'] for r in result.values())
+    if good_eps:
+        eps, = result['PER']['observations']
+        assert result['PER']['value'] == 2
+        assert eps['reported_components']['WeightedAverageNumberOfDilutedSharesOutstanding']['value'] == 50
+    if change is None:
+        assert result['PBR']['value'] == 10
 
 
 @pytest.mark.parametrize('mismatch', ['issuer', 'filing_receipt', 'currency'])
