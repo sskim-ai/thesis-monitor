@@ -9,7 +9,7 @@ from copy import deepcopy
 from app.services.provider_native_technical import INDICATORS
 
 
-VERSION = 'integrated-decision-explanation-v3'
+VERSION = 'integrated-decision-explanation-v4'
 
 NATIVE_REASON = '''Use qualitative Korean prose and the exact supplied indicator keys.
 If an indicator name contains digits, copy its full key, including the period,
@@ -89,6 +89,35 @@ low multiples alone must not force ATTRACTIVE. Preserve metric eligibility,
 typed risk and stance predicates. Use only supplied evidence, without inventing
 numbers, a fair value or an unsupported favorable case.'''
 
+TACTICAL_REASON = '''The tactical_options are unselected alternatives for THIS
+integrated response. No earlier Pass B choice or list order establishes a
+preferred option. entry_structure_comparison describes the same owned candidates;
+follow scenario_path and price_context_path to their exact supplied values.
+In technical_assessment.reason, explain the purpose and timeframe of the option
+you select and its decisive tradeoff against a materially different eligible
+alternative when one is available. Use one or two concise comparison sentences
+within the existing reason limit, alongside the material Native interpretation.
+Identify the options by their supplied timeframe and support/retest role, not
+an invented label. Compare a nearer or deeper structure using its actual
+retest evidence, price position, invalidation and intervening obstacle or
+resistance. Explain what supplied observation or confirmation would favor the
+alternative. If the evidence does not distinguish them, say that instead of
+inventing superiority. With no alternative, do not fabricate one. A scenario's
+observation horizon does not establish the user's unknown investment horizon.
+Keep each option's anchors, price basis, invalidation, target and RR together;
+neither the nearest support nor the highest RR is an automatic selection rule.
+An old confirmation date alone does not negate a supplied later reclaim. Missing
+reaction history or undefined monthly invalidation remains unknown. Distinguish
+the first eligible resistance from an intervening role-unconfirmed barrier and
+a conditional extension; never remove an obstacle or mix candidates to improve
+RR. State whether the chosen structure is a current entry opportunity or a
+conditional observation zone. Current overlap, poor RR or a distant support
+can require entry waiting while the economic new-buyer assessment remains
+independent. Explain economic attractiveness in economic_reason, without using
+this technical comparison to force its stance. Do not add numeric claims here:
+the backend renders the existing prices and RR. Completed-close confirmation
+and gaps remain execution risks, not guaranteed stop execution.'''
+
 AXIS_VALUATION_REFS = '''Bind each valuation claim to the references of its own axis.
 If new_buyer_reason uses an eligible PER, PBR, fPER or EPS observation, select the
 matching supplied metric ref in new_buyer_valuation_refs. If holder_reason uses
@@ -120,6 +149,7 @@ def prompt_guidance():
         + '\nNative indicator registry (availability is determined by this input):\n'
         + ', '.join(INDICATORS)
         + '\nTECHNICAL INTERPRETATION:\n' + NATIVE_INTERPRETATION
+        + '\nTACTICAL CHOICE AND ALTERNATIVE:\n' + TACTICAL_REASON
         + '\nCOMPANY EXPLANATION:\n' + OVERALL_REASON
         + '\nHOLDER ALTERNATIVES:\n' + HOLDER_REASON
         + '\nAXIS-LOCAL VALUATION REFERENCES:\n' + AXIS_VALUATION_REFS
@@ -153,7 +183,8 @@ def with_reason_descriptions(schema):
     for branch in result['properties']['new_buyer_shadow']['anyOf']:
         props = branch.get('properties', {})
         annotate(branch, 'economic_reason', ECONOMIC_REASON)
-        annotate(props.get('technical_assessment'), 'reason', NATIVE_REASON + '\n' + NATIVE_INTERPRETATION)
+        annotate(props.get('technical_assessment'), 'reason',
+            NATIVE_REASON + '\n' + NATIVE_INTERPRETATION + '\n' + TACTICAL_REASON)
         annotate(props.get('method_scenario_review'), 'rationale', METHOD_REASON)
         annotate(branch, 'economic_reason', SHADOW_VALUATION_REFS)
         annotate(props.get('valuation_context'), 'valuation_evidence_refs', SHADOW_VALUATION_REFS)

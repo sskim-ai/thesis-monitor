@@ -769,6 +769,41 @@ def _pending_v7(row, omission_labels):
     return status
 
 
+def _common_notices_v7(rows, stocks, names):
+    """Move identical explanatory lines once with their explicit subject scope.
+
+    This allowlist contains presentation limits and method states only. It
+    deliberately excludes economic/holder reasons, material risks, scenario
+    prices, conditional values and model method rationales. Equal wording for
+    two issuers is not a shared fact: the affected issuers remain named.
+    """
+    groups = {}
+    for row in rows:
+        stock = stocks.get(row['ticker']) or {}
+        notices = []
+        for key in ('judgment_price_scope', 'price_basis_lines'):
+            if text := (stock.get(key) or {}).get('text'):
+                notices.append(text)
+        notices.extend(line for line in _current_inputs_v7(row, investor_clarity=True)
+                       if line.startswith('공시 분모 · '))
+        notices.extend(line for line in _methods_v7(row) if line.startswith('독립 방법 · '))
+        if limits := _technical_limits(row):
+            notices.append('자료 제한 · ' + limits)
+        if (row.get('preopen') or {}).get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
+            notices.append('완료 종가 미확보 · 가격 비교 제한')
+        for notice in dict.fromkeys(notices):
+            groups.setdefault(notice, []).append(row)
+    common, omitted = [], {}
+    for notice, subjects in groups.items():
+        if len(subjects) < 2:
+            continue
+        scope = ', '.join(_label(row, names) for row in subjects)
+        common.append(notice + ' · 적용: ' + scope)
+        for row in subjects:
+            omitted.setdefault(row['ticker'], set()).add(notice)
+    return common, omitted
+
+
 def render_v7(*, market, completed, cutoff, rows, context, market_message, omission_labels):
     """Decision-first view of immutable accepted economic and holder arguments."""
     stamp = datetime.fromisoformat(cutoff).astimezone(ZoneInfo('Asia/Seoul')).date().isoformat()
@@ -776,9 +811,14 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
     limited = [row for row in rows if row['status'] == 'UNKNOWN_LIMIT']
     pending = [row for row in rows if row['status'] not in {'COMPLETE', 'UNKNOWN_LIMIT'}]
     names, stocks = context['names'], context['stocks']
-    from app.services.investor_display import INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISION, AXIS_LABELS, VALUATION_LABELS
+    from app.services.investor_display import (
+        INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISION,
+        AXIS_LABELS, VALUATION_LABELS,
+    )
     revision = context.get('market_view', {}).get('display_revision')
     clarity = revision in INVESTOR_DISPLAY_REVISIONS
+    compact_notices = revision == FINAL_DISPLAY_REVISION
+    common, omitted_notices = _common_notices_v7(done, stocks, names) if compact_notices else ([], {})
     valuation_labels = {**_V7_VALUATION_LABELS, **VALUATION_LABELS} if clarity else _V7_VALUATION_LABELS
     lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
         f'기준 완료장 {completed} · 분석 기준일 {stamp} KST',
@@ -795,6 +835,7 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
     if nights := market_message.get('completed_kr_night_summary'):
         lines.append(f"한국 완료 야간 {nights[0]['date']} · 계약별 비교는 시장 상세 참조")
     lines.extend(market_message.get('kis_night_missing', ()))
+    index_start = len(lines)
     lines.extend(('', '신규·보유 인덱스'))
     counts = {state: sum(_valuation_state_v7(stocks.get(row['ticker']) or {}) == state for row in done)
               for state in _V7_VALUATION_LABELS}
@@ -826,6 +867,14 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
         lines.append(' / '.join(labels) + f' {len(tickers)} · ' + ', '.join(tickers))
     lines.append('기업 방향은 현재 가격 경제성·경제적 신규 매력·현재 진입 행동·기업 기준 보유와 별도입니다.'
                  if clarity else 'Overall은 기업 방향이며 신규 진입·보유 판단과 별도입니다.')
+    if compact_notices:
+        # Keep decisions directly below the run identity, before market/detail
+        # explanations. Reorder complete lines without shortening a judgment.
+        index_lines = lines[index_start:]
+        del lines[index_start:]
+        lines[3:3] = [*index_lines, '']
+        if common:
+            lines.extend(('', '공통 자료 안내 · 아래에 적힌 적용 종목에만 해당', *common))
     for row in done:
         stock = stocks.get(row['ticker']) or {}
         projection = row.get('preopen') or {}
@@ -839,8 +888,10 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
                 f"Overall {row['overall']} · 경제 {valuation_labels[state]} · 신규 {row['economic']} · 보유 {row['holder']}")
         lines.extend(('', f"{_label(row, names)} · {price_label}", axes,
             (AXIS_LABELS['action'] if clarity else '행동') + ' · ' + _text(row['action']).removeprefix('신규 ')))
-        if revision == REFINED_DISPLAY_REVISION and stock.get('judgment_price_scope'):
-            lines.append(stock['judgment_price_scope']['text'])
+        omitted = omitted_notices.get(row['ticker'], set())
+        if revision in REFINED_DISPLAY_REVISIONS and stock.get('judgment_price_scope'):
+            if stock['judgment_price_scope']['text'] not in omitted:
+                lines.append(stock['judgment_price_scope']['text'])
         reason = (stock.get('economic_reason') or {}).get('text')
         if reason:
             lines.append('경제 판단 · ' + reason)
@@ -860,9 +911,10 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
         if row.get('fper_basis') and not any(item['text'].startswith('fPER(FY1):') for item in quotes):
             lines.append(row['fper_basis'])
         if clarity and stock.get('price_basis_lines'):
-            lines.append(stock['price_basis_lines']['text'])
-        lines.extend(_current_inputs_v7(row, investor_clarity=clarity))
-        lines.extend(_methods_v7(row))
+            if stock['price_basis_lines']['text'] not in omitted:
+                lines.append(stock['price_basis_lines']['text'])
+        lines.extend(line for line in _current_inputs_v7(row, investor_clarity=clarity) if line not in omitted)
+        lines.extend(line for line in _methods_v7(row) if line not in omitted)
         lines.extend(_prices_v7(row, barrier_sensitivity=stock.get('barrier_sensitivity') if clarity else None))
         holder = (stock.get('holder_reason') or {}).get('text')
         if holder:
@@ -876,12 +928,14 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
                 lines.append('중요 위험 · ' + text)
                 shown.append(text)
         if limits := _technical_limits(row):
-            lines.append('자료 제한 · ' + limits)
+            if '자료 제한 · ' + limits not in omitted:
+                lines.append('자료 제한 · ' + limits)
         if row.get('financial_limitation'):
             from app.services.financial_limitation_presentation import limitation_lines
             lines.extend(limitation_lines(row['financial_limitation'], compact=True))
         if projection.get('close_reason') == 'COMPLETED_CLOSE_UNAVAILABLE':
-            lines.append('완료 종가 미확보 · 가격 비교 제한')
+            if '완료 종가 미확보 · 가격 비교 제한' not in omitted:
+                lines.append('완료 종가 미확보 · 가격 비교 제한')
     for group, title in ((limited, '제한 분석'), (pending, '미발행')):
         if group:
             lines.extend(('', title))
