@@ -10,6 +10,8 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from app.services.bounded_financial_projection import _raw, sec_base
+from app.services.official_security_identity_service import is_direct_ordinary_share_title
+from app.services.security_identity_service import is_foreign_us_reporting_direct_share
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import digest
 
@@ -183,8 +185,11 @@ def _eps_check(eps, numerator, shares):
 def _reported(raw, plan, filing, candidates):
     listings, contexts, amounts = _document(raw, plan['issuer'])
     tick = plan['ticker']
-    equity = {key:r for key,r in listings.items() if _CLASS.search(r.get('Security12bTitle',''))
-              and not re.search(r'preferred|depositary|depository',r['Security12bTitle'],re.I)}
+    foreign_direct = is_foreign_us_reporting_direct_share(plan.get('security', {}))
+    equity = {key:r for key,r in listings.items()
+              if (_CLASS.search(r.get('Security12bTitle','')) or
+                  foreign_direct and is_direct_ordinary_share_title(r.get('Security12bTitle','')))
+              and not re.search(r'preferred|preference|depositary|depository|warrant|rights?\b', r['Security12bTitle'], re.I)}
     target = [k for k,r in equity.items() if r.get('TradingSymbol') == tick]
     if not target:
         return [], 'FILING_COMMON_SECURITY_TITLE_AND_TRADING_SYMBOL_UNMATCHED'
@@ -599,7 +604,11 @@ def official_methods(inputs, raw_scope, security, price, *, issuer_bridge=None, 
     blocked=None
     if issuer_bridge or security.get('security_type') in ('adr','ads') or security.get('issuer_type')=='adr':
         blocked='DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION'
-    elif (identity_conflict or security_type!='common_stock' or
+    elif (identity_conflict or (security_type!='common_stock' and not (
+          not dart and security_type=='ordinary_shares'
+          and is_foreign_us_reporting_direct_share(security)
+          and inputs['plan'].get('identity_sha256') == digest(security)
+          and str(security.get('cik') or '').zfill(10)==inputs['plan']['issuer'])) or
           inputs['plan']['provider']=='sec_edgar' and security.get('cik') and
           str(security['cik']).zfill(10)!=str(inputs['plan']['issuer']).zfill(10)):
         blocked='TRADED_COMMON_SECURITY_IDENTITY_UNRESOLVED'

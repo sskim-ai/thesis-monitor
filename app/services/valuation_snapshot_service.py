@@ -50,6 +50,7 @@ from app.services.official_security_identity_service import (
 from app.services.sec_financial_snapshot_service import SecFinancialSnapshotService
 from app.services.sec_business_field_quality_service import field_errors, independently_usable_business
 from app.services.security_identity_service import (
+    FOREIGN_US_REPORTING,
     IDENTITY_CONFLICT,
     IDENTITY_UNKNOWN,
     VERIFIED_DEPOSITARY,
@@ -657,7 +658,7 @@ def _normalize_per_share_value(
             security_basis,
         )
     if (
-        context.issuer_type == "foreign_private_issuer"
+        context.issuer_type in {"foreign_private_issuer", FOREIGN_US_REPORTING}
         and denominator_currency
         and price_currency
         and denominator_currency != price_currency

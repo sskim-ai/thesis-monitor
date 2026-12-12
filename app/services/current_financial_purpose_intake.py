@@ -16,6 +16,7 @@ import json
 import secrets
 from weakref import WeakKeyDictionary
 
+from app.services.security_identity_service import is_foreign_us_reporting_direct_share
 from app.services.unified_snapshot_contract import digest, encoded
 
 CONTRACT = 'CURRENT_SOURCE_PURPOSE_WINDOW_INTAKE_V1'
@@ -43,7 +44,7 @@ def source_family(plan):
         if str(security.get('cik') or '').zfill(10) != plan['issuer']:
             raise ValueError('current_financial_provider_issuer_mismatch')
         kind = security.get('issuer_type')
-        if kind == 'domestic_us' and forms == {'10-Q', '10-K'}:
+        if (kind == 'domestic_us' or is_foreign_us_reporting_direct_share(security)) and forms == {'10-Q', '10-K'}:
             return 'SEC_DOMESTIC'
         if kind in {'foreign_private_issuer', 'adr'} and forms == {'6-K', '20-F'}:
             return 'SEC_FPI'
