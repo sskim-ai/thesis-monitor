@@ -25,7 +25,8 @@ from app.services.filing_excerpt_display import ordinary_filing_quote, qualitati
 from app.services import decision_presentation
 from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
 from app.services.investor_display import (
-    AXIS_LABELS, DISPLAY_REVISION, NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
+    AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISION, INVESTOR_DISPLAY_REVISIONS,
+    NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
 )
 
 
@@ -37,7 +38,7 @@ class DetailedStockMessagePlanV2(ContractModel):
     authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV4 | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
-    display_revision: Literal['investor-clarity-20261211'] | None = None
+    display_revision: Literal['investor-clarity-20261211', 'investor-clarity-20261212-f01-f03'] | None = None
 
     @model_serializer(mode='wrap')
     def _serialize_revision(self, handler):
@@ -1256,7 +1257,7 @@ def _sentence_lines(text):
     return re.sub(r'(?<=[.!?]) (?=[^\s])', '\n', text) if len(text) > 240 else text
 
 
-def _cited_filing_rows(context, output, source, *, investor_clarity=False):
+def _cited_filing_rows(context, output, source, *, investor_clarity=False, include_paired=False):
     """Only show filing evidence used by the accepted economic judgment."""
     version = context.get('prompt_version', '')
     causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in version
@@ -1289,7 +1290,7 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False):
         from app.services.reported_absolute_display import presentation_rows as absolute_rows
         rows.extend(_row('business', row['key'], row['text'], facts=row['source_refs'],
             hashes=row['source_hashes'], numeric=row['numeric_keys'], formatting=row['formatting'])
-            for row in absolute_rows(context, cited, source))
+            for row in absolute_rows(context, cited, source, include_paired=include_paired))
     for ref in dict.fromkeys(cited):
         item = available.get(ref)
         if ref not in native or item is None or item['kind'] != native[ref]['kind']:
@@ -1430,7 +1431,7 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False):
 
 
 def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None, presentation_v2=False,
-                   investor_clarity=False):
+                   investor_clarity=False, price_scope=None):
     score = decision["directional_buy_score"]
     if step2:
         from app.services.detailed_stock_message_service import reference_price_display
@@ -1442,6 +1443,7 @@ def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None, pres
                     AXIS_LABELS['overall'] + ': ' + decision['overall_direction'],
                     AXIS_LABELS['valuation'] + ': ' + VALUATION_LABELS[axes['valuation_judgment']],
                     AXIS_LABELS['new_buyer'] + ': ' + NEW_BUYER_LABELS[axes['fundamental_attractiveness']],
+                    *([price_scope] if price_scope else []),
                     AXIS_LABELS['holder'] + ': ' + {'HOLDABLE': 'HOLD', 'REVIEW': 'REVIEW',
                                                    'REDUCE': 'REDUCE'}[decision['holder']],
                     decision['holder_reason'],
@@ -1497,9 +1499,10 @@ def _method_scenario_row(context, output):
 
 def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization, entry_context=None,
                            display_revision=None):
-    if display_revision not in (None, DISPLAY_REVISION):
+    if display_revision is not None and display_revision not in INVESTOR_DISPLAY_REVISIONS:
         raise ValueError('detailed_display_revision_unknown')
-    investor_clarity = display_revision == DISPLAY_REVISION
+    investor_clarity = display_revision in INVESTOR_DISPLAY_REVISIONS
+    refined_display = display_revision == REFINED_DISPLAY_REVISION
     presentation = base
     if isinstance(base, KrForwardMessagePlan):
         render_kr(packet, base)
@@ -1544,13 +1547,19 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
                                          assessment=assessment, investor_clarity=investor_clarity)
     step2 = context.get('step2_quality_version') == 1
     presentation_v2 = decision_presentation.enabled(context)
+    price_scope = None
+    if refined_display:
+        from app.services.judgment_price_scope_display import presentation_line
+        price_scope = presentation_line(context, output,
+            completed_price_available=base.valuation.price is not None and price_session is not None)
     text = _judgment_text(decision, axes, entry_lines, step2=step2, price=base.valuation,
-        presentation_v2=presentation_v2, investor_clarity=investor_clarity)
+        presentation_v2=presentation_v2, investor_clarity=investor_clarity, price_scope=price_scope)
     row = _row("judgment", "axes-v2", text,
         facts=tuple(sorted(set(output["reason_evidence_refs"] + output["active_risk_refs"]
             + output["valuation_context"]["valuation_evidence_refs"] + axes["entry_timing"]["evidence_refs"]) | set(entry_refs))),
         hashes=(base.acceptance_sha256, digest(b2_result), digest(authorization.model_dump(mode="json"))),
-        formatting=('investor-independent-axes-v1' if investor_clarity else
+        formatting=('investor-independent-axes-f01-f03' if refined_display else
+                    'investor-independent-axes-v1' if investor_clarity else
                     "accepted-independent-b2-axes-v3" if presentation_v2 else "accepted-independent-b2-axes-v2"))
     rows = (row, *(r for r in presentation.rows if r.section != "judgment"))
     from app.services.source_quality_presentation import (
@@ -1565,7 +1574,8 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
                     + ((digest(base.source_stock),) if investor_clarity else ()),
                 formatting=SOURCE_QUALITY_DISPLAY if investor_clarity else quality['contract']),)
     if step2:
-        rows += tuple(_cited_filing_rows(context, output, base.source_stock, investor_clarity=investor_clarity))
+        rows += tuple(_cited_filing_rows(context, output, base.source_stock,
+            investor_clarity=investor_clarity, include_paired=refined_display))
         from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows
         rows += tuple(_row('business', row['key'], row['text'], facts=tuple(row['source_refs']),
             hashes=(row['sha256'], digest(b2_request)), formatting='dart-economic-derived-context-v1')

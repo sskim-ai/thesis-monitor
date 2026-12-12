@@ -111,7 +111,7 @@ def _integrated_detail(record, reader, ticker):
     return prepared, request, receipt, accepted
 
 
-def _detail(record, reader, ticker, *, include_summary):
+def _detail(record, reader, ticker, *, include_summary, display_revision=None):
     integrated = record['child_binding'].get('analysis_topology') == INTEGRATED
     if integrated:
         prepared, request, authorization, result = _integrated_detail(record, reader, ticker)
@@ -128,7 +128,9 @@ def _detail(record, reader, ticker, *, include_summary):
     # one retain their original detail presentation during a pure replay.
     original_message = next((message for message in record["terminal"]["messages"]
                              if message.get("message_id") == ticker), {})
-    if original_message.get("display_revision") is not None:
+    if display_revision is not None:
+        kwargs["display_revision"] = display_revision
+    elif original_message.get("display_revision") is not None:
         kwargs["display_revision"] = original_message["display_revision"]
     if private_holder is not None and not include_summary:
         kwargs["private_holder"] = private_holder
@@ -157,7 +159,16 @@ def _detail(record, reader, ticker, *, include_summary):
         original_accepted_sha256=digest(result), preserved_guidance=_guidance(request))
 
 
-def _summary(record, reader, messages):
+def _preserved_summary_revision(original_summary, requested):
+    if requested is not None:
+        return requested
+    from app.services.investor_display import INVESTOR_DISPLAY_REVISIONS
+    saved = ((original_summary.get("summary_binding") or {}).get("regular_context") or {}).get(
+        "market_view", {}).get("display_revision")
+    return saved if saved in INVESTOR_DISPLAY_REVISIONS else None
+
+
+def _summary(record, reader, messages, *, display_revision=None):
     from app.services.monitoring_summary import summary_message, telegram_message_parts, verify_summary_message
     from app.services.preopen_roster import roster_projection
     from app.services.regular_summary_presentation import REGULAR_ACTION_SUMMARY_V7, project_regular_summary
@@ -190,10 +201,12 @@ def _summary(record, reader, messages):
     if len(market_rows) != 1:
         raise _error("summary_market_row_scope")
     roster = roster_projection(snapshot, digest(snapshot))
+    original_summary, = [m for m in terminal["messages"] if m["message_id"] == "SUMMARY_" + binding["market"].upper()]
+    display_revision = _preserved_summary_revision(original_summary, display_revision)
     context = project_regular_summary(market=binding["market"], generation=binding["run_id"],
         subjects=subjects, roster=roster, market_decision=market_rows[0]["output"],
-        cores=cores, decisions=decisions, b2_rows=b2_output["rows"], presentation_version=REGULAR_ACTION_SUMMARY_V7)
-    original_summary, = [m for m in terminal["messages"] if m["message_id"] == "SUMMARY_" + binding["market"].upper()]
+        cores=cores, decisions=decisions, b2_rows=b2_output["rows"], presentation_version=REGULAR_ACTION_SUMMARY_V7,
+        **({"display_revision": display_revision} if display_revision is not None else {}))
     completed = original_summary["summary_binding"]["completed"]
     by_id = {m["message_id"]: m for m in messages}
     market_message = by_id["MARKET_" + binding["market"].upper()]
@@ -213,7 +226,7 @@ def _summary(record, reader, messages):
         full_original_cohort=True, newly_added_model_guidance_applied=False)
 
 
-def _render_scope(record, reader, selected, original):
+def _render_scope(record, reader, selected, original, *, display_revision=None):
     """Use the unchanged common rendering functions inside owned-read scope."""
     proof, binding = record["proof"], record["child_binding"]
     subjects = list(proof["subjects"])
@@ -221,6 +234,7 @@ def _render_scope(record, reader, selected, original):
     limited = set(proof.get("limited_subjects", []))
     included = binding.get("include_summary") is True
     original_by_id = {m["message_id"]: m for m in original}
+    display_kwargs = {"display_revision": display_revision} if display_revision is not None else {}
     for ticker in subjects:
         row = dict(ticker=ticker, newly_added_model_guidance_applied=False)
         if ticker in limited:
@@ -232,7 +246,7 @@ def _render_scope(record, reader, selected, original):
             row["reason"] = "기존 미수락·미발행 결과를 이 렌더 시험에서 새로 수락하지 않는다."
         else:
             try:
-                message, details = _detail(record, reader, ticker, include_summary=included)
+                message, details = _detail(record, reader, ticker, include_summary=included, **display_kwargs)
                 replacements[ticker] = message
                 row.update(details)
                 if details["holder_status"] == "ORIGINAL_HOLDER_UNCHANGED_SEPARATE":
@@ -244,7 +258,7 @@ def _render_scope(record, reader, selected, original):
     summary_status = dict(status="NOT_APPLICABLE")
     if included:
         try:
-            new_summary, summary_status = _summary(record, reader, messages)
+            new_summary, summary_status = _summary(record, reader, messages, **display_kwargs)
             replacements[new_summary["message_id"]] = new_summary
             messages = [replacements.get(m["message_id"], m) for m in original]
         except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
@@ -253,13 +267,19 @@ def _render_scope(record, reader, selected, original):
     return replacements, outcomes, preserved_holders, messages, summary_status
 
 
-def render_preserved(*, origin, output_root, selected_subjects=None) -> dict:
+def render_preserved(*, origin, output_root, selected_subjects=None, display_revision=None) -> dict:
     """Re-render verified preserved results, writing only a new isolated root.
 
     Requires the opaque original handle issued by inspect_origin. Redacted ZIP
     copies or caller-supplied dictionaries cannot be promoted to that handle.
     The output terminal is a QUALITY_* test artifact, never a production terminal.
+    A named display revision explicitly compares new presentation only. Omission
+    retains the saved detail revision and existing Summary behavior.
     """
+    if display_revision is not None:
+        from app.services.investor_display import REFINED_DISPLAY_REVISION
+        if display_revision != REFINED_DISPLAY_REVISION:
+            raise _error("unsupported_display_revision")
     record = origins.origin_record(origin)
     # inspect_origin already checked the full original Source. Avoid another
     # whole-tree scan before pure rendering; the final verification below checks
@@ -300,7 +320,8 @@ def render_preserved(*, origin, output_root, selected_subjects=None) -> dict:
     # does not rewrite old signatures, seals, accepted decisions, or requests.
     with _owned_scope(origin, subjects=tuple(scope_subjects)):
         replacements, outcomes, preserved_holders, messages, summary_status = _render_scope(
-            record, reader, selected, original)
+            record, reader, selected, original,
+            **({"display_revision": display_revision} if display_revision is not None else {}))
     failed = any(row["status"] in {"RENDER_FAILED_ORIGINAL_UNCHANGED", "ORIGINAL_UNISSUED_UNCHANGED"}
                  or row.get("holder_status") == "ORIGINAL_HOLDER_UNCHANGED_SEPARATE" for row in outcomes)
     failed = failed or summary_status["status"] == "RENDER_FAILED_ORIGINAL_SUMMARY_UNCHANGED"
@@ -331,6 +352,8 @@ def render_preserved(*, origin, output_root, selected_subjects=None) -> dict:
         original_unchanged_message_count=len(messages) - len(replacements),
         copied_market_status="ORIGINAL_MARKET_UNCHANGED", original_files_read_unchanged=True,
         note="COMPLETE는 요청한 렌더 범위를 처리했다는 뜻이다. 새 문안이 0개일 수도 있으며, 현재 공통 렌더러로 기존 수락 판단을 표시한 격리 시험을 새 모델 지침·새 판단의 품질 검증으로 해석하지 않는다. 변경하지 못한 항목은 원문 보존으로 명시했다.")
+    if display_revision is not None:
+        result["requested_display_revision"] = display_revision
     files = {
         "terminal.json": result,
         "render/response.json": dict(contract="isolated-quality-render-response-v1", stage="RENDER", status=status,

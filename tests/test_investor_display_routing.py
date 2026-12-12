@@ -8,7 +8,7 @@ from app.services.analysis_topology import INTEGRATED
 from tests.test_quality_comparison_render import fake_origin
 
 
-@pytest.mark.parametrize('revision', [None, 'investor-clarity-20261211'])
+@pytest.mark.parametrize('revision', [None, 'investor-clarity-20261211', 'investor-clarity-20261212-f01-f03'])
 @pytest.mark.parametrize('holder_fallback', [False, True])
 def test_saved_detail_revision_survives_replay_and_holder_only_fallback(
         tmp_path, monkeypatch, revision, holder_fallback):

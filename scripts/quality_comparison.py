@@ -56,6 +56,9 @@ def parser():
     render.add_argument('--manifest',required=True)
     render.add_argument('--output-root',required=True)
     render.add_argument('--subjects',nargs='+',dest='selected_subjects')
+    from app.services.investor_display import REFINED_DISPLAY_REVISION
+    render.add_argument('--display-revision', choices=(REFINED_DISPLAY_REVISION,),
+                        help='Explicit presentation-only comparison; omit to preserve saved rendering')
     compare = sub.add_parser('compare',help='Read two result roots and write human-review differences')
     for name in ('baseline-root','candidate-root','output-root'):
         compare.add_argument('--'+name,required=True)
