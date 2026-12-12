@@ -258,6 +258,10 @@ def accepted_stock_summary(packet, plan, entry_context):
     rr = number(value('current_rr'))
     rr_text = ('2배 미만' if rr is not None and rr < 2 and f'{rr:.2f}'=='2.00'
                else f'{rr:.2f}배' if rr is not None else '미산출')
+    from app.services.investor_display import FINAL_DISPLAY_REVISION
+    if rr is not None and plan.display_revision == FINAL_DISPLAY_REVISION:
+        from app.services.rr_display import precise_rr_display
+        rr_text = precise_rr_display(rr)
     low, high = value('rr2_low'),value('rr2_high')
     rr2 = (price(low)+'–'+price(high) if low is not None and high is not None else
            '교집합 없음' if scenario and sc.get('rr2_intersection')=='EMPTY' else
@@ -307,10 +311,10 @@ def accepted_stock_summary(packet, plan, entry_context):
     from app.services.source_quality_presentation import verify as source_quality
     quality = source_quality(context)
     from app.services.integrated_valuation_policy import CURRENT_ONLY, history_enabled
-    from app.services.investor_display import INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISION
+    from app.services.investor_display import INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISIONS
     from app.services.price_coverage_display import chart_reference_projection
     chart_reference = (chart_reference_projection(base.source_stock,
-                        include_kr=plan.display_revision == REFINED_DISPLAY_REVISION)
+                        include_kr=plan.display_revision in REFINED_DISPLAY_REVISIONS)
                        if plan.display_revision in INVESTOR_DISPLAY_REVISIONS else None)
     return dict(ticker=packet.ticker,status='COMPLETE',price=quote,
         **({'chart_reference': chart_reference} if chart_reference is not None else {}),

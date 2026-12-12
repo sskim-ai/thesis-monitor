@@ -5,7 +5,7 @@ from math import isfinite
 from zoneinfo import ZoneInfo
 
 from app.services.unified_snapshot_contract import digest
-from app.services.investor_display import DISPLAY_REVISION, REFINED_DISPLAY_REVISION, INVESTOR_DISPLAY_REVISIONS
+from app.services.investor_display import DISPLAY_REVISION, REFINED_DISPLAY_REVISIONS, INVESTOR_DISPLAY_REVISIONS
 
 REGULAR_ACTION_SUMMARY = 'regular-action-summary-v1'
 REGULAR_ACTION_SUMMARY_V2 = 'regular-action-summary-v2'
@@ -263,7 +263,7 @@ def bind_v7_detail_quotes(context, messages):
     from app.services.investor_display import AXIS_LABELS
     revision = result.get('market_view', {}).get('display_revision')
     clarity = revision in INVESTOR_DISPLAY_REVISIONS
-    refined = revision == REFINED_DISPLAY_REVISION
+    refined = revision in REFINED_DISPLAY_REVISIONS
     # Reconstruct these display-only quotes on every readback; a retained quote
     # is never a replacement for its accepted detailed message.
     for stock in result['stocks'].values():

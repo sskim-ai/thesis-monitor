@@ -188,6 +188,8 @@ def build_request_parts(session, spec):
         if context.get('economic_context'):
             context['economic_context'] = pre.with_reported_per_share_context(
                 context['economic_context'], session.prepared[ticker]['view'])
+            from app.services.reported_earnings_context import with_earnings_reference_index
+            context['economic_context'] = with_earnings_reference_index(context['economic_context'])
             from app.services.decision_comparison_guidance import MARKER, VERSION
             context[MARKER] = VERSION
         context['classification_input'] = classification_input(session, ticker,
@@ -218,6 +220,9 @@ def build_request_parts(session, spec):
                         domain.c.LIMIT_PROMPT, PROMPT, *method_prompts))
     from app.services.business_quality_guidance import filing_coverage_guidance
     if guidance := filing_coverage_guidance(contexts):
+        prompt += '\n' + guidance
+    from app.services.reported_earnings_context import guidance_for as earnings_guidance
+    if guidance := earnings_guidance(contexts):
         prompt += '\n' + guidance
     return contexts, schema, prompt
 

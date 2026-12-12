@@ -18,6 +18,7 @@ from app.services import new_buyer_compact_output as compact
 from app.services import valuation_method_owner as methods
 from app.services.integrated_valuation_policy import CURRENT_ONLY, current_only_projection
 from app.services.integrated_decision_guidance import prompt_guidance, with_reason_descriptions
+from app.services.integrated_tactical_comparison import project_unselected_comparison
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.valuation_method_scenarios import BOOK, FY1, Evidence, Subject
 from app.services.unavailable_price_valuation import shadow_request_context
@@ -384,6 +385,11 @@ def _require_buyer_scope(session, ticker, decision, context, request):
 
 def _integrated_prompt(buyer_prompt):
     """Reuse axis rules with truthful scope for one simultaneous response."""
+    from app.services.entry_structure_comparison import GUIDANCE as frozen_entry_guidance
+
+    # This combined call chooses its own tactical option.  The legacy B2 text
+    # describes a previously accepted Pass B and remains unchanged in B2 itself.
+    buyer_prompt = buyer_prompt.replace(frozen_entry_guidance, '')
     buyer_prompt = buyer_prompt.replace(
         'Judge only the NewBuyer fundamental/valuation attractiveness in this frozen shadow request.',
         'For new_buyer_shadow, judge the NewBuyer fundamental/valuation attractiveness.')
@@ -506,10 +512,8 @@ def build(session, ticker):
             raise ValueError('integrated_holder_neutral_context_depends_on_template')
         model_input['personal_holder_context'] = neutral
         model_input['holder_quantitative_input_version'] = HOLDER_OPTIONS
-    if 'entry_structure_comparison' in model_input:
-        model_input['entry_structure_comparison'].pop('selected_candidate_id', None)
-        model_input['entry_structure_comparison'].pop('selection_basis', None)
     model_input['tactical_options'] = list(profiles.values())
+    project_unselected_comparison(model_input)
     company, company_projection = _shared_company_context(ctx, model_input)
     model_input.update(integrated_contract=CONTRACT,
         company_decision_context=company,

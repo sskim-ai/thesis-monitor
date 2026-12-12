@@ -277,8 +277,8 @@ def render_preserved(*, origin, output_root, selected_subjects=None, display_rev
     retains the saved detail revision and existing Summary behavior.
     """
     if display_revision is not None:
-        from app.services.investor_display import REFINED_DISPLAY_REVISION
-        if display_revision != REFINED_DISPLAY_REVISION:
+        from app.services.investor_display import REFINED_DISPLAY_REVISIONS
+        if display_revision not in REFINED_DISPLAY_REVISIONS:
             raise _error("unsupported_display_revision")
     record = origins.origin_record(origin)
     # inspect_origin already checked the full original Source. Avoid another

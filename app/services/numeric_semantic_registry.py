@@ -65,6 +65,11 @@ _OPERATING_ACCOUNT_LABELS = {
     'selling_general_admin_expense': '판매비와관리비',
     'gross_profit': '매출총이익', 'current_trade_receivables': '유동 매출채권',
     'ppe_carrying_amount': '유형자산 장부금액',
+    'income_before_tax': '법인세비용차감전손익',
+    'income_tax_expense': '법인세비용(수익)',
+    'owners_parent_net_income': '지배기업 소유주 귀속 순손익',
+    'noncontrolling_net_income': '비지배지분 귀속 순손익',
+    'finance_income': '금융수익', 'finance_costs': '금융원가',
 }
 
 # Units produced by the report-cell extractor. Unrecognized pairs remain unregistered.

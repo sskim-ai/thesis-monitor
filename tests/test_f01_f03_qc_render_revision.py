@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.services import quality_comparison_render as render
-from app.services.investor_display import DISPLAY_REVISION, REFINED_DISPLAY_REVISION
+from app.services.investor_display import DISPLAY_REVISION, REFINED_DISPLAY_REVISION, FINAL_DISPLAY_REVISION
 from app.services.analysis_topology import INTEGRATED
 from scripts.quality_comparison import parser
 
@@ -14,6 +14,7 @@ def test_cli_omission_and_explicit_revision_are_distinct():
     args = ['render', '--manifest', 'original.json', '--output-root', 'isolated']
     assert parser().parse_args(args).display_revision is None
     assert parser().parse_args(args + ['--display-revision', REFINED_DISPLAY_REVISION]).display_revision == REFINED_DISPLAY_REVISION
+    assert parser().parse_args(args + ['--display-revision', FINAL_DISPLAY_REVISION]).display_revision == FINAL_DISPLAY_REVISION
     with pytest.raises(SystemExit):
         parser().parse_args(args + ['--display-revision', 'unreviewed-format'])
 
@@ -25,7 +26,7 @@ def test_unknown_revision_is_rejected_before_origin_or_output(tmp_path, monkeypa
     assert not (tmp_path/'preview').exists()
 
 
-@pytest.mark.parametrize('revision,expected', [(None, DISPLAY_REVISION), (REFINED_DISPLAY_REVISION, REFINED_DISPLAY_REVISION)])
+@pytest.mark.parametrize('revision,expected', [(None, DISPLAY_REVISION), (REFINED_DISPLAY_REVISION, REFINED_DISPLAY_REVISION), (FINAL_DISPLAY_REVISION, FINAL_DISPLAY_REVISION)])
 def test_detail_revision_never_changes_original_request_receipt_or_acceptance(monkeypatch, revision, expected):
     ticker = 'AAA'
     record = dict(child_binding=dict(analysis_topology=INTEGRATED, run_id='original'), snapshot={},
@@ -47,7 +48,7 @@ def test_detail_revision_never_changes_original_request_receipt_or_acceptance(mo
     assert details['original_request_sha256'] == 'old-request'
 
 
-@pytest.mark.parametrize('revision', [None, REFINED_DISPLAY_REVISION])
+@pytest.mark.parametrize('revision', [None, REFINED_DISPLAY_REVISION, FINAL_DISPLAY_REVISION])
 def test_scope_forwards_revision_to_detail_and_summary_without_touching_market(monkeypatch, revision):
     record = dict(proof={'subjects':['AAA']}, child_binding={'include_summary':True})
     original = [dict(message_id='MARKET_US', text='시장 원문'), dict(message_id='SUMMARY_US'), dict(message_id='AAA')]
@@ -75,7 +76,7 @@ def test_named_revision_does_not_turn_export_dictionary_into_verified_origin(tmp
 
 
 @pytest.mark.parametrize('saved,expected', [(DISPLAY_REVISION, DISPLAY_REVISION),
-    (REFINED_DISPLAY_REVISION, REFINED_DISPLAY_REVISION), (None, None), ('future-unknown', None)])
+    (REFINED_DISPLAY_REVISION, REFINED_DISPLAY_REVISION), (FINAL_DISPLAY_REVISION, FINAL_DISPLAY_REVISION), (None, None), ('future-unknown', None)])
 def test_default_summary_retains_known_saved_revision(saved, expected):
     summary = {'summary_binding': {'regular_context': {'market_view': {'display_revision': saved}}}}
     assert render._preserved_summary_revision(summary, None) == expected

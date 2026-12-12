@@ -156,6 +156,8 @@ def reported_filing_context(plan, acquisition, directory, receipts, *, report_di
             pairs = same_period_pairs(plan, filing, rows, sha256_bytes(raw))
             if pairs:
                 accounts = [r for r in accounts if r['observation']['metric'] != 'gross_profit'] + pairs
+            from app.services.reported_earnings_context import dart_observations as earnings_observations
+            accounts.extend(earnings_observations(plan, filing, rows, sha256_bytes(raw)))
         if acquisition.get('dart_report'):
             from app.services.dart_report_artifact import verified_dart_report
             from app.services.dart_business_report import parse_dart_business_report

@@ -1,0 +1,2540 @@
+{
+  "scope": "Retained provider comparison and scenario projections; not runnable authorization or model responses.",
+  "cases": [
+    {
+      "ticker": "005930",
+      "market": "kr",
+      "source_context_sha256": "404d1209ec484278cae8a41e978cc3e6b5c058e68d411bddeb08567da2edcc31",
+      "input": {
+        "entry_structure_comparison": {
+          "candidates": [
+            {
+              "candidate_id": "tactical:154ccf2e0e416b3172dc",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:6"
+              ],
+              "high": 53302.5,
+              "low": 50197.5,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario_path": "/selected_entry_scenario",
+              "selection": "SELECTED",
+              "support_basis": {
+                "confirmation_bar": "2025-04-01",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "monthly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:e36d4b640429bdcbd6f2",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:4"
+              ],
+              "high": 53118.875,
+              "low": 50781.125,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": false,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:0c0523d5a8b1a8e45b43",
+                    "v3-pivot:6ff202998269d3d36ba9"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 54334.875,
+                  "zone_id": "v3-zone:8c7361032a76f183420c",
+                  "zone_low": 53565.125
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "classification": "poor_chase",
+                "confirmation_bar": "2025-06-09",
+                "current_overlap": false,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr": 0.073523,
+                "current_target": 187378.6875,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:5f2fd39b963811b96b18"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-12-10",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+                },
+                "invalidation": 34377.512543,
+                "possible_current_barrier": 178752.0,
+                "possible_current_barrier_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:3f855de27bfa02b62411"
+                  ],
+                  "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 179648.0,
+                  "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                  "zone_low": 178752.0
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2025-06-09",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:b9b4039d6b9a909a6119",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:5"
+              ],
+              "high": 66409.285714,
+              "low": 65190.714286,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": false,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:14cdaee806fae12de6d0"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 67881.428571,
+                  "zone_id": "v3-pivot-zone:c585f9d1d60a673635d4",
+                  "zone_low": 67118.571429
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2023-10-04",
+                "current_overlap": false,
+                "current_rr_reason": "INVALIDATION_UNAVAILABLE",
+                "current_target": 187378.6875,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:5f2fd39b963811b96b18"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-12-10",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+                },
+                "possible_current_barrier": 178752.0,
+                "possible_current_barrier_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:3f855de27bfa02b62411"
+                  ],
+                  "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 179648.0,
+                  "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                  "zone_low": 178752.0
+                },
+                "rr2_intersection": "UNAVAILABLE"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2023-10-04",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "monthly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:4065bb7915531b4f17bf",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:2"
+              ],
+              "high": 152280.952381,
+              "low": 148519.047619,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": false,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:b59c9416bdf3f2a6b2f8",
+                    "v3-pivot:e230f91ee8628f785dea",
+                    "v3-pivot:e54e2e11f7a20a267e7f"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "deterministic_ohlcv_structure",
+                  "timeframe": "daily",
+                  "zone_high": 170284.594028,
+                  "zone_id": null,
+                  "zone_low": 163015.405972
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "classification": "poor_chase",
+                "confirmation_bar": "2026-02-11",
+                "current_overlap": false,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr": 0.305915,
+                "current_target": 187378.6875,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:5f2fd39b963811b96b18"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-12-10",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+                },
+                "invalidation": 142646.387468,
+                "possible_current_barrier": 178752.0,
+                "possible_current_barrier_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:3f855de27bfa02b62411"
+                  ],
+                  "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 179648.0,
+                  "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                  "zone_low": 178752.0
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-02-11",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:ebd106550aab5bb40638",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:1"
+              ],
+              "high": 170284.594028,
+              "low": 163015.405972,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": false,
+                "band_blocker_basis": "SAME_AS_CURRENT_BARRIER",
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "classification": "poor_chase",
+                "confirmation_bar": "2026-12-02",
+                "current_overlap": false,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr": 0.530372,
+                "current_target": 187378.6875,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:5f2fd39b963811b96b18"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-12-10",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+                },
+                "invalidation": 157142.745821,
+                "possible_current_barrier": 178752.0,
+                "possible_current_barrier_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:3f855de27bfa02b62411"
+                  ],
+                  "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 179648.0,
+                  "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                  "zone_low": 178752.0
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-02",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:dd08a3243461031d5319",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:3"
+              ],
+              "high": 177649.15,
+              "low": 169830.85,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": false,
+                "band_blocker_basis": "SAME_AS_CURRENT_BARRIER",
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "classification": "poor_chase",
+                "confirmation_bar": "2026-12-07",
+                "current_overlap": false,
+                "current_position": "INSIDE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr": 0.446419,
+                "current_target": 187378.6875,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:5f2fd39b963811b96b18"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-12-10",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+                },
+                "invalidation": 153427.237543,
+                "possible_current_barrier": 178752.0,
+                "possible_current_barrier_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:3f855de27bfa02b62411"
+                  ],
+                  "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 179648.0,
+                  "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                  "zone_low": 178752.0
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-07",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            }
+          ],
+          "excluded_candidates": [
+            {
+              "candidate_id": "tactical:dbcc68575115070945e7",
+              "evidence_refs": [
+                "canonical:chart:stored_price_rules"
+              ],
+              "failure_reasons": [
+                "STORED_PRICE_RULE_REFERENCE_ONLY"
+              ]
+            }
+          ],
+          "reference_price": {
+            "as_of": "2026-12-11",
+            "basis": "adjusted_close",
+            "confirmation": null,
+            "currency": "KRW",
+            "ref_id": "canonical:price:current",
+            "value": 176900.0
+          },
+          "scope": "FROZEN_ENTRY_COMPARISON_NOT_NEW_SELECTION",
+          "security_id": "2150fecd289e205d81c5",
+          "selection_reason": "FROZEN_PASS_B_SELECTION_REASON_NOT_SUPPLIED",
+          "source_generation_id": "local-kr-2026-12-11-source",
+          "ticker": "005930",
+          "version": "entry-structure-comparison-v1"
+        },
+        "tactical_options": [
+          {
+            "tactical_choice": "tactical:154ccf2e0e416b3172dc",
+            "selected_entry_scenario": {
+              "active_obstacle": false,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:0c0523d5a8b1a8e45b43",
+                  "v3-pivot:6ff202998269d3d36ba9"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 54334.875,
+                "zone_id": "v3-zone:8c7361032a76f183420c",
+                "zone_low": 53565.125
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:154ccf2e0e416b3172dc",
+              "chart_only": true,
+              "confirmation_bar": "2025-04-01",
+              "currency": "KRW",
+              "current_overlap": false,
+              "current_rr_reason": "INVALIDATION_UNAVAILABLE",
+              "current_target": 187378.6875,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:5f2fd39b963811b96b18"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-12-10",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:6",
+              "high": 53302.5,
+              "invalidation_reason": "monthly_invalidation_contract_undefined",
+              "low": 50197.5,
+              "possible_current_barrier": 178752.0,
+              "possible_current_barrier_basis": {
+                "anchor_refs": [
+                  "v3-pivot:3f855de27bfa02b62411"
+                ],
+                "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 179648.0,
+                "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                "zone_low": 178752.0
+              },
+              "reference_price": 176900.0,
+              "rr2_intersection": "UNAVAILABLE",
+              "timeframe": "monthly"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:6",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "c8a254c8515855d7d09881882e153181a149a29478d7bebfa354093e0a20c190",
+              "execution_quality": "INSUFFICIENT_EVIDENCE",
+              "execution_reason": "CURRENT_PRICE_RISK_REWARD_MISSING",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:154ccf2e0e416b3172dc",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:e36d4b640429bdcbd6f2",
+            "selected_entry_scenario": {
+              "active_obstacle": false,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:0c0523d5a8b1a8e45b43",
+                  "v3-pivot:6ff202998269d3d36ba9"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 54334.875,
+                "zone_id": "v3-zone:8c7361032a76f183420c",
+                "zone_low": 53565.125
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:e36d4b640429bdcbd6f2",
+              "chart_only": true,
+              "classification": "poor_chase",
+              "confirmation_bar": "2025-06-09",
+              "currency": "KRW",
+              "current_downside_pct": 80.566697,
+              "current_overlap": false,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr": 0.073523,
+              "current_rr2_ceiling_inward": 85377.0,
+              "current_target": 187378.6875,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:5f2fd39b963811b96b18"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-12-10",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+              },
+              "current_upside_pct": 5.923509,
+              "evidence_ref": "canonical:chart:structure:nearest_supports:4",
+              "high": 53118.875,
+              "invalidation": 34377.512543,
+              "low": 50781.125,
+              "possible_current_barrier": 178752.0,
+              "possible_current_barrier_basis": {
+                "anchor_refs": [
+                  "v3-pivot:3f855de27bfa02b62411"
+                ],
+                "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 179648.0,
+                "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                "zone_low": 178752.0
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 176900.0,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:4",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "eb4b0fe0cca0d629f57bcafe6dba29cd2f2d871355a3a51da5b753ce4154e148",
+              "execution_quality": "CAUTION",
+              "execution_reason": "CURRENT_PRICE_RISK_REWARD_POOR_CHASE",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:e36d4b640429bdcbd6f2",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:b9b4039d6b9a909a6119",
+            "selected_entry_scenario": {
+              "active_obstacle": false,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:14cdaee806fae12de6d0"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 67881.428571,
+                "zone_id": "v3-pivot-zone:c585f9d1d60a673635d4",
+                "zone_low": 67118.571429
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:b9b4039d6b9a909a6119",
+              "chart_only": true,
+              "confirmation_bar": "2023-10-04",
+              "currency": "KRW",
+              "current_overlap": false,
+              "current_rr_reason": "INVALIDATION_UNAVAILABLE",
+              "current_target": 187378.6875,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:5f2fd39b963811b96b18"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-12-10",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:5",
+              "high": 66409.285714,
+              "invalidation_reason": "monthly_invalidation_contract_undefined",
+              "low": 65190.714286,
+              "possible_current_barrier": 178752.0,
+              "possible_current_barrier_basis": {
+                "anchor_refs": [
+                  "v3-pivot:3f855de27bfa02b62411"
+                ],
+                "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 179648.0,
+                "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                "zone_low": 178752.0
+              },
+              "reference_price": 176900.0,
+              "rr2_intersection": "UNAVAILABLE",
+              "timeframe": "monthly"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:5",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "6977a0fc0cd5c3cd0bb8eef0580cbc401ccad9f793095989a16e4ffa94ae05b7",
+              "execution_quality": "INSUFFICIENT_EVIDENCE",
+              "execution_reason": "CURRENT_PRICE_RISK_REWARD_MISSING",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:b9b4039d6b9a909a6119",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:4065bb7915531b4f17bf",
+            "selected_entry_scenario": {
+              "active_obstacle": false,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:b59c9416bdf3f2a6b2f8",
+                  "v3-pivot:e230f91ee8628f785dea",
+                  "v3-pivot:e54e2e11f7a20a267e7f"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "deterministic_ohlcv_structure",
+                "timeframe": "daily",
+                "zone_high": 170284.594028,
+                "zone_id": null,
+                "zone_low": 163015.405972
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:4065bb7915531b4f17bf",
+              "chart_only": true,
+              "classification": "poor_chase",
+              "confirmation_bar": "2026-02-11",
+              "currency": "KRW",
+              "current_downside_pct": 19.363263,
+              "current_overlap": false,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr": 0.305915,
+              "current_rr2_ceiling_inward": 157557.0,
+              "current_target": 187378.6875,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:5f2fd39b963811b96b18"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-12-10",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+              },
+              "current_upside_pct": 5.923509,
+              "evidence_ref": "canonical:chart:structure:nearest_supports:2",
+              "high": 152280.952381,
+              "invalidation": 142646.387468,
+              "low": 148519.047619,
+              "possible_current_barrier": 178752.0,
+              "possible_current_barrier_basis": {
+                "anchor_refs": [
+                  "v3-pivot:3f855de27bfa02b62411"
+                ],
+                "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 179648.0,
+                "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                "zone_low": 178752.0
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 176900.0,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:2",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "491d948c461e299b6006dc0a10c329b49bf517f50ca15833ab4ae7c5d033ac88",
+              "execution_quality": "CAUTION",
+              "execution_reason": "CURRENT_PRICE_RISK_REWARD_POOR_CHASE",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:4065bb7915531b4f17bf",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:ebd106550aab5bb40638",
+            "selected_entry_scenario": {
+              "active_obstacle": false,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": "SAME_AS_CURRENT_BARRIER",
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:ebd106550aab5bb40638",
+              "chart_only": true,
+              "classification": "poor_chase",
+              "confirmation_bar": "2026-12-02",
+              "currency": "KRW",
+              "current_downside_pct": 11.1686,
+              "current_overlap": false,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr": 0.530372,
+              "current_rr2_ceiling_inward": 167221.0,
+              "current_target": 187378.6875,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:5f2fd39b963811b96b18"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-12-10",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+              },
+              "current_upside_pct": 5.923509,
+              "evidence_ref": "canonical:chart:structure:nearest_supports:1",
+              "high": 170284.594028,
+              "invalidation": 157142.745821,
+              "low": 163015.405972,
+              "possible_current_barrier": 178752.0,
+              "possible_current_barrier_basis": {
+                "anchor_refs": [
+                  "v3-pivot:3f855de27bfa02b62411"
+                ],
+                "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 179648.0,
+                "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                "zone_low": 178752.0
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 176900.0,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:1",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "2d08502be453c71b886b169e257b8feeaa60485fcf7ab5260b066a11338b0154",
+              "execution_quality": "CAUTION",
+              "execution_reason": "CURRENT_PRICE_RISK_REWARD_POOR_CHASE",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:ebd106550aab5bb40638",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:dd08a3243461031d5319",
+            "selected_entry_scenario": {
+              "active_obstacle": false,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": "SAME_AS_CURRENT_BARRIER",
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:dd08a3243461031d5319",
+              "chart_only": true,
+              "classification": "poor_chase",
+              "confirmation_bar": "2026-12-07",
+              "currency": "KRW",
+              "current_downside_pct": 13.268944,
+              "current_overlap": false,
+              "current_position": "INSIDE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr": 0.446419,
+              "current_rr2_ceiling_inward": 164744.0,
+              "current_target": 187378.6875,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:5f2fd39b963811b96b18"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-12-10",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-zone:2c7fe0041ba909a2f7fa"
+              },
+              "current_upside_pct": 5.923509,
+              "evidence_ref": "canonical:chart:structure:nearest_supports:3",
+              "high": 177649.15,
+              "invalidation": 153427.237543,
+              "low": 169830.85,
+              "possible_current_barrier": 178752.0,
+              "possible_current_barrier_basis": {
+                "anchor_refs": [
+                  "v3-pivot:3f855de27bfa02b62411"
+                ],
+                "role_basis": "ROLE_TRANSITION_UNCONFIRMED",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 179648.0,
+                "zone_id": "v3-zone:feb9c3479eb1c4436153",
+                "zone_low": 178752.0
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 176900.0,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:3",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "92530df07f68d0c2ac7f4c48ef9c4b9ca3e4c0b739e42613a98ea1feb857d44d",
+              "execution_quality": "CAUTION",
+              "execution_reason": "CURRENT_PRICE_RISK_REWARD_POOR_CHASE",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "SELECTED_ENTRY_EXECUTION_NOT_READY",
+              "relation": "INSIDE",
+              "selected": "tactical:dd08a3243461031d5319",
+              "state": "WAIT_FOR_CONFIRMATION"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "ticker": "HUT",
+      "market": "us",
+      "source_context_sha256": "02dd0106c07ccc679cd0bf25a5d75262516334cb9c74e4fb3ebca08b98c3cf53",
+      "input": {
+        "entry_structure_comparison": {
+          "candidates": [
+            {
+              "candidate_id": "tactical:029faace4be196804353",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:8"
+              ],
+              "high": 7.251365,
+              "low": 6.828955,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario_path": "/selected_entry_scenario",
+              "selection": "SELECTED",
+              "support_basis": {
+                "confirmation_bar": "2025-06-02",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "monthly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:37187cee1c9af14c7853",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:7"
+              ],
+              "high": 32.2695,
+              "low": 31.6305,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:27826362e1c726d58e5a",
+                    "v3-pivot:657116cc07920b383cf4",
+                    "v3-pivot:6bf048628f98852c648b"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 33.662291,
+                  "zone_id": "v3-pivot-zone:6f4ce8da090fb6bbb7e6",
+                  "zone_low": 32.504375
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2025-02-03",
+                "current_overlap": true,
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "rr2_intersection": "UNAVAILABLE"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2025-02-03",
+                "entry_role": "support",
+                "entry_role_basis": "OBSERVED_RETEST:2025-11-03",
+                "timeframe": "monthly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:97285b3b64c6005d4226",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:1"
+              ],
+              "high": 46.563748,
+              "low": 37.826252,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:02faf47a9aa0519589a8",
+                    "v3-pivot:593112af1757128db709",
+                    "v3-pivot:89d9c6f7ea3f153f1d84",
+                    "v3-pivot:9a1873fc4c6bd77b1863",
+                    "v3-pivot:a607f1fc55480bac71ed"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 53.3984,
+                  "zone_id": "v3-pivot-zone:606934d3c33f24770ea0",
+                  "zone_low": 51.5616
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-11-30",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "invalidation": 29.731397,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-11-30",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:e8ab98eeadbf0375869e",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:2"
+              ],
+              "high": 45.087474,
+              "low": 41.452526,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:03f343b63754d085af10",
+                    "v3-pivot:31af3f1677e22e5cd60a"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-11-25",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 45.6037,
+                  "zone_id": "v3-zone:8499d9e3efe3259ec463",
+                  "zone_low": 45.3563
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-12-03",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "invalidation": 38.32687,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-03",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:9e8000032463e4386224",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:6"
+              ],
+              "high": 44.060548,
+              "low": 42.121453,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:03f343b63754d085af10",
+                    "v3-pivot:31af3f1677e22e5cd60a"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-11-25",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 45.6037,
+                  "zone_id": "v3-zone:8499d9e3efe3259ec463",
+                  "zone_low": 45.3563
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-12-07",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "invalidation": 34.026599,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-07",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:7bcda98245c1557dbf91",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:4"
+              ],
+              "high": 44.702408,
+              "low": 43.164734,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:03f343b63754d085af10",
+                    "v3-pivot:31af3f1677e22e5cd60a"
+                  ],
+                  "role_basis": "OBSERVED_RETEST:2026-11-25",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 45.6037,
+                  "zone_id": "v3-zone:8499d9e3efe3259ec463",
+                  "zone_low": 45.3563
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-12-01",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "invalidation": 40.039078,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-01",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:e0a8790f20d7b29da182",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:3"
+              ],
+              "high": 54.8752,
+              "low": 52.987601,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_overlap": false,
+                "band_rr": 0.299573,
+                "band_target": 55.150501,
+                "band_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:1c3137aed141723e0e7a",
+                    "v3-pivot:2e1b2d33a81832bb1eec"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_id": "v3-pivot-zone:09398db58ed9c7fb1f47"
+                },
+                "confirmation_bar": "2026-03-20",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "invalidation": 49.861944,
+                "observed_support_reclaim": {
+                  "basis": "POST_CONFIRMATION_CURRENT_FIXED_BAND",
+                  "break_date": "2026-11-20",
+                  "reclaim_date": "2026-11-30"
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "EMPTY",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-03-20",
+                "entry_role": "support",
+                "entry_role_basis": "OBSERVED_RETEST:2026-12-11",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:6aad442a6974793f677c",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:5"
+              ],
+              "high": 55.688875,
+              "low": 55.411125,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:1c3137aed141723e0e7a",
+                    "v3-pivot:2e1b2d33a81832bb1eec"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 57.689399,
+                  "zone_id": "v3-pivot-zone:09398db58ed9c7fb1f47",
+                  "zone_low": 55.150501
+                },
+                "band_overlap": true,
+                "band_reason": "SUPPORT_RESISTANCE_OVERLAP",
+                "confirmation_bar": "2025-11-17",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 56.418736,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:996c25b4af75fac1e03c",
+                    "v3-pivot:e5bc25bb525aec78ffd0"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+                },
+                "invalidation": 47.316271,
+                "observed_support_reclaim": {
+                  "basis": "POST_CONFIRMATION_CURRENT_FIXED_BAND",
+                  "break_date": "2026-11-16",
+                  "reclaim_date": "2026-11-30"
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2025-11-17",
+                "entry_role": "support",
+                "entry_role_basis": "OBSERVED_RETEST:2026-12-07",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            }
+          ],
+          "excluded_candidates": [
+            {
+              "candidate_id": "tactical:8b1c209309beabb183b2",
+              "evidence_refs": [
+                "canonical:chart:stored_price_rules"
+              ],
+              "failure_reasons": [
+                "STORED_PRICE_RULE_REFERENCE_ONLY"
+              ]
+            }
+          ],
+          "reference_price": {
+            "as_of": "2026-12-11",
+            "basis": "adjusted_close",
+            "confirmation": null,
+            "currency": "USD",
+            "ref_id": "canonical:price:current",
+            "value": 55.697
+          },
+          "scope": "FROZEN_ENTRY_COMPARISON_NOT_NEW_SELECTION",
+          "security_id": "702d8339e60ea4ff7d34",
+          "selection_reason": "FROZEN_PASS_B_SELECTION_REASON_NOT_SUPPLIED",
+          "source_generation_id": "local-us-2026-12-11-source",
+          "ticker": "HUT",
+          "version": "entry-structure-comparison-v1"
+        },
+        "tactical_options": [
+          {
+            "tactical_choice": "tactical:029faace4be196804353",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:b04846ce33c44f382db6"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "monthly",
+                "zone_high": 8.752627,
+                "zone_id": "v3-zone:e8c0f5768d188e10adfb",
+                "zone_low": 8.708973
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:029faace4be196804353",
+              "chart_only": true,
+              "confirmation_bar": "2025-06-02",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:8",
+              "high": 7.251365,
+              "invalidation_reason": "monthly_invalidation_contract_undefined",
+              "low": 6.828955,
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "timeframe": "monthly"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:8",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "d9db5fb9c261979754de83ec95434575eb6d63af6ddf897fb64380443a533c18",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:029faace4be196804353",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:37187cee1c9af14c7853",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:27826362e1c726d58e5a",
+                  "v3-pivot:657116cc07920b383cf4",
+                  "v3-pivot:6bf048628f98852c648b"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 33.662291,
+                "zone_id": "v3-pivot-zone:6f4ce8da090fb6bbb7e6",
+                "zone_low": 32.504375
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:37187cee1c9af14c7853",
+              "chart_only": true,
+              "confirmation_bar": "2025-02-03",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:7",
+              "high": 32.2695,
+              "invalidation_reason": "monthly_invalidation_contract_undefined",
+              "low": 31.6305,
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "timeframe": "monthly"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:7",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "a7b96e5b274b2b2be577d3b842f2948e64b9ac7e1f5379f8ddcc4ffdf3e94c42",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:37187cee1c9af14c7853",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:97285b3b64c6005d4226",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:02faf47a9aa0519589a8",
+                  "v3-pivot:593112af1757128db709",
+                  "v3-pivot:89d9c6f7ea3f153f1d84",
+                  "v3-pivot:9a1873fc4c6bd77b1863",
+                  "v3-pivot:a607f1fc55480bac71ed"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 53.3984,
+                "zone_id": "v3-pivot-zone:606934d3c33f24770ea0",
+                "zone_low": 51.5616
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:97285b3b64c6005d4226",
+              "chart_only": true,
+              "confirmation_bar": "2026-11-30",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:1",
+              "high": 46.563748,
+              "invalidation": 29.731397,
+              "low": 37.826252,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:1",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "718685cf922da3fd96196e2ec6df0c3f15aadb3cb22db2fb2d5939503423ca8f",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:97285b3b64c6005d4226",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:e8ab98eeadbf0375869e",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:03f343b63754d085af10",
+                  "v3-pivot:31af3f1677e22e5cd60a"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-11-25",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 45.6037,
+                "zone_id": "v3-zone:8499d9e3efe3259ec463",
+                "zone_low": 45.3563
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:e8ab98eeadbf0375869e",
+              "chart_only": true,
+              "confirmation_bar": "2026-12-03",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:2",
+              "high": 45.087474,
+              "invalidation": 38.32687,
+              "low": 41.452526,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:2",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "472a26ff3a8506702defb4441d22cbe76dbc1427542fe27d7b98ff51c1295917",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:e8ab98eeadbf0375869e",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:9e8000032463e4386224",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:03f343b63754d085af10",
+                  "v3-pivot:31af3f1677e22e5cd60a"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-11-25",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 45.6037,
+                "zone_id": "v3-zone:8499d9e3efe3259ec463",
+                "zone_low": 45.3563
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:9e8000032463e4386224",
+              "chart_only": true,
+              "confirmation_bar": "2026-12-07",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:6",
+              "high": 44.060548,
+              "invalidation": 34.026599,
+              "low": 42.121453,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:6",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "fa22439148573ccaa2afab4832b1d53009384df0b216752f50a971d0f9654735",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:9e8000032463e4386224",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:7bcda98245c1557dbf91",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:03f343b63754d085af10",
+                  "v3-pivot:31af3f1677e22e5cd60a"
+                ],
+                "role_basis": "OBSERVED_RETEST:2026-11-25",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 45.6037,
+                "zone_id": "v3-zone:8499d9e3efe3259ec463",
+                "zone_low": 45.3563
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:7bcda98245c1557dbf91",
+              "chart_only": true,
+              "confirmation_bar": "2026-12-01",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:4",
+              "high": 44.702408,
+              "invalidation": 40.039078,
+              "low": 43.164734,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:4",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "b9e32c2dcee0d6dfd84bf4cb6fbd176779d4bd5878b1cdaf94d3eb2bd720ab45",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:7bcda98245c1557dbf91",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:e0a8790f20d7b29da182",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_overlap": false,
+              "band_rr": 0.299573,
+              "band_target": 55.150501,
+              "band_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:1c3137aed141723e0e7a",
+                  "v3-pivot:2e1b2d33a81832bb1eec"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:09398db58ed9c7fb1f47"
+              },
+              "candidate_id": "tactical:e0a8790f20d7b29da182",
+              "chart_only": true,
+              "confirmation_bar": "2026-03-20",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:3",
+              "high": 54.8752,
+              "invalidation": 49.861944,
+              "low": 52.987601,
+              "observed_support_reclaim": {
+                "basis": "POST_CONFIRMATION_CURRENT_FIXED_BAND",
+                "break_date": "2026-11-20",
+                "reclaim_date": "2026-11-30"
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 55.697,
+              "rr2_ceiling_inward": 51.62,
+              "rr2_intersection": "EMPTY",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:3",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "a333399ffa2fe3f3e1a226e938352eef915c126e526dd455be829cbe8c8d2a97",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:e0a8790f20d7b29da182",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:6aad442a6974793f677c",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:1c3137aed141723e0e7a",
+                  "v3-pivot:2e1b2d33a81832bb1eec"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 57.689399,
+                "zone_id": "v3-pivot-zone:09398db58ed9c7fb1f47",
+                "zone_low": 55.150501
+              },
+              "band_overlap": true,
+              "band_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "candidate_id": "tactical:6aad442a6974793f677c",
+              "chart_only": true,
+              "confirmation_bar": "2025-11-17",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 56.418736,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:996c25b4af75fac1e03c",
+                  "v3-pivot:e5bc25bb525aec78ffd0"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_id": "v3-pivot-zone:bb0afac0b4298e1b451a"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:5",
+              "high": 55.688875,
+              "invalidation": 47.316271,
+              "low": 55.411125,
+              "observed_support_reclaim": {
+                "basis": "POST_CONFIRMATION_CURRENT_FIXED_BAND",
+                "break_date": "2026-11-16",
+                "reclaim_date": "2026-11-30"
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 55.697,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:5",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "c27d8534a7ad89eec03e1098e74bf09eb1d6128432debf83d7aacbec1abbe7f2",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:6aad442a6974793f677c",
+              "state": "WAIT_FOR_ZONE"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "ticker": "SNDK",
+      "market": "us",
+      "source_context_sha256": "a1bc1c59ab0cfc81d62696c3c0e46fd1891acf22d3ee3eaf918c19d6ab66a669",
+      "input": {
+        "entry_structure_comparison": {
+          "candidates": [
+            {
+              "candidate_id": "tactical:5a9fcbda89989658cc39",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:6"
+              ],
+              "high": 3.520456,
+              "low": 3.450744,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario_path": "/selected_entry_scenario",
+              "selection": "SELECTED",
+              "support_basis": {
+                "confirmation_bar": "2025-06-02",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "monthly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:f3df2cb7fb18aa0d14f1",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:1"
+              ],
+              "high": 70.273695,
+              "low": 63.766305,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:92a49d63f8772ca376cb"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 71.992031,
+                  "zone_id": "v3-zone:0fa48f4d390b98177d68",
+                  "zone_low": 71.632969
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-12-03",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 86.541741,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:270a7e95b6450d993a90",
+                    "v3-pivot:d2931584073243ef6c9b"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_id": "v3-pivot-zone:da08bae2222463887947"
+                },
+                "invalidation": 58.292714,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-03",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:af0887227c5664f6cf59",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:5"
+              ],
+              "high": 68.666941,
+              "low": 65.644925,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:e68cc4ecc3b652afb917"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 69.997357,
+                  "zone_id": "v3-zone:de97fed644647f163c6d",
+                  "zone_low": 69.648243
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-12-07",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 86.541741,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:270a7e95b6450d993a90",
+                    "v3-pivot:d2931584073243ef6c9b"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_id": "v3-pivot-zone:da08bae2222463887947"
+                },
+                "invalidation": 49.916503,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-07",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:78c1c1025734e79485a4",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:3"
+              ],
+              "high": 69.352352,
+              "low": 66.966768,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:e68cc4ecc3b652afb917"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_high": 69.997357,
+                  "zone_id": "v3-zone:de97fed644647f163c6d",
+                  "zone_low": 69.648243
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-12-01",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 86.541741,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:270a7e95b6450d993a90",
+                    "v3-pivot:d2931584073243ef6c9b"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_id": "v3-pivot-zone:da08bae2222463887947"
+                },
+                "invalidation": 61.493177,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-12-01",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:14c682f6f210a96ae0dd",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:4"
+              ],
+              "high": 69.997357,
+              "low": 69.648243,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:92a49d63f8772ca376cb"
+                  ],
+                  "role_basis": "ORIGINAL_SUPPORT",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 71.992031,
+                  "zone_id": "v3-zone:0fa48f4d390b98177d68",
+                  "zone_low": 71.632969
+                },
+                "band_overlap": false,
+                "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+                "confirmation_bar": "2026-04-13",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 86.541741,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:270a7e95b6450d993a90",
+                    "v3-pivot:d2931584073243ef6c9b"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_id": "v3-pivot-zone:da08bae2222463887947"
+                },
+                "invalidation": 53.919821,
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-04-13",
+                "entry_role": "support",
+                "entry_role_basis": "ORIGINAL_SUPPORT",
+                "timeframe": "weekly"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            },
+            {
+              "candidate_id": "tactical:59f5dd72c4b70f07f00e",
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:2"
+              ],
+              "high": 83.70875,
+              "low": 83.29125,
+              "price_context_path": "/entry_structure_comparison/reference_price",
+              "scenario": {
+                "active_obstacle": true,
+                "band_blocker_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:350b0bd4bffa226591ba",
+                    "v3-pivot:362795f0f10d035d88af"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "daily",
+                  "zone_high": 86.458247,
+                  "zone_id": "v3-pivot-zone:aca65343df79d3731675",
+                  "zone_low": 83.484253
+                },
+                "band_overlap": true,
+                "band_reason": "SUPPORT_RESISTANCE_OVERLAP",
+                "confirmation_bar": "2026-02-18",
+                "current_overlap": true,
+                "current_position": "ABOVE_SUPPORT",
+                "current_recovery": "not_reclaimed",
+                "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+                "current_target": 86.541741,
+                "current_target_basis": {
+                  "anchor_refs": [
+                    "v3-pivot:270a7e95b6450d993a90",
+                    "v3-pivot:d2931584073243ef6c9b"
+                  ],
+                  "role_basis": "ORIGINAL_RESISTANCE",
+                  "source": "price_structure_wave_fibonacci_v3",
+                  "timeframe": "weekly",
+                  "zone_id": "v3-pivot-zone:da08bae2222463887947"
+                },
+                "invalidation": 77.817659,
+                "observed_support_reclaim": {
+                  "basis": "POST_CONFIRMATION_CURRENT_FIXED_BAND",
+                  "break_date": "2026-11-24",
+                  "reclaim_date": "2026-11-27"
+                },
+                "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+                "rr2_intersection": "UNAVAILABLE",
+                "status": "intact"
+              },
+              "selection": "ALTERNATIVE",
+              "support_basis": {
+                "confirmation_bar": "2026-02-18",
+                "entry_role": "support",
+                "entry_role_basis": "OBSERVED_RETEST:2026-12-11",
+                "timeframe": "daily"
+              },
+              "target_explanation": {
+                "execution_price_guaranteed": false,
+                "role": "FIRST_ELIGIBLE_RESISTANCE_LOWER_EDGE",
+                "selection_rule": "EXISTING_PRODUCER_NEAREST_ELIGIBLE_RESISTANCE_ABOVE_REFERENCE_PRICE"
+              }
+            }
+          ],
+          "excluded_candidates": [
+            {
+              "candidate_id": "tactical:a99f50028d87cc20dc9b",
+              "evidence_refs": [
+                "canonical:chart:stored_price_rules"
+              ],
+              "failure_reasons": [
+                "STORED_PRICE_RULE_REFERENCE_ONLY"
+              ]
+            }
+          ],
+          "reference_price": {
+            "as_of": "2026-12-11",
+            "basis": "adjusted_close",
+            "confirmation": null,
+            "currency": "USD",
+            "ref_id": "canonical:price:current",
+            "value": 86.3607
+          },
+          "scope": "FROZEN_ENTRY_COMPARISON_NOT_NEW_SELECTION",
+          "security_id": "65be1c7e651cae02db25",
+          "selection_reason": "FROZEN_PASS_B_SELECTION_REASON_NOT_SUPPLIED",
+          "source_generation_id": "local-us-2026-12-11-source",
+          "ticker": "SNDK",
+          "version": "entry-structure-comparison-v1"
+        },
+        "tactical_options": [
+          {
+            "tactical_choice": "tactical:5a9fcbda89989658cc39",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:e9da9e05224cf8c83deb"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 5.062625,
+                "zone_id": "v3-pivot-zone:d3d2fde253411cc8be33",
+                "zone_low": 4.962375
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:5a9fcbda89989658cc39",
+              "chart_only": true,
+              "confirmation_bar": "2025-06-02",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 86.541741,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:270a7e95b6450d993a90",
+                  "v3-pivot:d2931584073243ef6c9b"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:da08bae2222463887947"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:6",
+              "high": 3.520456,
+              "invalidation_reason": "monthly_invalidation_contract_undefined",
+              "low": 3.450744,
+              "reference_price": 86.3607,
+              "rr2_intersection": "UNAVAILABLE",
+              "timeframe": "monthly"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:6",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "9635594d41d486380f117496b4d75156f6e80a6b813ffd6cee3cb4bd3b2f66d0",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:5a9fcbda89989658cc39",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:f3df2cb7fb18aa0d14f1",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:92a49d63f8772ca376cb"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 71.992031,
+                "zone_id": "v3-zone:0fa48f4d390b98177d68",
+                "zone_low": 71.632969
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:f3df2cb7fb18aa0d14f1",
+              "chart_only": true,
+              "confirmation_bar": "2026-12-03",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 86.541741,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:270a7e95b6450d993a90",
+                  "v3-pivot:d2931584073243ef6c9b"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:da08bae2222463887947"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:1",
+              "high": 70.273695,
+              "invalidation": 58.292714,
+              "low": 63.766305,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 86.3607,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:1",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "3b86ba4abb2303f952b0cb1e7d53e6876332869b9df974d9c10a1ac91d833b22",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:f3df2cb7fb18aa0d14f1",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:af0887227c5664f6cf59",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:e68cc4ecc3b652afb917"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 69.997357,
+                "zone_id": "v3-zone:de97fed644647f163c6d",
+                "zone_low": 69.648243
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:af0887227c5664f6cf59",
+              "chart_only": true,
+              "confirmation_bar": "2026-12-07",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 86.541741,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:270a7e95b6450d993a90",
+                  "v3-pivot:d2931584073243ef6c9b"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:da08bae2222463887947"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:5",
+              "high": 68.666941,
+              "invalidation": 49.916503,
+              "low": 65.644925,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 86.3607,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:5",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "137f0459d5b3170a2bf1a34979626ecc75bf4469ddd33c9d250c3bbc15a2da84",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:af0887227c5664f6cf59",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:78c1c1025734e79485a4",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:e68cc4ecc3b652afb917"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_high": 69.997357,
+                "zone_id": "v3-zone:de97fed644647f163c6d",
+                "zone_low": 69.648243
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:78c1c1025734e79485a4",
+              "chart_only": true,
+              "confirmation_bar": "2026-12-01",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 86.541741,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:270a7e95b6450d993a90",
+                  "v3-pivot:d2931584073243ef6c9b"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:da08bae2222463887947"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:3",
+              "high": 69.352352,
+              "invalidation": 61.493177,
+              "low": 66.966768,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 86.3607,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:3",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "e45743657d7cf32c48acc66873bf3c84c8032f9f7d13d327a18d7207b492bd6b",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:78c1c1025734e79485a4",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:14c682f6f210a96ae0dd",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:92a49d63f8772ca376cb"
+                ],
+                "role_basis": "ORIGINAL_SUPPORT",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 71.992031,
+                "zone_id": "v3-zone:0fa48f4d390b98177d68",
+                "zone_low": 71.632969
+              },
+              "band_overlap": false,
+              "band_reason": "INTERMEDIATE_ROLE_UNCONFIRMED",
+              "candidate_id": "tactical:14c682f6f210a96ae0dd",
+              "chart_only": true,
+              "confirmation_bar": "2026-04-13",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 86.541741,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:270a7e95b6450d993a90",
+                  "v3-pivot:d2931584073243ef6c9b"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:da08bae2222463887947"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:4",
+              "high": 69.997357,
+              "invalidation": 53.919821,
+              "low": 69.648243,
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 86.3607,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "weekly",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:4",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "5eb6ec721ef717b74cb7fdeb7a963539b8cfa772033751b3a3768d0f7b183642",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:14c682f6f210a96ae0dd",
+              "state": "WAIT_FOR_ZONE"
+            }
+          },
+          {
+            "tactical_choice": "tactical:59f5dd72c4b70f07f00e",
+            "selected_entry_scenario": {
+              "active_obstacle": true,
+              "as_of": "2026-12-11",
+              "band_blocker_basis": {
+                "anchor_refs": [
+                  "v3-pivot:350b0bd4bffa226591ba",
+                  "v3-pivot:362795f0f10d035d88af"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "daily",
+                "zone_high": 86.458247,
+                "zone_id": "v3-pivot-zone:aca65343df79d3731675",
+                "zone_low": 83.484253
+              },
+              "band_overlap": true,
+              "band_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "candidate_id": "tactical:59f5dd72c4b70f07f00e",
+              "chart_only": true,
+              "confirmation_bar": "2026-02-18",
+              "currency": "USD",
+              "current_overlap": true,
+              "current_position": "ABOVE_SUPPORT",
+              "current_recovery": "not_reclaimed",
+              "current_rr_reason": "ACTIVE_RESISTANCE_OVERLAP",
+              "current_target": 86.541741,
+              "current_target_basis": {
+                "anchor_refs": [
+                  "v3-pivot:270a7e95b6450d993a90",
+                  "v3-pivot:d2931584073243ef6c9b"
+                ],
+                "role_basis": "ORIGINAL_RESISTANCE",
+                "source": "price_structure_wave_fibonacci_v3",
+                "timeframe": "weekly",
+                "zone_id": "v3-pivot-zone:da08bae2222463887947"
+              },
+              "evidence_ref": "canonical:chart:structure:nearest_supports:2",
+              "high": 83.70875,
+              "invalidation": 77.817659,
+              "low": 83.29125,
+              "observed_support_reclaim": {
+                "basis": "POST_CONFIRMATION_CURRENT_FIXED_BAND",
+                "break_date": "2026-11-24",
+                "reclaim_date": "2026-11-27"
+              },
+              "recovery_basis": "CURRENT_LINE_COMPARISON_NOT_HISTORICAL_BREAK",
+              "reference_price": 86.3607,
+              "rr2_intersection": "UNAVAILABLE",
+              "status": "intact",
+              "timeframe": "daily",
+              "weekly_bar_date": "2026-12-07"
+            },
+            "timing": {
+              "evidence_refs": [
+                "canonical:chart:structure:nearest_supports:2",
+                "canonical:price:current"
+              ],
+              "execution_context_sha256": "f3bd0a0ae5e58e4a20cc9f902ba815ed6ba7d6af4ec111ad219568c1fd7dc808",
+              "execution_quality": "CAUTION",
+              "execution_reason": "SUPPORT_RESISTANCE_OVERLAP",
+              "kind": "TACTICAL_NOT_FAIR_VALUE",
+              "reason": "EXACT_SELECTED_ZONE_RELATION",
+              "relation": "ABOVE",
+              "selected": "tactical:59f5dd72c4b70f07f00e",
+              "state": "WAIT_FOR_ZONE"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

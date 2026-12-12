@@ -25,7 +25,7 @@ from app.services.filing_excerpt_display import ordinary_filing_quote, qualitati
 from app.services import decision_presentation
 from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
 from app.services.investor_display import (
-    AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISION, INVESTOR_DISPLAY_REVISIONS,
+    AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISION, INVESTOR_DISPLAY_REVISIONS,
     NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
 )
 
@@ -38,7 +38,7 @@ class DetailedStockMessagePlanV2(ContractModel):
     authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV4 | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
-    display_revision: Literal['investor-clarity-20261211', 'investor-clarity-20261212-f01-f03'] | None = None
+    display_revision: Literal['investor-clarity-20261211', 'investor-clarity-20261212-f01-f03', 'investor-clarity-20261212-f01-f06'] | None = None
 
     @model_serializer(mode='wrap')
     def _serialize_revision(self, handler):
@@ -505,7 +505,7 @@ def _entry_invalidation_row(packet, base, assessment, session, *, presentation_v
         numeric=(fact_id + ':' + path,), formatting='selected-support-invalidation-registry-v1')
 
 
-def _entry_scenario_row(packet, base, assessment, session, *, economic_review=False, presentation_v2=False):
+def _entry_scenario_row(packet, base, assessment, session, *, economic_review=False, presentation_v2=False, precise_rr=False):
     from app.services.new_buyer_base_contract import number
     from app.services.price_structure_v3_renderer_service import _price_display
     sc = assessment.scenario
@@ -534,6 +534,9 @@ def _entry_scenario_row(packet, base, assessment, session, *, economic_review=Fa
             return None
         hashes.update((digest(f), digest(n), digest(r)))
         paths.append(fact_id + ':' + path)
+        if ratio and precise_rr:
+            from app.services.rr_display import precise_rr_display
+            return precise_rr_display(value, boundary_label='2배 미만(반올림 경계)')
         return (('2배 미만(반올림 경계)' if number(value) < 2 and f'{value:.2f}' == '2.00'
                  else f'{value:.2f}배') if ratio else f'{value:.2f}%' if pct else _price_display(value, unit))
     def barrier_range(key):
@@ -590,7 +593,12 @@ def _entry_scenario_row(packet, base, assessment, session, *, economic_review=Fa
                 'possible_current_barrier_basis.zone_low', 'possible_current_barrier_basis.zone_high')
         sensitivity = barrier_sensitivity(sc)
         if sensitivity and all(display(key) is not None for key in keys):
-            low, high = (rr_display(sensitivity[k]) for k in ('rr_low','rr_high'))
+            if precise_rr:
+                from app.services.rr_display import precise_rr_display
+                low, high = (precise_rr_display(sensitivity[k], boundary_label='2배 미만(반올림 경계)')
+                             for k in ('rr_low', 'rr_high'))
+            else:
+                low, high = (rr_display(sensitivity[k]) for k in ('rr_low','rr_high'))
             interval = low if low == high else low + '–' + high
             lines.append('중간 관찰 장벽 기준 RR 민감도 ' + interval +
                          ' · 동일 현재가·무효화선 가정, ENTRY 적격 저항·행동 재판정 아님')
@@ -1502,7 +1510,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     if display_revision is not None and display_revision not in INVESTOR_DISPLAY_REVISIONS:
         raise ValueError('detailed_display_revision_unknown')
     investor_clarity = display_revision in INVESTOR_DISPLAY_REVISIONS
-    refined_display = display_revision == REFINED_DISPLAY_REVISION
+    refined_display = display_revision in REFINED_DISPLAY_REVISIONS
     presentation = base
     if isinstance(base, KrForwardMessagePlan):
         render_kr(packet, base)
@@ -1602,7 +1610,8 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         economic_review = context.get('valuation_method_owner', {}).get('inputs', {}).get(
             'economic_review_context', {}).get('version') == VERSION
         scenario_row = _entry_scenario_row(packet, base, assessment, price_session,
-            economic_review=economic_review, presentation_v2=presentation_v2)
+            economic_review=economic_review, presentation_v2=presentation_v2,
+            precise_rr=display_revision == FINAL_DISPLAY_REVISION)
         if scenario_row is not None:
             rows += (scenario_row,)
     provider_reference = _provider_reference_row(context)
