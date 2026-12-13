@@ -11,6 +11,22 @@
 - A local commit does not authorize a GitHub push or an operating cutover. Treat
   each as a separate action.
 
+## Current P3/P4 Development Scope (2026-12-13)
+
+- Historical valuation is out of scope for new development. Keep
+  `CURRENT_MULTIPLES_ONLY_V1`. Do not add collection, backfill, reconstruction,
+  display, or price derivation from historical multiples. Keep archived results
+  and their existing readers compatible.
+- Batch D (user investment-hypothesis evaluation) is out of scope for new
+  development, not deferred. Do not add hypothesis fields or projections to MCP
+  schemas, `context_json`, `BUSINESS_CORE`, or `INVESTMENT_DECISION`. Do not
+  extract hypotheses from existing holder text into company valuation.
+- Keep the existing Stock technical-data and independent-interpretation handoff
+  and private holder analysis (including cost basis and position size) intact.
+- The remaining work is evidence-gated Batch B2 (official EPS/BPS) and
+  preparation for final integrated quality verification. See the
+  [final development plan](P3_P4_FINAL_DEVELOPMENT_PLAN.md).
+
 ## 2026-09-28 R2B-R9-REV8 Offline Integration
 
 Newest tested local implementation: `af7f85eba085748265609b27cda42aefdc58faf6`.
