@@ -18,6 +18,11 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.services.investor_report_brief import (
+    market_index_rows, opening_night_rows, us_opening_futures, sector_presentation,
+    _label as _market_label,
+)
+
 
 _ASSETS = Path(__file__).with_name("report_assets")
 _MISSING = "미확보"
@@ -39,6 +44,7 @@ _REGIME_LABELS = {
     "BROAD_RISK_ON": "시장 전반 위험 선호",
     "NARROW_LEADERSHIP": "일부 업종 주도",
     "MIXED": "방향 혼재", "UNRESOLVED": "판단 유보",
+    "DATA_INSUFFICIENT": "판단 자료 부족",
 }
 _REASON_LABELS = {
     "business": "사업·실적", "profit_engine": "이익 동력",
@@ -60,7 +66,8 @@ _REASON_LABELS = {
 _UNITS = {
     "pct": "%", "percent": "%", "percent_points": "%p", "bp": "bp",
     "index": "", "points": "pt", "point": "pt", "KRW": "원",
-    "USD": "USD", "ratio": "배", "multiple": "배", None: "",
+    "USD": "USD", "usd": "USD", "USD_per_barrel": "USD/배럴", "usd_per_barrel": "USD/배럴",
+    "usd/share": "USD/주", "usd/shares": "USD/주", "ratio": "배", "multiple": "배", None: "",
     "KRW/share": "원/주", "USD/share": "USD/주",
     "KRW/shares": "원/주", "USD/shares": "USD/주",
 }
@@ -154,7 +161,7 @@ def _basis(value: str) -> str:
 def _display(observation: dict, *, digits: int | None = None) -> str:
     for key in ("display", "display_value", "value_text"):
         if isinstance(observation.get(key), str) and observation[key]:
-            return observation[key]
+            return re.sub(r"(?<![A-Za-z])usd(?![A-Za-z])", "USD", observation[key], flags=re.IGNORECASE)
     value = observation.get("value")
     if _decimal(observation.get("display_value")) is not None:
         value = observation["display_value"]
@@ -215,8 +222,8 @@ def _empty(text: str) -> str:
     return f'<div class="report-empty">{_e(text)}</div>'
 
 
-def _kpi(row: dict) -> str:
-    label = row.get("label") or row.get("series") or "관측값"
+def _kpi(row: dict, *, observation_timestamp: bool = False) -> str:
+    label = _market_label(row) or "관측값"
     universe = _text(row.get("universe"))
     if universe and not str(label).startswith(universe):
         label = f'{universe} · {label}'
@@ -232,7 +239,8 @@ def _kpi(row: dict) -> str:
         main = f'<b>{_e(_display(row, digits=digits))}</b>{_delta(row)}'
     return (
         f'<div class="v2-kpi"><span class="v2-label">{_e(label)}</span>'
-        f'{main}{_source_note(row, include_note=False)}</div>'
+        f'{main}{_source_note(row, include_note=False)}'
+        + (f'<div class="report-time">관측 {_e(row.get("observation_timestamp"))}</div>' if observation_timestamp and row.get("observation_timestamp") else "") + '</div>'
     )
 
 
@@ -266,14 +274,17 @@ def _sector_panels(sectors: list[dict]) -> str:
                 left = Decimal(50) - width if change is not None and change < 0 else Decimal(50)
                 items.append(
                     '<div class="v2-barline"><div class="v2-barlabel">'
-                    f'<span>{_e(row.get("label") or row.get("series"))}</span>{_delta(row)}</div>'
+                    f'<span>{_e(row.get("label") or row.get("series"))}</span>'
+                    + (f'<strong class="delta {_tone(change)}">{_e(row["quoted_pct"])}</strong>' if row.get("quoted_pct") else _delta(row)) + '</div>'
                     f'<div class="v2-track" aria-hidden="true"><i class="{_tone(change)}" '
                     f'style="--w:{width:.5f}%;--x:{left:.5f}%"></i></div></div>'
                 )
             sides.append(f'<div><div class="v2-rank">{label}</div>{"".join(items) or _empty("자료 미확보")}</div>')
         panels.append(
             f'<section class="v2-panel sector-panel"><h3>{_e(group.get("universe") or group.get("label"))}</h3>'
-            f'<div class="sector-pair">{"".join(sides)}</div>{_source_note(group)}</section>'
+            f'<div class="sector-pair">{"".join(sides)}</div>{_source_note(group)}'
+            + ('<div class="v2-mini-note">기준 정규 원문 인용 · 구조화 순위 미포함</div>'
+               + _disclosure("인용 원문", "\n".join(group.get("quoted_lines") or [])) if group.get("retained_quote") else "") + '</section>'
         )
     return '<div class="v2-grid sector-grid">' + "".join(panels) + '</div>'
 
@@ -299,6 +310,32 @@ def _flows(rows: list[dict]) -> str:
         scopes.append("KRX·NXT 통합")
     context = " · ".join(dates + scopes)
     return f'<div class="report-flow-wrap"><table class="v2-flow">{header}<tbody>{"".join(body)}</tbody></table></div><div class="v2-mini-note">{_e(context)}</div>'
+
+
+def _retained_flow_table(lines: list[str], expected_date: str) -> str:
+    """Render known retained KRX/NXT lines as a quoted table, not facts."""
+    rows = {}
+    pattern = (r'(KOSPI|KOSDAQ) 순매수 \(KRX·NXT 통합, (\d{4}-\d{2}-\d{2})\) · '
+               r'외국인 ([+-][0-9,]+\.[0-9]{2})억원 / 기관 ([+-][0-9,]+\.[0-9]{2})억원 / 개인 ([+-][0-9,]+\.[0-9]{2})억원')
+    for line in lines:
+        match = re.fullmatch(pattern, line)
+        if not match or match[2] != expected_date or match[1] in rows:
+            return _disclosure('기준 정규 수급 원문 · 구조화 자료 미포함', '\n'.join(lines))
+        cells = match.groups()[2:]
+        if any(_decimal(value.replace(',', '')) is None for value in cells):
+            return _disclosure('기준 정규 수급 원문 · 구조화 자료 미포함', '\n'.join(lines))
+        rows[match[1]] = cells
+    if not rows:
+        return _empty('실제 투자자별 수급 미확보')
+    body = []
+    for market in ('KOSPI', 'KOSDAQ'):
+        if market in rows:
+            body.append('<tr><th scope="row">'+market+'</th>'+''.join(
+                f'<td class="{_tone(value.replace(",", ""))}">{_e(value)}</td>' for value in rows[market])+'</tr>')
+    return ('<div class="report-flow-wrap"><table class="v2-flow"><thead><tr><th scope="col">억원</th>'
+            '<th scope="col">외국인</th><th scope="col">기관</th><th scope="col">개인</th></tr></thead><tbody>'
+            + ''.join(body) + '</tbody></table></div><div class="v2-mini-note">기준 정규 원문 인용 · KRX·NXT 통합 · '
+            + _e(expected_date) + ' · 구조화 수급 미포함</div>' + _disclosure('인용 원문', '\n'.join(lines)))
 
 
 def _breadth(rows: list[dict]) -> str:
@@ -359,40 +396,55 @@ def _market_section(document: dict) -> str:
     else:
         regime_value, confidence = regime, market.get("confidence")
     regime_label = market.get("regime_label") or _REGIME_LABELS.get(regime_value, regime_value) or "시장 판단 자료 미확보"
+    regime_label = _REGIME_LABELS.get(regime_label, regime_label)
     confidence = {"HIGH": "확신도 높음", "MEDIUM": "확신도 보통", "LOW": "확신도 낮음"}.get(confidence, confidence)
-    indices = _rows(market.get("indices"))
-    sectors = _rows(market.get("sectors"))
-    fx = _rows(market.get("fx"))
+    kind = document.get('kind')
+    country = document.get('market')
+    opening = kind == 'preopen'
+    sectors, unmatched_sectors, _ = sector_presentation(market, country) if kind != 'research' else (_rows(market.get('sectors')), [], False)
+    fx = _rows(market.get('fx'))
     output = [
         '<section id="brief"><h2>01 · 시장 브리핑</h2>',
-        '<div class="v2-regime"><div><span class="v2-label">시장 환경</span>',
+        '<div class="v2-regime"><div><span class="v2-label">' + ('기준 정규 시장 환경' if opening else '시장 환경') + '</span>',
         f'<b>{_e(regime_label)}</b></div><span class="v2-confidence">{_e(confidence)}</span></div>',
-        ('<div class="v2-grid indexes">' + ''.join(_kpi(row) for row in indices) + '</div>') if indices else _empty("주요 지수 자료 미확보"),
     ]
-    relative = _rows(market.get("auxiliary")) or _rows(market.get("relative")) or _rows(market.get("style"))
+    def index_cards(which, title):
+        rows = market_index_rows(market, which)
+        return '<div class="v2-section-title">'+_e(title)+'</div>' + (('<div class="v2-grid indexes">'+''.join(_kpi(row) for row in rows)+'</div>') if rows else _empty('주요 지수 자료 미확보'))
+    if opening and country == 'kr':
+        output.append(index_cards('us','미국 완료장 ETF'))
+        output.append('<div class="v2-section-title">국내 야간선물 <small>선택된 완료 야간 세션</small></div>')
+        output.append(_night_futures(opening_night_rows(document)))
+        output.append(index_cards('kr','한국 직전 완료장'))
+    elif opening and country == 'us':
+        output.append('<div class="v2-section-title">미국 장전 선물 <small>적격 계약·관측 시점</small></div>')
+        rows = us_opening_futures(document)
+        output.append('<div class="v2-grid two">'+''.join(_kpi(row, observation_timestamp=True) for row in rows)+'</div>' if rows else _empty('적격 미국 장전 선물 미확보'))
+        output.append(index_cards('us','미국 직전 완료장 ETF'))
+    else:
+        rows = market_index_rows(market, country) or _rows(market.get('indices'))
+        output.append('<div class="v2-grid indexes">'+''.join(_kpi(row) for row in rows)+'</div>' if rows else _empty('주요 지수 자료 미확보'))
+    primary = market_index_rows(market, 'kr') + market_index_rows(market, 'us')
+    relative = [r for r in (_rows(market.get('auxiliary')) or _rows(market.get('relative')) or _rows(market.get('style'))) if r not in primary]
     if relative:
-        output.append(_auxiliary(relative, market=str(document.get("market") or "")))
-    output.append('<div class="v2-section-title">업종 등락 <small>상대 순위 · 0% 중심 공통 축</small></div>')
-    output.append(_sector_panels(sectors) if sectors else _empty("업종 순위 자료 미확보"))
-    output.append('<div class="v2-grid two"><div class="v2-panel"><h3>투자자별 수급</h3>' + _flows(_rows(market.get("flows"))) + '</div><div class="v2-panel"><h3>시장 참여</h3>' + _breadth(_rows(market.get("breadth"))) + '</div></div>')
+        output.append(_auxiliary(relative, market=str(country or '')))
+    output.append('<div class="v2-section-title">업종 등락 <small>상대 순위 · 0% 중심 공통 축'+(' · 기준 정규' if opening else '')+'</small></div>')
+    if sectors:
+        output.append(_sector_panels(sectors))
+    else:
+        output.append(_empty('업종 순위 자료 미확보'))
+    if unmatched_sectors:
+        output.append(_disclosure('시각화 미지원 · 보존 업종 원문', '\n'.join(unmatched_sectors)))
+    if country == 'kr':
+        flow = _rows(market.get('flows'))
+        flow_html = _flows(flow) if flow or not market.get('retained_flow_lines') else _retained_flow_table(_texts(market['retained_flow_lines']), str(market.get('base_completed') or document.get('completed') or ''))
+        output.append('<div class="v2-grid two"><div class="v2-panel"><h3>투자자별 수급</h3>'+flow_html+'</div><div class="v2-panel"><h3>시장 참여</h3>'+_breadth(_rows(market.get('breadth')))+'</div></div>')
+    else:
+        output.append('<div class="v2-panel"><h3>시장 참여</h3>'+_breadth(_rows(market.get('breadth')))+'</div>')
+        if opening:
+            output.append(index_cards('kr','한국 완료장 참고'))
     output.append('<div class="v2-section-title">환율 <small>각 지표의 관측일 기준</small></div>')
-    output.append('<div class="v2-grid macro-grid">' + ''.join(_kpi(row) for row in fx) + '</div>' if fx else _empty("환율 자료 미확보"))
-    output.append('<div class="v2-section-title">국내 야간선물 <small>완료 야간 세션</small></div>')
-    output.append(_night_futures(_rows(market.get("night_futures"))))
-    opening_futures = _rows(market.get("opening_futures"))
-    if opening_futures:
-        output.append('<div class="v2-section-title">장전 선물 관측 <small>국내 완료 야간 세션과 별도</small></div><div class="v2-grid two">')
-        for row in opening_futures:
-            observed_at = row.get("observation_timestamp") or row.get("observed_at")
-            output.append('<div class="v2-panel">' + _kpi(row))
-            if observed_at:
-                output.append(f'<div class="report-time">관측 {_e(observed_at)}</div>')
-            if row.get("contract_maturity"):
-                output.append(f'<div class="v2-mini-note">계약 {_e(row["contract_maturity"])}</div>')
-            if row.get("change_pct") is None and row.get("change_bp") is None:
-                output.append('<div class="v2-mini-note">동일 계약 비교 미확보</div>')
-            output.append('</div>')
-        output.append('</div>')
+    output.append('<div class="v2-grid macro-grid">'+''.join(_kpi(row) for row in fx if row.get('series')!='DTWEXBGS')+'</div>' if fx else _empty('환율 자료 미확보'))
     market_notes = _texts(market.get("notes"))
     if document.get("kind") == "preopen" and market.get("opening_capture_status") == "METADATA_NOT_INCLUDED":
         output.append('<div class="report-limit">장전 수치 구조화 자료 미포함 · 장전 원문 참조</div>')
@@ -455,6 +507,18 @@ def _decision_section(document: dict) -> str:
     attractive = [stock for stock in stocks if _axis(stock, "new_buyer") == "ATTRACTIVE"]
     holder = [stock for stock in stocks if _axis(stock, "holder") in {"REVIEW", "REDUCE", "SELL"}]
     econ_line = ' · '.join(f'{key} {economic_counts[key]}' for key in ("ATTRACTIVE", "WAIT", "AVOID"))
+    if document.get('kind') == 'preopen':
+        changes = document.get('opening_changes')
+        lines = _texts(changes) if isinstance(changes,list) else (['보존 장전 원문 인용', *_texts(document.get('retained_opening_changes'))] if document.get('retained_opening_changes') else ['구조화 자료 미포함 · 장전 원문 참조'])
+        opening_actions = [f"{_stock_name(stock)} · {_text(_mapping(stock.get('opening_assessment')).get('action'))}" for stock in stocks if _text(_mapping(stock.get('opening_assessment')).get('action'))]
+        extra = '<div class="card"><h3>오늘의 투자 대응</h3>'+''.join(f'<p>{_e(line)}</p>' for line in opening_actions or (['보존 장전 원문 인용', *_texts(document.get('retained_opening_actions'))] if document.get('retained_opening_actions') else ['장전 확인 자료 미포함 · 기존 정규 판단 참조']))+'<details><summary>공시·뉴스 확인 사항</summary>'+''.join(f'<p>{_e(line)}</p>' for line in lines or ['표시할 확인 사항 없음 · 조회 범위 별도 참조'])+'</details></div>'
+    else:
+        change = _mapping(document.get('decision_changes'))
+        if document.get('kind')=='regular' and change.get('status')=='COMPARED':
+            lines = _texts(change.get('lines')) or ['비교 가능 종목의 판단 축 변경 없음']
+            extra = '<div class="card"><h3>주요 판단 변경</h3><p class="small">'+_e(f"{change.get('previous_completed')} 대비 · 비교 {change.get('compared')}/{len(stocks)}종목" + (' · 일부 이전 판단 축 구조화 미확보, 해당 축 제외' if change.get('skipped_axes') else ''))+'</p>'+''.join(f'<p>{_e(line)}</p>' for line in lines)+'</div>'
+        else:
+            extra = '<div class="card"><h3>주요 판단 변경</h3><p class="small">직전 적격 정규 비교 자료 미확보</p></div>' if document.get('kind')=='regular' else ''
     return (
         '<section id="decision"><h2>02 · 신규·보유 판단</h2>'
         '<p class="report-axis-hint">경제적 신규 매력과 현재 진입 행동은 별도 판단입니다.</p>'
@@ -463,7 +527,7 @@ def _decision_section(document: dict) -> str:
         '<div class="priority"><div class="card"><h3>경제적 매력</h3><span class="small">ATTRACTIVE · 현재 진입 조건 별도</span>'
         f'<div class="names">{_stock_links(attractive)}</div></div>'
         '<div class="card"><h3>보유 재검토</h3><span class="small">기업 기준 판단 · 개인 비중·목적 별도</span>'
-        f'<div class="names">{_stock_links(holder)}</div></div></div></section>'
+        f'<div class="names">{_stock_links(holder)}</div></div></div>{extra}</section>'
     )
 
 
@@ -533,11 +597,18 @@ def _macro_section(document: dict) -> str:
     other = _rows(market.get("other"))
     reasons = _mapping(market.get("reasons")) or _mapping(market.get("interpretation"))
     evidence = ''.join(_disclosure(_REASON_LABELS.get(key, key), _text(value), source=value if isinstance(value, dict) else None) for key, value in reasons.items())
-    metrics = ''.join(_kpi(row) for row in rates + other)
+    metrics = ''.join(_kpi(row) for row in rates + other + [r for r in _rows(market.get('fx')) if r.get('series')=='DTWEXBGS'])
+    shown_night = opening_night_rows(document) if document.get('kind')=='preopen' and document.get('market')=='kr' else []
+    ref_night = [r for r in _rows(market.get('night_futures')) if r not in shown_night]
+    reference = ('<details class="card"><summary>다른 세션 참고 · 국내 야간선물</summary>'+_night_futures(ref_night)+'</details>') if ref_night else ''
+    shown_futures = us_opening_futures(document) if document.get('kind')=='preopen' and document.get('market')=='us' else []
+    remaining = [r for r in _rows(market.get('opening_futures')) if r not in shown_futures]
+    if remaining:
+        reference += '<details class="card"><summary>장전 선물 관측 · 시장·계약 기준 별도 확인</summary><div class="v2-grid two">'+''.join(_kpi(r)+'<div class="v2-mini-note">동일 계약 비교 미확보</div>' for r in remaining)+'</div></details>'
     return (
         '<section id="market"><h2>04 · 시장·경제 근거</h2>'
         '<p class="sectionnote">각 지표의 관측일과 비교 단위를 함께 표시합니다.</p>'
-        f'<div class="v2-grid macro-grid">{metrics}</div>'
+        f'<div class="v2-grid macro-grid">{metrics}</div>{reference}'
         f'<div class="card report-market-evidence">{evidence or _empty("구조화된 시장 해석은 원문에서 확인")}</div></section>'
     )
 
@@ -550,6 +621,9 @@ def _valuation(stock: dict) -> str:
     for row in rows:
         label = row.get("label") or row.get("metric") or "배수"
         notes = []
+        if row.get('price_basis') == 'OFFICIAL_CURRENT_MULTIPLE':
+            label = '공시 기준 '+str(label)
+            notes.append('공시 기준 산출값 · 별도 공급자 배수와 산식 구분')
         if row.get("reference_only") is True:
             notes.append("참고값 · 가치평가 근거에서 제외")
         notes.extend(_texts(row.get("limitations")))
@@ -561,6 +635,8 @@ def _valuation(stock: dict) -> str:
             prominent = _display({"value": row["value"], "unit": row.get("unit")}, digits=2)
         else:
             prominent = "수치·기준 확인" if len(display) > 35 else display
+        if row.get('price_basis') == 'OFFICIAL_CURRENT_MULTIPLE' and any(x in display for x in ('Kiwoom snapshot','Finnhub','공급자')):
+            display = '별도 공급자 표시값 · ' + display
         full_line = f'<div class="small report-valuation-line">{_e(display)}</div>' if display != prominent else ""
         output.append(f'<div class="metric"><label>{_e(label)}</label><b>{_e(prominent)}</b>{full_line}{_source_note(row, include_note=False)}{note}</div>')
     return '<div class="metrics report-valuation">' + ''.join(output) + '</div>'
@@ -873,7 +949,7 @@ def render_report_html(document: dict) -> str:
     title = f'Thesis Monitor · {market_label} {kind_label} 리서치'
     completed = str(document.get("completed") or "기준일 미확보")
     stocks = _rows(document.get("stocks"))
-    metadata = f'{completed} 완료장 · 분석 {len(stocks)}종목'
+    metadata = (f"개장일 {document.get('opening_session') or '미확보'} · 기준 정규 {completed} · 대상 {len(stocks)}종목" if document.get('kind')=='preopen' else f'{completed} 완료장 · 분석 {len(stocks)}종목')
     badges = []
     if document.get("no_send") is True or document.get("NO_SEND") is True:
         badges.append("NO_SEND")

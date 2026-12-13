@@ -431,6 +431,8 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         if message_id in report_openings:
             output['report_opening'] = report_openings[message_id]
             output['report_row'] = report_rows[message_id]
+        if modern and message_id == summary_id:
+            output['report_opening_summary'] = {'changes': deepcopy(changes)}
         if message_id == market_id and report_opening_market is not None:
             output['report_opening_market'] = report_opening_market
         if original:

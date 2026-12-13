@@ -414,7 +414,7 @@ def _stock_limitations(row, prices):
         limits.append('목표 도달 전 중간 장벽 존재 · 손익비와 별도 확인')
     if row.get('current_obstacle'):
         obstacle = row['current_obstacle']
-        limits.append(obstacle if isinstance(obstacle, str) else str(obstacle))
+        limits.append(_text(obstacle) or _text(_mapping(obstacle).get('text')) or '가격 제한 · 상세 원문 참조')
     return list(dict.fromkeys(limits))
 
 
@@ -426,13 +426,58 @@ def _fallback_market(market_message, regime):
         metric = _copy(observation); series = _text(metric.get('series'))
         metric['label'] = metric.get('label') or series
         category = ('night_futures' if 'NIGHT_FUT' in series else 'indices' if series in {'KOSPI','KOSDAQ','SPY','QQQ','IWM'}
-                    else 'fx' if 'KRW' in series or series == 'DTWEXBGS' else 'rates')
+                    else 'auxiliary' if series in {'RSP','SOXX'} else 'fx' if 'KRW' in series else 'rates')
         if category == 'night_futures':
             metric['comparison_note'] = ('동일 계약 직전 야간 종가 대비'
                 if metric.get('comparison_reason') == 'SAME_CONTRACT_PREVIOUS_NIGHT_CLOSE_VERIFIED' else '비교 기준 확인 필요')
         data[category].append(metric)
+    # Old accepted MARKET text is quoted, never parsed into new numeric facts.
+    lines = _text(market_message.get('text')).splitlines()
+    data['retained_sector_lines'] = [line for line in lines if line.startswith(tuple(
+        f'{name} 상대 {strength} {rank}' for name in ('KOSPI','KOSDAQ','US')
+        for strength,rank in (('강세','TOP3'),('약세','BOTTOM3'))))]
+    data['retained_flow_lines'] = [line for line in lines if line.startswith(('KOSPI 순매수 (','KOSDAQ 순매수 ('))]
     data['unavailable'].append({'section': 'sectors', 'label': '업종', 'text': '구조화된 선택 표시 자료 미포함 · 보존 원문 참조'})
     return data
+
+
+def compare_previous_regular(document, previous, expected_previous):
+    """Display-only comparison; caller must verify the exact prior completed regular.
+
+    No search, date inference, acceptance or promotion of limited rows.
+    """
+    if (document.get('kind') != 'regular' or not isinstance(previous, Mapping)
+            or previous.get('kind') != 'regular' or previous.get('market') != document.get('market')
+            or not expected_previous or previous.get('completed') != expected_previous
+            or not document.get('completed') or expected_previous >= document['completed']
+            or not previous.get('generation') or previous.get('generation') == document.get('generation')):
+        return {'status': 'UNAVAILABLE'}
+    def key(stock):
+        return (stock.get('ticker'), stock.get('security_id'))
+    before_rows = [r for r in _rows(previous.get('stocks')) if isinstance(r, Mapping)
+                   and r.get('status') == 'COMPLETE' and all(key(r))]
+    after_rows = [r for r in _rows(document.get('stocks')) if isinstance(r, Mapping)
+                  and r.get('status') == 'COMPLETE' and all(key(r))]
+    before = {key(r):r for r in before_rows}; after = {key(r):r for r in after_rows}
+    labels = {'overall':'기업 방향','valuation':'가격 경제성','new_buyer':'신규 매력','entry':'진입','holder':'보유'}
+    lines=[]; compared=0; skipped_axes=Counter()
+    if len(before)!=len(before_rows) or len(after)!=len(after_rows):
+        return {'status':'UNAVAILABLE'}
+    for identity, stock in after.items():
+        old=before.get(identity)
+        if not old:
+            continue
+        a,b=_mapping(old.get('axes')),_mapping(stock.get('axes'))
+        eligible = [k for k in labels if all(isinstance(v.get(k),str) and v[k] not in ('UNKNOWN','') for v in (a,b))
+                    and all(_mapping(r.get('axis_available')).get(k,True) is True for r in (old,stock))]
+        skipped_axes.update(k for k in labels if k not in eligible)
+        if not eligible:
+            continue
+        compared+=1
+        changes=[f'{labels[k]} {a[k]} → {b[k]}' for k in eligible if a[k]!=b[k]]
+        if changes:
+            lines.append(f"{stock.get('name') or stock['ticker']} · " + ' / '.join(changes))
+    return {'status':'COMPARED','previous_completed':expected_previous,'compared':compared,'lines':lines,'skipped_axes':dict(skipped_axes)} if compared else {'status':'UNAVAILABLE'}
 
 
 def build_report_document(messages, *, report_context=None):
@@ -564,6 +609,8 @@ def build_report_document(messages, *, report_context=None):
             opening_assessment['value'] = None
         stocks.append({
             'ticker': ticker, 'name': name, 'status': row.get('status'), 'axes': axes,
+            'security_id': _mapping(preopen.get('security')).get('canonical_security_id'),
+            'axis_available': {'valuation': valuation_state is not None},
             'action_text': row.get('action', '판단 자료 부족'), 'technical_text': row.get('technical'),
             'prices': prices, 'valuation': _copy(message.get('report_valuation')) if isinstance(message.get('report_valuation'), list) else project_valuation_rows(row, reasons, view, financial.get('forward')),
             'financial_pairs': _copy(financial_pairs), 'reasons': _copy(reasons), 'sections': _copy(detail.get('sections', [])),
@@ -605,4 +652,27 @@ def build_report_document(messages, *, report_context=None):
         'basis_note': ('장전 관측과 기존 정규 판단 재사용 · 종목 판단 기준일은 각 카드 참조'
                        if kind == 'preopen' else '수락된 분석 결과와 원본 관측값'),
     }
+    if kind == 'preopen':
+        result['opening_capture_present'] = bool(stocks) and all(
+            isinstance(stock.get('opening_assessment'), Mapping) for stock in stocks) and not missing_subjects
+        summary_message = next((m for m in source_messages if _text(m.get('message_id')).startswith('SUMMARY_')), {})
+        changes = _mapping(summary_message.get('report_opening_summary')).get('changes')
+        if isinstance(changes, list) and all(isinstance(item,str) for item in changes):
+            result['opening_changes'] = _copy(changes)
+        else:
+            # Quote a bounded section of the accepted legacy SUMMARY; do not
+            # create new event/price facts or assert the scope was complete.
+            lines = _text(summary_message.get('text')).splitlines()
+            def retained_section(heading):
+                if heading not in lines:
+                    return []
+                start = lines.index(heading) + 1
+                end = next((i for i in range(start,len(lines)) if lines[i].startswith('[')),len(lines))
+                return [line for line in lines[start:end] if line.strip()]
+            result['retained_opening_changes'] = retained_section('[공시·뉴스 확인 사항]')
+            result['retained_opening_actions'] = retained_section('[오늘 할 일]')
+    elif kind == 'regular':
+        # No comparison until an existing verified predecessor owner supplies it.
+        result['decision_changes'] = compare_previous_regular(result, context.get('previous_regular_document'),
+                                                              context.get('expected_previous_completed'))
     return result
