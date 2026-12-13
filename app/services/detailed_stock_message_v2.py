@@ -25,7 +25,8 @@ from app.services.filing_excerpt_display import ordinary_filing_quote, qualitati
 from app.services import decision_presentation
 from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
 from app.services.investor_display import (
-    AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISION, INVESTOR_DISPLAY_REVISIONS,
+    AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISIONS,
+    INVESTOR_DISPLAY_REVISIONS, METHOD_REVIEW_DISPLAY_REVISION,
     NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
 )
 
@@ -1485,7 +1486,7 @@ def _judgment_text(decision, axes, entry_lines, *, step2=False, price=None, pres
     ])
 
 
-def _method_scenario_row(context, output):
+def _method_scenario_row(context, output, *, display_revision=None):
     from app.services.valuation_method_owner import projection, presentation_lines, numeric_registry
     value = projection(context, output)
     if value is None:
@@ -1498,10 +1499,15 @@ def _method_scenario_row(context, output):
                                        for ref in row.get('evidence_refs', ())}))
     if value.get('economic_review_context'):
         refs = tuple(sorted(set(refs) | set(value['economic_review_context'].get('basis_evidence_refs', ()))))
-    return _row('valuation', 'independent-method-scenario', '\n'.join(presentation_lines(value)),
+    explain_outcome = (display_revision == METHOD_REVIEW_DISPLAY_REVISION and bool(value.get('method_review_audit')))
+    lines = presentation_lines(value, explain_outcome=explain_outcome)
+    if explain_outcome and value.get('candidate'):
+        refs = tuple(sorted(set(refs) | {candidate['denominator']['ref_id']}))
+    return _row('valuation', 'independent-method-scenario', '\n'.join(lines),
         facts=refs, hashes=(value['catalog_sha256'], value['owner_receipt_sha256'], digest(value)),
         numeric=tuple(r['key'] for r in numeric_registry(value)),
-        formatting=('accepted-independent-economic-method-review-v2' if value.get('method_review_audit')
+        formatting=('accepted-independent-economic-method-review-v3' if explain_outcome
+                    else 'accepted-independent-economic-method-review-v2' if value.get('method_review_audit')
                     else 'accepted-independent-economic-method-v1'))
 
 
@@ -1611,7 +1617,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             'economic_review_context', {}).get('version') == VERSION
         scenario_row = _entry_scenario_row(packet, base, assessment, price_session,
             economic_review=economic_review, presentation_v2=presentation_v2,
-            precise_rr=display_revision == FINAL_DISPLAY_REVISION)
+            precise_rr=display_revision in FINAL_DISPLAY_REVISIONS)
         if scenario_row is not None:
             rows += (scenario_row,)
     provider_reference = _provider_reference_row(context)
@@ -1637,7 +1643,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         rows += (_row('valuation','historical-price-unavailable',
             '경제적 선호 가격 미산출 · 적격 주당지표·역사적 배수 조합 미확보',
             facts=(),hashes=(digest(b2_request),),formatting='existing-deterministic-historical-reference-v1'),)
-    method = _method_scenario_row(context, output)
+    method = _method_scenario_row(context, output, display_revision=display_revision)
     if method is not None:
         rows += (method,)
     binding = dict(base=presentation.acceptance_sha256, request=digest(b2_request), result=digest(b2_result),

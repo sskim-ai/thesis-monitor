@@ -812,12 +812,12 @@ def render_v7(*, market, completed, cutoff, rows, context, market_message, omiss
     pending = [row for row in rows if row['status'] not in {'COMPLETE', 'UNKNOWN_LIMIT'}]
     names, stocks = context['names'], context['stocks']
     from app.services.investor_display import (
-        INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISION,
+        INVESTOR_DISPLAY_REVISIONS, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISIONS,
         AXIS_LABELS, VALUATION_LABELS,
     )
     revision = context.get('market_view', {}).get('display_revision')
     clarity = revision in INVESTOR_DISPLAY_REVISIONS
-    compact_notices = revision == FINAL_DISPLAY_REVISION
+    compact_notices = revision in FINAL_DISPLAY_REVISIONS
     common, omitted_notices = _common_notices_v7(done, stocks, names) if compact_notices else ([], {})
     valuation_labels = {**_V7_VALUATION_LABELS, **VALUATION_LABELS} if clarity else _V7_VALUATION_LABELS
     lines = [('한국' if market == 'kr' else '미국') + ' 종목 Summary',
