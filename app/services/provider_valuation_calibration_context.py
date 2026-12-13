@@ -52,8 +52,9 @@ Other independently qualified metrics remain available."""
 VALUATION_TERMS = re.compile(
     r"(?<![A-Za-z])(?:(?:(?P<current>\uD604\uC7AC\uAC00(?:\s*\uAE30\uC900)?)"
     r"|(?P<research>(?:KIS\s+)?\uB9AC\uC11C\uCE58(?:\s*\uAE30\uC900)?))\s+)?"
-    r"(?:(?P<FORWARD_PE>(?:Forward|\uC120\uD589)\s+(?:PER|P/E))"
-    r"|(?P<fPER>fPER(?![A-Za-z])(?:\s*\(\s*FY1\s*\))?))(?![A-Za-z])"
+    r"(?:(?P<FORWARD_PE>Forward\s+(?:PER|P/E)"
+    r"|\uC120\uD589\s*(?:PER|P/E|\uC8FC\uAC00\uC218\uC775\uBE44\uC728))"
+    r"|(?P<fPER>FY1\s+(?:PER|P/E)|fPER(?![A-Za-z])(?:\s*\(\s*FY1\s*\))?))(?![A-Za-z])"
     r"|(?P<PER>(?<![A-Za-z])(?:PER|P/E)(?![A-Za-z])|\uC8FC\uAC00\uC218\uC775\uBE44\uC728)"
     r"|(?P<PBR>(?<![A-Za-z])(?:PBR|P/B)(?![A-Za-z])|\uC8FC\uAC00\uC21C\uC790\uC0B0\uBE44\uC728)", re.I
 )
