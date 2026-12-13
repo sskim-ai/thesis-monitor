@@ -237,7 +237,7 @@ async def deliver_preopen(
             if report_items is not None:
                 await delivery.deliver_report(run_id=key, generation_id=key,
                     bundle_root=Path(root) / metadata['investor_report_directory'],
-                    receipt=metadata['investor_report'], canonical_messages=rendered)
+                    receipt=metadata['investor_report'], canonical_messages=rendered, single_brief=not dry_run)
             else:
                 await delivery.deliver(run_id=key, generation_id=key, messages=physical)
         except Exception as exc:

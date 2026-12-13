@@ -9,7 +9,7 @@ from app.jobs import unified_market_snapshot as job
 from app.services.analysis_topology import INTEGRATED, INTEGRATED_CONTRACT, research_stages
 from app.services.investor_report import write_report_bundle
 from app.services.research_no_send_run import PARTIAL, TERMINAL
-from app.services.unified_run_artifacts import durable_json
+from app.services.unified_run_artifacts import durable_json, load_json
 from app.services.unified_snapshot_contract import digest
 from tests.test_investor_report_delivery import authorized_mock_notifier, no_network  # noqa: F401
 from tests.test_local_launchd_entry import code_pin, configuration
@@ -124,6 +124,11 @@ def test_existing_authority_only_and_mock_ids_are_separate_from_terminal(tmp_pat
             asyncio.run(job._deliver_completed_local_report(directory, market='us', session=SESSION, notifier=notifier))
     assert not calls and not (directory / 'report-delivery').exists()
     notifier.settings = valid
+    with pytest.raises(ValueError, match='live_intent_or_destination_mismatch'):
+        asyncio.run(job._deliver_completed_local_report(directory, market='us', session=SESSION, notifier=notifier))
+    intent = directory / 'intent.json'
+    durable_json(intent, dict(load_json(intent), report_delivery_mode='LIVE_REPORT_SEND',
+                            report_destination_fingerprint=fingerprint))
     result = asyncio.run(job._deliver_completed_local_report(directory, market='us', session=SESSION, notifier=notifier))
     assert result == asyncio.run(job._deliver_completed_local_report(directory, market='us', session=SESSION, notifier=notifier))
     assert calls == ['sendMessage', 'sendDocument']

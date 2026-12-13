@@ -1,4 +1,4 @@
-"""Prepare one opening briefing from a verified regular result. Delivery is always NO_SEND."""
+"""Prepare and freeze one opening briefing from a verified regular result."""
 
 from __future__ import annotations
 
@@ -18,14 +18,17 @@ from app.services.kis_night_collection import KisNightCustodyError, record_kis_n
 from app.services.preopen_base import read_preopen_base
 from app.services.preopen_briefing import PREOPEN_COMPACT_V3, effective_view, preopen_window, render_briefing
 from app.services.investor_display import DISPLAY_REVISION
-from app.services.preopen_delivery import freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening
+from app.services.preopen_delivery import (
+    _completed_manifest, deliver_preopen, freeze_opening, opening_guard, read_prior_news_coverage, reconcile_opening,
+)
 from app.services.preopen_b2_supplement import complete_supplement, prepare_supplement
 from app.services.preopen_retained_filing import RetainedSecFiling, attach_retained_sec_filing
 from app.services.preopen_retained_kis import RetainedKisOpening, attach_retained_kis_opening
 from app.services.preopen_sources import collect_preopen_sources
 from app.services.production_delivery import destination_fingerprint
 from app.services.research_artifact_budget import plain_path
-from app.services.unified_run_artifacts import SECRET_KEY
+from app.services.scheduled_report_delivery import LIVE_REPORT_SEND, scheduled_report_destination, scheduled_report_notifier
+from app.services.unified_run_artifacts import SECRET_KEY, durable_json
 from app.services.unified_snapshot_contract import digest
 
 
@@ -48,6 +51,12 @@ async def run_preopen(
     if retained_kis_opening is not None and (
             market != 'us' or collect or not 1 <= len(retained_kis_opening.receipt_sha256) <= 2):
         raise ValueError('opening_retained_kis_requires_bounded_offline_us')
+    live_report = configuration is not None and getattr(configuration, 'mode', None) == LIVE_REPORT_SEND
+    if live_report and (not collect or clock is not utc_now or not configuration.enabled
+            or configuration.one_shot is not None or configuration.market != market
+            or Path(configuration.run_root) != run_roots[market]
+            or shared_lease_path != configuration.shared_lease_path):
+        raise ValueError('preopen_live_report_requires_natural_configured_opening')
     window = preopen_window(market, clock())
     if window is None:
         return {'status': 'NO_RUN', 'reason': 'OUTSIDE_PREOPEN_WINDOW', 'normal_messages_sent': False}
@@ -65,12 +74,41 @@ async def run_preopen(
         if plain_path(opening / KIS_CUSTODY_STOP).exists():
             return dict(status='STOPPED_NO_SEND', reason='KIS_NIGHT_LOCAL_CUSTODY_FAILURE',
                         normal_messages_sent=False, model_calls=0)
-        return await _prepare_opening(
+        fingerprint = None
+        if live_report:
+            _verify_local_code_pin(configuration)
+            _, fingerprint = scheduled_report_destination(configuration)
+            if settings is not None:
+                settings = settings.model_copy(update={'notification_dry_run': True,
+                    'unified_snapshot_live_delivery_authorized': False})
+        result = await _prepare_opening(
             opening, market, window, run_roots, delivery_scope, clock=clock, collect=collect,
             shared_lease_path=shared_lease_path, settings=settings, configuration=configuration,
             retained_sec_filing=retained_sec_filing,
             retained_kis_opening=retained_kis_opening,
         )
+        if not live_report or result.get('status') != 'COMPLETE' or result.get('investor_report') is None:
+            return result
+        # Only a freeze completed by this invocation can enter live delivery.
+        try:
+            manifest, _, _ = _completed_manifest(plain_path(preview_root), opening, market, window.opening_session)
+            notifier = scheduled_report_notifier(configuration, expected_fingerprint=fingerprint)
+            remaining = (window.delivery_end - clock()).total_seconds()
+            if remaining <= 0:
+                return dict(result, report_delivery=dict(status='OPENING_DELIVERY_WINDOW_CLOSED',
+                                                        normal_messages_sent=False))
+            async with asyncio.timeout(remaining):
+                live = await deliver_preopen(**(delivery_scope | dict(recipient_fingerprint=fingerprint)),
+                    messages=manifest['messages'], metadata=manifest['metadata'],
+                    dry_run=False, live_authorized=True, notifier=notifier)
+        except Exception as exc:
+            failure = dict(status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY', error_type=type(exc).__name__,
+                           normal_messages_sent=None)
+            durable_json(opening / 'report-delivery-failure.json', failure, exclusive=True)
+            return dict(result, report_delivery=failure)
+        return dict(result, report_delivery={k: live[k] for k in (
+            'status', 'normal_messages_sent', 'physical_count', 'completed_parts', 'uncertain_parts', 'manifest_path',
+        ) if k in live})
 
 
 def _supplement_runtime(config, settings, plan, clock):

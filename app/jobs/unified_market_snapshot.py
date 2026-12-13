@@ -25,6 +25,7 @@ from app.services.production_model_selection import ModelSelectionConfiguration
 from app.services.configured_regular_backfill import (
     uses_regular_source, uses_regular_us_backfill, regular_night_run_root,
 )
+from app.services.scheduled_report_delivery import LIVE_REPORT_SEND, scheduled_report_destination, scheduled_report_notifier
 from app.services.unified_market_run import KST, RunConfiguration, UnifiedMarketRun
 from app.services.unified_run_artifacts import SECRET_KEY
 from app.services.unified_snapshot_contract import ContractModel, digest
@@ -147,7 +148,7 @@ class LocalScheduleConfiguration(ContractModel):
     """Operator-managed local settings, not a signed grant or serialized Owner."""
     basis: Literal['LOCAL_OPERATOR_SCHEDULED_NO_SEND'] = LOCAL_BASIS
     enabled: bool = Field(default=False, strict=True)
-    mode: Literal['LIVE_NO_SEND'] = 'LIVE_NO_SEND'
+    mode: Literal['LIVE_NO_SEND', 'LIVE_REPORT_SEND'] = 'LIVE_NO_SEND'
     market: Literal['us', 'kr']
     code_commit: str = Field(pattern=r'^[a-f0-9]{40}$')
     run_root: str
@@ -173,6 +174,9 @@ class LocalScheduleConfiguration(ContractModel):
 
     @model_validator(mode='after')
     def us_optional_settings(self):
+        if self.mode == LIVE_REPORT_SEND and (self.one_shot is not None
+                or self.analysis_topology != 'INTEGRATED_ANALYSIS_V1'):
+            raise ValueError('local_live_report_requires_natural_integrated_schedule')
         if (self.analysis_topology is None) != (self.execution_profile is None):
             raise ValueError('local_explicit_analysis_profile_and_topology_required')
         if self.execution_profile is not None:
@@ -804,10 +808,14 @@ async def _deliver_completed_local_report(directory, *, market, session, notifie
         settings = notifier.settings
         verify_production_delivery_authority(settings)
         fingerprint = destination_fingerprint(recipient=settings.telegram_chat_id, token=settings.telegram_bot_token)
+        if (intent.get('report_delivery_mode') != LIVE_REPORT_SEND
+                or intent.get('report_destination_fingerprint') != fingerprint):
+            raise ValueError('regular_report_live_intent_or_destination_mismatch')
     delivery = ProductionDelivery(root=plain_path(directory / 'report-delivery'), fingerprint=fingerprint,
         dry_run=dry_run, live_authorized=not dry_run, notifier=notifier)
     return await delivery.deliver_report(run_id=generation, generation_id=generation,
-        bundle_root=cycle / 'render' / 'investor-report', receipt=receipt, canonical_messages=messages)
+        bundle_root=cycle / 'render' / 'investor-report', receipt=receipt, canonical_messages=messages,
+        single_brief=not dry_run)
 
 
 async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=None):
@@ -818,6 +826,9 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
     config = read_local_configuration(configuration, market)
     if not config.enabled:
         return dict(status='DISABLED', basis=LOCAL_BASIS, normal_messages_sent=False)
+    live_report = config.mode == LIVE_REPORT_SEND
+    if live_report and (one_shot_tag is not None or now is not None):
+        raise ValueError('local_live_report_requires_natural_integrated_schedule')
     max_models = _local_model_cap(config, one_shot_tag)
     now = now or datetime.now(KST)
     if now.utcoffset() is None:
@@ -864,6 +875,7 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
         # Any interrupted/failed attempt is consumed, not a retry invitation.
         if any((directory/name).exists() for name in ('intent.json', 'terminal.json', 'campaign.jsonl', 'STOP')):
             return dict(status='NO_RUN', reason='SESSION_ALREADY_CONSUMED', normal_messages_sent=False)
+        fingerprint = scheduled_report_destination(config)[1] if live_report else None
         registered_subjects = None
         if getattr(config,'all_stage_timeout_retry',False):
             registered_subjects = _local_monitoring_subjects(config)
@@ -922,6 +934,8 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                     if getattr(config,'core_timeout_retry_mode',None) else 'CURRENT_ROSTER_UPPER_BOUND_THEN_TWICE_ACTUAL_PLAN'))
                if registered_subjects is not None else {}),
             normal_messages_sent=False,
+            **(dict(report_delivery_mode=LIVE_REPORT_SEND, report_destination_fingerprint=fingerprint)
+               if live_report else {}),
             **(dict(us_night_policy=config.us_night_policy)
                if config.us_night_policy != 'ORIGINAL_CURRENT_PROBE_ONLY' else {}),
             **(dict(one_shot_tag=one_shot_tag,one_shot_date=local_date) if one_shot_tag else {})), exclusive=True)
@@ -938,17 +952,27 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                 error_type=type(exc).__name__, normal_messages_sent=False), exclusive=True)
             raise
         durable_json(directory/'terminal.json', result, exclusive=True)
-        # Keep transmission outside the analysis failure/STOP boundary. The
-        # installed LIVE_NO_SEND schedule never supplies a Telegram notifier.
-        from app.services.research_no_send_run import TERMINAL
-        if one_shot_tag is None and result.get('status') == TERMINAL and result.get('investor_report') is not None:
-            try:
-                await _deliver_completed_local_report(directory, market=market, session=session.isoformat())
-            except Exception as exc:
-                durable_json(directory/'report-delivery-failure.json', dict(
-                    status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY', error_type=type(exc).__name__,
-                    normal_messages_sent=False), exclusive=True)
-        return result
+    # Transmitting never owns the Source/model lease or mutates the analysis terminal.
+    from app.services.research_no_send_run import TERMINAL
+    if one_shot_tag is None and result.get('status') == TERMINAL and result.get('investor_report') is not None:
+        try:
+            notifier = scheduled_report_notifier(config, expected_fingerprint=fingerprint) if live_report else None
+            delivery = await _deliver_completed_local_report(directory, market=market, session=session.isoformat(),
+                                                            notifier=notifier)
+        except Exception as exc:
+            failure = dict(status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY', error_type=type(exc).__name__,
+                           normal_messages_sent=None if live_report else False)
+            durable_json(directory/'report-delivery-failure.json', failure, exclusive=True)
+            if live_report:
+                return dict(result, report_delivery=failure)
+        else:
+            if live_report:
+                return dict(result, report_delivery=dict(status='COMPLETE', normal_messages_sent=True,
+                                                        physical_count=delivery['physical_count']))
+    elif live_report:
+        return dict(result, report_delivery=dict(status='REPORT_DELIVERY_NOT_ELIGIBLE',
+                                                normal_messages_sent=False))
+    return result
 
 
 class UnqualifiedAdapter:
@@ -1124,7 +1148,8 @@ async def main():
             if not args.configuration or args.market == 'all':
                 raise ValueError('local_schedule_one_market_configuration_required')
             result = await run_local_scheduled(args.configuration, args.market, one_shot_tag=args.one_shot_tag)
-            print(json.dumps({k:result[k] for k in ('status', 'reason', 'normal_messages_sent') if k in result}))
+            print(json.dumps({k:result[k] for k in ('status', 'reason', 'normal_messages_sent', 'report_delivery')
+                              if k in result}))
             return
         except Exception as exc:
             print(json.dumps(dict(status='STOPPED_NO_SEND', error_type=type(exc).__name__, normal_messages_sent=False)))

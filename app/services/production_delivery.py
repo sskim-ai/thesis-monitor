@@ -68,7 +68,8 @@ class ProductionDelivery:
         return await self._deliver_items(run_id=run_id, generation_id=generation_id,
             items=[dict(m, content_sha256=digest(m['text'])) for m in messages], send=send)
 
-    async def deliver_report(self, *, run_id, generation_id, bundle_root, receipt, canonical_messages):
+    async def deliver_report(self, *, run_id, generation_id, bundle_root, receipt, canonical_messages,
+                             single_brief=False):
         """Use the existing journal for brief parts plus one HTML document.
 
         No caller's send authorization or NO_SEND policy is changed. Each
@@ -78,6 +79,8 @@ class ProductionDelivery:
 
         items = report_delivery_plan(bundle_root=bundle_root, receipt=receipt,
             canonical_messages=canonical_messages, generation_id=generation_id)
+        if single_brief and [item['kind'] for item in items] != ['text', 'document']:
+            raise ValueError('report_delivery_requires_one_brief_and_one_document')
         notifier = None
         if not self.dry_run:
             notifier = copy(self.notifier)
