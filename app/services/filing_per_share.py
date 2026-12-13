@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 from app.services.bounded_financial_projection import _raw, sec_base
 from app.services.official_security_identity_service import (
+    _exchange_code,
     is_direct_common_stock_title,
     is_direct_ordinary_share_title,
 )
@@ -30,6 +31,7 @@ _SUPPLEMENT = {'NetIncomeLossAvailableToCommonStockholdersBasic',
                'WeightedAverageNumberOfSharesOutstandingBasic', 'PreferredStockSharesOutstanding'}
 _BOOK = {'StockholdersEquity': 'common_equity', 'CommonStockSharesOutstanding': 'common_shares_outstanding'}
 _CLASS = re.compile(r'\b(?:common stock|capital stock|ordinary shares)\b', re.I)
+_PRIMARY_CLASS_SHARES = 'PRIMARY_INLINE_DIRECT_LISTED_CLASS_SHARES'
 
 
 def empty_method(reason):
@@ -73,7 +75,7 @@ def _document(raw, issuer):
         prefix, _, local = (q or '').partition(':')
         return namespace.get(prefix, ''), local
 
-    contexts = {}
+    contexts, instant_contexts = {}, set()
     for ctx in root.iter(_XBRL+'context'):
         key = ctx.get('id')
         entity = ctx.find('./'+_XBRL+'entity/'+_XBRL+'identifier')
@@ -92,6 +94,8 @@ def _document(raw, issuer):
         value = (period.findtext(_XBRL+'startDate'), period.findtext(_XBRL+'endDate') or
                  period.findtext(_XBRL+'instant'), dims, complex_context)
         contexts[key] = value if key not in contexts else None
+        if len(period) == 1 and _date(period.findtext(_XBRL+'instant')):
+            instant_contexts.add(key)
 
     def measure(q):
         uri, key = name(q)
@@ -125,7 +129,7 @@ def _document(raw, issuer):
             eps_income_cells.update(id(n) for n in tr.iter(_IX+'nonFraction'))
     listings = defaultdict(dict)
     amounts = defaultdict(list)
-    for node in root.iter():
+    for ordinal, node in enumerate(root.iter()):
         if node.tag not in (_IX+'nonFraction', _IX+'nonNumeric'):
             continue
         uri, concept = name(node.get('name'))
@@ -134,7 +138,7 @@ def _document(raw, issuer):
         if not ctx or ctx[3]:
             continue
         if (_EDGAR.fullmatch(uri) and node.tag == _IX+'nonNumeric' and
-                concept in ('TradingSymbol', 'Security12bTitle')):
+                concept in ('TradingSymbol', 'Security12bTitle', 'SecurityExchangeName')):
             literal = ' '.join(''.join(node.itertext()).split())
             if listings[key].get(concept, literal) != literal:
                 literal = ''
@@ -162,7 +166,9 @@ def _document(raw, issuer):
             continue
         amount = Decimal(node.get('sign','')+value.replace(',','')).scaleb(scale)
         amounts[(concept, ctx[0],ctx[1],unit)].append(dict(value=amount, dims=ctx[2], context_id=key,
-                    cell=node.get('id'), decimals=node.get('decimals'), eps_note_income=id(node) in eps_income_cells))
+                    cell=node.get('id'), decimals=node.get('decimals'), eps_note_income=id(node) in eps_income_cells,
+                    ordinal=ordinal, is_instant=key in instant_contexts,
+                    dimension_qnames=[(name(axis), name(member)) for axis, member in ctx[2]]))
     return listings, contexts, amounts
 
 
@@ -185,7 +191,64 @@ def _eps_check(eps, numerator, shares):
             else 'REPORTED_EPS_AND_ATTRIBUTABLE_OPERANDS_CONFLICT')
 
 
-def _reported(raw, plan, filing, candidates):
+def _direct_share_identity(plan):
+    security = plan.get('security') or {}
+    direct = is_foreign_us_reporting_direct_share(security) or (
+        security.get('issuer_type') == 'domestic_us' and security.get('security_type') == 'common_stock'
+        and security.get('identity_provider') == 'sec_official_identity'
+        and security.get('identity_quality') in {'verified', 'full'}
+        and not any(security.get(k) for k in ('adr_identifier', 'adr_ratio', 'ordinary_share_identifier')))
+    return bool(direct and not security.get('share_class') and plan.get('identity_sha256') == digest(security)
+                and security.get('ticker') == plan['ticker']
+                and str(security.get('cik') or '').zfill(10) == str(plan['issuer']).zfill(10))
+
+
+def _primary_listed_shares(rows, *, plan, filing, equity, target, multi, primary_hash):
+    """Recognize an exact current-filing class count; do not allocate equity."""
+    if (not rows or multi or len(target) != 1 or not _direct_share_identity(plan)
+            or set(row.get('TradingSymbol') for row in equity.values()) != {plan['ticker']}):
+        return None
+    listing = equity[target[0]]
+    title = listing['Security12bTitle']
+    if not (is_direct_ordinary_share_title(title) or is_direct_common_stock_title(title)):
+        return None
+    try:
+        exchange = _exchange_code(listing.get('SecurityExchangeName', ''))
+    except ValueError:
+        return None
+    if not exchange or exchange != plan['security'].get('exchange'):
+        return None
+    title_key = re.sub(r'[^a-z0-9]', '', title.partition(',')[0].casefold())
+
+    def matches(row):
+        if not row['is_instant'] or len(row['dims']) != 1 or row['decimals'] not in {'0', 'INF'} or not row['cell']:
+            return False
+        (axis_uri, axis), (member_uri, member) = row['dimension_qnames'][0]
+        return (_GAAP.fullmatch(axis_uri)
+                and axis in {'StatementClassOfStockAxis', 'StatementEquityComponentsAxis'}
+                and member_uri.startswith(('http://', 'https://')) and member.endswith('Member')
+                and re.sub(r'[^a-z0-9]', '', member[:-6].casefold()) == title_key)
+
+    # A different class, date, context or nonidentical count is not a second
+    # operand. Only duplicate cells for the identical resolved fact collapse.
+    if (not all(matches(row) for row in rows)
+            or len({(row['value'], row['context_id'], row['dims']) for row in rows}) != 1
+            or len({row['cell'] for row in rows}) != len(rows)):
+        return None
+    original = rows[0]
+    value = original['value']
+    if not 0 < value <= 2**53 or value != value.to_integral_value():
+        return None
+    evidence = dict(metric='common_shares_outstanding', semantic='us-gaap:CommonStockSharesOutstanding',
+        value=int(value), unit='shares', role='INSTANT', period_start=None, period_end=filing['reportDate'],
+        publication_date=filing['filingDate'], accession=filing['accessionNumber'], source_kind=_PRIMARY_CLASS_SHARES,
+        context_id=original['context_id'], dimensions=list(original['dims']), title=title, listing_exchange=exchange,
+        primary_sha256=primary_hash, source_sha256=primary_hash, cell=original['cell'],
+        cells=[row['cell'] for row in rows], source_row_ordinal=original['ordinal'])
+    return dict(evidence, occurrence_id='valuation-occurrence:' + digest(evidence))
+
+
+def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False):
     listings, contexts, amounts = _document(raw, plan['issuer'])
     tick = plan['ticker']
     foreign_direct = is_foreign_us_reporting_direct_share(plan.get('security', {}))
@@ -274,6 +337,10 @@ def _reported(raw, plan, filing, candidates):
                     if not r['dims']]
             obs['zero_preferred_outstanding'] = bool(pref and {r['value'] for r in pref}=={0})
         output.append(obs)
+    if allow_primary_class_shares and (shares := _primary_listed_shares(
+            amounts.get(('CommonStockSharesOutstanding', None, filing['reportDate'], 'shares'), ()),
+            plan=plan, filing=filing, equity=equity, target=target, multi=multi, primary_hash=primary_hash)):
+        output.append(shares)
     return output, ('SECURITY_CLASS_DIMENSIONS_UNRESOLVED' if multi else
                     'MATCHING_INLINE_VALUE_UNIT_CONTEXT_REQUIRED')
 
@@ -355,12 +422,17 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
     obs=[]
     reason='MATCHING_INLINE_VALUE_UNIT_CONTEXT_REQUIRED'
     for accession, docs in doc_by_accession.items():
-        if len(docs)!=1 or not eligible.get(accession):
+        allow_primary_shares = (accession == filing['accessionNumber'] and _direct_share_identity(plan) and not any(
+            c.get('semantic') == 'us-gaap:CommonStockSharesOutstanding'
+            and c['source_occurrence'].get('end') == filing['reportDate']
+            and c['source_occurrence'].get('filed', '9999') <= cutoff for c in cs))
+        if len(docs)!=1 or not (eligible.get(accession) or allow_primary_shares):
             continue
         doc=docs[0]
         raw=_raw(Path(inputs['directory']),doc['artifact'],inputs['receipts'])
         try:
-            observations, why=_reported(raw,plan,doc['filing'],eligible[accession])
+            observations, why=_reported(raw,plan,doc['filing'],eligible[accession],
+                                         allow_primary_class_shares=allow_primary_shares)
         except ET.ParseError:
             observations, why=[], 'PRIMARY_INLINE_XBRL_UNREADABLE'
         obs.extend(observations)
