@@ -673,6 +673,8 @@ def build_report_document(messages, *, report_context=None):
             result['retained_opening_actions'] = retained_section('[오늘 할 일]')
     elif kind == 'regular':
         # No comparison until an existing verified predecessor owner supplies it.
+        if 'previous_lookup' in context:
+            result['previous_lookup'] = _copy(context['previous_lookup'])
         result['decision_changes'] = compare_previous_regular(result, context.get('previous_regular_document'),
                                                               context.get('expected_previous_completed'))
     return result

@@ -198,7 +198,8 @@ async def stage(bridge, request, directory):
         from app.services.investor_report_integration import session_report_context
 
         output['investor_report'] = write_report_bundle(directory / 'investor-report', output['messages'],
-            report_context=session_report_context(session, request, include_summary=bridge.child.include_summary))
+            report_context=session_report_context(session, request, include_summary=bridge.child.include_summary,
+                regular_run_root=getattr(bridge, 'regular_report_run_root', None)))
     else:
         raise ValueError('integrated_stage_unknown')
     result = result.model_copy(update={'output': output})

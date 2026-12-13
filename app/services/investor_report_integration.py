@@ -26,7 +26,55 @@ def _financial_contexts(source, business_contexts):
     return result
 
 
-def session_report_context(session, request, *, include_summary):
+def previous_regular_context(run_root, *, market, completed, cutoff):
+    """Read only the exact preceding scheduled COMPLETE result and its bound Source."""
+    from datetime import date, datetime
+    from app.services.investor_report_data import build_report_document
+    from app.services.market_session import preceding_exchange_session_date
+    from app.services.preopen_base import EXCHANGES, read_preopen_base
+    from app.services.preopen_roster import roster_projection
+    from app.services.research_artifact_budget import plain_path
+    from app.services.unified_snapshot_contract import digest
+
+    unavailable = dict(previous_lookup={'status': 'UNAVAILABLE'})
+    try:
+        as_of = datetime.fromisoformat(cutoff)
+        previous = preceding_exchange_session_date(EXCHANGES[market], date.fromisoformat(completed))
+        if previous is None or as_of.utcoffset() is None:
+            return unavailable
+        expected = previous.isoformat()
+        unavailable = dict(expected_previous_completed=expected, previous_lookup={
+            'status': 'UNAVAILABLE', 'expected_completed': expected, 'reason': 'EXACT_COMPLETE_REGULAR_REQUIRED'})
+        base = read_preopen_base(run_root, market, previous, allow_reference=False, as_of=as_of)
+        if (base.selected_kind != 'REGULAR' or base.selected_status != 'COMPLETE'
+                or base.session != previous or base.completed_at is None or not base.terminal['child_binding'].get('include_summary')):
+            return unavailable
+        child_path = plain_path(base.consumer_dir / 'terminal.json')
+        child = json.loads(child_path.read_bytes())
+        if any(child.get(k) != base.terminal.get(k) for k in (
+                'status', 'child_binding', 'messages', 'messages_sha256',
+                'normal_messages_sent', 'failure_notifications_sent', 'stage_receipts')):
+            return unavailable
+        snapshot = base.source_snapshot()
+        roster = roster_projection(snapshot, base.snapshot_pin)
+        security = {row['ticker']: ((row.get('preopen') or {}).get('security') or {}).get(
+                    'canonical_security_id') for row in roster['rows']}
+        report = build_report_document(base.messages, report_context=dict(
+            kind='regular', market=market, completed=expected, generation=base.generation_id))
+        report['stocks'] = [r for r in report['stocks'] if r.get('status') == 'COMPLETE'
+                            and r.get('security_id') and r['security_id'] == security.get(r['ticker'])]
+        if not report['stocks']:
+            return unavailable
+        return dict(expected_previous_completed=expected, previous_regular_document=report,
+            previous_lookup=dict(status='VERIFIED_EXACT_PREVIOUS_REGULAR', completed=expected,
+                generation=base.generation_id, source_generation=base.source_generation_id,
+                messages_sha256=base.messages_sha256, consumed_snapshot_sha256=base.snapshot_pin,
+                terminal_sha256=digest(child), eligible_securities=len(report['stocks'])))
+    except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        return unavailable
+
+
+def session_report_context(session, request, *, include_summary, regular_run_root=None):
     """Use the captured BUSINESS_CORE context, never build another request."""
     source = _source(request['snapshot'])
     contexts = {}
@@ -37,10 +85,14 @@ def session_report_context(session, request, *, include_summary):
     market_source = session.projected[session.market]
     completed = market_source['packet']['market_context']['session'][
         'latest_completed_regular_session_date']
-    return dict(kind='regular' if include_summary else 'research', market=session.market,
+    result = dict(kind='regular' if include_summary else 'research', market=session.market,
         generation=session.gen, completed=completed,
         cutoff=request['snapshot'].get('child_binding', {}).get('cutoff'),
         financial_contexts=_financial_contexts(source, contexts))
+    if include_summary and regular_run_root is not None:
+        result.update(previous_regular_context(regular_run_root, market=session.market,
+            completed=completed, cutoff=result['cutoff']))
+    return result
 
 
 def attach_stock_report_context(messages, report_context):
@@ -80,7 +132,7 @@ def attach_stock_report_context(messages, report_context):
                 row, reasons, view, financial.get('forward'))
 
 
-def preserved_report_context(record, reader):
+def preserved_report_context(record, reader, *, regular_run_root=None):
     """Read frozen context beside verified old results; no accept/reseal path."""
     snapshot, binding = record['snapshot'], record['child_binding']
     source = _source(snapshot)
@@ -110,6 +162,9 @@ def preserved_report_context(record, reader):
         rows = response.get('output', {}).get('rows', [])
         if rows:
             result['market_decision'] = deepcopy(rows[0].get('output', {}))
+    if result['kind'] == 'regular' and regular_run_root is not None:
+        result.update(previous_regular_context(regular_run_root, market=market,
+            completed=result.get('completed'), cutoff=result['cutoff']))
     return result
 
 

@@ -666,6 +666,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             return await run_registered(settings, source=source, model=model, mode='LIVE_NO_SEND',
                 record_market_terminal=True,
                 initial_code_identity=initial_code_identity,
+                regular_report_run_root=config.run_root if one_shot_tag is None else None,
                 **(dict(configured_us_one_shot=config.one_shot)
                    if market == 'us' and getattr(config, 'one_shot', None) and one_shot_tag == config.one_shot.tag else {}),
                 **(dict(routine_us_no_send_source_seconds=1800) if market == 'us' else {}))
@@ -932,7 +933,8 @@ async def run_selected(market, engine, day):
 
 async def run_registered(settings, *, source, model=None, mode='SOURCE_ONLY', clock=None,
                          manual_source_seconds=None, routine_us_no_send_source_seconds=None,
-                         record_market_terminal=False, initial_code_identity=None, configured_us_one_shot=None):
+                         record_market_terminal=False, initial_code_identity=None, configured_us_one_shot=None,
+                         regular_report_run_root=None):
     """Explicit registered cycle for manual and future scheduler callers.
 
     Callers supply the original approval/Owner/ledger and already frozen plan;
@@ -999,6 +1001,8 @@ async def run_registered(settings, *, source, model=None, mode='SOURCE_ONLY', cl
                 child.plan, model_options['b2_retry_policy'])['maximum']
         model_options.setdefault('approved_plan_sha256', child.plan.sha256)
         adapter = load_adapter(settings, child=child, clock=clock, **model_options)
+        if record_market_terminal and regular_report_run_root is not None:
+            adapter.regular_report_run_root = regular_report_run_root
         source['run_ledger'].bind_model_plan(child)
         engine = build_engine(settings, adapter, repo_commit=source['frozen']['stock_plan']['implementation_sha'],
             adapter_fingerprint=digest(child.binding()), clock=clock)

@@ -267,7 +267,8 @@ def _render_scope(record, reader, selected, original, *, display_revision=None):
     return replacements, outcomes, preserved_holders, messages, summary_status
 
 
-def render_preserved(*, origin, output_root, selected_subjects=None, display_revision=None) -> dict:
+def render_preserved(*, origin, output_root, selected_subjects=None, display_revision=None,
+                     regular_run_root=None) -> dict:
     """Re-render verified preserved results, writing only a new isolated root.
 
     Requires the opaque original handle issued by inspect_origin. Redacted ZIP
@@ -323,7 +324,7 @@ def render_preserved(*, origin, output_root, selected_subjects=None, display_rev
             record, reader, selected, original,
             **({"display_revision": display_revision} if display_revision is not None else {}))
         from app.services.investor_report_integration import attach_stock_report_context, preserved_report_context
-        report_context = preserved_report_context(record, reader)
+        report_context = preserved_report_context(record, reader, regular_run_root=regular_run_root)
         attach_stock_report_context(list(replacements.values()), report_context)
     failed = any(row["status"] in {"RENDER_FAILED_ORIGINAL_UNCHANGED", "ORIGINAL_UNISSUED_UNCHANGED"}
                  or row.get("holder_status") == "ORIGINAL_HOLDER_UNCHANGED_SEPARATE" for row in outcomes)
