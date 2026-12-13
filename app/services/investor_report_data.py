@@ -16,6 +16,12 @@ _FINANCIAL_LABELS = {
     'revenue': '매출액', 'operating_income': '영업이익', 'basic_eps': '기본 EPS',
     'diluted_eps': '희석 EPS', 'operating_cash_flow': '영업현금흐름',
     'ppe_capex_cash_outflow': '유형자산 취득 현금지출',
+    'gross_profit': '매출총이익', 'selling_general_administrative_expense': '판매비와관리비',
+    'net_income': '전체 순이익', 'owners_parent_net_income': '지배기업 소유주 귀속 순이익',
+}
+_DURATION_DISPLAY_METRICS = {
+    'operating_cashflow', 'gross_profit', 'selling_general_administrative_expense',
+    'net_income', 'owners_parent_net_income',
 }
 _REGIME_LABELS = {
     'BROAD_RISK_OFF': '시장 전반 위험 회피', 'BROAD_RISK_ON': '시장 전반 위험 선호',
@@ -242,12 +248,35 @@ def _financial_pair(metric, prior, current, *, refs, basis, unit, note='', chang
         'scope': 'REPORTED_CONTEXT_NOT_NEW_VALUATION_OR_DECISION'}
 
 
+def _display_financial_metric(metric):
+    return 'operating_cash_flow' if metric == 'operating_cashflow' else metric
+
+
+def _matches_duration_pair(proof, metric, current, prior):
+    if (proof.get('basis') != 'SAME_FILING_SAME_REPORTED_PERIOD'
+            or _display_financial_metric(proof.get('metric')) != metric
+            or proof.get('unit') != current['unit']
+            or proof.get('current_value') != current['value'] or proof.get('prior_value') != prior['value']
+            or not current.get('source_provider') or current.get('source_provider') != prior.get('source_provider')
+            or current.get('currency') != prior.get('currency')
+            or current['period_start'] <= prior['period_end']):
+        return False
+    for side, observation in (('current', current), ('prior', prior)):
+        period = _mapping(proof.get(side))
+        if (period.get('period_start') != observation['period_start']
+                or period.get('period_end') != observation['period_end']
+                or period.get('period_role') != (observation.get('period_role') or observation.get('period_type'))
+                or observation['period_start'] >= observation['period_end']):
+            return False
+    return True
+
+
 def project_financial_pairs(core_input=None, source_view=None):
     """Return only explicit reported comparisons with their original lineage.
 
-    Revenue/operating profit use the existing comparison owner. EPS/cash pairs
-    require the same document, metric, unit, statement/share scope and reported
-    period role; ambiguous pairs are omitted, not combined or recalculated.
+    Revenue/operating profit use the existing comparison owner. Observation
+    pairs keep the same filing, unit, scope and period role. Newly displayed
+    metrics must also match the already supplied same-filing duration proof.
     """
     core = _mapping(core_input); view = _mapping(source_view)
     result = []
@@ -277,12 +306,23 @@ def project_financial_pairs(core_input=None, source_view=None):
             change_pct=comparison.get('growth_pct'), note=' · '.join(cautions),
             provider=cur.get('provider') or c.get('source_provider')))
     economic = _mapping(core.get('economic_context'))
+    duration_proofs = {}
+    for item in _rows(economic.get('relationships')):
+        refs = _rows(_mapping(item).get('source_refs'))
+        if (_mapping(item).get('kind') == 'REPORTED_DURATION_COMPARISON_CONTEXT_ONLY'
+                and len(refs) == 2 and all(isinstance(ref, str) and ref for ref in refs)):
+            duration_proofs.setdefault(tuple(refs), []).append(item)
     groups = {}
     for row in _rows(economic.get('observations')):
         observation = _mapping(row.get('observation'))
-        metric = observation.get('metric')
-        if metric not in {'basic_eps', 'diluted_eps', 'operating_cash_flow', 'ppe_capex_cash_outflow'}:
+        original_metric = observation.get('metric')
+        if original_metric not in ({'basic_eps', 'diluted_eps', 'operating_cash_flow',
+                                    'ppe_capex_cash_outflow'} | _DURATION_DISPLAY_METRICS):
             continue
+        if (original_metric in _DURATION_DISPLAY_METRICS
+                and row.get('kind') != 'REPORTED_ABSOLUTE_CONTEXT_ONLY'):
+            continue
+        metric = _display_financial_metric(original_metric)
         if row.get('kind') == 'FILING_EXCERPT_CONTEXT_ONLY' or not _number(observation.get('value')):
             continue
         doc = observation.get('source_document_id') or observation.get('accession')
@@ -303,12 +343,19 @@ def project_financial_pairs(core_input=None, source_view=None):
         current, cr = pair['current'][0]; prior, pr = pair['prior'][0]
         # Period labels stay as reported; no annualization, normalization, or
         # mixing of different fiscal-week calendars is performed.
-        if current['period_end'] <= prior['period_end']:
+        if cr == pr or current['period_end'] <= prior['period_end']:
             continue
-        per_share = key[0] in {'basic_eps', 'diluted_eps'}
+        metric = key[0]
+        if any(row['metric'] in _DURATION_DISPLAY_METRICS for row in (current, prior)):
+            proofs = duration_proofs.get((cr, pr), ())
+            if len(proofs) != 1 or not _matches_duration_pair(proofs[0], metric, current, prior):
+                continue
+        per_share = metric in {'basic_eps', 'diluted_eps'}
         note = ('공시 주당 수치 · 거래 주식 가치평가 분모 적격성과 별개' if per_share
-                else '보고된 현금흐름 · 기업가치·반복이익 별도 판단')
-        result.append(_financial_pair(key[0], prior, current, refs=[cr, pr], basis=key[3], unit=key[2], note=note,
+                else '보고된 현금흐름 · 기업가치·반복이익 별도 판단'
+                if metric in {'operating_cash_flow', 'ppe_capex_cash_outflow'}
+                else '동일 공시 기간 비교 · 기업가치·반복이익 별도 판단')
+        result.append(_financial_pair(metric, prior, current, refs=[cr, pr], basis=key[3], unit=key[2], note=note,
             provider=current.get('source_provider')))
     order = {key: idx for idx, key in enumerate(_FINANCIAL_LABELS)}
     return sorted(result, key=lambda r: (order.get(r['metric'], 99), r['current']['period']['start'] or ''))
