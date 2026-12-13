@@ -1,14 +1,19 @@
 from copy import deepcopy
+from dataclasses import replace
 import json
 
 import pytest
 
 from app.services.provider_native_valuation_snapshot import (
     derive_provider_snapshots,
+    derive_forward_snapshot,
     ProviderNativeValuationSnapshot,
 )
+from app.services.current_fresh_valuation import CurrentMultiple
+from app.services.official_security_identity_service import OfficialSecurityIdentityEvidence
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.unified_run_artifacts import sha256_bytes
+from scripts.newbuyer_coverage_cells import native_cell, requirements
 from tests.rev28_native_fixtures import native_input, security
 
 
@@ -132,6 +137,61 @@ def test_us_identity_negatives(case):
         identity["official_identity"]["evidence"]["exchange"] = "NASDAQ"
         identity["official_identity_sha256"] = digest(identity["official_identity"])
     assert all(r.state == "UNAVAILABLE_SECURITY_IDENTITY" for r in derive(sec, inputs))
+
+
+def _direct_ordinary(**changes):
+    return dict(security("XYZ"), canonical_security_id="NYSE:XYZ", security_type="ordinary_shares",
+                issuer_type="foreign_us_reporting") | changes
+
+
+@pytest.mark.parametrize("cover", ["not_redundantly_supplied", "matching", "wrong_title"])
+def test_sec_admitted_direct_ordinary_share_owns_native_coverage_without_adr_conversion(cover):
+    sec = _direct_ordinary()
+    inputs = native_input(sec)
+    identity = inputs["identity_inputs"]
+    if cover == "not_redundantly_supplied":
+        identity.update(official_identity={}, official_identity_sha256=None)
+    else:
+        evidence = OfficialSecurityIdentityEvidence.from_payload(identity["official_identity"])
+        title = "Registered Shares" if cover == "matching" else "Certificates for Registered Shares"
+        evidence = replace(evidence, security_title=title,
+                           security_type=sec["security_type"], issuer_type=sec["issuer_type"])
+        payload = evidence.to_payload()
+        identity.update(official_identity=payload, official_identity_sha256=digest(payload))
+    run = "fictional-snapshot"
+    view = dict(ticker="XYZ", security_id=sec["canonical_security_id"], security_sha256=digest(sec), run_id=run)
+    rows = derive(sec, inputs) + (derive_forward_snapshot(inputs, security=sec, run_id=run),)
+    for snapshot in rows:
+        if cover == "wrong_title":
+            assert not snapshot.display_eligible
+            continue
+        assert snapshot.display_eligible and not snapshot.same_session_recomputation
+        assert snapshot.underlying_denominator_period is None
+        metric = CurrentMultiple(metric=snapshot.metric, status="QUALIFIED", native_snapshot=snapshot,
+            numerator=20, numerator_role="CURRENT_PRICE_CONTEXT_ONLY", value=snapshot.value,
+            source_method="provider_native_latest_snapshot",
+            input_hashes=(snapshot.snapshot_sha256, snapshot.raw_sha256, snapshot.source_receipt_sha256),
+            denial_reason=None, display_eligible=True)
+        [req] = [r for r in requirements(metric.metric, "ATOMIC", sec)
+                 if r["category"] == "DEPOSITARY_OR_ADR_CONVERSION"]
+        cell = native_cell(req, "XYZ", "fixture:" + metric.metric, dict(valuation_view=view, fresh_run_id=run),
+                           snapshot.model_dump(mode="json"), sec, validated_metric=metric)
+        assert cell["coverage_disposition"] == "PROVEN_APPLICABLE"
+        assert cell["qualification_reason_codes"] == ["DIRECT_SECURITY_ADMISSION_GUARD_PASSED_NO_CONVERSION_GRANTED"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"identity_quality": "inferred"}, {"identity_provider": "finnhub"},
+    {"issuer_type": "foreign_private_issuer"}, {"issuer_type": "adr"},
+    {"adr_identifier": "ADR:XYZ"}, {"cik": None}, {"canonical_security_id": "NYSE:OTHER"},
+    {"security_type": "ads"}, {"security_type": "preferred_stock"}, {"security_type": "warrant"},
+])
+def test_ordinary_label_without_verified_exact_sec_direct_listing_does_not_admit(changes):
+    sec = _direct_ordinary(**changes)
+    inputs = native_input(sec)
+    inputs["identity_inputs"].update(official_identity={}, official_identity_sha256=None)
+    assert all(not r.display_eligible for r in derive(sec, inputs) + (
+        derive_forward_snapshot(inputs, security=sec, run_id="fictional-snapshot"),))
 
 
 @pytest.mark.parametrize("case", ["old_run", "old_time", "cache", "hash", "route", "identity_hash"])
