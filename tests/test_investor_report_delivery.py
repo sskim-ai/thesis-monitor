@@ -203,8 +203,10 @@ def test_preopen_report_partial_readback_keeps_canonical_census_and_uncertain_do
         asyncio.run(deliver_preopen(**kwargs))
     assert not calls
     asyncio.run(freeze_opening(opening=report_root.parent, root=tmp_path, market='kr',
-        opening_session=day, recipient_fingerprint=digest('opening-no-send'), messages=messages,
+        opening_session=day, recipient_fingerprint=fingerprint, messages=messages,
         metadata=metadata))
+    with pytest.raises(ValueError, match='completed_report_binding'):
+        asyncio.run(deliver_preopen(**dict(kwargs, recipient_fingerprint=digest('other-destination'))))
     changed = dict(kwargs, messages=[dict(messages[0], text='changed'), *messages[1:]])
     with pytest.raises(ValueError, match='completed_report_binding'):
         asyncio.run(deliver_preopen(**changed))

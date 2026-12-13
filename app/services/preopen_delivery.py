@@ -198,6 +198,7 @@ async def deliver_preopen(
             frozen, _, _ = _completed_manifest(root, opening, scope['market'], opening_session)
             report = metadata['investor_report']
             if (report.get('kind') != 'preopen' or report.get('market') != scope['market']
+                    or frozen['scope']['destination_fingerprint'] != recipient_fingerprint
                     or frozen['metadata'] != sanitized(metadata)
                     or frozen['messages'] != render_preopen_messages(messages)):
                 raise ValueError('preopen_live_completed_report_binding_required')

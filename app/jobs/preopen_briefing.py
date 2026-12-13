@@ -78,6 +78,8 @@ async def run_preopen(
         if live_report:
             _verify_local_code_pin(configuration)
             _, fingerprint = scheduled_report_destination(configuration)
+            if recipient_fingerprint != fingerprint:
+                raise ValueError('preopen_live_freeze_destination_mismatch')
             if settings is not None:
                 settings = settings.model_copy(update={'notification_dry_run': True,
                     'unified_snapshot_live_delivery_authorized': False})
@@ -92,6 +94,8 @@ async def run_preopen(
         # Only a freeze completed by this invocation can enter live delivery.
         try:
             manifest, _, _ = _completed_manifest(plain_path(preview_root), opening, market, window.opening_session)
+            if manifest['scope']['destination_fingerprint'] != fingerprint:
+                raise ValueError('preopen_live_freeze_destination_mismatch')
             notifier = scheduled_report_notifier(configuration, expected_fingerprint=fingerprint)
             remaining = (window.delivery_end - clock()).total_seconds()
             if remaining <= 0:

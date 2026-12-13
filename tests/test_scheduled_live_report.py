@@ -161,7 +161,7 @@ def test_scheduled_live_rejects_extra_text_parts_before_first_intent(tmp_path, m
 
 
 @pytest.mark.parametrize('market', ['kr', 'us'])
-@pytest.mark.parametrize('case', ['success', 'partial', 'late', 'offline'])
+@pytest.mark.parametrize('case', ['success', 'partial', 'late', 'offline', 'wrong_destination'])
 def test_preopen_freeze_then_delivery_and_no_catch_up(tmp_path, monkeypatch, market, case):
     config_file, env = configure(tmp_path, monkeypatch, market)
     config = regular_job.read_local_configuration(config_file, market)
@@ -207,6 +207,11 @@ def test_preopen_freeze_then_delivery_and_no_catch_up(tmp_path, monkeypatch, mar
         with pytest.raises(ValueError, match='requires_natural_configured_opening'):
             asyncio.run(opening_job.run_preopen(market, **(opts | {'clock': lambda: now[0], 'collect': False})))
         assert not prepared and not calls
+        return
+    if case == 'wrong_destination':
+        with pytest.raises(ValueError, match='preopen_live_freeze_destination_mismatch'):
+            asyncio.run(opening_job.run_preopen(market, **(opts | {'recipient_fingerprint': 'f' * 64})))
+        assert not prepared and not calls and not list(root.rglob('completed.json'))
         return
     baseline = now[0]
     result = asyncio.run(opening_job.run_preopen(market, **opts))
