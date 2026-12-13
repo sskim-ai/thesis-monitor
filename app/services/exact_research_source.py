@@ -34,6 +34,30 @@ class ExactResearchSourceRefusal(ValueError):
         super().__init__(code)
 
 
+def _record_source_validation_failure(directory, error):
+    """Keep the first existing diagnostic; a write failure cannot replace STOP."""
+    try:
+        from app.services.fresh_financial_stock_owner import BusinessMandatorySourceIncomplete
+        from app.services.selected_source_preparation import SelectedSourceCoverageIncomplete
+        repo = Path(__file__).resolve().parents[2]
+        frames = [dict(file=str(Path(frame.filename).relative_to(repo)), line=frame.lineno, function=frame.name)
+                  for frame in extract_tb(error.__traceback__) if Path(frame.filename).is_relative_to(repo/'app')]
+        detail = str(error)
+        durable_json(Path(directory)/'source-validation-failure.json', dict(
+            error_type=type(error).__name__,
+            code=detail if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_:-]{1,99}', detail) else None,
+            origin=frames[-1] if frames else None,
+            **(dict(source_context=error.source_context)
+                if isinstance(error, (BusinessMandatorySourceIncomplete, SelectedSourceCoverageIncomplete)) else {})),
+            exclusive=True)
+    except Exception:
+        # Do not retry, overwrite a prior receipt, or obscure the original
+        # collection error with a diagnostic-storage or serialization error.
+        error.add_note('source_validation_diagnostic_write_failed')
+        return False
+    return True
+
+
 def _raw(pin):
     path = Path(pin['path'])
     if (not path.is_absolute() or any(p.is_symlink() for p in (path, *path.parents))
@@ -671,17 +695,7 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
                 retained_sec=retained_sec or None)
         except (ValueError, TimeoutError) as error:
             from app.services.campaign_runtime_cap import research_provider_failure
-            repo = Path(__file__).resolve().parents[2]
-            frames = [dict(file=str(Path(frame.filename).relative_to(repo)), line=frame.lineno, function=frame.name)
-                      for frame in extract_tb(error.__traceback__) if Path(frame.filename).is_relative_to(repo/'app')]
-            detail = str(error)
-            from app.services.fresh_financial_stock_owner import BusinessMandatorySourceIncomplete
-            durable_json(Path(directory)/'source-validation-failure.json', dict(
-                error_type=type(error).__name__,
-                code=detail if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_:-]{1,99}', detail) else None,
-                origin=frames[-1] if frames else None,
-                **(dict(source_context=error.source_context)
-                    if isinstance(error, BusinessMandatorySourceIncomplete) else {})), exclusive=True)
+            _record_source_validation_failure(directory, error)
             state = ledger.state()
             runtime = state['runtime']
             failures = {key: dict(provider=attempt['provider'], slot=attempt['research_logical_slot'],

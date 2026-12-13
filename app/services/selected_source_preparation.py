@@ -1,7 +1,82 @@
 """Original Coverage/FY1 -> selected canonical Owner -> existing NO-SEND child."""
 from pathlib import Path
+import re
 
 from app.services.unified_snapshot_contract import digest
+
+
+def _diagnostic_identifier(value):
+    """Keep producer identifiers, never transport text, URLs or secret fields."""
+    from app.services.unified_run_artifacts import SECRET_KEY, SECRET_VALUE
+    if (isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.:-]{0,95}', value)
+            and not SECRET_KEY.search(value) and not SECRET_VALUE.search(value)):
+        return value
+    return None
+
+
+def _diagnostic_hash(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) else None
+
+
+def _diagnostic_codes(values):
+    if not isinstance(values, (list, tuple)):
+        return []
+    return sorted({safe for value in values if (safe := _diagnostic_identifier(value)) is not None})[:6]
+
+
+class SelectedSourceCoverageIncomplete(ValueError):
+    """Expose the existing gate's bounded decisions, without granting Source use."""
+
+    code = 'selected_original_coverage_required_cells_incomplete'
+
+    def __init__(self, *, plan, result, collection_receipt_sha256, input_seal_sha256):
+        coverage = result['coverage']
+        failures, unresolved, denied, total = [], 0, 0, 0
+        for row in coverage.get('rows', ()):
+            for cell in row.get('categories', ()):
+                total += 1
+                is_unresolved = cell.get('coverage_disposition') == 'UNRESOLVED'
+                is_denied = cell.get('owner_state') == 'DENIED'
+                unresolved += is_unresolved
+                denied += is_denied
+                if not (is_unresolved or is_denied):
+                    continue
+                failures.append(dict(
+                    ticker=row.get('ticker') if isinstance(row.get('ticker'), str)
+                        and re.fullmatch(r'(?:[0-9]{6}|[A-Z][A-Z0-9.\-]{0,11})', row['ticker']) else None,
+                    metric=_diagnostic_identifier(cell.get('metric')),
+                    category=_diagnostic_identifier(cell.get('category')),
+                    coverage_disposition=cell.get('coverage_disposition')
+                        if cell.get('coverage_disposition') in {'UNRESOLVED', 'PROVEN_APPLICABLE'} else None,
+                    owner_state=cell.get('owner_state')
+                        if cell.get('owner_state') in {'UNKNOWN', 'DENIED', 'QUALIFIED'} else None,
+                    owner_contract=_diagnostic_identifier(cell.get('owner_contract')),
+                    owner_receipt_sha256=_diagnostic_hash(cell.get('owner_ref')),
+                    input_sha256=_diagnostic_hash(cell.get('input_sha256')),
+                    missing_fields=_diagnostic_codes(cell.get('missing_fields')),
+                    denial_reason_codes=_diagnostic_codes(cell.get('denial_reason_codes')),
+                ))
+        # Unresolved inputs must remain visible when many other metrics have
+        # explicit denials. Sorting makes the bounded sample stable by subject.
+        failures.sort(key=lambda item: (item['coverage_disposition'] != 'UNRESOLVED',
+            item['ticker'] or '', item['metric'] or '', item['category'] or '',
+            item['owner_receipt_sha256'] or '', str(item)))
+        subjects = sorted({str(t) for t in plan.subjects})
+        self.source_context = dict(
+            stage='PRE_MODEL_COVERAGE', market=plan.market,
+            generation_id=_diagnostic_identifier(plan.generation_id),
+            subjects=[t for t in subjects[:20] if re.fullmatch(r'(?:[0-9]{6}|[A-Z][A-Z0-9.\-]{0,11})', t)],
+            subjects_total=len(subjects), subjects_omitted=max(0, len(subjects)-20),
+            source_plan_sha256=_diagnostic_hash(plan.plan_sha256),
+            collection_receipt_sha256=_diagnostic_hash(collection_receipt_sha256),
+            coverage_input_sha256=_diagnostic_hash(input_seal_sha256),
+            coverage_receipt_sha256=_diagnostic_hash(coverage.get('receipt_sha256')),
+            coverage_complete=coverage.get('coverage_complete') is True,
+            census_present=result.get('census') is not None,
+            total_cells=total, unresolved_cells=unresolved, denied_cells=denied,
+            cells=failures[:32], cells_omitted=max(0, len(failures)-32),
+        )
+        super().__init__(self.code)
 
 
 def coverage_and_forward(*,root,frozen,whole,collection_seal_sha256,kis_plan=None,kis_view=None,business_projections=None):
@@ -55,7 +130,8 @@ def coverage_and_forward(*,root,frozen,whole,collection_seal_sha256,kis_plan=Non
     result=compose(owners,subjects=list(plan.subjects),generations={t:plan.generation_id for t in plan.subjects},
         input_seal=seal,input_seal_sha256=seal['receipt_sha256'],semantics_version=SEMANTICS)
     if not result['coverage']['coverage_complete'] or result['census'] is None:
-        raise ValueError('selected_original_coverage_required_cells_incomplete')
+        raise SelectedSourceCoverageIncomplete(plan=plan, result=result,
+            collection_receipt_sha256=collection_seal_sha256, input_seal_sha256=seal['receipt_sha256'])
     if result['contexts']!=contexts:raise ValueError('selected_forward_coverage_context_drift')
     return result,forward
 

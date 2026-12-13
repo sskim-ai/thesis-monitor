@@ -393,6 +393,7 @@ def _identity(*, inputs, security, body, run_id, provider, metric_receipt):
         direct_ordinary = (
             kind == "ordinary_shares"
             and is_foreign_us_reporting_direct_share(security)
+            and security.get("adr_ratio") is None
             and isinstance(cik, str) and len(cik) == 10 and cik.isascii() and cik.isdigit()
             and security.get("canonical_security_id") == f"{_exchange(security.get('exchange'))}:{ticker}"
         )

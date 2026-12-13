@@ -305,7 +305,7 @@ def _dart_cash_flow_context(plan, acquisition, directory, receipts, *, availabil
 
 
 def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_analysis_fields=False,
-                        original_projection_sha256=None):
+                        original_projection_sha256=None, projection_fields=()):
     fields, denied = [], []
     payload = json.loads(raw)
     if str(payload.get('cik', '')).lstrip('0') != plan['issuer'].lstrip('0'):
@@ -382,6 +382,12 @@ def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_anal
             field_builder=field_record, projection_sha256=original_projection_sha256)
         fields.extend(per_share)
         denied.extend(per_share_denied)
+        from app.services.reported_earnings_context import sec_duration_context
+        duration_fields, duration_denied = sec_duration_context(plan, filing, payload, raw_sha,
+            field_builder=field_record, existing_fields=fields, projection_fields=projection_fields,
+            projection_sha256=original_projection_sha256)
+        fields.extend(duration_fields)
+        denied.extend(duration_denied)
     return fields, denied
 
 
@@ -429,7 +435,8 @@ def reported_context_fields(plan, acquisition, directory, receipts, *, expected_
                 field_builder=field_record, projection_sha256=digest(actual))
         else:
             fields, denied = _sec_context_fields(plan, filing, raw, extended_sec_fields,
-                business_analysis_fields=business_analysis_fields, original_projection_sha256=digest(actual))
+                business_analysis_fields=business_analysis_fields, original_projection_sha256=digest(actual),
+                projection_fields=actual.get('fields', ()))
     elif plan['provider'] == 'opendart':
         from app.services.opendart_financial_recovery_service import FieldSpec, select_basis_occurrence
         document = _dart_cfs_document(plan, filing, acquisition, directory, receipts)

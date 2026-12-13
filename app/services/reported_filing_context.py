@@ -16,6 +16,8 @@ from app.services.unified_snapshot_contract import digest
 # Select whole sentences about operating drivers. Rankings are by economic topic,
 # shared across issuers. Keep quotations verbatim apart from layout whitespace.
 _TOPICS = {
+    'acquisition_timing': r'\b(?:completed|closed|consummated)\b.{0,180}\b(?:acquisition|merger|business combination)\b|\b(?:acquisition|merger|business combination)\b.{0,180}\b(?:completed|closed|consummated)\b',
+    'consolidation_scope': r'\b(?:statements?|results?|revenues?|sales|income)\b.{0,180}\b(?:include[sd]?|incorporate[sd]?|consolidat\w*)\b.{0,160}\b(?:from|since|following|after)\b.{0,100}\b(?:acquisition|merger|closing|date)\b',
     'mix': r'\b(?:accounted for|represented|contributed|was|were)\b.{0,60}% (?:and .{0,20}% )?of .{0,40}(?:revenue|sales)',
     'operations': r'\b(?:revenues?|sales|profit(?:ability)?|margin|pricing|utilization|volumes?|shipments?)\b',
     'investment': r'\b(?:capacit(?:y|ies)|capital expenditures?|production|manufacturing|facilit(?:y|ies)|construction)\b',
@@ -45,6 +47,10 @@ _FORM_INSTRUCTION = re.compile(
     r'\b(?:section|part|item|schedule)\s+(?:[ivxlcdm]+|[a-z]|\d+[a-z]?)\s+'
     r'(?:must|should|shall)\s+(?:also\s+)?be\s+(?:completed|filled (?:in|out))\b'
     r'|\b(?:participant|grantee)\s+(?:shall|will)\s+have no rights? by reason of\b', re.I)
+_PRO_FORMA = re.compile(r'\bpro[ -]forma\b|\bas if\b.{0,100}\b(?:acquir\w*|acquisition|merger|combined)\b', re.I)
+_PENDING_ACQUISITION = re.compile(
+    r'\bnot\s+(?:(?:been|yet)\s+){0,2}(?:completed|closed|consummated)\b'
+    r'|\bsubject to\b.{0,70}\bclosing conditions?\b', re.I)
 _METRICS = {
     'RevenueFromContractWithCustomerExcludingAssessedTax': 'segment_revenue',
     'Revenues': 'segment_revenue', 'Revenue': 'segment_revenue',
@@ -56,6 +62,7 @@ _MAX_EXCERPT_BYTES = 24 * 1024
 _MAX_PASSAGE_CHARS = 2400
 _MAX_FILING_AMOUNTS = 8
 _COVERAGE_TOPICS = (
+    'acquisition_timing', 'consolidation_scope',
     'asset_remeasurement', 'company_adjusted_earnings', 'reported_operating_result',
     'primary_revenue', 'revenue_total', 'incident_definition', 'incident_impact',
     'loss_recognition', 'cash_payment', 'operating_cost_drivers', 'customer_activity',
@@ -145,15 +152,18 @@ class _FilingDocument(InlineDocument):
                     or re.search(r'\b(?:[A-Z]\.){2,}$|\b(?:Inc|Corp|Ltd)\.$', sentence)):
                 continue
             topics = [key for key, regex in _TOPIC_WORDS.items() if regex.search(sentence)]
-            if not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence) or _REPORTED.search(sentence)):
+            if not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence) or _REPORTED.search(sentence)
+                    or set(topics) & {'acquisition_timing', 'consolidation_scope'}):
                 continue
             outlook = bool(_PLAN.search(sentence) or _FUTURE_ALLOCATION.search(sentence))
-            if outlook:
+            if _PRO_FORMA.search(sentence) and set(topics) & {'acquisition_timing', 'consolidation_scope'}:
+                kind = 'MANAGEMENT_OUTLOOK_OR_ESTIMATE'
+            elif outlook:
                 kind = 'MANAGEMENT_OUTLOOK_OR_ESTIMATE'
             elif _EXPLANATION.search(sentence):
                 kind = 'MANAGEMENT_EXPLANATION'
             elif re.search(r'\b(?:increased|decreased|grew|declined|rose|fell|delivered|completed|accounted for|'
-                           r'achieved|entered into|executed|began|commenced|generated|represented|recognized|accrued|'
+                           r'closed|consummated|achieved|entered into|executed|began|commenced|generated|represented|recognized|accrued|'
                            r'recorded|paid|unpaid|received approval|became aware|was|were)\b', sentence, re.I):
                 kind = 'COMPANY_REPORTED_OBSERVATION'
             else:
@@ -380,6 +390,10 @@ def extract_filing(plan, filing, filename, raw):
             selection_version='FILING_EVIDENCE_COVERAGE_V2', evidence_topics=topics,
             excerpt_format='SOURCE_PASSAGE', numeric_authority='CONTEXT_ONLY_NOT_REGISTERED')
         row.update(metadata)
+        if _PRO_FORMA.search(sentence) and set(topics) & {'acquisition_timing', 'consolidation_scope'}:
+            row['reported_scope'] = 'HYPOTHETICAL_PRO_FORMA_NOT_AS_REPORTED'
+        elif _PENDING_ACQUISITION.search(sentence) and set(topics) & {'acquisition_timing', 'consolidation_scope'}:
+            row['reported_scope'] = 'PENDING_OR_CONDITIONAL_TRANSACTION'
         texts.append((score, topics, row))
     return texts, _segment_fields(parser, plan, filing, sha, filename)
 
@@ -558,6 +572,9 @@ def select_observations(texts, fields):
         score, _, row = item
         text = row['excerpt']
         preferred = {
+            'acquisition_timing': r'\b(?:completed|closed|consummated)\b.{0,100}\b(?:acquisition|merger)\b',
+            'consolidation_scope': r'\bfrom (?:the )?date (?:of|that)\b|\bsince (?:the )?(?:acquisition|closing)\b',
+            'cash': r'\b(?:cash (?:used|provided) (?:for|by|in) operating|cash flows? from operating|operating cash (?:inflow|outflow)|net cash (?:used in|provided by) operating)\b',
             'asset_remeasurement': r'^(?:Gain|Loss)(?:s|es)? on digital assets\b',
             'company_adjusted_earnings': r'\b(?:we define|defined as|reconciliation)\b',
             'incident_definition': r'\b(?:became aware|unauthorized access)\b',

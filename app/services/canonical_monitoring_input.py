@@ -411,9 +411,19 @@ def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
 
     from app.services.sec_per_share_business_context import verified_fields as verified_per_share_fields
     per_share_refs = {row['normalized_hash'] for row in verified_per_share_fields(view, stock)}
+    from app.services.reported_earnings_context import verified_sec_duration_comparatives
+    duration_refs = {row['normalized_hash'] for row in verified_sec_duration_comparatives(view, stock)}
 
     def admit_absolute(row):
         ref = row['normalized_hash']
+        if row.get('reported_duration_comparison'):
+            if ref not in duration_refs:
+                exclusions[ref] = 'SEC_DURATION_OWN_CONTEXT_UNBOUND'
+            elif not _pass_a_filing_dates(row, row.get('period_end'), window):
+                exclusions[ref] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
+            else:
+                return True
+            return False
         if row.get('per_share_context'):
             if ref not in per_share_refs:
                 exclusions[ref] = 'SEC_PER_SHARE_OWN_CONTEXT_UNBOUND'
@@ -556,7 +566,8 @@ def filing_observations(view):
             else:
                 keys = ('source_document_id','document','document_type','report_end','classification','excerpt')
                 keys += tuple(k for k in ('evidence_topics','excerpt_format','numeric_authority','table_headers',
-                    'table_row','table_preceding_context','coverage','selection_version','table_occurrence') if k in source)
+                    'table_row','table_preceding_context','coverage','selection_version','table_occurrence',
+                    'reported_scope') if k in source)
         else:
             as_of = source['period_end']
             registry = item.get('numeric_registry_entry') or {}
@@ -655,6 +666,7 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
     from app.services.new_buyer_base_contract import number
     from app.services.unified_snapshot_contract import digest
     from app.services.sec_per_share_business_context import verified_fields as verified_per_share_fields
+    from app.services.reported_earnings_context import verified_sec_duration_comparatives
 
     owner = view.get('selected_financial_owner') or {}
     projection = view.get('projection') or {}
@@ -666,18 +678,21 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
     compared_metrics = {f.get('fields', {}).get('metric') for f in stock.get('fact_catalog', ())
                         if f.get('fact_type') == 'earnings_comparison'}
     context_metrics = {'revenue','operating_income','net_income','owners_parent_net_income',
+        'gross_profit','selling_general_administrative_expense',
         'operating_cash_flow','operating_cashflow','assets','liabilities','equity',
         'stockholders_equity','noncontrolling_interest','cash_and_cash_equivalents',
         'debt_including_current','interest_bearing_debt_total','inventory',
         'ppe_capex_cash_outflow','ocf_less_ppe_capex','basic_eps','diluted_eps','diluted_shares',
         'weighted_average_basic_shares','weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
     verified_per_share = {row['normalized_hash']: row for row in verified_per_share_fields(view, stock)}
+    verified_duration = {row['normalized_hash']: row for row in verified_sec_duration_comparatives(view, stock)}
     fields = [row for row in (*projection.get('fields', ()), *stock.get('reported_absolute_context_fields', ()))
               if row.get('ticker') == view['ticker']
               and row.get('canonical_security_id') == (view.get('valuation_view') or {}).get('security_id')
               and row.get('context_eligible') is True and not row.get('quality_errors')
               and row.get('source_use') == 'ABSOLUTE_CONTEXT_ELIGIBLE'
               and (not row.get('per_share_context') or row.get('normalized_hash') in verified_per_share)
+              and (not row.get('reported_duration_comparison') or row.get('normalized_hash') in verified_duration)
               and row.get('metric') in context_metrics - compared_metrics - set(reconciled_metrics)
               and number(row.get('value')) is not None and row.get('normalized_hash')
               and (admits is None or admits(row))]
@@ -707,6 +722,8 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
     selected.update(ref for ref, row in verified_per_share.items()
                     if ref in by_ref and row['current_prior_role'] == 'comparative'
                     and row['per_share_context']['receipt_sha256'] in own_pairs)
+    selected.update(ref for ref, row in verified_duration.items()
+                    if ref in by_ref and row['reported_duration_comparison']['current_ref'] in selected)
     for ref in sorted(selected):
         row = by_ref[ref]
         if ref != digest({k:v for k,v in row.items() if k != 'normalized_hash'}):
@@ -723,6 +740,8 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
             proof = row['per_share_context']
             observation['reported_per_share_context'] = {k: deepcopy(proof[k]) for k in
                 ('contract','receipt_sha256','comparison_status','comparison','share_class_basis','split_adjustment_basis')}
+        if row.get('reported_duration_comparison'):
+            observation['reported_duration_comparison'] = deepcopy(row['reported_duration_comparison'])
         result.append((row, dict(ref_id=ref, as_of=row.get('period_end'),
             kind='REPORTED_ABSOLUTE_CONTEXT_ONLY',
             observation=observation)))
@@ -858,6 +877,17 @@ def economic_context(view, context, classification, *, original_rows=None,
     # A margin relationship uses two matched original periods, not a new
     # independent bullish/bearish vote. No denominator or period substitution.
     relations = cash_flow_relations
+    observed_by_ref = {row['ref_id']: row for row in observed}
+    for row in observed:
+        prior = row.get('observation', {})
+        pair = prior.get('reported_duration_comparison')
+        if not pair or pair['current_ref'] not in observed_by_ref:
+            continue
+        current = observed_by_ref[pair['current_ref']]['observation']
+        relations.append(dict(kind='REPORTED_DURATION_COMPARISON_CONTEXT_ONLY', metric=prior['metric'],
+            current_value=current['value'], prior_value=prior['value'], unit=prior['unit'],
+            source_refs=[pair['current_ref'], row['ref_id']], **deepcopy(pair['comparison']),
+            scope='SAME_FILING_CONTEXT_NOT_INDEPENDENT_DIRECTION_OR_VALUATION'))
     per_share_groups = {}
     for observation in observed:
         item = observation['observation']
