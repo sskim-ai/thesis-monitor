@@ -10,7 +10,7 @@ import httpx
 from pydantic import Field, model_validator
 
 from app.services.bounded_financial_acquisition import (
-    dart_selection, exhibit_selection, sec_base, sec_selection,
+    dart_selection, exhibit_selection, sec_base, sec_selection, sec_ttm_selection,
 )
 from app.services.dart_report_artifact import eligible_report_filing
 from app.services.unified_run_artifacts import sha256_bytes
@@ -22,7 +22,7 @@ class SlotNotSelected(ValueError):
 
 
 class ResponseBinding(ContractModel):
-    kind: Literal['KIWOOM_CONTINUATION', 'KIWOOM_US_EXCHANGE', 'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT',
+    kind: Literal['KIWOOM_CONTINUATION', 'KIWOOM_US_EXCHANGE', 'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT', 'SEC_TTM_PRIMARY',
                   'DART_NEXT_PAGE', 'DART_STATEMENT', 'DART_REPORT']
     parents: tuple[str, ...] = Field(min_length=1, max_length=3)
     policy_json: str
@@ -38,7 +38,8 @@ class ResponseBinding(ContractModel):
             raise ValueError('binding_policy_identity_mismatch')
         if len(set(self.parents)) != len(self.parents):
             raise ValueError('binding_parent_duplicate')
-        expected = 3 if self.kind in {'SEC_EXHIBIT', 'KIWOOM_US_EXCHANGE'} else 2 if self.kind in {'DART_STATEMENT', 'DART_REPORT'} else 1
+        expected = 3 if self.kind in {'SEC_EXHIBIT', 'KIWOOM_US_EXCHANGE'} else 2 if self.kind in {
+            'DART_STATEMENT', 'DART_REPORT', 'SEC_TTM_PRIMARY'} else 1
         if len(self.parents) != expected:
             raise ValueError('binding_parent_count')
         if (self.kind == 'DART_STATEMENT') != (self.basis is not None):
@@ -62,7 +63,8 @@ class ResponseBinding(ContractModel):
                 exact_financial_owner=bool(policy.get('financial_owner_policy')),
                 dart_business_report=policy.get('dart_business_report', False),
                 fpi_nomination=policy.get('fpi_nomination'),
-                maximum_retries_per_request=policy.get('maximum_retries_per_request', 2))
+                maximum_retries_per_request=policy.get('maximum_retries_per_request', 2),
+                sec_ttm_accessions=policy.get('sec_ttm_accessions', ()))
             if rebuilt != policy:
                 raise ValueError('binding_not_existing_financial_policy')
             market = 'us' if self.kind.startswith('SEC_') else 'kr'
@@ -70,7 +72,9 @@ class ResponseBinding(ContractModel):
                 raise ValueError('binding_policy_market')
             if self.kind == 'DART_REPORT' and (not policy.get('dart_business_report') or self.selection_ordinal != 1):
                 raise ValueError('binding_requires_current_dart_report_plan')
-            if self.selection_ordinal > policy['limits']['current'] + policy['limits']['prior']:
+            budget = (len(policy.get('sec_ttm_accessions', ())) if self.kind == 'SEC_TTM_PRIMARY'
+                      else policy['limits']['current'] + policy['limits']['prior'])
+            if self.selection_ordinal > budget:
                 raise ValueError('binding_selection_budget')
             if self.kind == 'SEC_EXHIBIT' and self.item_ordinal > policy['limits']['linked_exhibits']:
                 raise ValueError('binding_exhibit_budget')
@@ -83,6 +87,7 @@ def binding_owner_hash():
              'app/services/bounded_financial_acquisition.py',
              'app/services/dart_report_artifact.py',
              'app/services/sec_current_financial_candidates.py',
+             'app/services/sec_ttm_primary_selection.py',
              'app/services/fpi_filing_document_graph.py',
              'app/services/sec_logical_cell_reference.py',
              'app/services/sec_financial_snapshot_service.py',
@@ -171,14 +176,22 @@ def resolve_response_binding(template, binding, parents):
     elif binding.kind.startswith('SEC_'):
         if sources[0]['status'] != 'PASS':
             raise ValueError('binding_parent_not_successful')
-        filings = sec_selection(json.loads(sources[0]['raw']), policy)
+        discovery = json.loads(sources[0]['raw'])
+        filings = sec_selection(discovery, policy)
+        if binding.kind == 'SEC_TTM_PRIMARY':
+            facts = sources[1]
+            if facts['request']['url'] != f'https://data.sec.gov/api/xbrl/companyfacts/CIK{policy["issuer"]}.json':
+                raise ValueError('binding_ttm_companyfacts_parent')
+            if facts['status'] != 'PASS':
+                raise SlotNotSelected('NO_TTM_COMPANYFACTS_PARENT')
+            filings = sec_ttm_selection(discovery, json.loads(facts['raw']), policy, filings)
         if binding.selection_ordinal > len(filings):
             raise SlotNotSelected('NO_SELECTED_FILING')
         if any(s['status'] != 'PASS' for s in sources):
             raise ValueError('binding_parent_not_successful')
         selected = filings[binding.selection_ordinal - 1]
         base = sec_base(policy, selected)
-        if binding.kind == 'SEC_PRIMARY':
+        if binding.kind in {'SEC_PRIMARY', 'SEC_TTM_PRIMARY'}:
             request['url'] = base + selected['primaryDocument']
         elif binding.kind == 'SEC_INDEX':
             request['url'] = base + 'index.json'

@@ -28,7 +28,7 @@ def verify_retained_sec_document(descriptor, wire, filing, proof, raw, *, frozen
     """Validate an old 200 without replacing either generation's clock."""
     binding = descriptor.response_binding
     if (descriptor.provider != 'sec_edgar' or descriptor.market != 'us' or binding is None
-            or binding.kind not in {'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT'}
+            or binding.kind not in {'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT', 'SEC_TTM_PRIMARY'}
             or descriptor.endpoint_operation != ('index' if binding.kind == 'SEC_INDEX' else 'document')
             or not isinstance(filing, dict) or wire.get('method') != 'GET'):
         raise ValueError('retained_sec_requires_current_document_selection')
@@ -165,12 +165,18 @@ class SealedFinancialReader(BoundedReader):
                 continue
             if (filing and descriptor.response_binding
                     and descriptor.response_binding.kind.startswith('SEC_')):
+                ttm = descriptor.response_binding.kind == 'SEC_TTM_PRIMARY'
+                if ttm != (filing['role'] == 'ttm_operand'):
+                    continue
                 # Do not resolve a sibling accession's attachment selector while
                 # looking up a reserved primary slot. Its denial is still audited.
-                parent = next(d for d in self.dispatcher.plan.descriptors
-                              if d.logical_request_id == descriptor.response_binding.parents[0])
-                payload = json.loads((self.dispatcher.root / parent.raw_path).read_bytes())
-                selected_filings = sec_selection(payload, self.plan)
+                if ttm:
+                    selected_filings = [r for r in self.filings if r['role'] == 'ttm_operand']
+                else:
+                    parent = next(d for d in self.dispatcher.plan.descriptors
+                                  if d.logical_request_id == descriptor.response_binding.parents[0])
+                    payload = json.loads((self.dispatcher.root / parent.raw_path).read_bytes())
+                    selected_filings = sec_selection(payload, self.plan)
                 ordinal = descriptor.response_binding.selection_ordinal
                 if ordinal > len(selected_filings) or selected_filings[ordinal-1] != filing:
                     continue

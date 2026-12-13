@@ -59,7 +59,8 @@ DART = Limits(2, 200, 1, 1, 2, 0, 0, 0)
 
 
 def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exact_financial_owner=False,
-              fpi_nomination=None, maximum_retries_per_request=2, dart_business_report=False):
+              fpi_nomination=None, maximum_retries_per_request=2, dart_business_report=False,
+              sec_ttm_accessions=()):
     if type(dart_business_report) is not bool or dart_business_report and (market != "kr" or maximum_retries_per_request != 0):
         raise AcquisitionDenied("dart_report_requires_kr_no_retry_plan")
     if type(maximum_retries_per_request) is not int or not 0 <= maximum_retries_per_request <= 2:
@@ -121,6 +122,19 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
         plan['maximum_HTTP_attempts'] += 1
         names['DART_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] += 1
         names['DART_MAX_CURRENT_REPORT_DOCUMENTS'] = 1
+    if sec_ttm_accessions:
+        if (limits != DOMESTIC or market != 'us' or maximum_retries_per_request != 0
+                or security.get('security_type') not in {'common_stock', 'ordinary_shares'}
+                or not isinstance(sec_ttm_accessions, (list, tuple)) or len(sec_ttm_accessions) > 3
+                or any(not isinstance(v, str) or not re.fullmatch(r'\d{10}-\d{2}-\d{6}', v)
+                       for v in sec_ttm_accessions)
+                or len(set(sec_ttm_accessions)) != len(sec_ttm_accessions)):
+            raise AcquisitionDenied('sec_ttm_exact_accession_scope_required')
+        plan['sec_ttm_accessions'] = sorted(sec_ttm_accessions)
+        names['SEC_MAX_TTM_ADDITIONAL_PRIMARY_DOCUMENTS'] = len(sec_ttm_accessions)
+        plan['maximum_logical_requests'] += len(sec_ttm_accessions)
+        plan['maximum_HTTP_attempts'] += len(sec_ttm_accessions)
+        names['SEC_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
     if fpi_nomination is not None:
         from app.services.sec_current_financial_candidates import NOMINATED_CONTRACT, validate_nomination
         nomination = validate_nomination(fpi_nomination, plan)
@@ -177,6 +191,15 @@ def sec_selection(payload, plan):
 
 def sec_base(plan, filing):
     return f'https://www.sec.gov/Archives/edgar/data/{int(plan["issuer"])}/{filing["accessionNumber"].replace("-", "")}/'
+
+
+def sec_ttm_selection(discovery, companyfacts, plan, filings):
+    from app.services.sec_ttm_primary_selection import select_ttm_primaries
+
+    selected = select_ttm_primaries(discovery, companyfacts, plan, filings)
+    if any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', r['primaryDocument'] or '') for r in selected):
+        raise AcquisitionDenied('DOCUMENT_UNAVAILABLE')
+    return selected
 
 
 def sec_document_identity(url, plan, filing):
@@ -277,6 +300,10 @@ class BoundedReader:
         for role in ('current', 'prior'):
             if sum(r['role'] == role for r in filings) > self.plan['limits'][role]:
                 raise SystemicStop("filing_selection_budget_exceeded")
+        extra = [r['accessionNumber'] for r in filings if r['role'] == 'ttm_operand']
+        if (len(set(extra)) != len(extra) or set(extra) - set(self.plan.get('sec_ttm_accessions', ()))
+                or set(extra) & {r.get('accessionNumber') for r in filings if r['role'] != 'ttm_operand'}):
+            raise SystemicStop('sec_ttm_outside_frozen_accessions')
         self.filings = json.loads(json.dumps(filings))
         durable_json(self.output / 'selected-filings.json', self.filings, exclusive=True)
 
@@ -323,7 +350,9 @@ class BoundedReader:
                     raise SystemicStop('statement_not_in_frozen_selection')
                 key = filing['receipt_no']
             else:
-                if filing not in self.filings or not url.startswith(sec_base(self.plan, filing)):
+                if (filing not in self.filings or not url.startswith(sec_base(self.plan, filing))
+                        or filing['role'] == 'ttm_operand' and
+                        (stage != 'document' or url != sec_base(self.plan, filing) + filing['primaryDocument'])):
                     raise SystemicStop('document_not_in_frozen_selection')
                 key = filing['accessionNumber']
             field = (key, stage)
@@ -339,7 +368,8 @@ class BoundedReader:
                 raise SystemicStop('discovery_outside_frozen_window')
         maximum = {"dart_report": int(bool(self.plan.get("dart_business_report"))), "discovery": limits["discovery"], "companyfacts": limits["companyfacts"],
             "index": (limits["current"] + limits["prior"]) * limits["indexes_per_filing"],
-            "document": (limits["current"] + limits["prior"]) * limits["documents_per_filing"],
+            "document": (limits["current"] + limits["prior"]) * limits["documents_per_filing"]
+                        + len(self.plan.get('sec_ttm_accessions', ())),
             "statement": (limits["current"] + limits["prior"]) * limits["documents_per_filing"]}[stage]
         if self.logical >= self.plan["maximum_logical_requests"] or self.stage_counts.get(stage, 0) >= maximum:
             raise SystemicStop("request_budget_enforcement_stop")
@@ -417,7 +447,8 @@ async def collect(reader):
     reader.output_state = output
     if plan["provider"] == "sec_edgar":
         raw, _receipt = await reader.read("discovery", f'https://data.sec.gov/submissions/CIK{plan["issuer"]}.json')
-        filings = sec_selection(json.loads(raw), plan)
+        discovery = json.loads(raw)
+        filings = sec_selection(discovery, plan)
         if plan.get('financial_owner_policy') and '6-K' in plan['forms']:
             from app.services.sec_current_financial_candidates import candidate_plan
             payload = json.loads(raw)['filings']['recent']
@@ -427,7 +458,12 @@ async def collect(reader):
             output['current_candidate_plan'] = candidate_plan(rows, plan)
             durable_json(reader.output / 'fpi-current-financial-candidate-plan.json', output['current_candidate_plan'], exclusive=True)
         output["selected_filings"] = filings
-        reader.select(filings)
+        # The opt-in selector requires both response parents before choosing
+        # additional valuation-only filings; legacy selection is unchanged.
+        ttm_enabled = bool(plan.get('sec_ttm_accessions'))
+        if not ttm_enabled:
+            reader.select(filings)
+        payload = None
         try:
             raw, receipt = await reader.read("companyfacts", f'https://data.sec.gov/api/xbrl/companyfacts/CIK{plan["issuer"]}.json')
         except SystemicStop:
@@ -439,6 +475,10 @@ async def collect(reader):
             if str(payload.get("cik", "")).lstrip("0") != plan["issuer"].lstrip("0"):
                 raise AcquisitionDenied("SECURITY_IDENTITY_UNRESOLVED")
             output["companyfacts_artifact"] = receipt["artifact"]
+        if ttm_enabled:
+            ttm = sec_ttm_selection(discovery, payload, plan, filings)
+            output.update(ttm_filings=ttm, ttm_documents=[])
+            reader.select(filings + ttm)
         for filing in filings:
             base = sec_base(plan, filing)
             index = {}
@@ -461,6 +501,22 @@ async def collect(reader):
                 for url in exhibits:
                     raw, receipt = await reader.read("document", url, filing=filing)
                     output["documents"].append({"filing": filing, "artifact": receipt["artifact"], "url": url})
+        if ttm_enabled:
+            for filing in ttm:
+                url = sec_base(plan, filing) + filing['primaryDocument']
+                try:
+                    _, receipt = await reader.read('document', url, filing=filing)
+                except SystemicStop:
+                    raise
+                except AcquisitionDenied as exc:
+                    failed = reader.receipts[-1] if reader.receipts else {}
+                    status = failed.get('HTTP_status')
+                    if failed.get('filing') != filing or status is None or 300 <= status < 400:
+                        raise SystemicStop('sec_ttm_primary_outcome_unverified_or_redirected') from exc
+                    output.setdefault('ttm_document_notes', []).append({
+                        'accessionNumber': filing['accessionNumber'], 'reason': str(exc)})
+                else:
+                    output['ttm_documents'].append(dict(filing=filing, artifact=receipt['artifact'], url=url))
         if plan.get('financial_owner_policy') and plan['limits']['linked_exhibits']:
             from app.services.fpi_filing_document_graph import terminal_slots, frozen_slot_accounting
             output['document_slot_accounting'] = [terminal_slots(s, output['documents'], reader.receipts)
