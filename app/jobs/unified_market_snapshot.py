@@ -748,6 +748,68 @@ def latest_one_shot_session(market,now, *, one_shot_tag=None, config=None):
         and close is not None and close<=now) else None
 
 
+async def _deliver_completed_local_report(directory, *, market, session, notifier=None):
+    """Consume a scheduled terminal, never an isolated render or QC result."""
+    from app.services.analysis_topology import INTEGRATED, INTEGRATED_CONTRACT, research_stages
+    from app.services.investor_report_integration import verify_terminal_report
+    from app.services.production_delivery import ProductionDelivery, destination_fingerprint
+    from app.services.research_artifact_budget import plain_path
+    from app.services.research_no_send_run import TERMINAL
+    from app.services.unified_run_artifacts import load_json
+    from app.services.unified_runtime_v2 import StageResultV2
+
+    if market not in ('kr', 'us') or directory.name != f'{market}-{session}':
+        raise ValueError('regular_report_schedule_path_mismatch')
+    generation = f'local-{directory.name}-consumer'
+    cycle = directory / 'results' / 'unified-snapshot-runs' / generation
+    intent = load_json(plain_path(directory / 'intent.json'))
+    terminal = load_json(plain_path(directory / 'terminal.json'))
+    child = load_json(plain_path(cycle / 'terminal.json'))
+    binding = child['child_binding']
+    receipt = child['investor_report']
+    messages = child['messages']
+    stages = child['stage_receipts']
+    if (intent.get('basis') != LOCAL_BASIS or intent.get('one_shot_tag') is not None
+            or intent.get('market') != market or intent.get('session') != session
+            or intent.get('normal_messages_sent') is not False
+            or child.get('status') != TERMINAL or child.get('unissued')
+            or child.get('normal_messages_sent') is not False
+            or child.get('failure_notifications_sent') is not False
+            or any(terminal.get(key) != value for key, value in child.items())
+            or load_json(plain_path(cycle / 'intent.json'))['child_binding'] != binding
+            or binding.get('market') != market or binding.get('run_id') != generation
+            or binding.get('source_generation') != f'local-{directory.name}-source'
+            or binding.get('analysis_topology') != INTEGRATED
+            or binding.get('include_summary') is not True
+            or [row['stage'] for row in stages] != list(research_stages(INTEGRATED))
+            or any(row['status'] != 'PASS' for row in stages)
+            or digest(messages) != child['messages_sha256']
+            or sorted(row['message_id'] for row in messages) != sorted(binding['message_ids'])
+            or any(row.get('generation_id') != generation or row.get('NO_SEND') is not True for row in messages)
+            or (receipt.get('kind'), receipt.get('market'), receipt.get('generation')) != ('regular', market, generation)):
+        raise ValueError('regular_report_completed_terminal_binding_required')
+    render = load_json(plain_path(cycle / 'render' / 'response.json'))
+    response = StageResultV2.model_validate(render)
+    if (response.runtime_contract != INTEGRATED_CONTRACT
+            or response.stage != 'RENDER' or response.status != 'PASS'
+            or response.generation_id != generation or response.run_id != generation
+            or digest(render) != stages[-1]['response_sha256'] or response.output['messages'] != messages):
+        raise ValueError('regular_report_render_binding_changed')
+    verify_terminal_report(cycle, child, response.output, messages)
+
+    dry_run = notifier is None
+    fingerprint = digest('local-scheduled-regular-report-no-send')
+    if not dry_run:
+        from app.services.production_runtime_preflight import verify_production_delivery_authority
+        settings = notifier.settings
+        verify_production_delivery_authority(settings)
+        fingerprint = destination_fingerprint(recipient=settings.telegram_chat_id, token=settings.telegram_bot_token)
+    delivery = ProductionDelivery(root=plain_path(directory / 'report-delivery'), fingerprint=fingerprint,
+        dry_run=dry_run, live_authorized=not dry_run, notifier=notifier)
+    return await delivery.deliver_report(run_id=generation, generation_id=generation,
+        bundle_root=cycle / 'render' / 'investor-report', receipt=receipt, canonical_messages=messages)
+
+
 async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=None):
     """One market/session through original ports. This function installs nothing."""
     from app.services.unified_market_run import target_session
@@ -876,6 +938,16 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                 error_type=type(exc).__name__, normal_messages_sent=False), exclusive=True)
             raise
         durable_json(directory/'terminal.json', result, exclusive=True)
+        # Keep transmission outside the analysis failure/STOP boundary. The
+        # installed LIVE_NO_SEND schedule never supplies a Telegram notifier.
+        from app.services.research_no_send_run import TERMINAL
+        if one_shot_tag is None and result.get('status') == TERMINAL and result.get('investor_report') is not None:
+            try:
+                await _deliver_completed_local_report(directory, market=market, session=session.isoformat())
+            except Exception as exc:
+                durable_json(directory/'report-delivery-failure.json', dict(
+                    status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY', error_type=type(exc).__name__,
+                    normal_messages_sent=False), exclusive=True)
         return result
 
 

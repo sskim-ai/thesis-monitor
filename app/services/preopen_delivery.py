@@ -12,7 +12,9 @@ from pathlib import Path
 from app.services.analysis_report_service import telegram_render_parts
 from app.services.market_session import preceding_exchange_session_date
 from app.services.research_artifact_budget import plain_path
-from app.services.production_delivery import ProductionDelivery, destination_fingerprint, report_delivery_plan
+from app.services.production_delivery import (
+    ProductionDelivery, destination_fingerprint, report_delivery_plan, telegram_receipt_fields,
+)
 from app.services.unified_run_artifacts import durable_json, load_json, sanitized
 from app.services.unified_snapshot_contract import digest
 
@@ -112,6 +114,7 @@ def _delivery_status(path, scope, session_key, *, dry_run, duplicate, failure_ty
         }
         key = digest(identity)
         base = path.parent / "parts" / key
+        telegram = {}
         try:
             receipt = load_json(base.with_suffix(".result.json"))
         except FileNotFoundError:
@@ -120,10 +123,11 @@ def _delivery_status(path, scope, session_key, *, dry_run, duplicate, failure_ty
             else:
                 status = "NOT_ATTEMPTED"
         else:
-            if receipt != {**identity, "dedup_sha256": key, "status": expected}:
+            telegram = telegram_receipt_fields(receipt, live_report=report_items is not None and not dry_run)
+            if receipt != {**identity, "dedup_sha256": key, "status": expected, **telegram}:
                 raise ValueError("preopen_prior_part_receipt_mismatch")
             status = expected
-        parts.append({**identity, "dedup_sha256": key, "status": status})
+        parts.append({**identity, "dedup_sha256": key, "status": status, **telegram})
 
     completed = sum(part["status"] == expected for part in parts)
     uncertain = sum(part["status"] == "OUTCOME_UNCERTAIN" for part in parts)
@@ -186,6 +190,17 @@ async def deliver_preopen(
     if not dry_run:
         if not live_authorized or notifier is None:
             raise ValueError("production_delivery_not_authorized")
+        if (metadata or {}).get('investor_report') is not None:
+            from app.services.production_runtime_preflight import verify_production_delivery_authority
+            verify_production_delivery_authority(notifier.settings)
+            root = plain_path(root)
+            opening = root / 'openings' / scope['market'] / scope['opening_session']
+            frozen, _, _ = _completed_manifest(root, opening, scope['market'], opening_session)
+            report = metadata['investor_report']
+            if (report.get('kind') != 'preopen' or report.get('market') != scope['market']
+                    or frozen['metadata'] != sanitized(metadata)
+                    or frozen['messages'] != render_preopen_messages(messages)):
+                raise ValueError('preopen_live_completed_report_binding_required')
         transport = _TelegramPartTransport(notifier, recipient_fingerprint)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with path.with_suffix(".lock").open("a") as lock:
