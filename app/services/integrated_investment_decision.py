@@ -233,6 +233,8 @@ def prepare_decision_context(session, ticker):
         business_assessment=session.cores[ticker].get('business_assessment'),
         current_diagnostic_details=True, include_reported_per_share=True)
     ctx = current_only_projection(ctx)
+    if review := pre.reported_economic_review(ctx.get('economic_context', {})):
+        ctx['economic_context']['reported_review_index'] = review
     # Source transformations are verified against original catalogs first.
     # Policy selection then operates on a copied, explicitly reduced catalog.
     eligible_subject, _, exclusions = pre.eligible_range_inputs(session.subjects[ticker],
@@ -526,6 +528,8 @@ def build(session, ticker):
     # Full canonical schemas remain backend audit; the provider sees the single
     # closed combined response schema. Constants are filled only after selection.
     prompt = _integrated_prompt(first['provider_request']['prompt']) + prompt_guidance()
+    if ctx.get('economic_context', {}).get('reported_review_index'):
+        prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
     if 'holder_quantitative_input_version' in model_input:
         prompt += ('\nThe root personal_holder_context contains arithmetic with no technical option selected. '
             'Each tactical_options item contains its own personal_holder_quantitative_context, calculated '

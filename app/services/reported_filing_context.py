@@ -51,6 +51,45 @@ _PRO_FORMA = re.compile(r'\bpro[ -]forma\b|\bas if\b.{0,100}\b(?:acquir\w*|acqui
 _PENDING_ACQUISITION = re.compile(
     r'\bnot\s+(?:(?:been|yet)\s+){0,2}(?:completed|closed|consummated)\b'
     r'|\bsubject to\b.{0,70}\bclosing conditions?\b', re.I)
+_MERGER_LABELS = (
+    ('PRO_FORMA_NOT_ACTUAL', _PRO_FORMA),
+    ('PENDING_OR_CONDITIONAL', _PENDING_ACQUISITION),
+    ('INTEGRATION_COST', re.compile(r'\b(?:integration|acquisition-related|transaction)[ -]+(?:costs?|expenses?|charges?)\b', re.I)),
+    ('SYNERGY', re.compile(r'\bsynerg(?:y|ies)\b', re.I)),
+    ('ORGANIC_REPORTED_BASIS', re.compile(r'\borganic(?:ally)?\b.{0,45}\b(?:growth|sales|revenues?|volumes?|declin\w*)\b', re.I)),
+    ('ACTUAL_CONSOLIDATION_SCOPE', _TOPIC_WORDS['consolidation_scope']),
+    ('COMPLETED_ACQUISITION', _TOPIC_WORDS['acquisition_timing']),
+)
+_ACHIEVED = re.compile(r'\b(?:realized|achieved|delivered|captured|generated)\b', re.I)
+_INCURRED = re.compile(r'\b(?:incurred|recorded|recognized|expensed|paid)\b', re.I)
+_NO_CONFIRMED_EFFECT = re.compile(r'\b(?:not|no|never|failed to|didn.t|without)\b', re.I)
+
+
+def merger_passage_scope(observation):
+    """Label what a retained issuer passage says, not what the deal caused."""
+    text = observation.get('excerpt')
+    if observation.get('excerpt_format') != 'SOURCE_PASSAGE' or not isinstance(text, str):
+        return None
+    tense = re.sub(r'\bMay(?=\s+\d{1,2}(?:\D|$))', '', text)
+    outlook = bool(_PLAN.search(tense) or observation.get('classification') == 'MANAGEMENT_OUTLOOK_OR_ESTIMATE')
+    for label, pattern in _MERGER_LABELS:
+        if not pattern.search(text):
+            continue
+        unconfirmed = bool(_NO_CONFIRMED_EFFECT.search(text))
+        if label == 'SYNERGY':
+            realized = _ACHIEVED.search(text)
+            return ('SYNERGY_MIXED_OR_UNRESOLVED' if unconfirmed or outlook and realized else 'SYNERGY_EXPECTED'
+                    if outlook else 'SYNERGY_REPORTED_REALIZED' if realized else 'SYNERGY_UNRESOLVED')
+        if label == 'INTEGRATION_COST':
+            incurred = _INCURRED.search(text)
+            return ('INTEGRATION_COST_MIXED_OR_UNRESOLVED' if unconfirmed or outlook and incurred else 'INTEGRATION_COST_EXPECTED'
+                    if outlook else 'INTEGRATION_COST_REPORTED_INCURRED' if incurred else 'INTEGRATION_COST_UNRESOLVED')
+        if label in {'COMPLETED_ACQUISITION', 'ACTUAL_CONSOLIDATION_SCOPE', 'ORGANIC_REPORTED_BASIS'} and (outlook or unconfirmed):
+            return 'TRANSACTION_EFFECT_OUTLOOK_OR_UNRESOLVED'
+        return label
+    return None
+
+
 _METRICS = {
     'RevenueFromContractWithCustomerExcludingAssessedTax': 'segment_revenue',
     'Revenues': 'segment_revenue', 'Revenue': 'segment_revenue',
