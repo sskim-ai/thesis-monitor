@@ -1,5 +1,16 @@
 # Thesis Monitor Master Workflow
 
+## Development Commit Gate
+
+- Start every code change by recording the base commit, tree, and working-tree status.
+- Run the focused tests for the changed boundary, then commit only the relevant code,
+  tests, and directly related documentation. Do not stage unrelated user changes,
+  credentials, original financial artifacts, or production configuration.
+- A code change is not complete until it is committed. Record each step's commit,
+  tree, parent, and diff in the handoff; leave no task-related edits uncommitted.
+- A local commit does not authorize a GitHub push or an operating cutover. Treat
+  each as a separate action.
+
 ## 2026-09-28 R2B-R9-REV8 Offline Integration
 
 Newest tested local implementation: `af7f85eba085748265609b27cda42aefdc58faf6`.
