@@ -1,5 +1,5 @@
 """Join captured companyfacts occurrences to the issuer's same-accession primary XBRL."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
@@ -64,7 +64,15 @@ def period_role(start, end):
     return 'INTERIM_CUMULATIVE' if 106 <= days < 350 else 'UNRESOLVED'
 
 
-def _document(raw, issuer, *, preferred_facts=None):
+def _context_dims(dims, name):
+    resolved = [(name(axis), name(member)) for axis, member in dims]
+    if (any(not all(axis) or not all(member) for axis, member in resolved)
+            or len({axis for axis, _ in resolved}) != len(resolved)):
+        return None
+    return tuple(sorted(resolved))
+
+
+def _document(raw, issuer, *, preferred_facts=None, book_dims=None):
     # SEC primary iXBRL is XHTML. Ambiguous prefix rebindings never identify a fact.
     namespace = {}
     parser = ET.iterparse(BytesIO(raw), events=('start-ns', 'end'))
@@ -77,9 +85,11 @@ def _document(raw, issuer, *, preferred_facts=None):
         prefix, _, local = (q or '').partition(':')
         return namespace.get(prefix, ''), local
 
-    contexts, instant_contexts = {}, set()
+    contexts, instant_contexts, book_keys = {}, set(), {}
+    context_nodes = list(root.iter(_XBRL+'context'))
+    context_counts = Counter(ctx.get('id') for ctx in context_nodes)
     preferred_instants = defaultdict(set)
-    for ctx in root.iter(_XBRL+'context'):
+    for ctx in context_nodes:
         key = ctx.get('id')
         entity = ctx.find('./'+_XBRL+'entity/'+_XBRL+'identifier')
         if (not key or entity is None or entity.get('scheme') not in
@@ -100,6 +110,18 @@ def _document(raw, issuer, *, preferred_facts=None):
         value = (period.findtext(_XBRL+'startDate'), period.findtext(_XBRL+'endDate') or
                  period.findtext(_XBRL+'instant'), dims, complex_context)
         contexts[key] = value if key not in contexts else None
+        entity_node = ctx.find(_XBRL+'entity')
+        if (not complex_context and context_counts[key] == 1 and len(ctx) == 2
+                and len(entity_node) == 1 + len(segments) and len(segments) <= 1
+                and all(c.tag in (_XBRL+'identifier', _XBRL+'segment') for c in entity_node)
+                and len(entity_node.findall(_XBRL+'identifier')) == 1 and not len(entity)
+                and (not segments or segments[0] in list(entity_node))
+                and all(not len(c) for c in ctx.iter(_DIM+'explicitMember'))
+                and (resolved := _context_dims(dims, name)) is not None):
+            if book_dims is not None:
+                book_dims[key] = resolved
+            if len(period) == 1 and _date(instant) and not len(period[0]):
+                book_keys[key] = (str(entity.text).zfill(10), instant, resolved)
         if len(period) == 1 and _date(period.findtext(_XBRL+'instant')):
             instant_contexts.add(key)
 
@@ -187,11 +209,11 @@ def _document(raw, issuer, *, preferred_facts=None):
         if abs(scale)>12:
             continue
         amount = Decimal(node.get('sign','')+value.replace(',','')).scaleb(scale)
-        if preferred is not None and key in instant_contexts:
+        if preferred is not None and key in book_keys:
             preferred.update(value=amount, dims=ctx[2])
         amounts[(concept, ctx[0],ctx[1],unit)].append(dict(value=amount, dims=ctx[2], context_id=key,
                     cell=node.get('id'), decimals=node.get('decimals'), eps_note_income=id(node) in eps_income_cells,
-                    ordinal=ordinal, is_instant=key in instant_contexts,
+                    ordinal=ordinal, is_instant=key in instant_contexts, book_context=book_keys.get(key),
                     **({'sec_word_zero': True} if word_zero else {}),
                     dimension_qnames=[(name(axis), name(member)) for axis, member in ctx[2]]))
     return listings, contexts, amounts
@@ -281,7 +303,7 @@ def _primary_listed_shares(rows, *, plan, filing, equity, target, multi, primary
 
     # A different class, date, context or nonidentical count is not a second
     # operand. Only duplicate cells for the identical resolved fact collapse.
-    if (not all(matches(row) for row in rows)
+    if (not all(matches(row) and row['book_context'] for row in rows)
             or len({(row['value'], row['context_id'], row['dims']) for row in rows}) != 1
             or len({row['cell'] for row in rows}) != len(rows)):
         return None
@@ -295,12 +317,14 @@ def _primary_listed_shares(rows, *, plan, filing, equity, target, multi, primary
         context_id=original['context_id'], dimensions=list(original['dims']), title=title, listing_exchange=exchange,
         primary_sha256=primary_hash, source_sha256=primary_hash, cell=original['cell'],
         cells=[row['cell'] for row in rows], source_row_ordinal=original['ordinal'])
-    return dict(evidence, occurrence_id='valuation-occurrence:' + digest(evidence))
+    return dict(evidence, occurrence_id='valuation-occurrence:' + digest(evidence),
+                _book_context=original['book_context'])
 
 
 def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False):
     preferred = defaultdict(list)
-    listings, contexts, amounts = _document(raw, plan['issuer'], preferred_facts=preferred)
+    book_dims = {}
+    listings, contexts, amounts = _document(raw, plan['issuer'], preferred_facts=preferred, book_dims=book_dims)
     tick = plan['ticker']
     foreign_direct = is_foreign_us_reporting_direct_share(plan.get('security', {}))
     equity = {key:r for key,r in listings.items()
@@ -319,8 +343,14 @@ def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False
            for v in contexts.values() if v for axis,member in v[2]):
         multi=True
     target_dims = {contexts[k][2] for k in target}
-    def matches(rows):
+    target_book_dims = {book_dims[k] for k in target if k in book_dims}
+    def matches(rows, book=False):
         # No business segment, exchange, debt instrument or unrelated axis can prove a share class.
+        if book:
+            rows = [r for r in rows if r['book_context']]
+            if multi:
+                return [r for r in rows if r['book_context'][2] in target_book_dims and
+                        len(r['dims']) == 1 and r['book_context'][2][0][0][1] == 'StatementClassOfStockAxis']
         if not multi:
             return [r for r in rows if not r['dims']]
         return [r for r in rows if r['dims'] in target_dims and len(r['dims'])==1 and
@@ -336,7 +366,7 @@ def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False
         required = ('USD/shares' if tag in _EPS else 'USD' if tag=='StockholdersEquity' else 'shares')
         if unit != required:
             continue
-        rr = matches(amounts.get((tag,start,end,unit),[]))
+        rr = matches(amounts.get((tag,start,end,unit),[]), book=tag in _BOOK)
         try:
             val = Decimal(str(raw_row['val']))
         except (InvalidOperation, KeyError):
@@ -383,6 +413,8 @@ def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False
                     aggregate[concept]=dict(value=float(hits[0]['value']),context_id=hits[0]['context_id'],cell=hits[0]['cell'])
             if len(aggregate)==2 and len({v['value'] for v in aggregate.values()})>1:
                 obs['distinct_entity_income_concepts']=aggregate
+        if tag in _BOOK:
+            obs['_book_context'] = src['book_context']
         if tag=='StockholdersEquity':
             absent, cells = _preferred_absence(preferred[end], src['context_id'])
             obs['zero_preferred_outstanding'] = absent
@@ -503,7 +535,13 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
     book=[r for r in obs if r['period_end']==end and r['role']=='INSTANT']
     eq=[r for r in book if r['metric']=='common_equity']
     shares=[r for r in book if r['metric']=='common_shares_outstanding']
-    if len(eq)==len(shares)==1 and eq[0]['context_id']==shares[0]['context_id'] and shares[0]['value']>0 and eq[0]['zero_preferred_outstanding']:
+    same_context = (len(eq) == len(shares) == 1 and eq[0].get('_book_context') is not None
+                    and eq[0]['_book_context'] == shares[0].get('_book_context')
+                    and eq[0]['primary_sha256'] == shares[0]['primary_sha256']
+                    and eq[0]['accession'] == shares[0]['accession'])
+    for r in book:
+        r.pop('_book_context', None)
+    if same_context and shares[0]['value']>0 and eq[0]['zero_preferred_outstanding']:
         methods['PBR'].update(_selected(eq+shares,eq[0]['value']/shares[0]['value'],
                                        'SAME_INSTANT_COMMON_EQUITY_OVER_OUTSTANDING','USD'))
     elif book:
@@ -511,7 +549,7 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
             ('PARENT_EQUITY_EXCLUDING_NONCONTROLLING_INTEREST_MISSING',len(eq)!=1),
             ('COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED',len(eq)==1 and not eq[0]['zero_preferred_outstanding']),
             ('SAME_INSTANT_OUTSTANDING_COMMON_SHARES_UNPROVEN',len(shares)!=1 or shares[0]['value']<=0),
-            ('EQUITY_SHARE_CONTEXT_MISMATCH',bool(eq and shares and eq[0]['context_id']!=shares[0]['context_id']))) if bad]
+            ('EQUITY_SHARE_CONTEXT_MISMATCH',len(eq)==len(shares)==1 and not same_context)) if bad]
     # Keep the model input bounded. The exact occurrence inventory remains on Source.
     for key, observations in (('PER',eps),('PBR',book)):
         methods[key]['observations']=sorted(observations,key=lambda r:(

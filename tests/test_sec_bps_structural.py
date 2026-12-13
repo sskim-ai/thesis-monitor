@@ -94,3 +94,50 @@ def test_preferred_absence_is_exact_for_all_encodings(tmp_path, variant, qualifi
     assert result['value'] == (10 if qualified else None)
     if not qualified:
         assert 'COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED' in result['reasons']
+
+
+@pytest.mark.parametrize('kind,qualified', [
+    ('same-semantics', True), ('aliases', True), ('word-alias', True),
+    ('wrong-instant', False), ('wrong-issuer', False), ('different-class', False),
+    ('different-namespace', False), ('typed', False), ('scenario', False),
+    ('duplicate-id', False), ('quote-unit', False), ('unresolved-prefix', False),
+])
+def test_bps_context_identity_uses_meaning_not_xml_id(tmp_path, kind, qualified):
+    claim = preferred(attrs='decimals="INF"')
+    listing = eq_dims = share_dims = ''
+    if kind in ('aliases', 'different-class', 'different-namespace', 'unresolved-prefix'):
+        listing = eq_dims = column('g:StatementClassOfStockAxis', 'g:ClassACommonStockMember')
+        prefix = {'different-namespace': 'other', 'unresolved-prefix': 'unbound'}.get(kind, 'g2')
+        member = 'ClassBCommonStockMember' if kind == 'different-class' else 'ClassACommonStockMember'
+        share_dims = column(prefix + ':StatementClassOfStockAxis', prefix + ':' + member)
+    extra = {
+        'typed': '<xbrli:segment><dim:typedMember dimension="g:Test"><value/></dim:typedMember></xbrli:segment>',
+        'scenario': '<xbrli:scenario><value/></xbrli:scenario>',
+    }.get(kind, '')
+    shares = context('s', dimensions=share_dims, extra=extra,
+                     issuer=41 if kind == 'wrong-issuer' else 42,
+                     instant='2025-09-30' if kind == 'wrong-instant' else '2025-12-31')
+    if kind == 'duplicate-id':
+        shares += context('s', issuer=41)
+    if kind == 'quote-unit':
+        shares += '<xbrli:unit id="shares"><xbrli:measure>iso:USD</xbrli:measure></xbrli:unit>'
+    eq = context('e', dimensions=eq_dims)
+    if kind == 'word-alias':
+        claim = preferred('none', 'format="sec:numwordsen" decimals="INF"', ctx='e')
+    result = calculate(tmp_path, claim, contexts=eq + shares,
+                       book_context='e', share_context='s', listing_axis=listing)
+    assert result['qualified'] == qualified
+    assert result['value'] == (10 if qualified else None)
+    if qualified:
+        assert {r['context_id'] for r in result['observations']} == {'e', 's'}
+        assert all('_book_context' not in r for r in result['observations'])
+
+
+def test_context_dimension_order_has_no_identity_effect():
+    from app.services.filing_per_share import _context_dims
+
+    axes = [('g:ClassAxis', 'g:A'), ('g:RightsAxis', 'g:B')]
+    aliases = [('h:RightsAxis', 'h:B'), ('h:ClassAxis', 'h:A')]
+    name = lambda q: ('urn:test', q.split(':')[1])
+    assert _context_dims(axes, name) == _context_dims(aliases, name)
+    assert _context_dims(axes + [axes[0]], name) is None
