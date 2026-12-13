@@ -523,7 +523,49 @@ def projection(context, output):
     return value
 
 
-def presentation_lines(value, *, compact=False):
+_METHOD_REASON_LABELS = {
+    'INPUT_MISSING': '분모 원천 자료 미확보',
+    'NONPOSITIVE_METHOD_DENOMINATOR': '양의 주당 기준값 조건 미충족',
+    'DENOMINATOR_AVAILABLE_AFTER_CUTOFF': '분석 기준시각 이후 자료',
+    'METHOD_DENOMINATOR_KIND_MISMATCH': '이 방법의 분모 유형과 불일치',
+    'ISSUER_SECURITY_CURRENCY_OR_SHARE_BASIS_MISMATCH': '발행사·증권·통화·주식 기준 일치 미확인',
+    'valuation_economic_assumptions_incompatible': '요구수익률·성장률·수익 또는 배당 가정이 산식 조건을 충족하지 않음',
+    'valuation_explained_method_requires_drivers_counterevidence_and_invalidators': '사업 동인·반대 근거·무효 조건의 검증 미충족',
+    'DUPLICATE_METHOD_PROPOSALS': '같은 방법의 제안이 중복되어 단일 제안 미확정',
+    'SOURCE_USE_RESTRICTED': '기존 근거 사용 범위 제한',
+}
+
+
+def _method_outcome_lines(value):
+    from app.services.investor_display import reason_label
+
+    result = []
+    labels = {FY1: 'FY1 이익법', BOOK: '장부가법'}
+    selected = (value.get('candidate') or {}).get('method_id')
+    for item in value['method_review_audit']:
+        method, state = item['method_id'], item['state']
+        if method == selected:
+            continue
+        if state == 'PROPOSAL_COMPILED':
+            text = '계산을 통과한 후보가 있으나 이 방법의 가치 범위나 선호가격을 채택하지 않음'
+        elif state in ('NOT_SUITABLE', 'INSUFFICIENT_EVIDENCE'):
+            reason = '방법 부적합' if state == 'NOT_SUITABLE' else '대표성 또는 가정 근거 부족'
+            text = f"모델 미제안 ({reason}) · {item['rationale']}"
+        elif state in ('SOURCE_UNAVAILABLE', 'PROPOSAL_EXCLUDED', 'REVIEW_SOURCE_RESTRICTED'):
+            text = {'SOURCE_UNAVAILABLE': '적격 주당 분모 미확보',
+                    'PROPOSAL_EXCLUDED': '제안이 계산·근거 검증에서 제외됨',
+                    'REVIEW_SOURCE_RESTRICTED': '검토 설명의 근거 사용 제한'}[state]
+            reasons = [_METHOD_REASON_LABELS[code] if code in _METHOD_REASON_LABELS else reason_label(code)
+                       for code in item.get('reasons', ())]
+            if reasons:
+                text += ' · ' + ' / '.join(dict.fromkeys(reasons))
+        else:
+            continue
+        result.append(f'{labels[method]}: {text}')
+    return result
+
+
+def presentation_lines(value, *, compact=False, explain_outcome=False):
     if value is None:
         return []
     candidate = value['candidate']
@@ -542,6 +584,8 @@ def presentation_lines(value, *, compact=False):
         if not value.get('method_review_audit'):
             return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
         lines = ['독립 가치 시나리오 미선택 · ' + value['selection']['rationale']]
+        if explain_outcome and not compact:
+            return lines + _method_outcome_lines(value) + basis_lines
         if not compact:
             labels = {FY1: 'FY1 EPS', BOOK: '공시 BPS'}
             for row in value['method_review_audit']:
@@ -591,6 +635,13 @@ def presentation_lines(value, *, compact=False):
             detail.append(f"모델 가정({names[boundary]}): " + ' · '.join(parts))
         detail.append(f"가정별 산출값: {price(low)} / {price(base)} / {price(high)}")
     from app.services.economic_entry_review import owned_presentation_lines
+    if explain_outcome:
+        origin = {'REPORTED_ESTIMATE': '공개 추정치', 'DERIVED_VERIFIED_VALUE': '공시 근거로 검증한 산출치',
+                  'REPORTED_VALUE': '공시 보고치'}[denominator['origin']]
+        detail.append(f"분모 출처: {origin} · {candidate['subject']['currency']} / {candidate['subject']['share_class']}")
+        if candidate['rationale'] != value['selection']['rationale']:
+            detail.append('방법 가정의 근거와 반대 검토: ' + candidate['rationale'])
+        detail.extend(_method_outcome_lines(value))
     return [line, *detail, *basis_lines, *owned_presentation_lines(value),
         '채택 근거: ' + value['selection']['rationale'],
         *(['가정 무효 조건: ' + '; '.join(candidate['invalidators'])] if candidate['invalidators'] else []),

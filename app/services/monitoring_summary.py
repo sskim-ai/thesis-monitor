@@ -258,8 +258,8 @@ def accepted_stock_summary(packet, plan, entry_context):
     rr = number(value('current_rr'))
     rr_text = ('2배 미만' if rr is not None and rr < 2 and f'{rr:.2f}'=='2.00'
                else f'{rr:.2f}배' if rr is not None else '미산출')
-    from app.services.investor_display import FINAL_DISPLAY_REVISION
-    if rr is not None and plan.display_revision == FINAL_DISPLAY_REVISION:
+    from app.services.investor_display import FINAL_DISPLAY_REVISIONS
+    if rr is not None and plan.display_revision in FINAL_DISPLAY_REVISIONS:
         from app.services.rr_display import precise_rr_display
         rr_text = precise_rr_display(rr)
     low, high = value('rr2_low'),value('rr2_high')
