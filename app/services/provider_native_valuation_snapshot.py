@@ -13,7 +13,11 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 
-from app.services.official_security_identity_service import OfficialSecurityIdentityEvidence
+from app.services.official_security_identity_service import (
+    OfficialSecurityIdentityEvidence,
+    is_direct_ordinary_share_title,
+)
+from app.services.security_identity_service import is_foreign_us_reporting_direct_share
 from app.services.unified_run_artifacts import sha256_bytes
 from app.services.unified_snapshot_contract import ContractModel, digest
 
@@ -383,10 +387,28 @@ def _identity(*, inputs, security, body, run_id, provider, metric_receipt):
         )
         bindings += [digest(receipt), sha256_bytes(data["profile"]["raw"])]
         exchange, currency = _exchange(profile.get("exchange")), profile.get("currency")
+        # The frozen SecurityMaster already binds the admitted SEC listing.
+        # An ordinary-share label from the metric provider is not that proof.
+        cik = security.get("cik")
+        direct_ordinary = (
+            kind == "ordinary_shares"
+            and is_foreign_us_reporting_direct_share(security)
+            and security.get("adr_ratio") is None
+            and isinstance(cik, str) and len(cik) == 10 and cik.isascii() and cik.isdigit()
+            and security.get("canonical_security_id") == f"{_exchange(security.get('exchange'))}:{ticker}"
+        )
         official = data.get("official_identity")
         if official:
             evidence = OfficialSecurityIdentityEvidence.from_payload(official)
             bindings.append(digest(official))
+            expected_type = "ordinary_shares" if direct_ordinary else "common_stock"
+            ordinary_cover_conflict = direct_ordinary and (
+                evidence.issuer_type != security["issuer_type"]
+                or not is_direct_ordinary_share_title(evidence.security_title)
+                or evidence.adr_identifier
+                or evidence.ordinary_share_identifier
+                or evidence.adr_ratio is not None
+            )
             if (
                 digest(official) != data.get("official_identity_sha256")
                 or official != evidence.to_payload()
@@ -394,7 +416,8 @@ def _identity(*, inputs, security, body, run_id, provider, metric_receipt):
                 or not urlsplit(evidence.source_url).path.startswith("/Archives/edgar/data/")
                 or evidence.ticker != ticker
                 or _exchange(evidence.exchange) != _exchange(security.get("exchange"))
-                or evidence.security_type != "common_stock"
+                or evidence.security_type != expected_type
+                or ordinary_cover_conflict
                 or evidence.share_class != security.get("share_class")
                 or evidence.cik != security.get("cik")
                 or not evidence.filing_accession
@@ -402,7 +425,7 @@ def _identity(*, inputs, security, body, run_id, provider, metric_receipt):
             ):
                 reasons.append("UNAVAILABLE_SECURITY_IDENTITY")
         if (
-            security.get("security_type") != "common_stock"
+            (security.get("security_type") != "common_stock" and not direct_ordinary)
             or not ticker or not security.get("canonical_security_id")
             or profile.get("ticker") != ticker
             or exchange not in {"NASDAQ", "NYSE"}
