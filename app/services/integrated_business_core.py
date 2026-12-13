@@ -190,6 +190,8 @@ def build_request_parts(session, spec):
                 context['economic_context'], session.prepared[ticker]['view'])
             from app.services.reported_earnings_context import with_earnings_reference_index
             context['economic_context'] = with_earnings_reference_index(context['economic_context'])
+            if review := pre.reported_economic_review(context['economic_context']):
+                context['economic_context']['reported_review_index'] = review
             from app.services.decision_comparison_guidance import MARKER, VERSION
             context[MARKER] = VERSION
         context['classification_input'] = classification_input(session, ticker,
@@ -224,6 +226,8 @@ def build_request_parts(session, spec):
     from app.services.reported_earnings_context import guidance_for as earnings_guidance
     if guidance := earnings_guidance(contexts):
         prompt += '\n' + guidance
+    if any(row.get('economic_context', {}).get('reported_review_index') for row in regular.values()):
+        prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
     return contexts, schema, prompt
 
 

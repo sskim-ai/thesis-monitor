@@ -980,6 +980,56 @@ def economic_context(view, context, classification, *, original_rows=None,
     return result
 
 
+REPORTED_ECONOMIC_REVIEW_PROMPT = (
+    'For a material improvement or deterioration, use a supplied matched period/value/unit pair where relevant, '
+    'attribute the stated cause to its filing, and explain the strongest contrary fact and a durability check. '
+    'Use only evidence relevant to the conclusion; do not recite every figure. No support means unresolved, not '
+    'confirmed. Context-only refs cannot independently support direction, valuation or a denominator. For mergers '
+    'separate completion, actual consolidation, pro forma, explicitly reported organic basis, realized vs expected '
+    'synergies, and incurred vs estimated integration costs. Do not quantify an unproven effect.'
+)
+
+
+def reported_economic_review(economic):
+    """Index already visible context refs without changing any role or number."""
+    from app.services.reported_filing_context import merger_passage_scope
+
+    observed = {row['ref_id']: row for row in economic.get('observations', ())}
+    metrics = ('operating_cash_flow', 'revenue', 'operating_income', 'gross_profit',
+               'owners_parent_net_income', 'net_income', 'ppe_capex_cash_outflow')
+    candidates = {}
+    for observation in observed.values():
+        if observation.get('kind') == 'REPORTED_COMPARISON':
+            metric = observation['observation'].get('metric')
+            if metric in metrics:
+                candidates.setdefault(metric, [observation['ref_id']])
+    for relation in economic.get('relationships', ()):
+        if relation.get('kind') != 'REPORTED_DURATION_COMPARISON_CONTEXT_ONLY':
+            continue
+        metric = {'operating_cashflow': 'operating_cash_flow'}.get(relation.get('metric'), relation.get('metric'))
+        refs = relation.get('source_refs', ())
+        if (metric in metrics and len(refs) == 2 and len(set(refs)) == 2
+                and all(ref in observed and observed[ref].get('kind') == 'REPORTED_ABSOLUTE_CONTEXT_ONLY'
+                        for ref in refs)):
+            candidates.setdefault(metric, list(refs))
+    causes, merger = {}, {}
+    for ref, row in observed.items():
+        if row.get('kind') != 'FILING_EXCERPT_CONTEXT_ONLY':
+            continue
+        note = row['observation']
+        if (note.get('classification') == 'MANAGEMENT_EXPLANATION'
+                and note.get('excerpt_format') == 'SOURCE_PASSAGE'):
+            for topic in ('cash', 'operating_cost_drivers', 'operations'):
+                if topic in note.get('evidence_topics', ()):
+                    causes.setdefault(topic, ref)
+        if scope := merger_passage_scope(note):
+            merger.setdefault(scope, ref)
+    return {key: val for key, val in (
+        ('comparison_refs', {metric: candidates[metric] for metric in metrics if metric in candidates}),
+        ('issuer_explanation_refs_not_causal_proof', causes),
+        ('merger_passage_refs_not_quantified', merger)) if val}
+
+
 def b_input(view, cat, sub, chain, classification, capability, *, business_assessment=None,
             current_diagnostic_details=False, include_reported_per_share=False):
     range_subject, entries, exclusions = eligible_range_inputs(sub, cat["entry_catalog"], chain)
