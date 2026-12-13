@@ -476,10 +476,19 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
     filing=max(filings,key=lambda f:(f['reportDate'],f['filingDate']))
     if filing['form'].split('/')[0] not in ('10-K','10-Q'):
         return empty('COMPATIBLE_DOMESTIC_SECURITY_PRIMARY_STATEMENT_UNAVAILABLE')
+    selected = acq['selected_filings']
+    documents = acq.get('documents', [])
+    ttm_accessions = set()
+    if plan.get('sec_ttm_accessions'):
+        from app.services.bounded_financial_projection import verify_capture
+        verify_capture(plan, acq, Path(inputs['directory']), inputs['receipts'])
+        selected = [*selected, *acq['ttm_filings']]
+        documents = [*documents, *acq['ttm_documents']]
+        ttm_accessions = {r['accessionNumber'] for r in acq['ttm_filings']}
     doc_by_accession=defaultdict(list)
-    for d in acq.get('documents',[]):
+    for d in documents:
         f=d['filing']
-        if (f not in acq['selected_filings'] or f['form'].split('/')[0] not in ('10-K','10-Q')
+        if (f not in selected or f['form'].split('/')[0] not in ('10-K','10-Q')
                 or f['filingDate']>cutoff or not _date(f['reportDate'])
                 or not 0<=(_date(filing['reportDate'])-_date(f['reportDate'])).days<=380
                 or d.get('url')!=sec_base(plan,f)+f['primaryDocument']):
@@ -515,7 +524,11 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
         doc=docs[0]
         raw=_raw(Path(inputs['directory']),doc['artifact'],inputs['receipts'])
         try:
-            observations, why=_reported(raw,plan,doc['filing'],eligible[accession],
+            candidates = eligible[accession]
+            if accession in ttm_accessions:
+                candidates = [r for r in candidates if r.get('semantic') in
+                              {'us-gaap:'+concept for concept in _EPS}]
+            observations, why=_reported(raw,plan,doc['filing'],candidates,
                                          allow_primary_class_shares=allow_primary_shares)
         except ET.ParseError:
             observations, why=[], 'PRIMARY_INLINE_XBRL_UNREADABLE'

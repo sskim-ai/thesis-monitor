@@ -627,7 +627,8 @@ def verify_capture(plan, acquisition, directory, receipts):
     if plan['provider']=='sec_edgar':
         if len(discovery)!=1:
             raise ValueError('discovery_receipt_missing')
-        selected=sec_selection(json.loads(_raw(directory,discovery[0]['artifact'],receipts)),plan)
+        sec_discovery = json.loads(_raw(directory,discovery[0]['artifact'],receipts))
+        selected=sec_selection(sec_discovery,plan)
     else:
         rows=[]
         for index,r in enumerate(discovery,1):
@@ -642,11 +643,36 @@ def verify_capture(plan, acquisition, directory, receipts):
         selected=[{'role':role,**asdict(f),'receipt_date':f.receipt_date.isoformat()} for role,f in dart_selection(rows,plan)]
     if acquisition['selected_filings'] != selected:
         raise ValueError('selected_filing_discovery_replay_mismatch')
+    if plan.get('sec_ttm_accessions'):
+        from app.services.bounded_financial_acquisition import sec_ttm_selection
+        facts = [r for r in receipts if r['stage']=='companyfacts' and not r['failure_class']]
+        artifact = acquisition.get('companyfacts_artifact')
+        if (len(facts) > 1 or (facts[0]['artifact'] if facts else None) != artifact):
+            raise ValueError('ttm_companyfacts_receipt_binding_mismatch')
+        payload = json.loads(_raw(directory, artifact, receipts)) if artifact else None
+        ttm = sec_ttm_selection(sec_discovery, payload, plan, selected)
+        if acquisition.get('ttm_filings') != ttm:
+            raise ValueError('ttm_filing_discovery_replay_mismatch')
+        evidence = [r for r in receipts if (r.get('filing') or {}).get('role') == 'ttm_operand']
+        if len(evidence) != len(ttm) or [r['filing'] for r in evidence] != ttm or any(
+                r['stage'] != 'document' or r['attempt'] not in (0, 1) for r in evidence):
+            raise ValueError('ttm_document_attempt_binding_mismatch')
+        docs = [dict(filing=r['filing'], artifact=r['artifact'],
+                     url=sec_base(plan,r['filing'])+r['filing']['primaryDocument'])
+                for r in evidence if not r['failure_class']]
+        if acquisition.get('ttm_documents') != docs or any(
+                d['filing'] in ttm for d in acquisition['documents']):
+            raise ValueError('ttm_document_owner_scope_mismatch')
+    else:
+        docs = []
+        if any(k in acquisition for k in ('ttm_filings', 'ttm_documents')) or any(
+                (r.get('filing') or {}).get('role') == 'ttm_operand' for r in receipts):
+            raise ValueError('ttm_document_without_frozen_scope')
     if plan.get('financial_owner_policy') and '6-K' in plan['forms']:
         inventory = candidate_inventory(json.loads(_raw(directory, discovery[0]['artifact'], receipts)), plan)
         if acquisition.get('current_candidate_plan') != inventory['current_financial_plan']:
             raise ValueError('current_fpi_candidate_plan_replay_mismatch')
-    for doc in acquisition['documents']:
+    for doc in [*acquisition['documents'], *docs]:
         receipt=next((r for r in receipts if r.get('artifact')==doc['artifact']),None)
         if not receipt or receipt.get('filing')!=doc['filing'] or receipt['stage'] not in {'document','statement'}:
             raise ValueError('document_receipt_filing_mismatch')

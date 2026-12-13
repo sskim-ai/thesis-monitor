@@ -35,9 +35,9 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
                                policy_sha256=digest(p), **kw)
     if p['market'] == 'us':
         discovery = add('discovery', 'discovery', f'https://data.sec.gov/submissions/CIK{p["issuer"]}.json')
-        add('companyfacts', 'companyfacts', f'https://data.sec.gov/api/xbrl/companyfacts/CIK{p["issuer"]}.json')
+        facts = add('companyfacts', 'companyfacts', f'https://data.sec.gov/api/xbrl/companyfacts/CIK{p["issuer"]}.json')
+        base = f'https://www.sec.gov/Archives/edgar/data/{int(p["issuer"])}/000000000000000000/'
         for ordinal in range(1, p['limits']['current'] + p['limits']['prior'] + 1):
-            base = f'https://www.sec.gov/Archives/edgar/data/{int(p["issuer"])}/000000000000000000/'
             if p['limits']['indexes_per_filing']:
                 index = add(f'filing{ordinal}:index', 'index', base + 'index.json',
                     rule=binding('SEC_INDEX', (discovery,), selection_ordinal=ordinal))
@@ -47,6 +47,9 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
                 add(f'filing{ordinal}:exhibit{exhibit}', 'document', base + f'exhibit{exhibit}.htm',
                     rule=binding('SEC_EXHIBIT', (discovery, index, primary),
                                  selection_ordinal=ordinal, item_ordinal=exhibit))
+        for ordinal in range(1, len(p.get('sec_ttm_accessions', ())) + 1):
+            add(f'ttm{ordinal}:primary', 'document', base + 'primary.htm',
+                rule=binding('SEC_TTM_PRIMARY', (discovery, facts), selection_ordinal=ordinal), mandatory=False)
     else:
         parents = []
         for page in range(1, p['limits']['discovery'] + 1):
