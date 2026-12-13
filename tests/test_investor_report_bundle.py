@@ -46,11 +46,11 @@ def test_brief_retains_numbers_dates_comparison_and_distinct_entry_axis():
     value = document(); before = deepcopy(value)
     text = render_telegram_brief(value)
     assert '5,000.00 | -2.00%' in text
-    assert 'TOP3 · 방어 업종 -0.20%' in text  # Relative strength is still negative.
-    assert 'BOTTOM3 · 약세 업종 -3.00%' in text
+    assert 'TOP3\n방어 업종 -0.20%' in text  # Relative strength is still negative.
+    assert 'BOTTOM3\n약세 업종 -3.00%' in text
     assert '원/달러 1,300.00원 | +0.10% (2026-12-10)' in text
-    assert '2026-12-10 18:00–2026-12-11 06:00' in text
-    assert '동일 계약 직전 야간 종가 대비' in text
+    assert '[국내 야간선물]' not in text
+    assert '2026-12-10 18:00–2026-12-11 06:00' not in text
     assert '경제적 매력 · 표본기업' in text
     assert '신규 검토 0 · 조건부 0 · 대기 1 · 회피 0' in text
     assert value == before
@@ -70,12 +70,12 @@ def test_missing_data_is_not_zero_and_preopen_base_not_today():
 
 def test_preopen_current_futures_and_saved_sector_basis_stay_distinct():
     value = document()
-    value.update(kind='preopen', opening_session='2026-12-14')
-    value['market_data']['opening_futures'] = [dict(label='확인된 선물 계약', value=6000,
-        unit='points', change_pct=None, observation_timestamp='2026-12-14T08:35:00-05:00')]
+    value.update(kind='preopen', market='us', opening_session='2026-12-14')
+    value['market_data']['opening_futures'] = [dict(label='확인된 선물 계약', series='TEST_US_FUT', value=6000,
+        unit='points', market='us', scope='OPENING_SELECTED_OBSERVATION', report_observation_state='CURRENT_FIXED_CONTRACT_TRADE', change_pct=None, observation_timestamp='2026-12-14T08:35:00-05:00')]
     text = render_telegram_brief(value)
     assert '[업종 상대 강세·약세 | 정규 보존]' in text
-    assert '[국내 야간선물]' in text and '[장전 확인 선물]' in text
+    assert '[국내 야간선물]' not in text and '[미국 장전 선물]' in text
     assert '6,000.00pt | 비교 자료 미확보 · 2026-12-14T08:35:00-05:00' in text
 
 
