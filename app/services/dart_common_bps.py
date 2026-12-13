@@ -19,7 +19,16 @@ _COMPONENTS = {
     'dart_ElementsOfOtherStockholdersEquityMember', 'dart_CapitalAdjustmentsMember',
     'dart_OtherComprehensiveIncomeLossAccumulatedAmountMember', 'ifrs-full_AccumulatedOtherComprehensiveIncomeMember',
     'ifrs-full_RetainedEarningsMember', 'ifrs-full_TreasurySharesMember', _HYBRID,
+    ('ifrs-full_AmountRecognisedInOtherComprehensiveIncomeAndAccumulatedInEquity'
+     'RelatingToNoncurrentAssetsOrDisposalGroupsHeldForSaleMember'),
 }
+_OVERLAPPING_COMPONENTS = (
+    {'dart_CapitalSurplusMember', 'ifrs-full_SharePremiumMember'},
+    {'dart_OtherComprehensiveIncomeLossAccumulatedAmountMember',
+     'ifrs-full_AccumulatedOtherComprehensiveIncomeMember'},
+)
+_EQUITY_ROW_UNAVAILABLE = 'PARENT_CLOSING_EQUITY_ROW_UNAVAILABLE'
+_EQUITY_UNRECONCILED = 'PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED'
 _ROW = re.compile(r'<TR\b[^<>]*>(.*?)</TR>', re.S)
 _CELL = re.compile(r'<T[EDU]\b([^<>]*)>(.*?)</T[EDU]>', re.S)
 _GROUP = re.compile(r'<TABLE-GROUP\b[^<>]*\bACLASS="(TOT_STK|VOT_STK|\{XBRL\}EF_C)"[^<>]*>.*?</TABLE-GROUP>', re.S)
@@ -103,7 +112,7 @@ def _blank_nci_column(group, start, width, line):
     return matches[0]
 
 
-def _equity(group, start, ctx, end, line):
+def _equity(group, start, ctx, end, line, diagnostics=None):
     """The closing CFS SCE row itemizes owners' components separately from NCI."""
     closed = []
     for row in _ROW.finditer(group):
@@ -112,9 +121,15 @@ def _equity(group, start, ctx, end, line):
         cells = list(_cells(row[1], start + row.start(1), line))
         if not cells or end.replace('-', '.') not in cells[0][1]['text'].replace(' ', ''):
             continue
+        def reject(reason, **details):
+            if diagnostics is not None:
+                diagnostics.append(dict(table='EF_C', line=cells[0][1]['line'],
+                    row=cells[0][1]['text'], reason=reason, **details))
+
         header = group[:row.start()].split('BORDER="1"', 1)[0]
         units = _UNIT.findall(plain(header))
         if len(units) != 1:
+            reject(_EQUITY_UNRECONCILED)
             continue
         unit = units[0]
         reported, unreported_nci = {}, None
@@ -144,28 +159,45 @@ def _equity(group, start, ctx, end, line):
                 break
             member = c[len(ctx):].removeprefix(_AXIS)
             number = _number(cell['text'])
-            if member in reported or number is None:
+            if member in reported:
+                reject('PARENT_CLOSING_EQUITY_COMPONENTS_OVERLAP', members=[member])
+                break
+            if number is None:
                 break
             reported[member] = dict(cell, value=number*_SCALE[unit], unit=unit, scale=_SCALE[unit],
                                     row=cells[0][1]['text'], table='EF_C')
         else:
+            pieces = {k: v for k, v in reported.items() if k not in (_PARENT, _NCI, '')}
+            unknown = sorted(pieces.keys() - _COMPONENTS)
+            if unknown:
+                reject('PARENT_CLOSING_EQUITY_COMPONENT_UNSUPPORTED', members=unknown)
+                continue
+            overlapping = next((pair for pair in _OVERLAPPING_COMPONENTS if pair <= pieces.keys()), None)
+            if overlapping:
+                reject('PARENT_CLOSING_EQUITY_COMPONENTS_OVERLAP', members=sorted(overlapping))
+                continue
+            if not {_PARENT, '', _CAPITAL, 'ifrs-full_RetainedEarningsMember'} <= reported.keys():
+                reject(_EQUITY_UNRECONCILED)
+                continue
+            component_sum = sum(v['value'] for v in pieces.values())
+            parent, total = reported[_PARENT]['value'], reported['']['value']
             if unreported_nci is not None:
-                pieces = {k: v for k, v in reported.items() if k not in (_PARENT, _NCI, '')}
-                if (not {_PARENT, '', _CAPITAL, 'ifrs-full_RetainedEarningsMember'} <= reported.keys()
-                        or _NCI in reported or not set(pieces) <= _COMPONENTS
-                        or sum(v['value'] for v in pieces.values()) != reported[_PARENT]['value']
-                        or reported['']['value'] != reported[_PARENT]['value']):
+                if _NCI in reported or component_sum != parent or total != parent:
+                    reject(_EQUITY_UNRECONCILED, component_sum_krw=component_sum,
+                           parent_krw=parent, total_krw=total)
                     continue
                 reported[_NCI] = dict(unreported_nci, value=0, unit=unit, scale=_SCALE[unit],
                     row=cells[0][1]['text'], table='EF_C', reported_value=None,
                     derivation='ZERO_RESIDUAL_FROM_REPORTED_TOTAL_AND_RECONCILED_PARENT',
                     operands=dict(total_krw=reported['']['value'], parent_krw=reported[_PARENT]['value']))
-            if {_PARENT, _NCI, '', _CAPITAL, 'ifrs-full_RetainedEarningsMember'} <= reported.keys():
-                pieces = {k:v for k,v in reported.items() if k not in (_PARENT, _NCI, '')}
-                if (set(pieces) <= _COMPONENTS
-                        and sum(v['value'] for v in pieces.values()) == reported[_PARENT]['value']
-                        and reported[_PARENT]['value'] + reported[_NCI]['value'] == reported['']['value']):
-                    closed.append(reported)
+            if _NCI in reported and component_sum == parent and parent + reported[_NCI]['value'] == total:
+                closed.append(reported)
+            else:
+                reject(_EQUITY_UNRECONCILED, component_sum_krw=component_sum,
+                       parent_krw=parent, total_krw=total)
+            continue
+        if diagnostics is not None and not any(d['line'] == cells[0][1]['line'] for d in diagnostics):
+            reject(_EQUITY_UNRECONCILED)
     return closed
 
 
@@ -321,10 +353,10 @@ def common_book_basis(xml, source, rows):
     def line(pos):
         return bisect_right(newlines,pos)+1
 
-    equities, stocks = [], []
+    equities, stocks, equity_diagnostics = [], [], []
     for group in _GROUP.finditer(doc):
         if group[1] == '{XBRL}EF_C':
-            equities.extend(_equity(group[0],group.start(),ctx,end,line))
+            equities.extend(_equity(group[0],group.start(),ctx,end,line,equity_diagnostics))
         elif (counts := _statutory(group[0],group.start(),group[1],end,line)):
             stocks.append(counts)
     notes = _notes(doc,ctx,line)
@@ -333,7 +365,11 @@ def common_book_basis(xml, source, rows):
                          and c['context'] != ctx+_ORDINARY and c['concept'] in
                          ('ifrs-full_NumberOfSharesIssued','ifrs-full_NumberOfSharesOutstanding','ifrs-full_IssuedCapital')))]
     if len(equities) != 1:
-        return reject('PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED')
+        observed.extend(equity_diagnostics)
+        if not equities:
+            reasons = list(dict.fromkeys(d['reason'] for d in equity_diagnostics))
+            return dict(qualified=False, observations=observed, reasons=reasons or [_EQUITY_ROW_UNAVAILABLE])
+        return reject(_EQUITY_UNRECONCILED)
     equity = equities[0]
     parent = equity[_PARENT]
     class_required = bool(other_classes) or any(s.get('multiple_classes') for s in stocks)

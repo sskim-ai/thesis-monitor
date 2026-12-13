@@ -24,12 +24,14 @@ def cell(key, value, context=None):
     return f'<TE ACODE="{key}"{context}>{value}</TE>'
 
 
-def balance(*, hybrid=0, unknown=0, total=120):
+def balance(*, hybrid=0, unknown=0, total=120, extra=()):
     components = [('ifrs-full_IssuedCapitalMember', 30), ('ifrs-full_RetainedEarningsMember', total-30-hybrid-unknown)]
     if hybrid:
         components.append(('dart_HybridBondsMember', hybrid))
     if unknown:
         components.append(('entity99999999_UnknownCapitalInterestMember', unknown))
+    components.extend(extra)
+    components[1] = (components[1][0], components[1][1] - sum(value for _, value in extra))
     components += [('ifrs-full_EquityAttributableToOwnersOfParentMember', total),
                    ('ifrs-full_NoncontrollingInterestsMember', 10), ('', total+10)]
     return ('<TABLE-GROUP ACLASS="{XBRL}EF_C"><TABLE BORDER="0"><TR><TD>(단위 : 원)</TD></TR></TABLE>'
@@ -89,7 +91,7 @@ def test_independently_reconciled_explicit_parent_hybrid_is_deducted_once():
     ('MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY',dict(notes=note('ifrs-full_NumberOfSharesOutstanding',1,'기말 유통주식수 (단위 : 주)',
             axis=ORDINARY.replace('OrdinarySharesMember','PreferenceSharesMember')))),
     ('OTHER_EQUITY_CLAIM_ALLOCATION_UNRESOLVED',dict(notes=note('dart_HybridBonds',20,'신종자본증권',axis=''))),
-    ('PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED',dict(capital=balance(unknown=20))),
+    ('PARENT_CLOSING_EQUITY_COMPONENT_UNSUPPORTED',dict(capital=balance(unknown=20))),
     ('END_COMMON_ISSUED_AND_TREASURY_OR_CLASS_CAPITAL_UNRESOLVED',dict(shares=supply().replace('20260930','20260630'))),
     ('COMMON_EQUITY_CFS_ACCOUNT_NOT_RECONCILED',dict(api={**API,'source_occurrence':{**API['source_occurrence'],'currency':'USD'}})),
     ('COMMON_EQUITY_CFS_ACCOUNT_NOT_RECONCILED',dict(api={**API,'filing_context':{**API['filing_context'],'role':'prior'}})),
@@ -97,6 +99,30 @@ def test_independently_reconciled_explicit_parent_hybrid_is_deducted_once():
 def test_ambiguous_instants_counts_or_capital_do_not_issue_a_multiple(reason,kwargs):
     result=evaluate(**kwargs)
     assert result['reasons']==[reason] and not result['qualified']
+
+
+def test_standard_held_for_sale_oci_is_an_additive_parent_component():
+    member = ('ifrs-full_AmountRecognisedInOtherComprehensiveIncomeAndAccumulatedInEquity'
+              'RelatingToNoncurrentAssetsOrDisposalGroupsHeldForSaleMember')
+    capital = balance(extra=[(member, -8), ('ifrs-full_AccumulatedOtherComprehensiveIncomeMember', 12)])
+    result = evaluate(capital=capital)
+    assert result['qualified'] and result['value'] == 120/45
+    assert result['operands']['closing_components'][member]['value'] == -8
+    preferred = note('dart_IssuedCapitalOfPreferredStock', 2, '우선주', axis='')
+    assert evaluate(capital=capital, notes=preferred)['reasons'] == [
+        'MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY']
+
+
+@pytest.mark.parametrize('capital, reason', [
+    (balance().replace('2026.09.30', '2026.06.30'), 'PARENT_CLOSING_EQUITY_ROW_UNAVAILABLE'),
+    (balance().replace('>130<', '>131<'), 'PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED'),
+    (balance(extra=[('dart_CapitalSurplusMember', 5), ('ifrs-full_SharePremiumMember', 5)]),
+     'PARENT_CLOSING_EQUITY_COMPONENTS_OVERLAP'),
+    (balance().replace(AXIS, '_ForeignAxis_'), 'PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED'),
+    (balance().replace('(단위 : 원)', '(단위 : USD)'), 'PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED'),
+], ids=['no-closing-row', 'bad-sum', 'overlap', 'foreign-axis', 'wrong-unit'])
+def test_distinct_dart_closing_row_failures(capital, reason):
+    assert evaluate(capital=capital)['reasons'] == [reason]
 
 
 def test_beginning_and_dividend_counts_are_never_an_end_share_conflict():
