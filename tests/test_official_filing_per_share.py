@@ -214,6 +214,68 @@ def test_no_interim_annualization_or_overlapping_quarter_sum():
     assert not _ttm(rows,'2025-12-31')[0]
 
 
+@pytest.mark.parametrize('variant,expected', [
+    ('no', True), ('None', True), ('positive', False), ('unknown_namespace', False),
+    ('wrong_unit', False), ('different_instant', False), ('different_context', False),
+    ('competing_positive', False), ('unparsed_competitor', False), ('nil', False),
+    ('rounded', False), ('missing', False), ('depositary', False),
+])
+def test_sec_tagged_zero_preferred_claim_requires_exact_original_evidence(tmp_path, variant, expected):
+    fin, scope = inputs(tmp_path, 2)
+    filing = fin['acquisition']['selected_filings'][0]
+    issuer = '42'
+    path = tmp_path / 'annual'
+    uri = 'http://www.sec.gov/inlineXBRL/transformation/2015-08-31'
+    if variant == 'unknown_namespace':
+        uri = 'https://example.test/untrusted'
+    def context(key, instant):
+        return f'''<xbrli:context id="{key}"><xbrli:entity>
+          <xbrli:identifier scheme="https://www.sec.gov/CIK">{issuer}</xbrli:identifier>
+          </xbrli:entity><xbrli:period><xbrli:instant>{instant}</xbrli:instant></xbrli:period></xbrli:context>'''
+    end = filing['reportDate']
+    balance = context('balance', end)
+    other = context('other', '2025-12-30' if variant == 'different_instant' else end)
+    claim = dict(unitRef='usd' if variant == 'wrong_unit' else 'shares',
+                 contextRef='other' if variant in ('different_instant', 'different_context') else 'balance',
+                 decimals='-3' if variant == 'rounded' else 'INF', format='sec:numwordsen', id='pref-word')
+    attributes = ' '.join(f'{k}="{v}"' for k, v in claim.items())
+    if variant == 'nil':
+        attributes += ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"'
+    literal = {'None': 'None', 'positive': 'one'}.get(variant, 'no')
+    text_claim = ('' if variant == 'missing' else
+                  f'<ix:nonFraction name="g:PreferredStockSharesOutstanding" {attributes}>{literal}</ix:nonFraction>')
+    if variant in ('competing_positive', 'unparsed_competitor'):
+        competitor = '1' if variant == 'competing_positive' else 'one'
+        fmt = '' if variant == 'competing_positive' else ' format="sec:numwordsen"'
+        text_claim += ('<ix:nonFraction name="g:PreferredStockSharesOutstanding" unitRef="shares" '
+                       f'contextRef="balance" id="competitor" decimals="INF"{fmt}>{competitor}</ix:nonFraction>')
+    rows = f'''<div xmlns:sec="{uri}">{balance}{other}
+      <xbrli:unit id="usd"><xbrli:measure>iso:USD</xbrli:measure></xbrli:unit>
+      <xbrli:unit id="shares"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+      <ix:nonFraction name="g:StockholdersEquity" unitRef="usd" contextRef="balance" decimals="INF">750</ix:nonFraction>
+      <ix:nonFraction name="g:CommonStockSharesOutstanding" unitRef="shares" contextRef="balance"
+          decimals="INF">75</ix:nonFraction>{text_claim}</div>'''
+    wire = path.read_bytes().replace(b'</html>', rows.encode() + b'</html>')
+    path.write_bytes(wire)
+    fin['receipts'][0]['raw_sha256'] = sha256_bytes(wire)
+    for concept, metric, unit, value in (
+        ('StockholdersEquity', 'common_equity', 'USD', 750),
+        ('CommonStockSharesOutstanding', 'common_shares_outstanding', 'shares', 75),
+    ):
+        candidate = deepcopy(scope['candidate_occurrences'][0])
+        candidate.update(metric=metric, semantic='us-gaap:' + concept, unit=unit)
+        candidate['source_occurrence'].update(start=None, val=value)
+        scope['candidate_occurrences'].append(candidate)
+    methods = official_methods(fin, scope, {'security_type': 'adr' if variant == 'depositary' else 'common_stock'},
+                               dict(currency='USD', price_basis='close'))
+    book = methods['PBR']
+    assert book['qualified'] is expected and book['value'] == (10 if expected else None)
+    assert not book['quote_basis_comparable'] and book['simple_multiple'] is None
+    if expected:
+        equity = next(r for r in book['observations'] if r['metric'] == 'common_equity')
+        assert equity['preferred_zero_sources'] == ['pref-word']
+
+
 def test_rounding_precision_comes_from_the_specific_operands():
     row=lambda v,d:dict(value=Decimal(v),decimals=d)
     assert _eps_check(row('74.33','2'),row('84969000000','-6'),row('1143000000','-6'))=='CONSISTENT_WITH_REPORTED_PRECISION'

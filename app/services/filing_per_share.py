@@ -24,11 +24,13 @@ _DIM = '{http://xbrl.org/2006/xbrldi}'
 _IX = '{http://www.xbrl.org/2013/inlineXBRL}'
 _EDGAR = re.compile(r'https?://xbrl.sec.gov/dei/\d{4}(?:-\d{2}-\d{2})?')
 _GAAP = re.compile(r'https?://fasb.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?')
+_SEC_TRANSFORMATION = 'http://www.sec.gov/inlineXBRL/transformation/2015-08-31'
+_PREFERRED_OUTSTANDING = 'PreferredStockSharesOutstanding'
 _EPS = {'EarningsPerShareDiluted': 'diluted_eps', 'EarningsPerShareBasic': 'basic_eps'}
 _SUPPLEMENT = {'NetIncomeLossAvailableToCommonStockholdersBasic',
                'NetIncomeLossAvailableToCommonStockholdersDiluted', 'NetIncomeLoss',
                'WeightedAverageNumberOfDilutedSharesOutstanding',
-               'WeightedAverageNumberOfSharesOutstandingBasic', 'PreferredStockSharesOutstanding'}
+               'WeightedAverageNumberOfSharesOutstandingBasic', _PREFERRED_OUTSTANDING}
 _BOOK = {'StockholdersEquity': 'common_equity', 'CommonStockSharesOutstanding': 'common_shares_outstanding'}
 _CLASS = re.compile(r'\b(?:common stock|capital stock|ordinary shares)\b', re.I)
 _PRIMARY_CLASS_SHARES = 'PRIMARY_INLINE_DIRECT_LISTED_CLASS_SHARES'
@@ -129,6 +131,7 @@ def _document(raw, issuer):
             eps_income_cells.update(id(n) for n in tr.iter(_IX+'nonFraction'))
     listings = defaultdict(dict)
     amounts = defaultdict(list)
+    preferred_facts = defaultdict(int)
     for ordinal, node in enumerate(root.iter()):
         if node.tag not in (_IX+'nonFraction', _IX+'nonNumeric'):
             continue
@@ -147,13 +150,22 @@ def _document(raw, issuer):
                 concept not in _EPS.keys() | _BOOK.keys() | _SUPPLEMENT):
             continue
         unit = units.get(node.get('unitRef'))
+        if concept == _PREFERRED_OUTSTANDING and ctx[0] is None:
+            preferred_facts[ctx[1]] += 1
         if not unit or node.get('continuedAt') or node.get('{http://www.w3.org/2001/XMLSchema-instance}nil') in ('true','1'):
             continue
         value = ''.join(node.itertext()).strip()
         fmt_uri, fmt = name(node.get('format'))
-        if node.get('format') and not re.fullmatch(r'https?://www.xbrl.org/inlineXBRL/transformation/\d{4}-\d{2}-\d{2}',fmt_uri):
+        # EDGAR's numwordsen defines these explicit zeros. Do not generalize it
+        # to untagged prose, other share facts or unsupported number words.
+        word_zero = (concept == _PREFERRED_OUTSTANDING and (fmt_uri, fmt) == (_SEC_TRANSFORMATION, 'numwordsen')
+                     and value.lower() in {'no', 'none'} and unit == 'shares' and key in instant_contexts
+                     and not ctx[2] and node.get('decimals') == 'INF'
+                     and node.get('sign', '') == '' and node.get('scale', '0') == '0' and bool(node.get('id')))
+        if (not word_zero and node.get('format')
+                and not re.fullmatch(r'https?://www.xbrl.org/inlineXBRL/transformation/\d{4}-\d{2}-\d{2}',fmt_uri)):
             continue
-        if fmt == 'fixed-zero':
+        if word_zero or fmt == 'fixed-zero':
             value = '0'
         elif fmt not in ('', 'num-dot-decimal'):
             continue
@@ -168,7 +180,14 @@ def _document(raw, issuer):
         amounts[(concept, ctx[0],ctx[1],unit)].append(dict(value=amount, dims=ctx[2], context_id=key,
                     cell=node.get('id'), decimals=node.get('decimals'), eps_note_income=id(node) in eps_income_cells,
                     ordinal=ordinal, is_instant=key in instant_contexts,
+                    **({'sec_word_zero': True} if word_zero else {}),
                     dimension_qnames=[(name(axis), name(member)) for axis, member in ctx[2]]))
+    for end, count in preferred_facts.items():
+        rows = amounts.get((_PREFERRED_OUTSTANDING, None, end, 'shares'), [])
+        # A new textual zero cannot qualify Equity while a same-date claim is
+        # unparsed, potentially class-specific or inconsistent in the primary.
+        if len(rows) != count or any(r['dims'] or not r['is_instant'] or r['value'] != 0 for r in rows):
+            rows[:] = [r for r in rows if not r.get('sec_word_zero')]
     return listings, contexts, amounts
 
 
@@ -333,9 +352,12 @@ def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False
             if len(aggregate)==2 and len({v['value'] for v in aggregate.values()})>1:
                 obs['distinct_entity_income_concepts']=aggregate
         if tag=='StockholdersEquity':
-            pref = [r for r in amounts.get(('PreferredStockSharesOutstanding',None,end,'shares'),[])
-                    if not r['dims']]
+            pref = [r for r in amounts.get((_PREFERRED_OUTSTANDING, None, end, 'shares'), [])
+                    if not r['dims'] and (not r.get('sec_word_zero') or r['context_id'] == src['context_id'])]
             obs['zero_preferred_outstanding'] = bool(pref and {r['value'] for r in pref}=={0})
+            word_cells = sorted({r['cell'] for r in pref if r.get('sec_word_zero')})
+            if obs['zero_preferred_outstanding'] and word_cells:
+                obs['preferred_zero_sources'] = word_cells
         output.append(obs)
     if allow_primary_class_shares and (shares := _primary_listed_shares(
             amounts.get(('CommonStockSharesOutstanding', None, filing['reportDate'], 'shares'), ()),
