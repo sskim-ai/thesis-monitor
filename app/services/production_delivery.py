@@ -19,6 +19,16 @@ def destination_fingerprint(*, recipient, token):
     return hmac.new(token.encode(), recipient.encode(), hashlib.sha256).hexdigest()
 
 
+def telegram_receipt_fields(row, *, live_report):
+    """Older SENT report receipts still deduplicate without an invented ID."""
+    if 'telegram_message_id' not in row:
+        return {}
+    message_id = row['telegram_message_id']
+    if not live_report or type(message_id) is not int or message_id <= 0:
+        raise ValueError('delivery_prior_telegram_message_id_invalid')
+    return {'telegram_message_id': message_id}
+
+
 def report_delivery_plan(*, bundle_root, receipt, canonical_messages, generation_id):
     """Resolve the two presentation items into their actual physical slots."""
     from app.services.analysis_report_service import telegram_render_parts
@@ -83,13 +93,13 @@ class ProductionDelivery:
                     raise ValueError('report_delivery_document_changed')
                 result = await notifier.send_document(filename=item['filename'], body=body,
                                                        mime_type=item['mime_type'])
-            return 'sent' if type(result.message_id) is int else 'uncertain'
+            return result.message_id
         result = await self._deliver_items(run_id=run_id, generation_id=generation_id,
-                                           items=items, send=send)
+                                           items=items, send=send, report=True)
         return dict(result, presentation='investor-report-v1', logical_count=len(canonical_messages),
                     presentation_count=2, physical_count=len(items))
 
-    async def _deliver_items(self, *, run_id, generation_id, items, send):
+    async def _deliver_items(self, *, run_id, generation_id, items, send, report=False):
         receipts = []
         for message in items:
             identity = dict(run_id=run_id, generation_id=generation_id, message_id=message["message_id"],
@@ -105,8 +115,10 @@ class ProductionDelivery:
                 if result.exists():
                     row = json.loads(result.read_bytes())
                     expected = "DRY_RUN_NOT_SENT" if self.dry_run else "SENT"
-                    if any(row.get(k) != v for k, v in identity.items()) or row.get("status") != expected:
+                    if (any(row.get(k) != v for k, v in identity.items()) or row.get("status") != expected
+                            or report and row.get("dedup_sha256") != key):
                         raise ValueError("delivery_prior_receipt_mismatch")
+                    telegram_receipt_fields(row, live_report=report and not self.dry_run)
                     receipts.append(row)
                     continue
                 if intent.exists():
@@ -117,7 +129,9 @@ class ProductionDelivery:
                     row["status"] = "DRY_RUN_NOT_SENT"
                 else:
                     outcome = await send(message)
-                    if outcome != "sent":
+                    if report and type(outcome) is int and outcome > 0:
+                        row['telegram_message_id'] = outcome
+                    elif report or outcome != "sent":
                         raise RuntimeError("delivery_outcome_uncertain_no_automatic_resend")
                     row["status"] = "SENT"
                 durable_json(result, row, exclusive=True)
