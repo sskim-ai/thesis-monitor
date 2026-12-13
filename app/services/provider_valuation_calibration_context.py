@@ -50,8 +50,22 @@ Explain its stated limitation when relevant. A diagnostic quote/denominator quot
 does not establish an arithmetic error, a corrected ratio or a same-period basis.
 Other independently qualified metrics remain available."""
 VALUATION_TERMS = re.compile(
-    r"(?<![A-Za-z])(?:Forward P/E|PER|PBR|fPER|P/E|P/B)(?![A-Za-z])|주가수익비율|주가순자산비율", re.I
+    r"(?<![A-Za-z])(?:(?:(?P<current>\uD604\uC7AC\uAC00(?:\s*\uAE30\uC900)?)"
+    r"|(?P<research>(?:KIS\s+)?\uB9AC\uC11C\uCE58(?:\s*\uAE30\uC900)?))\s+)?"
+    r"(?:(?P<FORWARD_PE>(?:Forward|\uC120\uD589)\s+(?:PER|P/E))"
+    r"|(?P<fPER>fPER(?![A-Za-z])(?:\s*\(\s*FY1\s*\))?))(?![A-Za-z])"
+    r"|(?P<PER>(?<![A-Za-z])(?:PER|P/E)(?![A-Za-z])|\uC8FC\uAC00\uC218\uC775\uBE44\uC728)"
+    r"|(?P<PBR>(?<![A-Za-z])(?:PBR|P/B)(?![A-Za-z])|\uC8FC\uAC00\uC21C\uC790\uC0B0\uBE44\uC728)", re.I
 )
+
+
+def valuation_mentions(text):
+    """Return each non-overlapping metric with its explicit KR basis, if any."""
+    return {
+        (match.lastgroup, "CURRENT_FY1_FPER" if match["current"] else
+         "RESEARCH_FY1_PER" if match["research"] else None)
+        for match in VALUATION_TERMS.finditer(text)
+    }
 
 
 class ValuationCalibrationContext(ContractModel):
@@ -213,19 +227,7 @@ def validate_calibration_output(raw, context):
             raise ValueError("valuation_axis_ref_not_owned")
         rest = {k: v for k, v in row.items() if k != field}
         require_direction_isolation(rest)
-        terms = {
-            "forward p/e": "FORWARD_PE",
-            "per": "PER",
-            "p/e": "PER",
-            "주가수익비율": "PER",
-            "pbr": "PBR",
-            "p/b": "PBR",
-            "주가순자산비율": "PBR",
-            "fper": "fPER",
-        }
-        mentioned = {
-            terms[term.casefold()] for term in VALUATION_TERMS.findall(row[axis + "_reason"])
-        }
+        mentioned = {metric for metric, _ in valuation_mentions(row[axis + "_reason"])}
         qualified = {
             r["metric"]: r["fact_ref"] for r in context.metric_states
             if r["fact_ref"] is not None and r.get('judgment_eligible', True)

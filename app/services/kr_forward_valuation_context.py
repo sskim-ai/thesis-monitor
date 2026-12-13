@@ -168,7 +168,9 @@ def calibration_context(view):
 
 
 def validate_output(raw, context):
-    from app.services.provider_valuation_calibration_context import require_direction_isolation, VALUATION_TERMS
+    from app.services.provider_valuation_calibration_context import (
+        require_direction_isolation, valuation_mentions, VALUATION_TERMS,
+    )
     from app.services.provider_valuation_economic_qualification import eligible_context_refs
     context=KrValuationCalibrationContext.model_validate(context)
     require_direction_isolation(raw['overall'])
@@ -183,16 +185,16 @@ def validate_output(raw, context):
             raise ValueError('kr_valuation_axis_ref_not_owned')
         require_direction_isolation({k:v for k,v in row.items() if k!=field})
         text=row[axis+'_reason']
-        mentioned={t.casefold() for t in VALUATION_TERMS.findall(text)}
         groups=[]
-        if mentioned & {'per','p/e','주가수익비율'}:
-            groups.append({'PER'})
-        if mentioned & {'pbr','p/b','주가순자산비율'}:
-            groups.append({'PBR'})
-        if 'fper' in mentioned:
-            groups.append({'RESEARCH_FY1_PER'} if '리서치' in text and '현재가' not in text else
-                          {'CURRENT_FY1_FPER'} if '현재가' in text and '리서치' not in text else
-                          {'CURRENT_FY1_FPER','RESEARCH_FY1_PER'})
+        for metric, basis in valuation_mentions(text):
+            if metric in {'PER', 'PBR'}:
+                groups.append({metric})
+            elif basis is not None:
+                groups.append({basis})
+            else:
+                groups.append({'RESEARCH_FY1_PER'} if '리서치' in text and '현재가' not in text else
+                              {'CURRENT_FY1_FPER'} if '현재가' in text and '리서치' not in text else
+                              {'CURRENT_FY1_FPER','RESEARCH_FY1_PER'})
         if 'EPS' in text.upper():
             groups.append({'FY1_EPS'})
         for group in groups:
