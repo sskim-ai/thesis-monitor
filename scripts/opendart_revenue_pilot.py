@@ -326,6 +326,7 @@ def redirect_metadata(locations, endpoint, key, params=None):
 def _transport_worker(pipe, endpoint, params, key, timeout, frozen_request=None):
     # Child carries bytes only. Parent owns time budget, persistence and receipts.
     connection = None
+    observed = dict(observation_stage="REQUEST_VALIDATION")
     try:
         params = dict(params)
         descriptor = request_contract(endpoint)
@@ -335,6 +336,9 @@ def _transport_worker(pipe, endpoint, params, key, timeout, frozen_request=None)
         if set(params) != ENDPOINTS[endpoint]:
             raise PilotError("REQUEST_SCOPE_DENIED")
         public_request = public_request_identity(endpoint, params, descriptor)
+        observed.update(request_contract_sha256=contract_digest(descriptor),
+                        public_request_sha256=contract_digest(public_request),
+                        observation_stage="CONNECT_AND_SEND")
         null = os.open(os.devnull, os.O_WRONLY)
         os.dup2(null, 1)
         os.dup2(null, 2)
@@ -349,7 +353,9 @@ def _transport_worker(pipe, endpoint, params, key, timeout, frozen_request=None)
             headers=descriptor["headers"],
         )
         response = connection.getresponse()
+        observed.update(http_status=response.status, observation_stage="RESPONSE_HEADERS")
         content_type, unambiguous_type = response_content_type(response)
+        observed["content_type"] = content_type
         if response.status != 200:
             redirect = (
                 redirect_metadata(response.headers.get_all("Location", []), endpoint, key, params)
@@ -358,18 +364,16 @@ def _transport_worker(pipe, endpoint, params, key, timeout, frozen_request=None)
             )
             pipe.send(
                 dict(
+                    **observed,
                     error="HTTP_STATUS_REJECTED",
                     transient=False,
-                    http_status=response.status,
-                    content_type=content_type,
                     redirect=redirect,
-                    request_contract_sha256=contract_digest(descriptor),
-                    public_request_sha256=contract_digest(public_request),
                 )
             )
             return
         if not unambiguous_type or content_type not in descriptor["accepted_content_types"]:
             raise PilotError("RESPONSE_CONTENT_TYPE_DENIED")
+        observed["observation_stage"] = "RESPONSE_BODY"
         chunks = []
         size = 0
         while True:
@@ -380,23 +384,25 @@ def _transport_worker(pipe, endpoint, params, key, timeout, frozen_request=None)
             if size > MAX_RAW:
                 raise PilotError("RESPONSE_SIZE_LIMIT")
             chunks.append(chunk)
+        observed["observation_stage"] = "RESPONSE_COMPLETE"
         pipe.send(
             dict(
+                **observed,
                 raw=b"".join(chunks),
-                http_status=200,
-                content_type=content_type,
                 error=None,
                 transient=False,
-                request_contract_sha256=contract_digest(descriptor),
-                public_request_sha256=contract_digest(public_request),
             )
         )
     except (TimeoutError, ConnectionError, ssl.SSLError):
-        pipe.send(dict(error="TRANSIENT_TRANSPORT_FAILURE", transient=True))
+        pipe.send(dict(observed, error="TRANSIENT_TRANSPORT_FAILURE", transient=True))
     except PilotError as exc:
-        pipe.send(dict(error=str(exc), transient=False))
+        code = str(exc)
+        if code not in {"REQUEST_DESCRIPTOR_DRIFT", "REQUEST_SCOPE_DENIED",
+                        "RESPONSE_CONTENT_TYPE_DENIED", "RESPONSE_SIZE_LIMIT"}:
+            code = "TRANSPORT_POLICY_REJECTED"
+        pipe.send(dict(observed, error=code, transient=False))
     except Exception:
-        pipe.send(dict(error="TRANSPORT_FAILURE", transient=False))
+        pipe.send(dict(observed, error="TRANSPORT_FAILURE", transient=False))
     finally:
         if connection is not None:
             connection.close()
