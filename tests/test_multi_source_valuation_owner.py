@@ -119,6 +119,44 @@ def selection_for(semantic, method=EARNINGS, *, state='CONDITIONAL_PREFERRED'):
         counterevidence_refs=candidate['counterevidence_refs'])
 
 
+def test_new_wire_omits_only_exact_subject_copies_and_keeps_explanations():
+    from app.services.model_input_projection import project_context
+    view, security, _ = admitted_view()
+    _, _, _, semantic = reviewed_semantic(view, security)
+    before = deepcopy(semantic)
+    wire, receipt = project_context('B2', semantic)
+    assert semantic == before
+    original = semantic['valuation_method_catalog']
+    assert wire['valuation_method_catalog']['subject'] == original['subject']
+    for old, compact in zip(original['candidates'], wire['valuation_method_catalog']['candidates'], strict=True):
+        assert 'subject' not in compact and 'subject' not in compact['denominator']
+        assert all('subject' not in fact for fact in compact['evidence'])
+        for key in ('candidate_id', 'assumptions', 'calculation', 'rationale', 'invalidators',
+                    'counterevidence_refs'):
+            assert compact[key] == old[key]
+        assert compact['denominator']['evidence_refs'] == old['denominator']['evidence_refs']
+    omitted = {path for path, reason in receipt['removed_fields'].items()
+               if reason == 'EXACT_COPY_OF_VALUATION_CATALOG_SUBJECT'}
+    assert len(omitted) == 8
+    # Numeric validation and selection continue to use the untouched full catalog.
+    assert owner.accept_selection(selection_for(semantic), semantic)['preferred_value'] == 66.0
+
+
+@pytest.mark.parametrize('same_subject,enabled', [(False, True), (True, False)])
+def test_wire_subject_inheritance_never_changes_distinct_or_legacy_subjects(same_subject, enabled):
+    from app.services.model_input_projection import project_context
+    view, security, _ = admitted_view()
+    _, _, _, semantic = reviewed_semantic(view, security)
+    # Projection-only negative cases; these altered semantic copies are not accepted.
+    candidate = semantic['valuation_method_catalog']['candidates'][0]
+    if not same_subject:
+        candidate['subject']['security_id'] = 'DIFFERENT:SHARE'
+    if not enabled:
+        semantic['valuation_method_owner']['inputs'].pop('valuation_source_policy')
+    wire, _ = project_context('B2', semantic)
+    assert wire['valuation_method_catalog']['candidates'][0]['subject'] == candidate['subject']
+
+
 @pytest.mark.parametrize('method,expected', [(EARNINGS, 66.0), (BOOK, 50.0)])
 def test_admitted_provider_values_reach_selection_presentation_and_cold_readback(tmp_path, method, expected):
     view, security, _ = admitted_view()

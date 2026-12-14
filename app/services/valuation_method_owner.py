@@ -24,7 +24,9 @@ explained low/base/high multiples: give each boundary's rationale, owned busines
 support, opposing evidence and invalidators. These multiples are MODEL_ASSUMPTION,
 not observed peers or market statistics. Preserve disagreements between sources
 and justify the chosen denominator. A conditional value boundary can exist
-without a comparable quote; current-price and technical use remain separate.'''
+without a comparable quote; current-price and technical use remain separate.
+Keep each boundary explanation and invalidator within 160 characters. In the
+method catalog, an omitted nested subject inherits the catalog subject.'''
 PROMPT = '''Optionally propose valuation_method_proposals using only the listed owned
 denominator refs. An empty array is valid. Preserve the stated fiscal period and
 share/currency basis. All scenario parameters are MODEL_ASSUMPTION, not facts.
@@ -684,6 +686,8 @@ _METHOD_REASON_LABELS = {
     'DUPLICATE_METHOD_PROPOSALS': '같은 방법의 제안이 중복되어 단일 제안 미확정',
     'SOURCE_USE_RESTRICTED': '기존 근거 사용 범위 제한',
     'valuation_business_judgment_requires_boundary_rationales': '하단·기준·상단 배수별 사업 근거 미제시',
+    'valuation_method_invalidator_length_exceeded': '새 방법 제안의 무효 조건 설명 길이 초과',
+    'valuation_business_judgment_boundary_rationale_length_exceeded': '새 방법 제안의 배수별 설명 길이 초과',
     'valuation_reported_eps_economic_mechanism_unsupported': '보고 이익을 FY1 배당 산식에 직접 대입할 수 없음',
 }
 
