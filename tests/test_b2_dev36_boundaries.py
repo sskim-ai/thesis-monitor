@@ -47,6 +47,9 @@ def test_joint_cover_connects_main_registrant_and_same_issuer_stock_class():
     {'member':'g:SeriesFPreferredStockMember'},
     {'extra':_facts('shares',EntityCentralIndexKey='0000000123')},
     {'extra':_facts('issuer',EntityRegistrantName='Another parent')},
+    {'target':'subsidiary','extra':_facts('shares',TradingSymbol='ABC',SecurityExchangeName='NYSE')},
+    {'extra':_context('other','g:StatementClassOfStockAxis','g:CommonClassBMember')
+        + _facts('other',Security12bTitle='Common Shares, $0.10 par value',TradingSymbol='ABC',SecurityExchangeName='NYSE')},
 ])
 def test_joint_cover_never_merges_subsidiary_or_competing_identity(changes):
     with pytest.raises(ValueError,match='official_cover_|official_security_type_not_supported'):
