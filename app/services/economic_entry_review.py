@@ -112,6 +112,9 @@ def conditional_price_overlap(semantic_input, projection, *, existing_owner_basi
             or projection.get('production_authorized') is not True
             or not c.get('candidate_id') or projection.get('candidate_id')!=c['candidate_id']):
         return outcome('ACCEPTED_OWNER_SELECTION_REQUIRED')
+    from app.services.economic_review_context import denominator_comparison_allowed
+    if not denominator_comparison_allowed(c.get('denominator') or {}):
+        return outcome('ECONOMIC_PRICE_COMPARISON_UNAVAILABLE')
     sel=projection.get('selection') or {};prices=projection.get('prices') or {}
     if sel.get('state')!='CONDITIONAL_PREFERRED' or sel.get('candidate_id')!=c['candidate_id'] or sel.get('boundary') not in ('low','base','high'):
         return outcome('ACCEPTED_OWNER_SELECTION_REQUIRED')
