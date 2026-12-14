@@ -99,6 +99,21 @@ def _rounded(value):
         return None
 
 
+def denominator_comparison_allowed(denominator):
+    """Respect the existing owner's explicit source scope, without granting it.
+
+    Legacy denominators have no source_context and retain their exact behavior.
+    Provider-reported inputs require the new owner's positive comparison proof;
+    a retrieval date or a numerical match is not a substitute for that proof.
+    """
+    context = denominator.get('source_context')
+    if context is None:
+        return denominator.get('origin') != 'PROVIDER_REPORTED_VALUE'
+    return (isinstance(context, dict)
+            and context.get('scenario_use') == 'CONDITIONAL_REVIEW'
+            and context.get('comparison_eligible') is True)
+
+
 def quote_diagnostics(subject, denominators, prices, chart):
     """Only arithmetic on matching, positive, method-owned completed quotes.
 
@@ -106,7 +121,7 @@ def quote_diagnostics(subject, denominators, prices, chart):
     """
     rows = []
     for d in denominators:
-        if d.get('subject') != subject or d.get('kind') not in ('FY1_EPS', 'BPS'):
+        if d.get('subject') != subject or d.get('kind') not in ('FY1_EPS', 'REPORTED_EPS', 'BPS'):
             continue
         if (not d.get('observed_on') or d['observed_on'] > subject['assessment_date']
                 or (d['kind'] == 'FY1_EPS') != (d.get('origin') == 'REPORTED_ESTIMATE')):
@@ -120,7 +135,8 @@ def quote_diagnostics(subject, denominators, prices, chart):
         row = dict(denominator_ref=d['ref_id'], kind=d['kind'],
                    quote_state='CONFLICT' if same_scope and quote.get('status') == 'CONFLICT' else 'UNAVAILABLE',
                    chart_relationship='UNAVAILABLE', combined_price_authority=False)
-        if (quote.get('subject') == subject and quote.get('status') == 'QUALIFIED_COMPLETED_CLOSE'
+        if (denominator_comparison_allowed(d)
+                and quote.get('subject') == subject and quote.get('status') == 'QUALIFIED_COMPLETED_CLOSE'
                 and quote.get('observed_on') == subject['completed_session'] and price is not None):
             with localcontext() as ctx:
                 ctx.prec = 50
@@ -195,7 +211,8 @@ def assumption_diagnostics(candidate, quote):
         roe = _positive(base.get('sustainable_roe'))
         if roe is None or roe >= 1 or roe <= g:
             return None
-    if (quote.get('denominator_ref') != denominator['ref_id']
+    if (not denominator_comparison_allowed(denominator)
+            or quote.get('denominator_ref') != denominator['ref_id']
             or quote.get('quote_state') != 'QUALIFIED_COMPLETED_CLOSE'):
         return row
     price, value = _positive(quote.get('quote_value')), _positive(denominator.get('value'))

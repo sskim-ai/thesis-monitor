@@ -24,13 +24,54 @@ def _lead(quote, limit=170):
     return sentence if sentence.endswith(('.', '!', '?', '。', '！', '？')) and _units(sentence) <= limit else None
 
 
+def _independent_method_name(method_id, method):
+    """Name accepted method families without upgrading provider provenance.
+
+    Unselected reviews do not own a chosen denominator, so their labels remain
+    generic. A selected source may supply its explicit period and origin.
+    """
+    names = {'FY1_EPS_MULTIPLE': 'FY1 이익법', 'BOOK_VALUE_MULTIPLE': '장부가법',
+             'REPORTED_EPS_MULTIPLE': '보고 이익법'}
+    name = names.get(method_id)
+    candidate = method.get('candidate') or {}
+    if candidate.get('method_id') != method_id:
+        return name
+    denominator = candidate.get('denominator') or {}
+    source = denominator.get('source_context')
+    if not isinstance(source, dict):
+        return name
+    basis = source.get('period_basis')
+    provider = denominator.get('origin') == 'PROVIDER_REPORTED_VALUE'
+    if method_id == 'REPORTED_EPS_MULTIPLE':
+        period = ('TTM' if basis in {'PROVIDER_TTM', 'TTM', 'OFFICIAL_TTM'} else
+                  '연간' if basis in {'PROVIDER_ANNUAL', 'ANNUAL', 'OFFICIAL_ANNUAL'} else
+                  '기간 미상')
+        return ('공급자 ' if provider else '보고 ') + period + ' 이익법'
+    if method_id == 'BOOK_VALUE_MULTIPLE' and provider:
+        period = '분기 ' if basis == 'PROVIDER_QUARTERLY' else '기간 미상 '
+        return '공급자 ' + period + '장부가법'
+    return name
+
+
+def _method_unavailable_label(method_id, method, *, v7=False):
+    """Preserve frozen wording; new input coverage includes provider values."""
+    if method_id == 'REPORTED_EPS_MULTIPLE':
+        return '보고 EPS 미확보'
+    if method_id == 'FY1_EPS_MULTIPLE':
+        return '적격 EPS 미확보' if v7 else '적격 FY1 EPS 미확보'
+    if v7:
+        return '적격 BPS 미확보'
+    new_scope = any(item.get('method_id') == 'REPORTED_EPS_MULTIPLE'
+                    for item in method.get('method_review_audit', ()))
+    return 'BPS 미확보' if new_scope else '적격 공시 BPS 미확보'
+
+
 def _method_line(row, *, method_coverage=False):
     method = row.get('economic_method') or {}
     review = row.get('price_review') or {}
     # Selected, accepted prices keep their existing display and comparison limits.
     if method.get('candidate') or review.get('candidate'):
         return _value_line(row, review, include_method_limits=True)
-    names = {'FY1_EPS_MULTIPLE': 'FY1 이익법', 'BOOK_VALUE_MULTIPLE': '장부가법'}
     states = {'SOURCE_UNAVAILABLE': '주당 기준값 미확보',
               'INSUFFICIENT_EVIDENCE': '가정 근거 부족', 'NOT_SUITABLE': '방법 부적합',
               'PROPOSAL_EXCLUDED': '제안 검증 미통과',
@@ -38,13 +79,13 @@ def _method_line(row, *, method_coverage=False):
               'PROPOSAL_COMPILED': '검토 후보 미선택'}
     reasons = []
     for item in method.get('method_review_audit', ()):
-        name = item['method_id']
-        if name not in names:
+        name = _independent_method_name(item['method_id'], method)
+        if name is None:
             continue
         state = states.get(item['state'], '검토 상태는 상세 참조')
         if method_coverage and item['state'] == 'SOURCE_UNAVAILABLE':
-            state = '적격 FY1 EPS 미확보' if name == 'FY1_EPS_MULTIPLE' else '적격 공시 BPS 미확보'
-        reasons.append(f'{names[name]}: {state}')
+            state = _method_unavailable_label(item['method_id'], method)
+        reasons.append(f'{name}: {state}')
     if reasons:
         return ' · '.join(reasons)
     return _value_line(row, review) or '경제 가격 미선택 · 사유는 종목 상세 참조'
@@ -65,12 +106,12 @@ def _method_reviews(row):
         reason = _text(review.get('reason'))
         if reason and review.get('evidence_refs') and review.get('suitability') in labels:
             lines.append(f"{family} 가격법 · {labels[review['suitability']]} · {reason}")
-    for review in (row.get('economic_method') or {}).get('method_review_audit', ()):
+    method = row.get('economic_method') or {}
+    for review in method.get('method_review_audit', ()):
         if review.get('state') not in {'NOT_SUITABLE', 'INSUFFICIENT_EVIDENCE'}:
             continue
         reason = _text(review.get('rationale'))
-        label = {'FY1_EPS_MULTIPLE': 'FY1 이익법',
-                 'BOOK_VALUE_MULTIPLE': '장부가법'}.get(review.get('method_id'))
+        label = _independent_method_name(review.get('method_id'), method)
         if label and reason and review.get('evidence_refs'):
             lines.append(f'{label} 미제안 근거 · {reason}')
     return lines
@@ -383,16 +424,16 @@ def _historical_method_lines(row):
 def _independent_method_lines(row):
     """Keep nonproposal, unavailable input and actual proposal exclusion distinct."""
     method = row.get('economic_method') or {}
-    names = {'FY1_EPS_MULTIPLE': '독립 FY1 이익법', 'BOOK_VALUE_MULTIPLE': '독립 장부가법'}
     lines = []
     for review in method.get('method_review_audit', ()):
-        name = names.get(review.get('method_id'))
+        name = _independent_method_name(review.get('method_id'), method)
         if not name:
             continue
+        name = '독립 ' + name
         state = review.get('state')
         label = _METHOD_STATE_LABELS.get(state, '검토 상태 미확인')
         if state == 'SOURCE_UNAVAILABLE':
-            label = '적격 FY1 EPS 미확보' if review['method_id'] == 'FY1_EPS_MULTIPLE' else '적격 공시 BPS 미확보'
+            label = _method_unavailable_label(review['method_id'], method)
         text = name + ' · ' + label
         if state in {'NOT_SUITABLE', 'INSUFFICIENT_EVIDENCE'} and review.get('evidence_refs'):
             if excerpt := _method_excerpt(review.get('rationale')):
@@ -614,13 +655,13 @@ def _methods_v7(row):
         result.append('조건부 가치 · ' + _method_line(row, method_coverage=True))
     statuses = []
     for item in method.get('method_review_audit', ()):
-        name = {'FY1_EPS_MULTIPLE': 'FY1 이익법', 'BOOK_VALUE_MULTIPLE': '장부가법'}.get(item.get('method_id'))
+        name = _independent_method_name(item.get('method_id'), method)
         if name is None:
             continue
         state = item.get('state')
         label = _METHOD_STATE_LABELS.get(state, '검토 상태 미확인')
         if state == 'SOURCE_UNAVAILABLE':
-            label = '적격 EPS 미확보' if item['method_id'] == 'FY1_EPS_MULTIPLE' else '적격 BPS 미확보'
+            label = _method_unavailable_label(item['method_id'], method, v7=True)
         text = name + ' ' + label
         if state == 'PROPOSAL_EXCLUDED' and item.get('reasons'):
             text += ' (' + ' · '.join(dict.fromkeys(item['reasons'])) + ')'

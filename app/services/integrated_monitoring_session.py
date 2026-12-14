@@ -21,6 +21,8 @@ from app.services.unified_snapshot_contract import digest
 
 class IntegratedMonitoringSession(ProductionMonitoringSession):
     CORE_STAGE = BUSINESS
+    # New generations opt in; saved method inputs carry their own policy marker.
+    multi_source_valuation = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

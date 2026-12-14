@@ -158,9 +158,26 @@ def prepare_business_valuation(session, ticker):
     context = dict(ticker=ticker, valuation_context=valuation,
         source_evidence_binding=dict(ticker=ticker, source_generation_id=session.source_gen,
             core_input_sha256=digest(session.prepared[ticker]['core_input'])))
+    multi_source = getattr(session, 'multi_source_valuation', False)
+    blocked_refs = set()
+    if multi_source:
+        # Reuse the same exact subject/metric scope that B2 later applies.
+        # Denominator aliases must not hide a source restriction from CORE.
+        for row in session.source.get('census', {}).get('rows', ()):
+            if row['ticker'] != ticker:
+                continue
+            if (row['canonical_security_id'] != security['canonical_security_id']
+                    or row['source_generation'] != session.source_gen):
+                raise ValueError('v2_blocker_subject_binding')
+            if not (row['scope_level'] == 'METRIC_SCOPED' or
+                    row['scope_level'] == 'BUSINESS_GLOBAL' and row['category'] == ['BUSINESS_SOURCE_QUALITY']):
+                raise ValueError('v2_unreviewed_blocker_role')
+            blocked_refs.update(row['affected_metric_refs'])
     inputs = methods.build_inputs(context=context, valuation_view=source['valuation_view'],
         security=security, assessment_date=session.projected[session.market]['packet']['assessment_date'],
-        forward_view=session.source.get('forward_views', {}).get(ticker))
+        forward_view=session.source.get('forward_views', {}).get(ticker),
+        include_reported_eps=multi_source, completed_price_state=source.get('current_price_state'),
+        source_use_exclusions=blocked_refs)
     subject = Subject.model_validate(inputs['subject'])
     evidence, descriptions = [], []
     for observation in original.get('observations', ()):
@@ -180,13 +197,16 @@ def prepare_business_valuation(session, ticker):
         assumption_stage='BUSINESS_CORE', source_business_evidence_version=SOURCE_EVIDENCE_VERSION)
     inputs = _sealed(inputs)
     visible = dict(subject=deepcopy(inputs['subject']),
-        denominators=[{k: row[k] for k in ('ref_id', 'kind', 'origin', 'value', 'unit', 'period', 'observed_on')}
-                      for row in inputs['denominators']],
+        denominators=[methods.denominator_projection(row, business_only=True) for row in inputs['denominators']],
         methods=[{key: deepcopy(value) for key, value in row.items() if key != 'history_gate'}
-                 for row in inputs['methods'] if row['method_id'] in (FY1, BOOK)],
+                 for row in inputs['methods'] if row['method_id'] in methods.method_ids(inputs)],
         evidence=deepcopy(descriptions), scope='BUSINESS_ASSUMPTIONS_WITHOUT_MARKET_PRICE')
+    prompt = ASSUMPTION_PROMPT
+    if methods.multi_source(inputs):
+        visible['valuation_source_policy'] = methods.MULTI_SOURCE_POLICY
+        prompt += '\n' + methods.MULTI_SOURCE_PROMPT
     return dict(inputs=inputs, model_context=visible, schema=methods.review_schema(inputs),
-                prompt=ASSUMPTION_PROMPT)
+                prompt=prompt)
 
 
 def validate_business_valuation(session, ticker, raw_reviews, *, core_output_sha256):
@@ -528,6 +548,9 @@ def build(session, ticker):
     # Full canonical schemas remain backend audit; the provider sees the single
     # closed combined response schema. Constants are filled only after selection.
     prompt = _integrated_prompt(first['provider_request']['prompt']) + prompt_guidance()
+    method_inputs = b2.semantic_input(first).get('valuation_method_owner', {}).get('inputs', {})
+    if methods.multi_source(method_inputs):
+        prompt += '\n' + methods.MULTI_SOURCE_PROMPT
     if ctx.get('economic_context', {}).get('reported_review_index'):
         prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
     if 'holder_quantitative_input_version' in model_input:
