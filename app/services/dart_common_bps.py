@@ -19,6 +19,8 @@ _COMPONENTS = {
     'dart_ElementsOfOtherStockholdersEquityMember', 'dart_CapitalAdjustmentsMember',
     'dart_OtherComprehensiveIncomeLossAccumulatedAmountMember', 'ifrs-full_AccumulatedOtherComprehensiveIncomeMember',
     'ifrs-full_RetainedEarningsMember', 'ifrs-full_TreasurySharesMember', _HYBRID,
+    'ifrs-full_AdditionalPaidinCapitalMember', 'ifrs-full_MiscellaneousOtherReservesMember',
+    'dart_GainsSaleTreasuryStockMember',
     ('ifrs-full_AmountRecognisedInOtherComprehensiveIncomeAndAccumulatedInEquity'
      'RelatingToNoncurrentAssetsOrDisposalGroupsHeldForSaleMember'),
 }
@@ -26,6 +28,9 @@ _OVERLAPPING_COMPONENTS = (
     {'dart_CapitalSurplusMember', 'ifrs-full_SharePremiumMember'},
     {'dart_OtherComprehensiveIncomeLossAccumulatedAmountMember',
      'ifrs-full_AccumulatedOtherComprehensiveIncomeMember'},
+    {'ifrs-full_AdditionalPaidinCapitalMember', 'ifrs-full_SharePremiumMember'},
+    {'ifrs-full_AdditionalPaidinCapitalMember', 'ifrs-full_MiscellaneousOtherReservesMember'},
+    {'ifrs-full_AdditionalPaidinCapitalMember', 'dart_GainsSaleTreasuryStockMember'},
 )
 _EQUITY_ROW_UNAVAILABLE = 'PARENT_CLOSING_EQUITY_ROW_UNAVAILABLE'
 _EQUITY_UNRECONCILED = 'PARENT_CLOSING_EQUITY_COMPONENTS_NOT_RECONCILED'
@@ -42,6 +47,7 @@ _NOTE_KEYS = {
     'dart_IssuedCapitalOfCommonStock', 'dart_IssuedCapitalOfPreferredStock',
     'dart_HybridBonds', 'dart_ConsiderationConversionRightsCapitalSurplus', 'ifrs-full_Equity',
     'ifrs-full_EquityAttributableToOwnersOfParent',
+    'ifrs-full_NoncontrollingInterests',
 }
 _NOTE_CELL = re.compile(r'<TE\b(?=[^<>]*\bACODE="(?:' + '|'.join(map(re.escape, sorted(_NOTE_KEYS))) +
     r')")([^<>]*)>([\d,().\-\s]+)</TE>')
@@ -63,13 +69,8 @@ def _cells(row, offset, line):
                       concept=a.get('ACODE') or a.get('AUNIT'), context=a.get('ACONTEXT'))
 
 
-def _blank_nci_column(group, start, width, line):
-    """Locate one explicitly labelled NCI column in the complete SCE header.
-
-    A missing context on an empty cell is not evidence of zero. This only
-    identifies the column; _equity must independently reconcile the reported
-    parent components and the reported total before deriving a zero residual.
-    """
+def _header_cells(group, start, width, line):
+    """Resolve one complete rectangular header without flattening its spans."""
     heads = list(re.finditer(r'<THEAD\b[^<>]*>(.*?)</THEAD>', group, re.S))
     if len(heads) != 1:
         return None
@@ -77,7 +78,7 @@ def _blank_nci_column(group, start, width, line):
     rows = list(_ROW.finditer(head[1]))
     if not rows or len(rows) > 16 or not 1 < width <= 64:
         return None
-    grid, matches = {}, []
+    grid, resolved = {}, []
     cells = re.compile(r'<T([HD])\b([^<>]*)>(.*?)</T\1>', re.S)
     for ri, row in enumerate(rows):
         ci = 0
@@ -94,22 +95,68 @@ def _blank_nci_column(group, start, width, line):
                 return None
             label = plain(re.sub(r'<[^<>]*>', ' ', cell[3])).strip()
             normalized = re.sub(r'\s+', '', label).lower()
-            is_nci = normalized in {'비지배지분', 'non-controllinginterests', 'noncontrollinginterests'}
-            if is_nci:
-                if cs != 1 or ri + rs != len(rows):
-                    return None
-                matches.append(dict(column=ci + 1, label=label,
-                    line=line(start + head.start(1) + row.start(1) + cell.start())))
+            resolved.append(dict(column=ci + 1, label=label, english=attrs.get('ENG', ''),
+                row=ri, rowspan=rs, colspan=cs, leaf=ri + rs == len(rows),
+                line=line(start + head.start(1) + row.start(1) + cell.start())))
             for rr in range(ri, ri + rs):
                 for cc in range(ci, ci + cs):
                     if (rr, cc) in grid:
                         return None
                     grid[rr, cc] = normalized
             ci += cs
-    if (len(matches) != 1 or len(grid) != len(rows) * width
+    if (len(grid) != len(rows) * width
             or any((ri, ci) not in grid for ri in range(len(rows)) for ci in range(width))):
         return None
+    return resolved
+
+
+def _blank_nci_column(group, start, width, line):
+    """Locate an explicit blank NCI column; arithmetic must still prove its residual."""
+    cells = _header_cells(group, start, width, line)
+    if cells is None:
+        return None
+    matches = [c for c in cells if re.sub(r'\s+', '', c['label']).lower() in
+               {'비지배지분', 'non-controllinginterests', 'noncontrollinginterests'}]
+    if len(matches) != 1 or matches[0]['colspan'] != 1 or not matches[0]['leaf']:
+        return None
     return matches[0]
+
+
+def _component_leaves(pieces, group, start, width, line):
+    """Exclude only explicitly headed, exactly reconciled SCE subtotals.
+
+    A subtotal must be the last column of its own spanning header and carry
+    that header's explicit "Total of" / "합계" label. No amount-based subset
+    search, issuer-name alias, or unlabelled same-value deduplication is used.
+    """
+    headers = _header_cells(group, start, width, line)
+    if headers is None:
+        return pieces, []
+    normalize = lambda text: re.sub(r'\s+', '', text).casefold()
+    columns = {v['column']: k for k, v in pieces.items()}
+    leaves, proofs = dict(pieces), []
+    for head in sorted((h for h in headers if h['colspan'] > 1), key=lambda h: h['colspan']):
+        left, right = head['column'], head['column'] + head['colspan'] - 1
+        totals = [h for h in headers if h['leaf'] and h['colspan'] == 1
+                  and h['column'] == right and h['row'] > head['row']
+                  and ((head['english'] and normalize(h['english']) == 'totalof' + normalize(head['english']))
+                       or (normalize(head['label']) and
+                           normalize(h['label']) == normalize(head['label']) + '합계'))]
+        if not totals or any(c not in columns for c in range(left, right + 1)):
+            continue
+        if len(totals) != 1:
+            return None, []
+        member = columns[right]
+        operands = [columns[c] for c in range(left, right) if columns[c] in leaves]
+        if not operands or member not in leaves:
+            return None, []
+        subtotal = pieces[member]['value']
+        if sum(pieces[k]['value'] for k in operands) != subtotal:
+            return None, []
+        proofs.append(dict(subtotal_member=member, subtotal_value=subtotal, members=operands,
+                           group_header=head, total_header=totals[0]))
+        del leaves[member]
+    return leaves, proofs
 
 
 def _equity(group, start, ctx, end, line, diagnostics=None):
@@ -172,6 +219,19 @@ def _equity(group, start, ctx, end, line, diagnostics=None):
             if unknown:
                 reject('PARENT_CLOSING_EQUITY_COMPONENT_UNSUPPORTED', members=unknown)
                 continue
+            pieces, subtotal_proofs = _component_leaves(pieces, group, start, len(cells), line)
+            if pieces is None:
+                reject('PARENT_CLOSING_EQUITY_SUBTOTAL_NOT_RECONCILED')
+                continue
+            if subtotal_proofs:
+                try:
+                    single_cells = all(int(a.get(key, '1')) == 1
+                                       for a, _ in cells for key in ('COLSPAN', 'ROWSPAN'))
+                except ValueError:
+                    single_cells = False
+                if not single_cells:
+                    reject('PARENT_CLOSING_EQUITY_SUBTOTAL_NOT_RECONCILED')
+                    continue
             overlapping = next((pair for pair in _OVERLAPPING_COMPONENTS if pair <= pieces.keys()), None)
             if overlapping:
                 reject('PARENT_CLOSING_EQUITY_COMPONENTS_OVERLAP', members=sorted(overlapping))
@@ -181,6 +241,9 @@ def _equity(group, start, ctx, end, line, diagnostics=None):
                 continue
             component_sum = sum(v['value'] for v in pieces.values())
             parent, total = reported[_PARENT]['value'], reported['']['value']
+            for proof in subtotal_proofs:
+                reported[proof['subtotal_member']]['component_role'] = 'RECONCILED_SUBTOTAL'
+                reported[proof['subtotal_member']]['subtotal_reconciliation'] = proof
             if unreported_nci is not None:
                 if _NCI in reported or component_sum != parent or total != parent:
                     reject(_EQUITY_UNRECONCILED, component_sum_krw=component_sum,
@@ -190,6 +253,15 @@ def _equity(group, start, ctx, end, line, diagnostics=None):
                     row=cells[0][1]['text'], table='EF_C', reported_value=None,
                     derivation='ZERO_RESIDUAL_FROM_REPORTED_TOTAL_AND_RECONCILED_PARENT',
                     operands=dict(total_krw=reported['']['value'], parent_krw=reported[_PARENT]['value']))
+            elif _NCI not in reported and component_sum == parent == total:
+                # Some complete statements omit the NCI column entirely. The
+                # separately reported parent amount remains the numerator; zero
+                # below describes only the exact reported total-minus-parent
+                # residual and is not an assertion that a missing fact was zero.
+                reported[_NCI] = dict(value=0, unit=unit, scale=_SCALE[unit],
+                    row=cells[0][1]['text'], table='EF_C', reported_value=None,
+                    derivation='ZERO_RESIDUAL_WITHOUT_SEPARATE_NCI_COLUMN',
+                    operands=dict(total_krw=total, parent_krw=parent))
             if _NCI in reported and component_sum == parent and parent + reported[_NCI]['value'] == total:
                 closed.append(reported)
             else:
@@ -372,6 +444,11 @@ def common_book_basis(xml, source, rows):
         return reject(_EQUITY_UNRECONCILED)
     equity = equities[0]
     parent = equity[_PARENT]
+    if equity.get(_NCI, {}).get('derivation') and any(
+            n['value'] != 0 and (n['concept'] == 'ifrs-full_NoncontrollingInterests' and n['context'] == ctx
+                or n['concept'] == 'ifrs-full_Equity' and n['context'] == ctx + _AXIS + _NCI)
+            for n in notes):
+        return reject(_EQUITY_UNRECONCILED)
     class_required = bool(other_classes) or any(s.get('multiple_classes') for s in stocks)
     class_required |= any(s.get('reason') == 'MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY'
                           for s in stocks)
