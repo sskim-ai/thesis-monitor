@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from app.services.bounded_financial_projection import _raw, sec_base
 from app.services.official_security_identity_service import (
     _exchange_code,
+    is_direct_common_shares_title,
     is_direct_common_stock_title,
     is_direct_ordinary_share_title,
 )
@@ -26,11 +27,15 @@ _EDGAR = re.compile(r'https?://xbrl.sec.gov/dei/\d{4}(?:-\d{2}-\d{2})?')
 _GAAP = re.compile(r'https?://fasb.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?')
 _SEC_TRANSFORMATION = 'http://www.sec.gov/inlineXBRL/transformation/2015-08-31'
 _PREFERRED_OUTSTANDING = 'PreferredStockSharesOutstanding'
+_PREFERRED_ISSUED = 'PreferredStockSharesIssued'
+_PREFERRED_CLAIMS = {'PreferredStockValue', 'PreferredStockCarryingValue',
+                     'PreferredStockLiquidationPreference', 'PreferredStockRedemptionAmount'}
 _EPS = {'EarningsPerShareDiluted': 'diluted_eps', 'EarningsPerShareBasic': 'basic_eps'}
 _SUPPLEMENT = {'NetIncomeLossAvailableToCommonStockholdersBasic',
                'NetIncomeLossAvailableToCommonStockholdersDiluted', 'NetIncomeLoss',
                'WeightedAverageNumberOfDilutedSharesOutstanding',
-               'WeightedAverageNumberOfSharesOutstandingBasic', _PREFERRED_OUTSTANDING}
+               'WeightedAverageNumberOfSharesOutstandingBasic', _PREFERRED_OUTSTANDING,
+               _PREFERRED_ISSUED} | _PREFERRED_CLAIMS
 _BOOK = {'StockholdersEquity': 'common_equity', 'CommonStockSharesOutstanding': 'common_shares_outstanding'}
 _CLASS = re.compile(r'\b(?:common stock|capital stock|ordinary shares)\b', re.I)
 _PRIMARY_CLASS_SHARES = 'PRIMARY_INLINE_DIRECT_LISTED_CLASS_SHARES'
@@ -164,12 +169,13 @@ def _document(raw, issuer, *, preferred_facts=None, book_dims=None):
         key = node.get('contextRef')
         ctx = contexts.get(key)
         preferred = None
-        if (preferred_facts is not None and _GAAP.fullmatch(uri) and concept == _PREFERRED_OUTSTANDING
+        if (preferred_facts is not None and _GAAP.fullmatch(uri) and
+                (concept in {_PREFERRED_OUTSTANDING, _PREFERRED_ISSUED} or concept in _PREFERRED_CLAIMS)
                 and node.tag == _IX+'nonFraction' and key in preferred_instants):
             preferred = dict(literal=''.join(node.itertext()).strip(), format=name(node.get('format')),
                 decimals=node.get('decimals'), precision=node.get('precision'), scale=node.get('scale', '0'),
                 sign=node.get('sign', ''), context_id=key, cell=node.get('id'), ordinal=ordinal,
-                unit=units.get(node.get('unitRef')), value=None)
+                unit=units.get(node.get('unitRef')), value=None, concept=concept)
             for instant in preferred_instants[key]:
                 preferred_facts[instant].append(preferred)
         if not ctx or ctx[3]:
@@ -233,15 +239,26 @@ def _exact_preferred_zero(fact):
     return decimals == 'INF' or bool(re.fullmatch(r'[+]?[0-9]+', decimals))
 
 
-def _preferred_absence(facts, equity_context):
+def _preferred_absence(facts, equity_context, *, preferred_listing=False):
     # Exact aggregate absence is required. A class zero may corroborate it,
     # but does not replace it; a conflicting or unreadable same-instant fact vetoes it.
-    if not facts or not all(map(_exact_preferred_zero, facts)):
-        return False, []
-    aggregate = [r for r in facts if not r['dims']
-                 and (r['format'] != (_SEC_TRANSFORMATION, 'numwordsen')
-                      or r['context_id'] == equity_context)]
-    return bool(aggregate), sorted({r['cell'] for r in aggregate if r['cell']})
+    outstanding = [r for r in facts if r['concept'] == _PREFERRED_OUTSTANDING]
+    if outstanding and not all(map(_exact_preferred_zero, outstanding)):
+        return False, [], None
+    aggregate = [r for r in outstanding if not r['dims']
+                 and (r['format'] != (_SEC_TRANSFORMATION, 'numwordsen') or r['context_id'] == equity_context)]
+    if aggregate:
+        return True, sorted({r['cell'] for r in aggregate if r['cell']}), _PREFERRED_OUTSTANDING
+
+    # Only an exact, issuer-wide zero issued at the same instant can entail
+    # zero outstanding. An authorized amount, rounded count or class is not it.
+    issued = [r for r in facts if r['concept'] == _PREFERRED_ISSUED]
+    if (preferred_listing or not issued or
+            any(r['concept'] in _PREFERRED_CLAIMS and r['value'] != 0 for r in facts) or
+            any(r['decimals'] != 'INF' or not _exact_preferred_zero(r) for r in issued)):
+        return False, [], None
+    exact = sorted({r['cell'] for r in issued if not r['dims'] and r['cell']})
+    return bool(exact), exact, _PREFERRED_ISSUED if exact else None
 
 
 def _rounding_interval(amount, decimals):
@@ -330,7 +347,10 @@ def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False
     equity = {key:r for key,r in listings.items()
               if ((is_direct_common_stock_title(r.get('Security12bTitle','')) or
                    is_direct_ordinary_share_title(r.get('Security12bTitle','')))
-                  if foreign_direct else _CLASS.search(r.get('Security12bTitle','')))
+                  if foreign_direct else (_CLASS.search(r.get('Security12bTitle','')) or
+                  (plan.get('security', {}).get('issuer_type') == 'domestic_us' and
+                   plan['security'].get('security_type') == 'common_stock' and
+                   is_direct_common_shares_title(r.get('Security12bTitle','')))))
               and not re.search(r'preferred|preference|depositary|depository|warrant|rights?\b', r['Security12bTitle'], re.I)}
     target = [k for k,r in equity.items() if r.get('TradingSymbol') == tick]
     if not target:
@@ -416,10 +436,15 @@ def _reported(raw, plan, filing, candidates, *, allow_primary_class_shares=False
         if tag in _BOOK:
             obs['_book_context'] = src['book_context']
         if tag=='StockholdersEquity':
-            absent, cells = _preferred_absence(preferred[end], src['context_id'])
+            preferred_listing = any(re.search(r'preferred|preference|depositary shares', row.get('Security12bTitle', ''), re.I)
+                                    for row in listings.values())
+            absent, cells, concept = _preferred_absence(preferred[end], src['context_id'],
+                                                       preferred_listing=preferred_listing)
             obs['zero_preferred_outstanding'] = absent
             if cells:
                 obs['preferred_zero_sources'] = cells
+            if concept == _PREFERRED_ISSUED:
+                obs['preferred_zero_source_concept'] = 'us-gaap:' + concept
         output.append(obs)
     if allow_primary_class_shares and (shares := _primary_listed_shares(
             amounts.get(('CommonStockSharesOutstanding', None, filing['reportDate'], 'shares'), ()),
