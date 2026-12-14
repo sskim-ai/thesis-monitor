@@ -238,7 +238,8 @@ def _scenario_schema(spec, method, *, business_judgment):
         spec['properties']['scenarios']['properties'][boundary] = allowed[0] if len(allowed) == 1 else {'anyOf': allowed}
 
 
-def proposal_schema(subject, denominators, *, include_reported_eps=False):
+def proposal_schema(subject, denominators, *, include_reported_eps=False,
+                    strict_business_basis_refs=False):
     """Project a closed B proposal array over the independently owned inputs."""
     template = Proposal.model_json_schema()
     template = _inline_schema(template, template.get('$defs', {}))
@@ -270,6 +271,10 @@ def proposal_schema(subject, denominators, *, include_reported_eps=False):
                     basis={'const': 'BUSINESS_JUDGMENT'},
                     boundary_rationales=deepcopy(next(row for row in rationales['anyOf'] if row.get('type') == 'object')))
                 business['required'].append('boundary_rationales')
+                if strict_business_basis_refs:
+                    # _candidate consumes basis_refs only for COMPARABLE_MULTIPLES.
+                    # Keep that existing semantic rule visible on fresh business proposals.
+                    business['properties']['basis_refs']['maxItems'] = 0
                 for boundary in BOUNDARIES:
                     business['properties']['boundary_rationales']['properties'][boundary]['maxLength'] = EXPLANATION_MAX_CHARS
                 _scenario_schema(business, method, business_judgment=True)

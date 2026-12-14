@@ -15,6 +15,20 @@ from app.services.valuation_method_scenarios import (
 CONTRACT = 'production-economic-method-owner-v1'
 REVIEW_VERSION = 2
 MULTI_SOURCE_POLICY = 'MULTI_SOURCE_INVESTMENT_VALUATION_V1'
+PROPOSAL_REFERENCE_VERSION = 1
+# Exact method vocabulary emitted by the existing SEC/DART denominator owners.
+# Scope, identity, period and source binding are still checked by _book first.
+OFFICIAL_EPS_PERIODS = {
+    'ANNUAL_REPORTED_BASIC_EPS': 'ANNUAL',
+    'ANNUAL_REPORTED_DILUTED_EPS': 'ANNUAL',
+    'FOUR_QUARTER_REPORTED_BASIC_EPS': 'TTM',
+    'FOUR_QUARTER_REPORTED_DILUTED_EPS': 'TTM',
+    'DART_REPORTED_ANNUAL_BASIC_EPS': 'ANNUAL',
+    'DART_REPORTED_ANNUAL_DILUTED_EPS': 'ANNUAL',
+    'DART_FOUR_QUARTER_REPORTED_BASIC_EPS': 'TTM',
+    'DART_FOUR_QUARTER_REPORTED_DILUTED_EPS': 'TTM',
+    'DART_TRAILING_WEIGHTED_ORDINARY_BASIC_EPS': 'TTM',
+}
 MULTI_SOURCE_PROMPT = '''Use the listed provider-reported denominators as labelled
 investment inputs; missing official reconstruction is not a universal veto.
 Keep reported TTM/annual EPS, FY1 estimates and BPS separate. Do not infer EPS
@@ -26,7 +40,13 @@ not observed peers or market statistics. Preserve disagreements between sources
 and justify the chosen denominator. A conditional value boundary can exist
 without a comparable quote; current-price and technical use remain separate.
 Keep each boundary explanation and invalidator within 160 characters. In the
-method catalog, an omitted nested subject inherits the catalog subject.'''
+method catalog, an omitted nested subject inherits the catalog subject.
+basis_refs is reserved for owned COMPARABLE_MULTIPLES evidence. For
+BUSINESS_JUDGMENT, ECONOMIC_MECHANISM and ARBITRARY_SENSITIVITY return
+basis_refs as an empty array. Put business support in driver_refs and opposing
+evidence in counterevidence_refs, using the supplied owned observation IDs.
+An official denominator whose field names a weighted trailing derivation is a
+verified derived TTM value, not four directly reported quarterly EPS values.'''
 PROMPT = '''Optionally propose valuation_method_proposals using only the listed owned
 denominator refs. An empty array is valid. Preserve the stated fiscal period and
 share/currency basis. All scenario parameters are MODEL_ASSUMPTION, not facts.
@@ -133,8 +153,7 @@ def _book(subject, view, *, metric='PBR'):
     extra = {}
     if metric == 'PER':
         method = row.get('method', '')
-        period_basis = ('ANNUAL' if method.startswith('ANNUAL_REPORTED_') else
-                        'TTM' if method.startswith('FOUR_QUARTER_REPORTED_') else None)
+        period_basis = OFFICIAL_EPS_PERIODS.get(method)
         if period_basis is None:
             return None, None
         extra['source_context'] = dict(provider='official_filing', field=method,
@@ -341,6 +360,9 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
                                 include_reported_eps=include_reported_eps))
     if include_reported_eps:
         value['valuation_source_policy'] = MULTI_SOURCE_POLICY
+        # Only newly built inputs opt into the tighter proposal wire shape.
+        # Stored reviews without this field keep their original schema.
+        value['proposal_reference_version'] = PROPOSAL_REFERENCE_VERSION
         if excluded:
             value['denominator_use_exclusions'] = excluded
             kinds = {FY1: 'FY1_EPS', BOOK: 'BPS', EARNINGS: 'REPORTED_EPS'}
@@ -406,7 +428,8 @@ def _typed(inputs):
 def schema(inputs):
     typed = _typed(inputs)
     return proposal_schema(typed['subject'], typed['denominators'],
-                           include_reported_eps=typed['include_reported_eps'])
+                           include_reported_eps=typed['include_reported_eps'],
+                           strict_business_basis_refs=inputs.get('proposal_reference_version') == PROPOSAL_REFERENCE_VERSION)
 
 
 def review_schema(inputs):
@@ -417,7 +440,8 @@ def review_schema(inputs):
     """
     typed = _typed(inputs)
     proposals = proposal_schema(typed['subject'], typed['denominators'],
-        include_reported_eps=typed['include_reported_eps'])['items'].get('anyOf', [])
+        include_reported_eps=typed['include_reported_eps'],
+        strict_business_basis_refs=inputs.get('proposal_reference_version') == PROPOSAL_REFERENCE_VERSION)['items'].get('anyOf', [])
     props = {}
     for method in method_ids(inputs):
         branches = [row for row in proposals if row['properties']['method_id']['const'] == method]
