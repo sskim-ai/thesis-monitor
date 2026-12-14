@@ -4,8 +4,10 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timezone
 from fractions import Fraction
 from html import unescape
+from io import BytesIO
 import json
 import re
+from xml.etree import ElementTree as ET
 
 from sqlmodel import Session, select
 
@@ -54,6 +56,7 @@ _ORDINARY_SHARE_TITLE = re.compile(
 _COMMON_STOCK_TITLE = re.compile(
     r"(?:class [a-z0-9]+ )?(?:common|capital) stock" + _DIRECT_SHARE_PAR_VALUE, re.I,
 )
+_COMMON_SHARES_TITLE = re.compile(r"(?:class [a-z0-9]+ )?common shares" + _DIRECT_SHARE_PAR_VALUE, re.I)
 _FOREIGN_DIRECT_ISSUERS = {FOREIGN_US_REPORTING, "foreign_private_issuer"}
 _LISTING_FIELDS = {"TradingSymbol", "Security12bTitle", "SecurityExchangeName"}
 
@@ -71,6 +74,10 @@ def is_direct_ordinary_share_title(title: str) -> bool:
 
 def is_direct_common_stock_title(title: str) -> bool:
     return _COMMON_STOCK_TITLE.fullmatch(" ".join(title.split())) is not None
+
+
+def is_direct_common_shares_title(title: str) -> bool:
+    return _COMMON_SHARES_TITLE.fullmatch(" ".join(title.split())) is not None
 
 
 def _normalized_security_type(title: str, *, direct_issuer: str | None) -> tuple[str, str, str | None]:
@@ -146,15 +153,99 @@ def _inline_xbrl_facts(html: str) -> dict[str, dict[str, str]]:
         field = name_match.group(1).split(":")[-1]
         row = contexts.setdefault(context_match.group(1), {})
         value = _clean_text(match.group("value"))
-        if field in _LISTING_FIELDS and field in row:
-            normalize = _exchange_code if field == "SecurityExchangeName" else str.casefold
-            if normalize(row[field]) != normalize(value):
-                # Keep the conflict even if a later duplicate repeats one value.
-                row["_conflicting_listing"] = "true"
-        if field == "EntityIncorporationStateCountryCode" and row.get(field, value) != value:
-            value = "!conflicting_jurisdiction"
-        row[field] = value
+        _remember_cover_fact(row, field, value)
     return contexts
+
+
+def _remember_cover_fact(row, field, value):
+    if field in _LISTING_FIELDS and field in row:
+        normalize = _exchange_code if field == "SecurityExchangeName" else str.casefold
+        if normalize(row[field]) != normalize(value):
+            row["_conflicting_listing"] = "true"
+    if field in {"EntityCentralIndexKey", "DocumentType", "EntityRegistrantName",
+                 "EntityIncorporationStateCountryCode"} and row.get(field, value) != value:
+        value = "!conflicting_cover_fact"
+    row[field] = value
+
+
+def _issuer_cover_contexts(html, cik):
+    """Bind DEI facts to the requested issuer and its unambiguous stock-class contexts."""
+    xbrl = "{http://www.xbrl.org/2003/instance}"
+    dim = "{http://xbrl.org/2006/xbrldi}"
+    inline = "{http://www.xbrl.org/2013/inlineXBRL}"
+    ns = {}
+    try:
+        parser = ET.iterparse(BytesIO(html.encode()), events=("start-ns", "end"))
+        for event, item in parser:
+            if event == "start-ns":
+                prefix, uri = item
+                ns[prefix] = uri if ns.get(prefix, uri) == uri else ""
+        root = parser.root
+    except ET.ParseError:
+        if "http://www.xbrl.org/2003/instance" in html:
+            raise ValueError("official_cover_xbrl_context_unreadable") from None
+        return None
+    nodes = list(root.iter(xbrl + "context"))
+    if not nodes:
+        if "http://www.xbrl.org/2003/instance" in html:
+            raise ValueError("official_cover_xbrl_context_unreadable")
+        return None
+
+    def qname(value):
+        prefix, _, local = (value or "").partition(":")
+        return ns.get(prefix, ""), local
+
+    gaap = r"https?://fasb.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?"
+    dei = r"https?://xbrl.sec.gov/dei/\d{4}(?:-\d{2}-\d{2})?"
+    allowed = {}
+    seen = set()
+    for ctx in nodes:
+        key = ctx.get("id")
+        if key in seen:
+            raise ValueError("official_cover_context_id_not_unique")
+        seen.add(key)
+        entity = ctx.find(xbrl + "entity")
+        identifiers = [] if entity is None else entity.findall(xbrl + "identifier")
+        if (not key or len(identifiers) != 1 or identifiers[0].get("scheme") not in
+                {"http://www.sec.gov/CIK", "https://www.sec.gov/CIK"}
+                or (identifiers[0].text or "").strip().zfill(10) != cik):
+            continue
+        segments = entity.findall(xbrl + "segment")
+        if (len(ctx) != 2 or ctx.find(xbrl + "period") is None
+                or len(entity) != 1 + len(segments) or len(segments) > 1):
+            continue
+        if not segments:
+            allowed[key] = ("issuer", True)
+            continue
+        segment = segments[0]
+        if len(segment) != 1 or segment[0].tag != dim + "explicitMember" or len(segment[0]):
+            continue
+        axis_uri, axis = qname(segment[0].get("dimension"))
+        member_uri, member = qname(segment[0].text)
+        common = bool(re.fullmatch(gaap, member_uri) and re.fullmatch(
+            r"Common(?:Stock|Class[A-Z0-9]+)Member", member))
+        if (not re.fullmatch(gaap, axis_uri) or not member_uri or
+                (axis != "StatementClassOfStockAxis" and not (axis == "StatementEquityComponentsAxis" and common))):
+            continue
+        allowed[key] = ("stock_class", common)
+    facts = {}
+    for tag in root.iter(inline + "nonNumeric"):
+        key = tag.get("contextRef")
+        uri, field = qname(tag.get("name"))
+        if key not in allowed or not re.fullmatch(dei, uri):
+            continue
+        if tag.get("continuedAt"):
+            if field in _LISTING_FIELDS or field in {"EntityCentralIndexKey", "EntityRegistrantName",
+                                                     "EntityIncorporationStateCountryCode", "DocumentType"}:
+                raise ValueError("official_cover_continued_identity_unqualified")
+            continue
+        context_kind, common = allowed[key]
+        row = facts.setdefault(key, {"_context_kind": context_kind, "_direct_common_context": common})
+        _remember_cover_fact(row, field, _clean_text(" ".join(tag.itertext())))
+    if not any(r.get("_context_kind") == "issuer" and r.get("EntityCentralIndexKey") == cik
+               and r.get("EntityRegistrantName") for r in facts.values()):
+        raise ValueError("official_cover_cik_mismatch")
+    return facts
 
 
 @dataclass(frozen=True)
@@ -246,7 +337,10 @@ def _parse_sec_cover_page_identity(
     filing_date: str, cik: str | None, source_form: str | None,
     annual_ads_footnote: bool = False,
 ) -> OfficialSecurityIdentityEvidence:
-    contexts = _inline_xbrl_facts(html)
+    contexts = _issuer_cover_contexts(html, cik) if source_form is not None and cik else None
+    structured = contexts is not None
+    if contexts is None:
+        contexts = _inline_xbrl_facts(html)
 
     def fact_values(key: str) -> set[str]:
         return {row[key] for row in contexts.values() if row.get(key)}
@@ -256,7 +350,7 @@ def _parse_sec_cover_page_identity(
             raise ValueError("official_cover_cik_mismatch")
         if fact_values("DocumentType") != {source_form}:
             raise ValueError("official_cover_document_type_mismatch")
-        if len(fact_values("EntityRegistrantName")) != 1:
+        if len(fact_values("EntityRegistrantName")) != 1 or "!conflicting_cover_fact" in fact_values("EntityRegistrantName"):
             raise ValueError("official_cover_issuer_not_unique")
         date.fromisoformat(filing_date)
     matches = [
@@ -307,6 +401,8 @@ def _parse_sec_cover_page_identity(
     if len(matches) != 1:
         raise ValueError("official_cover_security_not_unique")
     fields = matches[0]
+    if structured and conflicting_listing:
+        raise ValueError("official_cover_security_not_unique")
     title = fields["Security12bTitle"]
     annual_ads = (annual_ads_footnote and re.search(r"\bcommon shares\b", title, re.I)
                   and not _NOT_DIRECT_OR_ADS.search(title))
@@ -316,7 +412,13 @@ def _parse_sec_cover_page_identity(
         # Depositary identification remains based on the listed instrument,
         # independent of the underlying issuer's domicile or reporting family.
         direct_issuer = None if _DEPOSITARY_TITLE.search(title) else _direct_issuer_type(fact_values, cik, source_form)
-        security_type, issuer_type, share_class = _normalized_security_type(title, direct_issuer=direct_issuer)
+        if (direct_issuer == "domestic_us" and structured and unique_matches
+                and fields.get("_direct_common_context") and is_direct_common_shares_title(title)):
+            security_type, issuer_type = "common_stock", direct_issuer
+            share = re.match(r"Class ([a-z0-9]+) ", title, re.I)
+            share_class = f"Class {share[1].upper()}" if share else None
+        else:
+            security_type, issuer_type, share_class = _normalized_security_type(title, direct_issuer=direct_issuer)
         if (issuer_type in _FOREIGN_DIRECT_ISSUERS
                 and security_type in {"common_stock", "ordinary_shares"}
                 and (not unique_matches or conflicting_listing)):
