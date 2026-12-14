@@ -156,22 +156,24 @@ def candidate_inventory(raw_scope, *, methods=None):
         output.append(ValuationCandidate.model_validate({**value,
             'revision_state': state, 'exclusion_reasons': reasons}).model_dump(mode='json'))
     for row in checked.values():
-        if row.get('source_kind') != 'PRIMARY_INLINE_DIRECT_LISTED_CLASS_SHARES':
+        if row.get('source_kind') not in {'PRIMARY_INLINE_DIRECT_LISTED_CLASS_SHARES', 'PRIMARY_INLINE_CURRENT_FACT'}:
             continue
-        # Primary-only class count is an observed operand, not a book-value
-        # permission. Only the method owner can select it after all other gates.
+        # Primary-only facts retain their actual duration/instant and provenance.
+        # Only the method owner can select them after all other gates.
         chosen = row['occurrence_id'] in selected
         output.append(ValuationCandidate(
             occurrence_id=row['occurrence_id'], metric=row['metric'], semantic=row['semantic'],
             source_sha256=row['primary_sha256'], raw_row_sha256=digest(row),
             source_row_ordinal=row['source_row_ordinal'], filing_accession=row['accession'],
-            period_start=None, period_end=row['period_end'], period_type='INSTANT',
+            period_start=row.get('period_start'), period_end=row['period_end'], period_type=row['role'],
             source_fiscal_period_label=None, statement_basis='SEC_SAME_ACCESSION_INLINE_STATEMENT',
             currency_unit=row['unit'], publication_date=row['publication_date'],
             security_class_dimensions='FILING_CONFIRMED_COMMON_SECURITY',
             revision_state='LATEST_REPORTED_OCCURRENCE', selected=chosen,
             split_basis='AS_REPORTED_FILING_SHARE_BASIS' if chosen else 'UNRESOLVED',
-            exclusion_reasons=() if chosen else ('COMMON_BOOK_METHOD_NOT_QUALIFIED',),
+            exclusion_reasons=() if chosen else (
+                'COMMON_BOOK_METHOD_NOT_QUALIFIED' if row['source_kind'] == 'PRIMARY_INLINE_DIRECT_LISTED_CLASS_SHARES'
+                else 'FILING_DENOMINATOR_METHOD_NOT_QUALIFIED',),
         ).model_dump(mode='json'))
     return output
 
