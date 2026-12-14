@@ -160,6 +160,31 @@ def _exact_repeats(row, path, removed):
                 path, removed, 'EXACT_COPY_IN_TIMING_CONTEXT')
 
 
+def _valuation_subject_repeats(row, removed):
+    """New-policy wire rows inherit an identical catalog subject only.
+
+    Full subjects remain in the sealed numeric owner and semantic catalog.
+    Preserve distinct subjects, references, values and every analytic explanation.
+    """
+    from app.services.valuation_method_owner import MULTI_SOURCE_POLICY
+    policy = row.get('valuation_method_owner', {}).get('inputs', {}).get('valuation_source_policy')
+    if policy != MULTI_SOURCE_POLICY:
+        return
+    catalog = row.get('valuation_method_catalog') or {}
+    subject = catalog.get('subject')
+    if not isinstance(subject, dict) or not subject:
+        return
+    for index, candidate in enumerate(catalog.get('candidates', ())):
+        path = f'/valuation_method_catalog/candidates/{index}'
+        records = [(candidate, path),
+                   (candidate.get('denominator') or {}, path + '/denominator')]
+        records.extend((fact, path + f'/evidence/{i}')
+                       for i, fact in enumerate(candidate.get('evidence', ())))
+        for record, location in records:
+            if record.get('subject') == subject:
+                _remove(record, ('subject',), location, removed, 'EXACT_COPY_OF_VALUATION_CATALOG_SUBJECT')
+
+
 def _reference_ids(root):
     refs = set()
     def walk(node, role=''):
@@ -189,6 +214,7 @@ def project_context(stage, context):
         if wire.get('packet_eligible_refs') == wire.get('request_eligible_refs'):
             _remove(wire, ('packet_eligible_refs',), '', removed, 'EXACT_COPY_OF_REQUEST_ELIGIBLE_REFS')
     elif stage == 'B2':
+        _valuation_subject_repeats(wire, removed)
         _remove(wire, _AUDIT_OBJECTS[stage], '', removed, 'BACKEND_AUTHORITY_RECEIPT')
         _exact_repeats(wire, '', removed)
         from app.services.entry_structure_comparison import compact_view

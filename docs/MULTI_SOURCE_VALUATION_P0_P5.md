@@ -42,12 +42,21 @@ Display source, period, inference and limitations in detailed and summary output
 
 ## P3: offline acceptance
 
-Use focused positive/negative boundary tests, original DEV36 financial replays,
-and existing BG6/KR accepted inputs without altering originals. Distinguish
+Use focused positive/negative boundary tests, the verified DEV36 baseline and
+existing BG6/KR accepted inputs without altering originals. Reuse unchanged
+official-validator DEV36 results; do not claim a new replay when it was not run. Distinguish
 real-source input construction from synthetic model-proposal integration tests.
 Measure actual rendered prompt UTF-8 bytes against the 512 KiB design gate;
 do not increase the existing transport limit. No fresh model quality claim may
 be based on a synthetic proposal or an unchanged stored response.
+
+For new-policy proposals, keep the overall rationale at 320 characters and each
+boundary rationale or invalidator at 160 characters (up to four invalidators).
+Enforce the same limits in the response schema and semantic validator; never
+truncate an accepted explanation. The B2 wire may omit nested subjects that
+exactly equal its catalog subject. Keep all numeric values, references,
+explanations and full sealed backend subjects. Unmarked legacy requests retain
+their existing schema, input projection and deterministic results.
 
 ## P4 and P5: prepared, not executed in this change
 

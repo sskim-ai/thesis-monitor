@@ -22,6 +22,7 @@ EARNINGS = 'REPORTED_EPS_MULTIPLE'
 METHODS = {FY1: 'FY1_EPS', BOOK: 'BPS'}
 BOUNDARIES = ('low', 'base', 'high')
 LEGACY_BASES = ('ARBITRARY_SENSITIVITY', 'COMPARABLE_MULTIPLES', 'ECONOMIC_MECHANISM')
+EXPLANATION_MAX_CHARS = 160
 
 
 class Subject(ContractModel):
@@ -244,6 +245,8 @@ def proposal_schema(subject, denominators, *, include_reported_eps=False):
     rationales = template['properties'].pop('boundary_rationales')
     # Existing frozen requests must keep their exact schema and receipt bytes.
     template['properties']['basis']['enum'] = list(LEGACY_BASES)
+    if include_reported_eps:
+        template['properties']['invalidators']['items']['maxLength'] = EXPLANATION_MAX_CHARS
     branches = []
     eligible_methods = set()
     for method in _methods(include_reported_eps):
@@ -267,6 +270,8 @@ def proposal_schema(subject, denominators, *, include_reported_eps=False):
                     basis={'const': 'BUSINESS_JUDGMENT'},
                     boundary_rationales=deepcopy(next(row for row in rationales['anyOf'] if row.get('type') == 'object')))
                 business['required'].append('boundary_rationales')
+                for boundary in BOUNDARIES:
+                    business['properties']['boundary_rationales']['properties'][boundary]['maxLength'] = EXPLANATION_MAX_CHARS
                 _scenario_schema(business, method, business_judgment=True)
                 branches.append(business)
     empty = {'type': 'object', 'properties': {}, 'required': [], 'additionalProperties': False}
@@ -336,6 +341,8 @@ def _candidate(proposal, *, subject, denominators, facts, include_reported_eps=F
         raise ValueError('valuation_reported_eps_economic_mechanism_unsupported')
     if proposal.period != denominator.period:
         raise ValueError('valuation_method_period_mismatch')
+    if include_reported_eps and any(len(text) > EXPLANATION_MAX_CHARS for text in proposal.invalidators):
+        raise ValueError('valuation_method_invalidator_length_exceeded')
     drivers = _owned_refs(proposal.driver_refs, facts, role='BUSINESS_DRIVER', subject=subject)
     counter = _owned_refs(proposal.counterevidence_refs, facts, role='COUNTEREVIDENCE', subject=subject)
     explained = proposal.basis != 'ARBITRARY_SENSITIVITY'
@@ -352,6 +359,8 @@ def _candidate(proposal, *, subject, denominators, facts, include_reported_eps=F
         for text in proposal.boundary_rationales.model_dump().values():
             if not text.strip():
                 raise ValueError('valuation_business_judgment_requires_boundary_rationales')
+            if len(text) > EXPLANATION_MAX_CHARS:
+                raise ValueError('valuation_business_judgment_boundary_rationale_length_exceeded')
             _safe_prose(text, (*proposal.driver_refs, *proposal.counterevidence_refs))
     elif proposal.boundary_rationales is not None:
         raise ValueError('valuation_method_boundary_rationales_unused')

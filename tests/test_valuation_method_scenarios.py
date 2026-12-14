@@ -439,3 +439,41 @@ def test_three_method_family_catalog_preserves_independent_families_and_replay_b
     changed['denominator']['source_context']['period_end'] = '2026-09-30'
     with pytest.raises(ValueError, match='catalog_changed'):
         accept_method_selection(selected, altered, expected_catalog_sha256=catalog['catalog_sha256'], **inputs)
+
+
+@pytest.mark.parametrize('field', ['invalidators', 'low', 'base', 'high'])
+def test_new_explanation_limit_matches_schema_and_runtime_without_truncation(subject, field):
+    inputs = provider_inputs(subject)
+    raw = inputs['proposals'][0].model_dump(mode='json')
+    raw['invalidators'] = ['가' * 160] * 4
+    raw['boundary_rationales'] = {key: '나' * 160 for key in ('low', 'base', 'high')}
+    raw['rationale'] = '다' * 320
+    schema = proposal_schema(subject, inputs['denominators'], include_reported_eps=True)
+    inputs['proposals'] = [Proposal.model_validate(raw)]
+    assert Draft202012Validator(schema).is_valid([raw])
+    accepted, = compile_method_catalog(**inputs)['candidates']
+    assert accepted['invalidators'] == raw['invalidators']
+    assert accepted['assumptions']['boundary_rationales'] == raw['boundary_rationales']
+    if field == 'invalidators':
+        raw['invalidators'][0] += '가'
+        expected = 'valuation_method_invalidator_length_exceeded'
+    else:
+        raw['boundary_rationales'][field] += '나'
+        expected = 'valuation_business_judgment_boundary_rationale_length_exceeded'
+    inputs['proposals'] = [Proposal.model_validate(raw)]
+    before = deepcopy(raw)
+    assert not Draft202012Validator(schema).is_valid([raw])
+    assert compile_method_catalog(**inputs)['excluded'][0]['reason'] == expected
+    assert raw == before
+
+
+@pytest.mark.parametrize('method', [FY1, BOOK])
+def test_new_invalidator_limit_does_not_change_legacy_method_replay(subject, method):
+    inputs = fixture_inputs(subject, method)
+    draft = inputs['proposals'][0].model_dump(mode='json')
+    draft['invalidators'] = ['The original unbounded condition remains archived. ' * 10]
+    inputs['proposals'] = [Proposal.model_validate(draft)]
+    assert Draft202012Validator(proposal_schema(subject, inputs['denominators'])).is_valid([draft])
+    assert compile_method_catalog(**inputs)['candidates'][0]['invalidators'] == draft['invalidators']
+    assert not Draft202012Validator(proposal_schema(subject, inputs['denominators'], include_reported_eps=True)).is_valid([draft])
+    assert compile_method_catalog(**inputs, include_reported_eps=True)['excluded'][0]['reason'] == 'valuation_method_invalidator_length_exceeded'
