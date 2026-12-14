@@ -57,6 +57,7 @@ ENDPOINTS = {
 }
 MAX_RAW = 24 * 1024 * 1024
 MAX_XML = 64 * 1024 * 1024
+DOCUMENT_DOWNLOAD_TYPE = "application/x-msdownload"
 
 
 class PilotError(ValueError):
@@ -80,13 +81,11 @@ def request_contract(endpoint: str) -> dict:
     if endpoint.endswith(".json"):
         content_types = ["application/json"]
     else:
-        # The official guide specifies ZIP bytes and XML error results, not a
-        # mandatory Accept value. This is an explicit bounded client policy.
-        headers["Accept"] = (
-            "application/zip, application/octet-stream;q=0.9, "
-            "application/xml;q=0.5, text/xml;q=0.5"
-        )
-        content_types = ["application/zip", "application/octet-stream", "application/xml", "text/xml"]
+        # Reuse production negotiation. Document bodies still require their
+        # own ZIP/identity checks; HTTP 200 and the media type are not evidence.
+        headers = sealed_opendart_contract.opendart_headers(document=True)
+        content_types = [DOCUMENT_DOWNLOAD_TYPE, "application/zip", "application/octet-stream",
+                         "application/xml", "text/xml"]
     headers["Accept-Encoding"] = "identity"
     return dict(
         version=TRANSPORT_VERSION,
@@ -120,7 +119,7 @@ def public_request_identity(endpoint: str, params: dict, contract: dict) -> dict
     )
 
 
-def response_content_type(response) -> tuple[str, bool]:
+def response_content_type(response, *, endpoint=None) -> tuple[str, bool]:
     values = response.headers.get_all("Content-Type", [])
     if len(values) != 1 or not isinstance(values[0], str) or len(values[0]) > 256:
         return "UNRECOGNIZED_NOT_LOGGED", False
@@ -133,6 +132,8 @@ def response_content_type(response) -> tuple[str, bool]:
         return "UNRECOGNIZED_NOT_LOGGED", False
     mime = match[1].lower()
     known = {"application/json", "application/zip", "application/xml", "text/xml", "application/octet-stream"}
+    if endpoint == "document.xml":
+        known.add(DOCUMENT_DOWNLOAD_TYPE)
     return (mime if mime in known else "UNRECOGNIZED_NOT_LOGGED"), True
 
 
@@ -354,7 +355,7 @@ def _transport_worker(pipe, endpoint, params, key, timeout, frozen_request=None)
         )
         response = connection.getresponse()
         observed.update(http_status=response.status, observation_stage="RESPONSE_HEADERS")
-        content_type, unambiguous_type = response_content_type(response)
+        content_type, unambiguous_type = response_content_type(response, endpoint=endpoint)
         observed["content_type"] = content_type
         if response.status != 200:
             redirect = (
