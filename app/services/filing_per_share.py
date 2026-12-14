@@ -169,13 +169,14 @@ def _document(raw, issuer, *, preferred_facts=None, book_dims=None):
         key = node.get('contextRef')
         ctx = contexts.get(key)
         preferred = None
+        nil = node.get('{http://www.w3.org/2001/XMLSchema-instance}nil') in ('true','1')
         if (preferred_facts is not None and _GAAP.fullmatch(uri) and
                 (concept in {_PREFERRED_OUTSTANDING, _PREFERRED_ISSUED} or concept in _PREFERRED_CLAIMS)
                 and node.tag == _IX+'nonFraction' and key in preferred_instants):
             preferred = dict(literal=''.join(node.itertext()).strip(), format=name(node.get('format')),
                 decimals=node.get('decimals'), precision=node.get('precision'), scale=node.get('scale', '0'),
                 sign=node.get('sign', ''), context_id=key, cell=node.get('id'), ordinal=ordinal,
-                unit=units.get(node.get('unitRef')), value=None, concept=concept)
+                unit=units.get(node.get('unitRef')), value=None, concept=concept, nil=nil)
             for instant in preferred_instants[key]:
                 preferred_facts[instant].append(preferred)
         if not ctx or ctx[3]:
@@ -190,7 +191,7 @@ def _document(raw, issuer, *, preferred_facts=None, book_dims=None):
                 concept not in _EPS.keys() | _BOOK.keys() | _SUPPLEMENT):
             continue
         unit = units.get(node.get('unitRef'))
-        if not unit or node.get('continuedAt') or node.get('{http://www.w3.org/2001/XMLSchema-instance}nil') in ('true','1'):
+        if not unit or node.get('continuedAt') or nil:
             continue
         value = ''.join(node.itertext()).strip()
         fmt_uri, fmt = name(node.get('format'))
@@ -242,6 +243,13 @@ def _exact_preferred_zero(fact):
 def _preferred_absence(facts, equity_context, *, preferred_listing=False):
     # Exact aggregate absence is required. A class zero may corroborate it,
     # but does not replace it; a conflicting or unreadable same-instant fact vetoes it.
+    claims = [r for r in facts if r['concept'] in _PREFERRED_CLAIMS]
+    # The parent equity being divided is in USD. A nil placeholder does not
+    # report a claim, but an asserted claim must be a reconciled USD zero.
+    if any(r['unit'] != 'USD' or (r['value'] != 0 and not (
+            r.get('nil') and r['value'] is None and not r['literal'] and not r['sign'] and not r['format'][1]))
+           for r in claims):
+        return False, [], None
     outstanding = [r for r in facts if r['concept'] == _PREFERRED_OUTSTANDING]
     if outstanding and not all(map(_exact_preferred_zero, outstanding)):
         return False, [], None
@@ -254,7 +262,7 @@ def _preferred_absence(facts, equity_context, *, preferred_listing=False):
     # zero outstanding. An authorized amount, rounded count or class is not it.
     issued = [r for r in facts if r['concept'] == _PREFERRED_ISSUED]
     if (preferred_listing or not issued or
-            any(r['concept'] in _PREFERRED_CLAIMS and r['value'] != 0 for r in facts) or
+            any(r['value'] is None for r in claims) or  # Keep the stricter issued-only inference.
             any(r['decimals'] != 'INF' or not _exact_preferred_zero(r) for r in issued)):
         return False, [], None
     exact = sorted({r['cell'] for r in issued if not r['dims'] and r['cell']})
