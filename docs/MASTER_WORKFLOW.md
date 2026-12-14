@@ -11,7 +11,15 @@
 - A local commit does not authorize a GitHub push or an operating cutover. Treat
   each as a separate action.
 
-## Current P3/P4 Development Scope (2026-12-13)
+## Current Development Scope (2026-12-14)
+
+- The current authorized change is P0–P3 multi-source investment valuation,
+  documented in [the implementation plan](MULTI_SOURCE_VALUATION_P0_P5.md).
+  Trusted admitted provider inputs can support explicitly labelled investment
+  inference without completing official accounting-denominator reconstruction.
+  Preserve the official validators and their existing results independently.
+- P4 holdout validation and P5 real-model evaluation are planned after the local
+  candidate is frozen. This code task does not execute either phase.
 
 - Historical valuation is out of scope for new development. Keep
   `CURRENT_MULTIPLES_ONLY_V1`. Do not add collection, backfill, reconstruction,
@@ -23,9 +31,9 @@
   extract hypotheses from existing holder text into company valuation.
 - Keep the existing Stock technical-data and independent-interpretation handoff
   and private holder analysis (including cost basis and position size) intact.
-- The remaining work is evidence-gated Batch B2 (official EPS/BPS) and
-  preparation for final integrated quality verification. See the
-  [final development plan](P3_P4_FINAL_DEVELOPMENT_PLAN.md).
+- The prior [B2 development plan](P3_P4_FINAL_DEVELOPMENT_PLAN.md) records the
+  completed official-denominator investigation. Its evidence-gated policy must
+  not be reapplied as a universal veto on the current provider-based scenarios.
 
 ## 2026-09-28 R2B-R9-REV8 Offline Integration
 
