@@ -242,7 +242,21 @@ def _issuer_cover_contexts(html, cik):
         context_kind, common, stock_class = allowed[key]
         row = facts.setdefault(key, {"_context_kind": context_kind, "_direct_common_context": common,
                                      "_stock_class_context": stock_class})
-        _remember_cover_fact(row, field, _clean_text(" ".join(tag.itertext())))
+        # Plain DEI security titles can be split inside a word by XHTML
+        # presentation markup. XML already supplies the decoded characters
+        # (including text and tails); a tag boundary is not a space. Limit the
+        # correction to untransformed text with non-separating inline elements.
+        # Keep the previous extraction for other fields and complex markup.
+        inline_formatting = {"{http://www.w3.org/1999/xhtml}" + name for name in
+                             ("span", "b", "strong", "i", "em", "u", "s",
+                              "small", "sup", "sub", "font", "a")}
+        plain_title = (field == "Security12bTitle" and not tag.get("format")
+                       and tag.get("escape", "false") in {"false", "0"}
+                       and all(child is tag or child.tag in inline_formatting
+                               for child in tag.iter()))
+        value = (" ".join("".join(tag.itertext()).split()) if plain_title
+                 else _clean_text(" ".join(tag.itertext())))
+        _remember_cover_fact(row, field, value)
     if not any(r.get("_context_kind") == "issuer" and r.get("EntityCentralIndexKey") == cik
                and r.get("EntityRegistrantName") for r in facts.values()):
         raise ValueError("official_cover_cik_mismatch")
