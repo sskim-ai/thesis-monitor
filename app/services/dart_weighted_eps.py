@@ -15,6 +15,7 @@ _PARENT_INCOME = 'ifrs-full_ProfitLossAttributableToOwnersOfParent'
 _WEIGHT = 'ifrs-full_WeightedAverageShares'
 _MONEY_SCALES = {'원': 0, 'KRW': 0, '천원': 3, '백만원': 6, '억원': 8}
 _DECLARED_UNITS = re.compile(r'(?:단위[:：]|[（(])(원|KRW|천원|백만원|억원|USD|달러|EUR|유로|천주|주)[）)]')
+_EXPLICIT_BASIC_WEIGHT = re.compile(r'(?:기본주당이익)+계산에사용되는가중평균보통주식수')
 
 
 def _reported_ratio(income, shares, printed, places=None):
@@ -133,7 +134,10 @@ def _interim_operands(doc, row):
             # the financial note's currency caption is the only table unit.
             equation = _LINKED_RATIO.search(compact(row['row_header']))
             numbered = equation and _numbered_operand(label, equation[2])
-            if ((units != {'주'} and (units or not numbered)) or precision != 'INF'
+            described = (not units and row['xml_context'].endswith(_ORDINARY)
+                         and explicit_ordinary and _EXPLICIT_BASIC_WEIGHT.fullmatch(label)
+                         and not note_units & {'천주'})
+            if ((units != {'주'} and (units or not (numbered or described))) or precision != 'INF'
                     or '가중평균' not in label or '희석' in label):
                 return None
             amount, scale = item['value'], 0
