@@ -744,6 +744,109 @@ def provider_reference_context(inputs, snapshots, *, currency, as_of):
         direct=direct,history=histories,overall_direction_use=False)
 
 
+def provider_reported_value_inputs(reference, snapshots, *, security_id, currency, as_of):
+    """Project admitted direct values for the fresh investment-method owner.
+
+    This does not change the saved reference contract or the official EPS/BPS
+    owner.  A provider-labelled TTM/quarterly value can support a conditional
+    method without reconstructing its accounting inputs.  An unspecified
+    period supports sensitivity only.  Retrieval time is an observation time,
+    never a publication date or an inferred denominator-period end.
+
+    The existing reference is an output of ``provider_reference_context`` in
+    the bound current-valuation view.  Its numerical content is trusted at that
+    existing source boundary; hashes here preserve lineage, not a second audit
+    of the raw response.  No historical series or implied EPS/BPS is consulted.
+    """
+    if reference is None:
+        return ()
+    if not isinstance(reference, dict):
+        raise ValueError('provider_reported_reference_invalid')
+    selected = [s for s in snapshots if s.metric in ('PER', 'PBR')]
+    if len(selected) != 2 or {s.metric for s in selected} != {'PER', 'PBR'}:
+        raise ValueError('provider_reported_snapshot_pair_required')
+    # Revalidate dictionaries so a model_copy(update=...) cannot skip the
+    # existing snapshot/identity digest checks.
+    rows = {s.metric: ProviderNativeValuationSnapshot.model_validate(
+        s.model_dump(mode='json')) for s in selected}
+    per, pb = rows['PER'], rows['PBR']
+    allowed_states = {'QUALIFIED_PROVIDER_LATEST_SNAPSHOT', 'UNAVAILABLE_PROVIDER_FIELD',
+                      'UNAVAILABLE_PROVIDER_SENTINEL', 'UNAVAILABLE_METHOD_BASIS'}
+    expected_currency = 'KRW' if per.provider == 'kiwoom' else 'USD'
+    if (reference.get('scope') != 'PROVIDER_NATIVE_REFERENCE_NOT_OWN_DENOMINATOR'
+            or reference.get('overall_direction_use') is not False
+            or reference.get('provider') != per.provider
+            or reference.get('ticker') != per.requested_security_id
+            or reference.get('security_id') != security_id
+            or reference.get('run_id') != per.run_id
+            or reference.get('currency') != currency or currency != expected_currency
+            or reference.get('as_of') != date.fromisoformat(str(as_of)).isoformat()
+            or reference.get('snapshot_sha256') != [per.snapshot_sha256, pb.snapshot_sha256]
+            or reference.get('retrieval_timestamp') != per.retrieval_timestamp.isoformat()
+            or reference.get('metric_asof') != (
+                per.metric_asof.isoformat() if per.metric_asof else None)
+            or any(s.provider != per.provider or s.run_id != per.run_id
+                   or s.canonical_security_id != security_id
+                   or s.returned_security_id != s.requested_security_id
+                   or s.requested_security_id != per.requested_security_id
+                   or s.security_identity_receipt != per.security_identity_receipt
+                   or s.security_identity_receipt.get('status') != 'QUALIFIED_EXACT_SECURITY'
+                   or s.state not in allowed_states
+                   or s.raw_sha256 != reference.get('raw_sha256')
+                   or s.source_receipt_sha256 != reference.get('source_receipt_sha256')
+                   or s.retrieval_timestamp != per.retrieval_timestamp
+                   or (s.provider == 'finnhub' and s.currency != currency)
+                   for s in (per, pb))):
+        raise ValueError('provider_reported_reference_binding_mismatch')
+    specs = ({'eps': ('PER', 'PROVIDER_PERIOD_UNSPECIFIED'),
+              'bps': ('PBR', 'PROVIDER_PERIOD_UNSPECIFIED')} if per.provider == 'kiwoom' else
+             {'epsTTM': ('PER', 'PROVIDER_TTM'),
+              'bookValuePerShareQuarterly': ('PBR', 'PROVIDER_QUARTERLY')})
+    direct = reference.get('direct', ())
+    if not isinstance(direct, (list, tuple)):
+        raise ValueError('provider_reported_direct_rows_invalid')
+    result, seen = [], set()
+    for row in direct:
+        if not isinstance(row, dict):
+            raise ValueError('provider_reported_direct_row_invalid')
+        field = row.get('field')
+        if field not in specs:
+            continue
+        metric, period = specs[field]
+        value = _signed_finite(row.get('value'))
+        if (field in seen or value is None
+                or row.get('ref_id') != 'native-reference:' + security_id + ':' + field
+                or row.get('metric') != metric or row.get('period') != period
+                or row.get('period_end') is not None or row.get('currency') != currency
+                or row.get('own_denominator_basis_resolved') is not False):
+            raise ValueError('provider_reported_direct_semantic_mismatch')
+        seen.add(field)
+        limitations = ['PROVIDER_REPORTED_NOT_OFFICIAL_REPROOF',
+                       'EXACT_PERIOD_END_NOT_REPORTED',
+                       'OBSERVATION_DATE_NOT_PUBLICATION_DATE']
+        if period == 'PROVIDER_PERIOD_UNSPECIFIED':
+            limitations.append('PROVIDER_DENOMINATOR_PERIOD_UNSPECIFIED')
+        if value <= 0:
+            limitations.append('NONPOSITIVE_PROVIDER_VALUE')
+        scenario_use = ('UNAVAILABLE_NONPOSITIVE' if value <= 0 else
+                        'SENSITIVITY_ONLY' if period == 'PROVIDER_PERIOD_UNSPECIFIED' else
+                        'CONDITIONAL_REVIEW')
+        result.append(dict(
+            ref_id=row['ref_id'], field=field, metric=metric, value=value,
+            provider=per.provider, security_id=security_id, currency=currency,
+            period=period, period_basis=period, period_end=None,
+            observed_on=per.retrieval_timestamp.date().isoformat(),
+            observed_on_basis='PROVIDER_RETRIEVAL_DATE',
+            retrieval_timestamp=per.retrieval_timestamp.isoformat(),
+            metric_asof=reference.get('metric_asof'),
+            raw_sha256=per.raw_sha256, source_receipt_sha256=per.source_receipt_sha256,
+            snapshot_sha256=[per.snapshot_sha256, pb.snapshot_sha256],
+            origin='PROVIDER_REPORTED_VALUE', scenario_use=scenario_use,
+            official_reproof=False, own_denominator_basis_resolved=False,
+            limitation_codes=limitations))
+    return tuple(result)
+
+
 def derive_forward_snapshot(inputs, *, security, run_id):
     """Consume the existing metric/profile pair; never acquire or reprice data."""
     if not PROVIDER_NATIVE_FORWARD_PE_SNAPSHOT_ALLOWED_FOR_VALUATION_CONTEXT:
