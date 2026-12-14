@@ -39,7 +39,7 @@ class DetailedStockMessagePlanV2(ContractModel):
     authorization: IntegratedDecisionRenderReceipt | ProductionB2ExecutionAuthorizationV4 | ProductionB2ExecutionAuthorizationV3 | ProductionB2ExecutionAuthorizationV2 | ProductionB2ExecutionAuthorizationV1
     rows: tuple[DetailedRow, ...]
     acceptance_sha256: str
-    display_revision: Literal['investor-clarity-20261211', 'investor-clarity-20261212-f01-f03', 'investor-clarity-20261212-f01-f06'] | None = None
+    display_revision: Literal[*INVESTOR_DISPLAY_REVISIONS] | None = None
 
     @model_serializer(mode='wrap')
     def _serialize_revision(self, handler):
