@@ -215,7 +215,7 @@ def _issuer_cover_contexts(html, cik):
                 or len(entity) != 1 + len(segments) or len(segments) > 1):
             continue
         if not segments:
-            allowed[key] = ("issuer", True)
+            allowed[key] = ("issuer", True, None)
             continue
         segment = segments[0]
         if len(segment) != 1 or segment[0].tag != dim + "explicitMember" or len(segment[0]):
@@ -227,7 +227,7 @@ def _issuer_cover_contexts(html, cik):
         if (not re.fullmatch(gaap, axis_uri) or not member_uri or
                 (axis != "StatementClassOfStockAxis" and not (axis == "StatementEquityComponentsAxis" and common))):
             continue
-        allowed[key] = ("stock_class", common)
+        allowed[key] = ("stock_class", common, (member_uri, member))
     facts = {}
     for tag in root.iter(inline + "nonNumeric"):
         key = tag.get("contextRef")
@@ -239,8 +239,9 @@ def _issuer_cover_contexts(html, cik):
                                                      "EntityIncorporationStateCountryCode", "DocumentType"}:
                 raise ValueError("official_cover_continued_identity_unqualified")
             continue
-        context_kind, common = allowed[key]
-        row = facts.setdefault(key, {"_context_kind": context_kind, "_direct_common_context": common})
+        context_kind, common, stock_class = allowed[key]
+        row = facts.setdefault(key, {"_context_kind": context_kind, "_direct_common_context": common,
+                                     "_stock_class_context": stock_class})
         _remember_cover_fact(row, field, _clean_text(" ".join(tag.itertext())))
     if not any(r.get("_context_kind") == "issuer" and r.get("EntityCentralIndexKey") == cik
                and r.get("EntityRegistrantName") for r in facts.values()):
@@ -372,7 +373,7 @@ def _parse_sec_cover_page_identity(
         for fields in matches
     }
     matches = list(unique_matches.values())
-    if not matches:
+    if not matches and not structured:
         symbol_rows = [
             fields
             for fields in contexts.values()
@@ -401,7 +402,8 @@ def _parse_sec_cover_page_identity(
     if len(matches) != 1:
         raise ValueError("official_cover_security_not_unique")
     fields = matches[0]
-    if structured and conflicting_listing:
+    if structured and (conflicting_listing or len({row["_stock_class_context"] for row in contexts.values()
+            if row.get("TradingSymbol", "").upper() == ticker.upper() and row["_stock_class_context"]}) > 1):
         raise ValueError("official_cover_security_not_unique")
     title = fields["Security12bTitle"]
     annual_ads = (annual_ads_footnote and re.search(r"\bcommon shares\b", title, re.I)
