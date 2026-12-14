@@ -34,7 +34,7 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
                             consumer_policy=None, master_id=None, ohlcv_source_url=None, enabled=False, run_ledger=None,
                             include_kr_stock_flow=False, kr_stock_chart_v3=False,
                             us_runtime_settings=None, issuer_auxiliary=None, kis_night_settings=None,
-                            kis_night_run_root=None):
+                            kis_night_run_root=None, sec_ttm_by_subject=None):
     if enabled is not True:
         raise ValueError('selected_source_context_default_off')
     if run_ledger is None:
@@ -67,6 +67,10 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
         transient_retry_max=0)
     if independent:
         compiler['exact_research'] = True
+    if sec_ttm_by_subject is not None:
+        # Freeze the caller's finite accession scope through the existing
+        # compiler and admission hashes; discovery never expands this map.
+        compiler['sec_ttm_by_subject'] = sec_ttm_by_subject
     if market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr':
         compiler['dart_business_report'] = True
     if include_kr_stock_flow is not False:
