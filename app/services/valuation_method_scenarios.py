@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 import math
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from app.services.unified_snapshot_contract import ContractModel, digest
 
@@ -18,8 +18,10 @@ from app.services.unified_snapshot_contract import ContractModel, digest
 CONTRACT = 'economic-value-method-scenarios-v1'
 FY1 = 'FY1_EPS_MULTIPLE'
 BOOK = 'BOOK_VALUE_MULTIPLE'
+EARNINGS = 'REPORTED_EPS_MULTIPLE'
 METHODS = {FY1: 'FY1_EPS', BOOK: 'BPS'}
 BOUNDARIES = ('low', 'base', 'high')
+LEGACY_BASES = ('ARBITRARY_SENSITIVITY', 'COMPARABLE_MULTIPLES', 'ECONOMIC_MECHANISM')
 
 
 class Subject(ContractModel):
@@ -43,14 +45,22 @@ class Subject(ContractModel):
 class Denominator(ContractModel):
     subject: Subject
     ref_id: str = Field(min_length=1)
-    kind: Literal['FY1_EPS', 'BPS']
-    origin: Literal['REPORTED_ESTIMATE', 'REPORTED_VALUE', 'DERIVED_VERIFIED_VALUE']
+    kind: Literal['FY1_EPS', 'BPS', 'REPORTED_EPS']
+    origin: Literal['REPORTED_ESTIMATE', 'REPORTED_VALUE', 'DERIVED_VERIFIED_VALUE', 'PROVIDER_REPORTED_VALUE']
     value: float = Field(allow_inf_nan=False, strict=True)
     unit: Literal['CURRENCY_PER_CURRENT_TRADED_SHARE', 'CURRENCY_PER_REPORTED_COMMON_SHARE']
     period: str = Field(min_length=1)
     observed_on: date
     owner_receipt_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
     evidence_refs: tuple[str, ...] = Field(min_length=1)
+    source_context: dict[str, object] | None = None
+
+    @model_serializer(mode='wrap')
+    def preserve_legacy_serialization(self, handler):
+        result = handler(self)
+        if self.source_context is None:
+            result.pop('source_context', None)
+        return result
 
 
 class Evidence(ContractModel):
@@ -96,17 +106,31 @@ class Scenarios(ContractModel):
     high: Multiple | PayoutInputs | BookInputs
 
 
+class BoundaryRationales(ContractModel):
+    low: str = Field(min_length=1, max_length=320)
+    base: str = Field(min_length=1, max_length=320)
+    high: str = Field(min_length=1, max_length=320)
+
+
 class Proposal(ContractModel):
-    method_id: Literal['FY1_EPS_MULTIPLE', 'BOOK_VALUE_MULTIPLE']
+    method_id: Literal['FY1_EPS_MULTIPLE', 'BOOK_VALUE_MULTIPLE', 'REPORTED_EPS_MULTIPLE']
     denominator_ref: str = Field(min_length=1)
     period: str = Field(min_length=1)
-    basis: Literal['ARBITRARY_SENSITIVITY', 'COMPARABLE_MULTIPLES', 'ECONOMIC_MECHANISM']
+    basis: Literal['ARBITRARY_SENSITIVITY', 'COMPARABLE_MULTIPLES', 'ECONOMIC_MECHANISM', 'BUSINESS_JUDGMENT']
     scenarios: Scenarios
     basis_refs: tuple[str, ...] = Field(max_length=8)
     driver_refs: tuple[str, ...] = Field(max_length=8)
     counterevidence_refs: tuple[str, ...] = Field(max_length=8)
     rationale: str = Field(min_length=1, max_length=320)
     invalidators: tuple[str, ...] = Field(max_length=4)
+    boundary_rationales: BoundaryRationales | None = None
+
+    @model_serializer(mode='wrap')
+    def preserve_legacy_serialization(self, handler):
+        result = handler(self)
+        if self.boundary_rationales is None:
+            result.pop('boundary_rationales', None)
+        return result
 
 
 class Selection(ContractModel):
@@ -117,24 +141,65 @@ class Selection(ContractModel):
     counterevidence_refs: tuple[str, ...] = Field(max_length=8)
 
 
-def _eligibility(denominator, subject, method):
+def _methods(include_reported_eps):
+    return {**METHODS, EARNINGS: 'REPORTED_EPS'} if include_reported_eps else METHODS
+
+
+def _reported_period(denominator):
+    basis = (denominator.source_context or {}).get('period_basis')
+    if basis in ('TTM', 'PROVIDER_TTM'):
+        return 'TTM'
+    if basis in ('ANNUAL', 'PROVIDER_ANNUAL'):
+        return 'ANNUAL'
+    if basis in ('QUARTER', 'QUARTERLY', 'PROVIDER_QUARTERLY'):
+        return 'QUARTERLY'
+    return 'UNSPECIFIED'
+
+
+def _scenario_use(denominator):
+    context = denominator.source_context or {}
+    use = context.get('scenario_use', 'CONDITIONAL_REVIEW')
+    if use != 'CONDITIONAL_REVIEW':
+        return use
+    if (denominator.kind == 'REPORTED_EPS' or denominator.origin == 'PROVIDER_REPORTED_VALUE') \
+            and _reported_period(denominator) == 'UNSPECIFIED':
+        return 'SENSITIVITY_ONLY'
+    return use
+
+
+def _eligibility(denominator, subject, method, *, include_reported_eps=False):
+    methods = _methods(include_reported_eps)
+    if method not in methods:
+        return 'VALUATION_METHOD_POLICY_DISABLED'
     if denominator.subject != subject:
         return 'ISSUER_SECURITY_CURRENCY_OR_SHARE_BASIS_MISMATCH'
     if denominator.observed_on > subject.assessment_date:
         return 'DENOMINATOR_AVAILABLE_AFTER_CUTOFF'
-    if denominator.kind != METHODS[method] or (method == FY1) != (denominator.origin == 'REPORTED_ESTIMATE'):
+    if denominator.kind != methods[method] or (method == FY1) != (denominator.origin == 'REPORTED_ESTIMATE'):
         return 'METHOD_DENOMINATOR_KIND_MISMATCH'
     if denominator.value <= 0:
         return 'NONPOSITIVE_METHOD_DENOMINATOR'
+    if denominator.source_context is not None or denominator.origin == 'PROVIDER_REPORTED_VALUE':
+        if not include_reported_eps:
+            return 'VALUATION_SOURCE_POLICY_DISABLED'
+        if denominator.source_context is None:
+            return 'PROVIDER_DENOMINATOR_CONTEXT_MISSING'
+        comparison = denominator.source_context.get('comparison_eligible')
+        if comparison is not None and type(comparison) is not bool:
+            return 'DENOMINATOR_COMPARISON_ELIGIBILITY_INVALID'
+    if method == EARNINGS and _reported_period(denominator) == 'QUARTERLY':
+        return 'QUARTERLY_EPS_NOT_ANNUAL_PER_DENOMINATOR'
+    if _scenario_use(denominator) not in ('CONDITIONAL_REVIEW', 'SENSITIVITY_ONLY'):
+        return 'DENOMINATOR_SCENARIO_USE_UNAVAILABLE'
     return None
 
 
-def method_registry(subject, denominators, *, history_status):
+def method_registry(subject, denominators, *, history_status, include_reported_eps=False):
     """Keep source, method and availability states separate."""
     rows = []
-    for method, kind in METHODS.items():
+    for method, kind in _methods(include_reported_eps).items():
         relevant = [d for d in denominators if d.kind == kind]
-        failures = [_eligibility(d, subject, method) for d in relevant]
+        failures = [_eligibility(d, subject, method, include_reported_eps=include_reported_eps) for d in relevant]
         eligible = [d.ref_id for d, failure in zip(relevant, failures, strict=True) if failure is None]
         rows.append(dict(method_id=method, state='PROPOSAL_REVIEW_REQUIRED' if eligible else 'UNAVAILABLE',
                          denominator_refs=sorted(eligible),
@@ -162,22 +227,51 @@ def _inline_schema(value, definitions):
             if key not in ('$defs', 'title', 'default')}
 
 
-def proposal_schema(subject, denominators):
+def _scenario_schema(spec, method, *, business_judgment):
+    """Keep the fresh schema small while retaining each method's permitted units."""
+    for boundary in BOUNDARIES:
+        variants = spec['properties']['scenarios']['properties'][boundary]['anyOf']
+        allowed = [row for row in variants if 'value' in row['properties'] or
+                   not business_judgment and method != EARNINGS and
+                   ('payout_fraction' if method == FY1 else 'sustainable_roe') in row['properties']]
+        spec['properties']['scenarios']['properties'][boundary] = allowed[0] if len(allowed) == 1 else {'anyOf': allowed}
+
+
+def proposal_schema(subject, denominators, *, include_reported_eps=False):
     """Project a closed B proposal array over the independently owned inputs."""
     template = Proposal.model_json_schema()
     template = _inline_schema(template, template.get('$defs', {}))
+    rationales = template['properties'].pop('boundary_rationales')
+    # Existing frozen requests must keep their exact schema and receipt bytes.
+    template['properties']['basis']['enum'] = list(LEGACY_BASES)
     branches = []
-    for method in METHODS:
+    eligible_methods = set()
+    for method in _methods(include_reported_eps):
         for denominator in denominators:
-            if _eligibility(denominator, subject, method) is not None:
+            if _eligibility(denominator, subject, method, include_reported_eps=include_reported_eps) is not None:
                 continue
+            eligible_methods.add(method)
             spec = deepcopy(template)
             props = spec['properties']
             props.update(method_id={'const': method}, denominator_ref={'const': denominator.ref_id},
                          period={'const': denominator.period})
+            if include_reported_eps:
+                if method == EARNINGS:
+                    props['basis']['enum'].remove('ECONOMIC_MECHANISM')
+                _scenario_schema(spec, method, business_judgment=False)
             branches.append(spec)
+            if include_reported_eps:
+                business = deepcopy(template)
+                business['properties'].update(method_id={'const': method},
+                    denominator_ref={'const': denominator.ref_id}, period={'const': denominator.period},
+                    basis={'const': 'BUSINESS_JUDGMENT'},
+                    boundary_rationales=deepcopy(next(row for row in rationales['anyOf'] if row.get('type') == 'object')))
+                business['required'].append('boundary_rationales')
+                _scenario_schema(business, method, business_judgment=True)
+                branches.append(business)
     empty = {'type': 'object', 'properties': {}, 'required': [], 'additionalProperties': False}
-    return {'type': 'array', 'maxItems': min(len(METHODS), len(branches)),
+    count = len(eligible_methods) if include_reported_eps else min(len(METHODS), len(branches))
+    return {'type': 'array', 'maxItems': count,
             'items': {'anyOf': branches} if branches else empty}
 
 
@@ -230,12 +324,16 @@ def _multiple(scenario, method, basis):
     return numerator / spread
 
 
-def _candidate(proposal, *, subject, denominators, facts):
+def _candidate(proposal, *, subject, denominators, facts, include_reported_eps=False):
     denominator = denominators.get(proposal.denominator_ref)
     if denominator is None:
         raise ValueError('valuation_method_denominator_not_owned')
-    if reason := _eligibility(denominator, subject, proposal.method_id):
+    if reason := _eligibility(denominator, subject, proposal.method_id, include_reported_eps=include_reported_eps):
         raise ValueError(reason)
+    if proposal.basis == 'BUSINESS_JUDGMENT' and not include_reported_eps:
+        raise ValueError('valuation_business_judgment_policy_disabled')
+    if proposal.method_id == EARNINGS and proposal.basis == 'ECONOMIC_MECHANISM':
+        raise ValueError('valuation_reported_eps_economic_mechanism_unsupported')
     if proposal.period != denominator.period:
         raise ValueError('valuation_method_period_mismatch')
     drivers = _owned_refs(proposal.driver_refs, facts, role='BUSINESS_DRIVER', subject=subject)
@@ -248,13 +346,22 @@ def _candidate(proposal, *, subject, denominators, facts):
         _safe_prose(text, (*proposal.basis_refs, *proposal.driver_refs, *proposal.counterevidence_refs))
     if explained and (not drivers or not counter or not proposal.invalidators):
         raise ValueError('valuation_explained_method_requires_drivers_counterevidence_and_invalidators')
+    if proposal.basis == 'BUSINESS_JUDGMENT':
+        if proposal.boundary_rationales is None:
+            raise ValueError('valuation_business_judgment_requires_boundary_rationales')
+        for text in proposal.boundary_rationales.model_dump().values():
+            if not text.strip():
+                raise ValueError('valuation_business_judgment_requires_boundary_rationales')
+            _safe_prose(text, (*proposal.driver_refs, *proposal.counterevidence_refs))
+    elif proposal.boundary_rationales is not None:
+        raise ValueError('valuation_method_boundary_rationales_unused')
     comparables = []
     with localcontext() as arithmetic:
         arithmetic.prec = 60
         multiples = [_multiple(getattr(proposal.scenarios, scenario), proposal.method_id, proposal.basis)
                      for scenario in BOUNDARIES]
         if proposal.basis == 'COMPARABLE_MULTIPLES':
-            family = 'COMPARABLE_PE' if proposal.method_id == FY1 else 'COMPARABLE_PB'
+            family = 'COMPARABLE_PE' if proposal.method_id in (FY1, EARNINGS) else 'COMPARABLE_PB'
             comparables = _owned_refs(proposal.basis_refs, facts, role=family, subject=subject)
             if not comparables or any(row.multiple_low is None or row.multiple_high is None
                     or not 0 < row.multiple_low <= row.multiple_high for row in comparables):
@@ -273,12 +380,19 @@ def _candidate(proposal, *, subject, denominators, facts):
     if not all(math.isfinite(value) for value in sensitivity.values()):
         raise ValueError('valuation_sensitivity_unrepresentable')
     formula = ('FY1 EPS × target PER' if proposal.method_id == FY1 else 'BPS × target PBR')
+    if proposal.method_id == EARNINGS:
+        period = _reported_period(denominator)
+        formula = (f'Reported {period} EPS × target PER' if period in ('TTM', 'ANNUAL')
+                   else 'Reported EPS (period unspecified) × sensitivity multiple')
     if proposal.basis == 'ECONOMIC_MECHANISM':
         formula += ('; target PER = payout / (return − growth)' if proposal.method_id == FY1
                     else '; target PBR = (ROE − growth) / (return − growth)')
     inputs = proposal.model_dump(mode='json')
+    status = ('MODEL_METHOD_REVIEW_REQUIRED' if explained else 'SENSITIVITY_ONLY')
+    if _scenario_use(denominator) == 'SENSITIVITY_ONLY':
+        status = 'SENSITIVITY_ONLY'
     row = dict(contract=CONTRACT, subject=subject.model_dump(mode='json'), method_id=proposal.method_id,
-               status='MODEL_METHOD_REVIEW_REQUIRED' if explained else 'SENSITIVITY_ONLY',
+               status=status,
                denominator=dict(value_kind='DERIVED' if denominator.origin == 'DERIVED_VERIFIED_VALUE' else 'FACT',
                                 **denominator.model_dump(mode='json')),
                assumptions=dict(kind='MODEL_ASSUMPTION', basis=proposal.basis, scenarios=inputs['scenarios']),
@@ -290,13 +404,16 @@ def _candidate(proposal, *, subject, denominators, facts):
                counterevidence_refs=list(proposal.counterevidence_refs), price_target_authorized=False,
                policy_assumptions=dict(kind='VERSIONED_POLICY_ASSUMPTION', version=CONTRACT,
                                        existing_entry_checks_retained=True))
+    if proposal.boundary_rationales is not None:
+        row['assumptions']['boundary_rationales'] = inputs['boundary_rationales']
     return dict(candidate_id=f'value-method:{digest(row)}', **row)
 
 
-def compile_method_catalog(*, subject, proposals, denominators, evidence, isolate_duplicate_methods=False):
+def compile_method_catalog(*, subject, proposals, denominators, evidence, isolate_duplicate_methods=False,
+                           include_reported_eps=False):
     """Keep one sealed candidate per proposed method without guessing any input."""
     duplicates = {p.method_id for p in proposals if sum(other.method_id == p.method_id for other in proposals) > 1}
-    if len(proposals) > len(METHODS) or duplicates and not isolate_duplicate_methods:
+    if len(proposals) > len(_methods(include_reported_eps)) or duplicates and not isolate_duplicate_methods:
         raise ValueError('valuation_methods_require_one_proposal_per_method')
     sources, facts = _catalog_by_ref(denominators), _catalog_by_ref(evidence)
     candidates = []
@@ -306,7 +423,8 @@ def compile_method_catalog(*, subject, proposals, denominators, evidence, isolat
         if proposal.method_id in duplicates:
             continue
         try:
-            candidates.append(_candidate(proposal, subject=subject, denominators=sources, facts=facts))
+            candidates.append(_candidate(proposal, subject=subject, denominators=sources, facts=facts,
+                                         include_reported_eps=include_reported_eps))
         except ValueError as error:
             exclusions.append(dict(method_id=proposal.method_id, state='UNAVAILABLE', reason=str(error)))
     catalog = dict(contract=CONTRACT, subject=subject.model_dump(mode='json'), candidates=candidates,
@@ -318,6 +436,7 @@ def compile_method_catalog(*, subject, proposals, denominators, evidence, isolat
 
 def price_comparison(candidate, subject, current_price):
     if (candidate['subject'] != subject.model_dump(mode='json')
+            or (candidate['denominator'].get('source_context') or {}).get('comparison_eligible') is False
             or current_price is None or current_price.status != 'QUALIFIED_COMPLETED_CLOSE'
             or current_price.subject != subject or current_price.observed_on != subject.completed_session
             or current_price.value is None or current_price.value <= 0):
@@ -351,10 +470,12 @@ def selection_schema(catalog):
 
 
 def accept_method_selection(selection, catalog, *, expected_catalog_sha256, subject, proposals, denominators,
-                            evidence, current_price=None, isolate_duplicate_methods=False):
+                            evidence, current_price=None, isolate_duplicate_methods=False,
+                            include_reported_eps=False):
     """Recalculate authority at the local B2 boundary before materializing any value."""
     rebuilt = compile_method_catalog(subject=subject, proposals=proposals, denominators=denominators,
-                                     evidence=evidence, isolate_duplicate_methods=isolate_duplicate_methods)
+                                     evidence=evidence, isolate_duplicate_methods=isolate_duplicate_methods,
+                                     include_reported_eps=include_reported_eps)
     if rebuilt != catalog or rebuilt['catalog_sha256'] != expected_catalog_sha256:
         raise ValueError('valuation_method_catalog_changed')
     if not selection.rationale.strip():
