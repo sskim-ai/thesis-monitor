@@ -142,6 +142,12 @@ def _price_conditions(row, *, clarify_paths=False, merge_common=False):
         if row.get('rr') and not any(item.startswith('기준본 당시 RR ') for item in lines):
             line += ' · 기준본 당시 RR ' + row['rr']
         lines.append(line)
+    recent = projection.get('completed_observation') or {}
+    if (recent.get('scope')=='OBSERVATION_ONLY' and recent.get('currency')==currency
+            and recent.get('as_of')==projection.get('close_session') and recent.get('recent_low')):
+        lines.append('정규 '+recent['as_of']+' 기준 일봉 저점 '+_price_display(recent['recent_low'],currency)
+                     +(' · 이후 종가 하회 이력' if recent.get('close_lost') else '')
+                     +' · 공식 무효화선과 별도')
     if row.get('invalidation') and not any(line.startswith('무효화 ') for line in lines):
         lines.append(row['invalidation'])
     return list(dict.fromkeys(lines))

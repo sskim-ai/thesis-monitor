@@ -173,7 +173,7 @@ def assemble_onboarding_financial_stock(*, financial_inputs, stock_metadata, gen
         status='PASS', production_dispatch_enabled=False, operating_source_granted=False)
 
 
-def fresh_stock_baseline(technical_inputs):
+def fresh_stock_baseline(technical_inputs, *, observation_sources=None):
     """Canonical JSON order at the opt-in fresh boundary, not legacy outputs.
 
     Component traversal and subsequent numeric-registry traversal emit binding
@@ -185,7 +185,7 @@ def fresh_stock_baseline(technical_inputs):
         raise ValueError('fresh_stock_no_parent_mutable_input')
     tech.update(financial=None, fresh_financial_pending=True,
                 components=json.loads(encoded(tech['components'])))
-    return json.loads(encoded(assemble_stock(**tech)))
+    return json.loads(encoded(assemble_stock(**tech, observation_sources=observation_sources)))
 
 
 def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs=None, event_inputs=None, retained_history=None,
@@ -241,7 +241,8 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
         for receipt in tech['receipts'].values():
             if datetime.fromisoformat(receipt['completed_at']) > window.business_availability_cutoff:
                 raise ValueError('technical_response_after_business_availability')
-    baseline = fresh_stock_baseline(tech)
+    observation_sources = {}
+    baseline = fresh_stock_baseline(tech, observation_sources=observation_sources)
     result = financial.assemble(baseline=baseline, local_seed=tech['local_seed'],
         kr_stock_flow_source=tech.get('kr_stock_flow_source'), **fin)
     facts = [f for f in result['packet']['stocks'][0]['fact_catalog']
@@ -445,6 +446,7 @@ def assemble_fresh_stock(*, technical_inputs, financial_inputs, valuation_inputs
         'diagnostic_packet_sha256': digest(packet), 'evidence_packet': evidence.model_dump(mode='json'),
         'ownership': owned.model_dump(mode='json'), 'source_graph': graph,
         'component_binding': baseline['component_binding'],
+        **({'chart_observation_sources': observation_sources} if observation_sources.get('frames') else {}),
         'completed_session_current_price': baseline.get('completed_session_current_price'),
         **({'current_price_state': baseline['current_price_state']} if 'current_price_state' in baseline else {}),
         **({'completed_bar_reference_price': baseline['completed_bar_reference_price']} if 'completed_bar_reference_price' in baseline else {}),

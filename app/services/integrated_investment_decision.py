@@ -88,9 +88,9 @@ were produced in BUSINESS_CORE without a quote. You now see their numerical
 results and current-price comparability, and may adopt or reject them.
 Compare hold, proactive partial reduction and defensive reduction when relevant;
 business deterioration is not the only reason for a general exposure review.
-Unknown personal purpose, horizon and holdings remain unknown. Stock opinions
-are optional independent context. Adopt, defer or reject their meaningful
-scenarios with reasons. Never fabricate quantities or rewrite Stock originals.
+Unknown personal purpose, horizon and holdings remain unknown. Stock V1 may supply dated observations only. Ignore outside grades, priorities,
+screening decisions and hypothetical trades. Form your own view from TM evidence.
+Never fabricate quantities or rewrite Stock originals.
 Carry material counterevidence and ordinary investment burdens forward, without
 counting the same risk twice. Missing support for a current price differs from
 proved overvaluation. State what earnings, cash or price condition would change
@@ -366,7 +366,7 @@ def _schema_sample(schema):
     return '미수락 스키마 표본이며 투자 판단이 아닙니다.'
 
 
-def _buyer_request(session, ticker, accepted, context, bundle):
+def _buyer_request(session, ticker, accepted, context, bundle, *, observation_cache=None):
     from app.services.detailed_stock_message_service import kr_flow_model_context
     source = session.fresh_stocks[ticker]
     first = b1.build_request(settings=SimpleNamespace(newbuyer_qualified_valuation_shadow=True),
@@ -378,6 +378,9 @@ def _buyer_request(session, ticker, accepted, context, bundle):
         technical_flow_context=kr_flow_model_context(source, ticker=ticker, market=session.market,
             security_id=context['valuation_context']['security_id'], source_context=context))
     subject, legacy = first['subject'], []
+    if observation_cache is not None and 'review' not in observation_cache:
+        from app.services.technical_paths import build_review
+        observation_cache['review'] = build_review(source, context, subject)
     for ref in subject['capability']['confidence'] + subject['capability']['quality']:
         claim = next(row for row in subject['frozen_business_claims'] if row['claim_ref'] == ref)
         effect = session.cores[ticker]['effects'][ref]
@@ -388,6 +391,7 @@ def _buyer_request(session, ticker, accepted, context, bundle):
         coverage_sha=coverage['receipt_sha256'], census_sha=census['receipt_sha256'],
         legacy_records=legacy, step2_quality=True, compact_wire=True,
         personal_holder_context=session.personal_holder_context,
+        technical_review=(observation_cache or {}).get('review'),
         valuation_history_policy=CURRENT_ONLY)
 
 
@@ -484,13 +488,15 @@ def build(session, ticker):
     overall_branches = list({branch['properties']['overall_direction']['enum'][0]: branch
         for branch in b_schema['properties']['overall']['anyOf']}.values())
     templates, branches, profiles = [], {}, {}
+    # One shared set per stock, independent of the template/selected support.
+    extra = dict(observation_cache={}) if ctx.get('native_technical_context') else {}
     for overall, choice in product(overall_branches, choices):
         raw = _schema_sample(b_schema)
         raw['overall'] = _schema_sample(overall)
         raw['tactical_choice'] = choice
         template_row = domain.c.schemas.normalize_decision(raw)
         bundle = _bind_method_bundle(session, ticker, template_row, ctx)
-        request = _buyer_request(session, ticker, template_row, ctx, bundle)
+        request = _buyer_request(session, ticker, template_row, ctx, bundle, **extra)
         semantic = _require_buyer_scope(session, ticker, template_row, ctx, request)
         for branch in request['output_schema']['anyOf']:
             reduced, _ = compact.split_branch(branch)
@@ -536,6 +542,14 @@ def build(session, ticker):
         model_input['holder_quantitative_input_version'] = HOLDER_OPTIONS
     model_input['tactical_options'] = list(profiles.values())
     project_unselected_comparison(model_input)
+    if model_input.get('technical_review'):
+        options = model_input['tactical_options']
+        shared = options[0].get('technical_structure_context')
+        if len(options)>1 and shared and all(o.get('technical_structure_context')==shared for o in options):
+            model_input['shared_technical_structure_context'] = shared
+            for option in options:
+                option['technical_structure_context'] = {
+                    'same_integrated_input_path':'/shared_technical_structure_context'}
     company, company_projection = _shared_company_context(ctx, model_input)
     model_input.update(integrated_contract=CONTRACT,
         company_decision_context=company,
@@ -601,7 +615,19 @@ def accept(session, ticker, raw, request, destination=None):
     entries = domain._model_output_call(materialize_ranges, B_TACTICAL_OUTPUT_ERRORS,
         prepared['ranges'], prepared['entries'], row['tactical_choice'])
     bundle = _bind_method_bundle(session, ticker, row, ctx)
-    buyer_request = _buyer_request(session, ticker, row, ctx, bundle)
+    extra = dict(observation_cache={}) if ctx.get('native_technical_context') else {}
+    buyer_request = _buyer_request(session, ticker, row, ctx, bundle, **extra)
+    # Compare the same wire projection. Custody hashes intentionally remain
+    # backend-only under the existing compact B2 projection.
+    actual = buyer_request['provider_request']['input'].get('technical_review')
+    if actual != request['context'].get('technical_review'):
+        raise ValueError('integrated_technical_review_changed')
+    if actual:
+        selected = row['tactical_choice']
+        option = next((o for o in request['context']['tactical_options']
+                       if o['tactical_choice']==selected), None)
+        if not option or option['selected_entry_scenario'] != b2.semantic_input(buyer_request).get('selected_entry_scenario'):
+            raise ValueError('integrated_review_scenario_changed')
     _require_buyer_scope(session, ticker, row, ctx, buyer_request)
     _verify_holder_option(request['context'], buyer_request, row['tactical_choice'])
     wire_output = {'new_buyer_shadow': deepcopy(raw['new_buyer_shadow'])}
@@ -646,5 +672,8 @@ def verify_derivation(raw, request, result):
             or receipt['derived_b2_output_sha256'] != digest(result['b2_accepted']['output'])
             or result['b2_accepted']['integrated_derivation'] != receipt):
         raise ValueError('integrated_decision_derivation_mismatch')
+    wire = result['b2_request'].get('provider_request', {}).get('input', {})
+    if wire.get('technical_review') != request['context'].get('technical_review'):
+        raise ValueError('integrated_technical_review_changed')
     _verify_holder_option(request['context'], result['b2_request'], raw['decision']['tactical_choice'])
     return b2.verify_accepted_output(result['b2_accepted'], result['b2_request'])

@@ -357,21 +357,49 @@ def _opening_actions(document):
              if document.get('opening_capture_present') else '장전 가격 확인 구조화 자료 미포함']
     candidates = [s for s in stocks if s.get('opening_assessment') and (s in actual or s['axes']['new_buyer']=='ATTRACTIVE'
                   or s['axes']['holder'] in {'REVIEW','REDUCE','EXIT','SELL'})]
-    for stock in candidates[:3]:
-        assessment = stock['opening_assessment']
-        if action := _plain(assessment.get('action')):
-            name = _names([stock])
-            lines.append(f'{name} · {action}')
+    groups = {}
+    for stock in candidates:
+        action = _plain(stock['opening_assessment'].get('action'))
+        if action:
+            groups.setdefault(action, []).append(stock)
+    if not actual and stocks:
+        lines.append('개장 후 실제 시세를 기준 정규의 지지·저항과 대조하세요. 완료봉 판정은 별도입니다.')
+    for action, members in groups.items():
+        lines.append(action)
+        for stock in members:
+            assessment = stock['opening_assessment']
+            checks = []
             if stock in actual and assessment.get('price_line'):
-                lines.append(_plain(assessment['price_line']))
-            prices=stock.get('prices') or {}
-            if prices.get('chart_available') and assessment.get('base_is_current') is True:
-                support=_plain((prices.get('support') or {}).get('label'))
-                stop=_plain((prices.get('invalidation') or {}).get('label'))
-                if support or stop:
-                    lines.append('기준 정규 가격 조건 · '+ ' / '.join(x for x in (('지지 '+support if support else ''),('무효화 '+stop if stop else '')) if x))
-    if len(candidates)>3:
-        lines.append(f'외 {len(candidates)-3}종목 조건 · HTML 확인')
+                checks.append(_plain(assessment['price_line']))
+            prices = stock.get('prices') or {}
+            # A historical accepted support can be quoted as such even when
+            # that version did not ship a chart illustration. No live repricing.
+            levels = prices.get('support') or {}
+            stop = prices.get('invalidation') or {}
+            retained = (not prices.get('chart_reference') and stock.get('status') == 'COMPLETE'
+                and prices.get('reference_date') and prices['reference_date'] == assessment.get('base_session')
+                == stock.get('decision_basis_session') == document.get('completed')
+                and prices.get('price_basis') == 'adjusted_close'
+                and prices.get('currency') == {'kr':'KRW','us':'USD'}.get(document.get('market'))
+                and all(_number(n) and n > 0 for n in
+                        (prices.get('current'), levels.get('low'), levels.get('high'), stop.get('value')))
+                and levels['low'] <= levels['high'])
+            if (prices.get('chart_available') or retained) and assessment.get('base_is_current') is True:
+                if retained and not prices.get('chart_available'):
+                    checks.append('보존 정규 ' + prices['reference_date'])
+                support = _plain(levels.get('label'))
+                if prices.get('rr_status')=='ACTIVE_RESISTANCE_OVERLAP':
+                    checks.append('저항 중첩 해소 여부')
+                if support:
+                    checks.append('지지 '+support)
+                if _number(stop.get('value')) and prices.get('currency') in ('USD','KRW'):
+                    tf = {'daily':'일봉','weekly':'주봉'}.get(stop.get('timeframe'),'완료봉')
+                    label = (f"{stop['value']:,.0f}원" if prices['currency']=='KRW'
+                             else f"${stop['value']:,.2f}")
+                    checks.append(tf+' 무효화 참고선 '+label)
+                elif stop.get('label'):
+                    checks.append(_plain(stop['label']))
+            lines.append(' · '.join([_names([stock]), *checks]))
     if not candidates:
         retained=document.get('retained_opening_actions') or []
         if retained:
@@ -403,6 +431,8 @@ def _decision_changes(document):
     return '\n'.join([heading, *(lines[:3] or ['비교 가능 종목의 판단 축 변경 없음']),
         *([f'외 {len(lines)-3}종목 · HTML 확인'] if len(lines)>3 else []),
         f"비교 {change['compared']}/{len(document.get('stocks') or [])}종목",
+        *([f"직전 거래일 자료 차이 {len(change['same_day_observations'])}종목 · HTML 참조"]
+          if change.get('same_day_observations') else []),
         *(['일부 이전 판단 축 구조화 미확보 · 해당 축 제외'] if change.get('skipped_axes') else [])])
 
 def render_telegram_brief(document):

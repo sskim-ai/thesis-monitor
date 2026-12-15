@@ -484,9 +484,8 @@ def _summary_changes(events_by_stock, coverage, originals, detailed_events, cuto
                 headlines[ticker].append(event)
                 continue
             in_detail = ticker in originals and event in detailed_events.get(ticker, ())
-            if priority == 3 and in_detail:
-                official[priority].append(f'{name} · 공시 접수 · 상세 참조')
-                continue
+            # Even a metadata-only filing in the detail needs its form,
+            # date and unresolved status in the brief. Keep its priority.
             entry = _event_line(event, cutoff, zone, zone_label, compact=True)
             if in_detail:
                 entry = entry.split('\n', 1)[0] + ' · 상세 참조'

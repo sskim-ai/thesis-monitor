@@ -26,7 +26,7 @@ def _financial_contexts(source, business_contexts):
     return result
 
 
-def previous_regular_context(run_root, *, market, completed, cutoff):
+def previous_regular_context(run_root, *, market, completed, cutoff, current_source=None):
     """Read only the exact preceding scheduled COMPLETE result and its bound Source."""
     from datetime import date, datetime
     from app.services.investor_report_data import build_report_document
@@ -65,6 +65,12 @@ def previous_regular_context(run_root, *, market, completed, cutoff):
                             and r.get('security_id') and r['security_id'] == security.get(r['ticker'])]
         if not report['stocks']:
             return unavailable
+        if current_source:
+            from app.services.completed_observation_change import changed_observation
+            for stock in report['stocks']:
+                delta = changed_observation(_source(snapshot), current_source, stock, expected, completed, market)
+                if delta:
+                    stock['same_day_observation'] = delta
         return dict(expected_previous_completed=expected, previous_regular_document=report,
             previous_lookup=dict(status='VERIFIED_EXACT_PREVIOUS_REGULAR', completed=expected,
                 generation=base.generation_id, source_generation=base.source_generation_id,
@@ -91,7 +97,7 @@ def session_report_context(session, request, *, include_summary, regular_run_roo
         financial_contexts=_financial_contexts(source, contexts))
     if include_summary and regular_run_root is not None:
         result.update(previous_regular_context(regular_run_root, market=session.market,
-            completed=completed, cutoff=result['cutoff']))
+            completed=completed, cutoff=result['cutoff'], current_source=source))
     return result
 
 

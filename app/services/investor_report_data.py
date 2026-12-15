@@ -435,6 +435,8 @@ def _stock_prices(row):
         and _number(current.get('stop')) and _number(current.get('target')))
     return {
         'current': context.get('close'), 'current_text': row.get('price'),
+        **({'completed_observation':_copy(context['completed_observation'])}
+           if context.get('completed_observation') else {}),
         'support': {'low': support.get('low'), 'high': support.get('high'), 'label': row.get('support'), 'timeframe': support.get('timeframe')},
         'invalidation': {'value': current.get('stop'), 'timeframe': current.get('stop_timeframe'), 'label': row.get('invalidation')},
         'target': {'value': current.get('target'), 'timeframe': _mapping(current.get('target_basis')).get('timeframe')},
@@ -451,7 +453,9 @@ def _stock_limitations(row, prices):
     if row.get('status') not in (None, 'COMPLETE'):
         limits.append('제한 분석 · ' + str(row.get('status')))
     if not prices['chart_available']:
-        limits.append('완료봉·차트 연결 제한 · 가격 구조를 새 진입 근거로 사용하지 않음')
+        limits.append('차트 도식 표시 제한 · 보존 정규 가격 조건과 별도'
+                      if prices.get('reference_date') and prices.get('current') else
+                      '완료봉·차트 연결 제한 · 가격 구조를 새 진입 근거로 사용하지 않음')
     for period in prices['native_coverage']:
         available = period.get('usable_indicator_count'); total = period.get('indicator_count')
         if _number(available) and _number(total) and available < total:
@@ -508,6 +512,7 @@ def compare_previous_regular(document, previous, expected_previous):
     before = {key(r):r for r in before_rows}; after = {key(r):r for r in after_rows}
     labels = {'overall':'기업 방향','valuation':'가격 경제성','new_buyer':'신규 매력','entry':'진입','holder':'보유'}
     lines=[]; compared=0; skipped_axes=Counter()
+    revisions = []
     if len(before)!=len(before_rows) or len(after)!=len(after_rows):
         return {'status':'UNAVAILABLE'}
     for identity, stock in after.items():
@@ -521,10 +526,17 @@ def compare_previous_regular(document, previous, expected_previous):
         if not eligible:
             continue
         compared+=1
+        delta = old.get('same_day_observation')
+        if delta and delta['day']==expected_previous:
+            from app.services.completed_observation_change import difference_line
+            revisions.append(difference_line(stock.get('name') or stock['ticker'], delta))
         changes=[f'{labels[k]} {a[k]} → {b[k]}' for k in eligible if a[k]!=b[k]]
         if changes:
+            if a.get('entry') == b.get('entry') == 'WAIT' and 'entry' in eligible:
+                changes.append('신규 진입 대기 유지')
             lines.append(f"{stock.get('name') or stock['ticker']} · " + ' / '.join(changes))
-    return {'status':'COMPARED','previous_completed':expected_previous,'compared':compared,'lines':lines,'skipped_axes':dict(skipped_axes)} if compared else {'status':'UNAVAILABLE'}
+    return {'status':'COMPARED','previous_completed':expected_previous,'compared':compared,'lines':lines,'skipped_axes':dict(skipped_axes),
+            **({'same_day_observations':revisions} if revisions else {})} if compared else {'status':'UNAVAILABLE'}
 
 
 def build_report_document(messages, *, report_context=None):

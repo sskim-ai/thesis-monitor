@@ -569,3 +569,16 @@ def test_failed_expected_session_remains_visible_with_reference_only(tmp_path, m
     if legacy:
         sections = _summary_sections(summary)
         assert 'AAA' in sections['매수 대기·회피와 보유 위험']
+
+
+def test_detailed_metadata_only_filing_keeps_form_and_scope_in_summary():
+    now = datetime.fromisoformat("2026-11-30T08:31:00-05:00")
+    event = dict(official=True, material=False, provider="sec_edgar", id="retained",
+                 filing_form="8-K", filing_items=["7.01"], evidence_scope="FILING_METADATA",
+                 document_checked=False, published_at="2026-11-30T07:05:00-05:00",
+                 incremental="CONFIRMED")
+    events = {"AAA": [event]}
+    lines = briefing._summary_changes(events, [], {"AAA": {}}, events, now, now.tzinfo, "ET", {})
+    text = " ".join(lines)
+    assert all(value in text for value in ("8-K", "본문 확인 필요", "07:05:00 ET", "상세 참조"))
+    assert "중요 공식 변경" not in text

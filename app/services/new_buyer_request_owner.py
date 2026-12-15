@@ -113,7 +113,8 @@ def economic_price_diagnostics(official, model_input, blocked=()):
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
                   step2_quality=False, compact_wire=False, personal_holder_context=None,
-                  compact_wire_contract=compact.CONTRACT, valuation_history_policy=None):
+                  compact_wire_contract=compact.CONTRACT, valuation_history_policy=None,
+                  technical_review=None):
     if not enabled:
         return None
     before = digest([v1_request,coverage,census,legacy_records,confidence])
@@ -202,6 +203,10 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                 or comparison.get('selected_candidate_id') != subject['selected_tactical_candidate']):
             raise ValueError('v2_entry_structure_comparison_binding')
         model_input['entry_structure_comparison'] = deepcopy(comparison)
+        if technical_review:
+            from app.services.technical_paths import verify_subject
+            verify_subject(technical_review, subject)
+            model_input['technical_review'] = deepcopy(technical_review)
         model_input['prompt_version'] += '-entry-comparison-v1'
     if 'economic_context' in subject:
         # A context-only observation may inform interpretation, never create

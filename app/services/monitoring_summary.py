@@ -203,7 +203,16 @@ def _preopen_stock(packet, plan, base, context, output, assessment, session, sel
             economics['candidate_sha256'] = selected['candidate_sha256']
     provenance = preopen_source_context(source)
     technical = output.get('technical_assessment', {})
-    return dict(version=1, security_id=security_id, market=packet.market,
+    review = context.get('technical_review') or {}
+    dated = {}
+    recent = review.get('frames',{}).get('daily',{}).get('lows',{}).get('latest')
+    if (recent and review.get('as_of')==session and close is not None
+            and any(r.row_id=='price:dated-observations' and digest(review) in r.source_hashes
+                    for r in plan.rows) and current_scenario and current_scenario.get('stop')):
+        dated['completed_observation'] = dict(as_of=session, day=recent['day'], known=recent['known'],
+            recent_low=recent['low'], currency=currency, scope='OBSERVATION_ONLY',
+            close_lost=recent['close_lost'], source_sha256=digest(review))
+    return dict(version=1, security_id=security_id, market=packet.market, **dated,
         exchange=(provenance['security'] or {}).get('exchange') or projection.get('exchange'), currency=currency,
         price_basis=valuation.price_basis if close is not None else None, price_precision=1 if currency == 'KRW' else .01,
         close=close, close_ref=close_ref if close is not None else None, close_session=session,

@@ -1542,7 +1542,8 @@ def _candidate_scenario(zone, all_zones, price, resistance, invalid, current_rr)
     }.items() if v is not None}
 
 
-def project_entry_scenarios(structure, *, periods, timeframes, quote, session, v3_proposals=()):
+def project_entry_scenarios(structure, *, periods, timeframes, quote, session, v3_proposals=(),
+                            observation_sources=None):
     """Use the existing scheduled Source, original zones and I/RR functions.
 
     This changes only the tactical candidate projection, not the original
@@ -1635,6 +1636,14 @@ def project_entry_scenarios(structure, *, periods, timeframes, quote, session, v
             daily_bars=daily, weekly_bars=weekly, volume_ratio=ratio,
             supply_classification=supply)
         zone["entry_scenario"] = _candidate_scenario(zone, pool, price, target, inv, {})
+    if observation_sources is not None:
+        # Retain the pre-slice sources, never raise their eligibility.
+        observation_sources.update(frames=sorted(frames), session=session, quote=dict(quote),
+            zones=[dict(frame=z["timeframe"], low=z["zone_low"], high=z["zone_high"],
+                        role=z["entry_role"], basis=z["entry_role_basis"],
+                        anchors=list(_anchor_keys(z)), source=z.get("source", "legacy"),
+                        refs=z.get("price_anchor_refs", []), known=z.get("confirmation_bar"))
+                   for z in pool if _anchor_keys(z) and z.get("confirmation_bar")])
     result = dict(structure, entry_supports=choices, entry_resistances=resistances[:1])
     result.setdefault("as_of_date", session)
     result.setdefault("price_basis", quote["basis"])
@@ -1840,6 +1849,7 @@ def analyze_chart_structure(
     price_basis: str = "adjusted_close",
     provider_native: bool = False,
     defer_entry_scenarios: bool = False,
+    observation_sources: dict | None = None,
 ) -> dict[str, object]:
     timeframe_contexts = timeframe_contexts or {}
     series_by_timeframe = {
@@ -1873,6 +1883,13 @@ def analyze_chart_structure(
         timeframe: detect_local_pivots(raw_by_timeframe.get(timeframe, []), timeframe)  # type: ignore[arg-type]
         for timeframe in ("daily", "weekly", "monthly")
     }
+    # Optional projection for fresh analysis only. Leave the original zones,
+    # scoring, chart facts and baseline replay byte-identical.
+    if observation_sources is not None and provider_native:
+        observation_sources["pivots"] = {
+            tf: [dict(day=p.date, price=p.price, kind=p.kind, confirmed=p.confirmation_bar)
+                 for p in values if p.validated and p.confirmation_bar]
+            for tf, values in local_pivots.items()}
     raw_zones = {
         timeframe: build_price_zones(
             local_pivots[timeframe],  # type: ignore[index]

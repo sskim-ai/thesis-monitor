@@ -517,6 +517,11 @@ def _decision_section(document: dict) -> str:
         if document.get('kind')=='regular' and change.get('status')=='COMPARED':
             lines = _texts(change.get('lines')) or ['비교 가능 종목의 판단 축 변경 없음']
             extra = '<div class="card"><h3>주요 판단 변경</h3><p class="small">'+_e(f"{change.get('previous_completed')} 대비 · 비교 {change.get('compared')}/{len(stocks)}종목" + (' · 일부 이전 판단 축 구조화 미확보, 해당 축 제외' if change.get('skipped_axes') else ''))+'</p>'+''.join(f'<p>{_e(line)}</p>' for line in lines)+'</div>'
+            if revisions := _texts(change.get('same_day_observations')):
+                extra += ('<details><summary>'+_e(change['previous_completed'])+' 동일 거래일 자료 차이</summary>'
+                          '<p>직전 정규 보존값 → 이번 원본의 같은 거래일 값입니다. 두 회차의 등락이 아닙니다. '
+                          '이전 판단은 당시 자료를 유지하고 이번 분석은 이번 원본을 사용합니다.</p>'
+                          + ''.join(f'<p>{_e(line)}</p>' for line in revisions)+'</details>')
         else:
             extra = '<div class="card"><h3>주요 판단 변경</h3><p class="small">직전 적격 정규 비교 자료 미확보</p></div>' if document.get('kind')=='regular' else ''
     return (
@@ -781,6 +786,11 @@ def _prices(stock: dict) -> str:
         observation = _price_observation(prices, key)
         value_text = explicit or _money(observation.get("value"), prices.get("currency"))
         cells.append((label, value_text))
+    recent = _mapping(prices.get('completed_observation'))
+    if (recent.get('scope')=='OBSERVATION_ONLY' and prices.get('reference_date')
+            and recent.get('as_of') == prices['reference_date'] and recent.get('currency') == prices.get('currency')
+            and _decimal(recent.get('recent_low')) is not None):
+        cells.append(('일봉 관측 저점 · '+str(recent.get('day')), _money(recent['recent_low'], prices.get('currency'))))
     cells.append(("기준가격 손익비", rr_text))
     rr2 = _text(prices.get("rr2_text")) or _text(prices.get("rr2"))
     if rr2:

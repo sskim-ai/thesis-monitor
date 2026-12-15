@@ -219,6 +219,9 @@ def project_context(stage, context):
         _exact_repeats(wire, '', removed)
         from app.services.entry_structure_comparison import compact_view
         compact_view(wire, removed)
+        if 'technical_review' in wire:
+            from app.services.technical_paths import compact_review
+            compact_review(wire, removed)
     else:
         for subject, row in wire.items():
             path = _pointer('', subject)
