@@ -117,3 +117,25 @@ def filing_coverage_guidance(context):
          'An omitted group is unavailable for interpretation; do not reconstruct its amounts or infer '
          'missing business facts. Zero selected groups does not establish absence of a disclosure.'))
         if has_marker(context, marker))
+
+
+def operating_bridge_guidance(contexts):
+    text = """Trace the decisive reported driver through segment contribution, margins,
+cash tied up or released, and reinvestment or financing needs where evidenced.
+Explain which part of the business could sustain per-share earnings through a
+different cycle and which assumption is least secure. Separate observed results
+from unit-price, volume, utilization or mix hypotheses. Do not turn changes in
+receivables or inventory into causes without support. Compare like durations;
+operating cash less specified purchases is a proxy, not standardized free cash flow.
+Adapt to the issuer and use only the applicable evidence, without a checklist.
+For capital allocation, separate proposal, authorization, execution and funding.
+Do not assume a payout repeats, that authorization reduces shares, or that a
+management objective is fair value. Do not infer no events from partial coverage."""
+    if any(r.get('observation', {}).get('statement_basis') == 'capital_allocation'
+           for c in contexts.values() for r in c.get('economic_context', {}).get('observations', ())):
+        text += """
+DART capital_allocation excerpts are periodic report context. A reference to
+another filing is only a pointer. Never infer its terms, later events or actual
+performance. Use the filing date, distinguish policy from cash paid and test
+distribution capacity against investment and debt service. No new numeric facts."""
+    return text

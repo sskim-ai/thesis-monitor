@@ -220,7 +220,9 @@ def build_request_parts(session, spec):
     require_direction_isolation(schema)
     prompt = '\n'.join((domain.c.schemas.CORE_PROMPT, domain.c.schemas.A_BUSINESS_GUIDANCE,
                         domain.c.LIMIT_PROMPT, PROMPT, *method_prompts))
-    from app.services.business_quality_guidance import filing_coverage_guidance
+    from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
+    if regular:
+        prompt += '\n' + operating_bridge_guidance(regular)
     if guidance := filing_coverage_guidance(contexts):
         prompt += '\n' + guidance
     from app.services.reported_earnings_context import guidance_for as earnings_guidance
