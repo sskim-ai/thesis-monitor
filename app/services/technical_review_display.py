@@ -20,7 +20,7 @@ def _name(level):
     return FRAME[level["frame"]] + " " + KIND[level["kind"]]
 
 
-def _observations(daily, price):
+def _observations(daily, price, *, comparative=False):
     lines = []
     bands = daily["bands"]
     trend = bands.get("bb36")
@@ -29,6 +29,17 @@ def _observations(daily, price):
             "일봉 볼린저 36 상단 상승은 폭 확대에서 왔습니다. 중심선은 "
             + ("하락했습니다." if trend["mid_delta"] < 0 else "보합입니다.")
         )
+    elif comparative and trend and "half_width_delta" in trend:
+        mid, width, upper = trend["mid_delta"], trend["half_width_delta"], trend["upper_delta"]
+        if mid > 0 and width < 0:
+            result = "상승" if upper > 0 else "하락"
+            lines.append(f"일봉 볼린저 36 중심선 상승과 폭 축소가 겹쳐 상단은 {result}했습니다." if upper
+                         else "일봉 볼린저 36 중심선 상승을 폭 축소가 상쇄해 상단은 보합입니다.")
+        elif mid < 0 and width > 0:
+            lines.append("일봉 볼린저 36 중심선이 하락해 폭 확대에도 상단이 하락했습니다." if upper < 0
+                         else "일봉 볼린저 36 중심선 하락을 폭 확대가 상쇄해 상단은 보합입니다.")
+        elif mid > 0 and width > 0:
+            lines.append("일봉 볼린저 36 중심선 상승과 폭 확대가 함께 상단을 끌어올렸습니다.")
     cross = bands.get("last_upper_env_cross")
     if cross:
         lines.append(
@@ -92,10 +103,53 @@ def _observations(daily, price):
         if (latest["delta"].get("close") or 0) < 0:
             state.append("최근 종가 하락")
         lines.append(" · ".join(state))
+    elif comparative and wave.get("low_day") and wave.get("low"):
+        lines.append("엔벨롭 하단 접촉 파동의 잠정 저점 " + price(wave["low"]) + "("
+                     + wave["low_day"] + ") · 이 관측만으로 초기 반전 미확인")
     return lines
 
 
-def _selected(review, sc, price):
+def _distinct_goals(levels, alternatives):
+    """Two non-overlapping observations at most. No payoff ranking."""
+    choices = sorted(alternatives, key=lambda a: (
+        levels[a["goal"]]["kind"] == "extension", levels[a["goal"]]["low"]))
+    if not choices:
+        return []
+    first = levels[choices[0]["goal"]]
+    second = next((a for a in choices[1:] if levels[a["goal"]]["low"] > first["high"]), None)
+    return [choices[0], second] if second else choices[:1]
+
+
+def _route_notes(levels, goal, variant, describe, price):
+    """Summarize only this route, keeping entry, first overlap and later barriers apart."""
+    first, entry = variant["first"], variant["entry"]
+    via = sorted((levels[i] for i in goal["via"] if levels[i]["kind"] != "support"
+                  and levels[i]["low"] != first), key=lambda z: (z["low"], -z["high"]))
+    notes = []
+    crossing = next((z for z in via if z["low"] <= entry < z["high"]), None)
+    if crossing:
+        notes.append("출발 구간 상단 " + price(crossing["high"]))
+    start = crossing["high"] if crossing else entry
+    before = next((z for z in via if start < z["low"] and z["high"] < first), None)
+    overlap = next((z for z in via if entry < z["low"] <= first <= z["high"]), None)
+    if before:
+        notes.append("첫 저항 전 " + describe(before))
+    if overlap:
+        notes.append("첫 저항과 겹치는 " + describe(overlap))
+    # One observed price structure and one independent moving level when available.
+    after = [z for z in via if z["low"] > first and
+             not any(x and x["low"] <= z["low"] <= x["high"] for x in (crossing, overlap))]
+    zone = next((z for z in after if z["kind"] != "dynamic"), None)
+    moving = [z for z in after if z["kind"] == "dynamic"
+              and not (zone and zone["low"] <= z["low"] <= zone["high"])]
+    band = next((z for z in reversed(moving) if z["frame"] == levels[goal["goal"]]["frame"]),
+                moving[-1] if moving else None)
+    for z in sorted((z for z in (zone, band) if z), key=lambda z: z["low"]):
+        notes.append("첫 저항 이후 " + describe(z))
+    return notes
+
+
+def _selected(review, sc, price, *, comparative=False):
     path = review["paths"].get(sc.get("candidate_id"))
     if not path:
         return []
@@ -169,6 +223,8 @@ def _selected(review, sc, price):
         if z["high"] > z["low"]:
             label += "–" + price(z["high"])
         if z["kind"] == "dynamic":
+            if comparative and z.get("line") == "ENV_200_20_LOWER":
+                label = FRAME[z["frame"]] + " 엔벨롭 하단 " + price(z["low"])
             label += "(" + z["known"] + " 기준, 재확인)"
         if z["kind"] == "extension":
             label += f"({z['ratio']}배)"
@@ -215,6 +271,31 @@ def _selected(review, sc, price):
                 + " 아래입니다. 기존 파동의 중기 손익비를 이어 쓰지 않고 재회복 후 다시 평가합니다."
             )
             continue
+        if comparative:
+            goals = _distinct_goals(levels, variant.get("alternatives") or [])
+            for n, target in enumerate(goals):
+                level = levels[target["goal"]]
+                step = label + " " + price(variant["entry"]) + " → 첫 저항 " + price(variant["first"])
+                if key == "current" and sc.get("current_rr") is None:
+                    step += "(공식 손익비 미산출)"
+                if n and goals[0]["goal"] in target["via"]:
+                    step = (label + " " + price(variant["entry"]) + " → 앞선 경로와 "
+                            + describe(levels[goals[0]["goal"]]) + " 통과 가정")
+                    old_ids = set(goals[0]["via"]) | {goals[0]["goal"]}
+                    previous = levels[goals[0]["goal"]]
+                    target = dict(target, via=[i for i in target["via"] if i not in old_ids
+                                               and levels[i]["high"] > previous["high"]])
+                for note in _route_notes(levels, target, variant, describe, price):
+                    step += " · " + note
+                step += " · 조건부 중기 " + describe(level)
+                if level["high"] != level["low"]:
+                    step += "(하단 기준)"
+                if low and low["close_lost"] and variant["entry"] < low["low"]:
+                    step += " · 기존 회복 파동과 별개로 재평가"
+                elif "conditional_rr" in target:
+                    step += " · 같은 무효화선 가정 " + precise_rr_display(target["conditional_rr"])
+                lines.append(step)
+            continue
         # Compare the nearest distinct, sourced horizontal/swing goal first.
         # No ranking by payoff. Use a sourced extension only as a labelled alternative.
         alternatives = variant.get("alternatives") or []
@@ -258,7 +339,7 @@ def _selected(review, sc, price):
     return lines
 
 
-def detail_row(context, session, scenario=None):
+def detail_row(context, session, scenario=None, *, comparative=False):
     review = context.get("technical_review")
     if not review or review["as_of"] != session:
         return None
@@ -273,10 +354,10 @@ def detail_row(context, session, scenario=None):
     def price(x):
         return reference_price_display(x, review["currency"])
 
-    lines = _observations(daily, price)
+    lines = _observations(daily, price, comparative=comparative)
     refs = [daily["ref"]]
     if scenario:
-        lines.extend(_selected(review, scenario, price))
+        lines.extend(_selected(review, scenario, price, comparative=comparative))
         refs.append(scenario["evidence_ref"])
     if not lines:
         return None

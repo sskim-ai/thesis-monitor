@@ -471,7 +471,7 @@ def model_table(table):
     return base
 
 
-def display_table(table):
+def display_table(table, *, period_detail=False):
     """Display only admitted bound table, not a model's new arithmetic claim."""
     if table.get('selection_version')!=VERSION or table.get('kind') not in ('SEGMENT_COMPARISON','CASH_GENERATION_COMPARISON'):
         return None
@@ -493,7 +493,12 @@ def display_table(table):
                     prior_gap=r[3]-sum(x[3] for x in data['rows'] if x[1]!='TOTAL')
                     current_gap=r[4]-sum(x[4] for x in data['rows'] if x[1]!='TOTAL')
                     lines.append(f'공시 합계−표시 부문·조정 합계 차이: {amount(prior_gap)} → {amount(current_gap)} (억원).')
-                lines.append('부문·조정 금액 합계와 연결 합계 불일치: 원인은 미확정이며 완전한 이익 기여 분해로 사용하지 않습니다.')
+                if period_detail:
+                    affected = '·'.join(label for label, state in zip(('전기', '당기'), states)
+                                        if state == 'COMPONENTS_DO_NOT_RECONCILE')
+                    lines.append(f'{affected} 부문·조정 합계 불일치 · 차이의 원인 미확인. 전체 기여율 해석 제한.')
+                else:
+                    lines.append('부문·조정 금액 합계와 연결 합계 불일치: 원인은 미확정이며 완전한 이익 기여 분해로 사용하지 않습니다.')
             elif 'REPORTED_MEASURE_NOT_RECONCILED_TO_CFS' in states:
                 lines.append('공시 부문 손익 지표: 연결 영업이익·순이익으로 간주하거나 기여율을 산출하지 않습니다.')
             elif 'MEMBERS_SUM_RECONCILED_TO_CFS' in states:

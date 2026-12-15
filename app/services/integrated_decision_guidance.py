@@ -138,6 +138,11 @@ conditional RR can coexist with narrow ATR risk and intervening barriers. A lost
 line requires a fresh case. Dynamic bands must be rechecked, obstacles are not a
 mandatory checklist. A distant goal does not prove current appeal. Confirmation
 requires repricing. Do not mix the valuation quote and adjusted chart price.
+Explain the main barrier on the chosen route and what confirmation would cost
+or resolve. A fresh wave low is provisional until independently confirmed.
+External Stock hypotheses are observational only. If holder evidence is present,
+weigh maintaining, adding and trimming against thesis damage versus temporary
+price damage. Waiting for a new entry alone never implies a sale.
 Keep each option's anchors, price basis, invalidation, target and RR together;
 neither the nearest support nor the highest RR is an automatic selection rule.
 An old confirmation date alone does not negate a supplied later reclaim. Missing

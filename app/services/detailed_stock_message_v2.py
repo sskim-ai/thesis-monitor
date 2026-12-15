@@ -26,7 +26,7 @@ from app.services import decision_presentation
 from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
 from app.services.investor_display import (
     AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISIONS,
-    INVESTOR_DISPLAY_REVISIONS, METHOD_REVIEW_DISPLAY_REVISION,
+    INVESTOR_DISPLAY_REVISIONS, METHOD_REVIEW_DISPLAY_REVISION, COMPARATIVE_DISPLAY_REVISION,
     NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
 )
 
@@ -1266,7 +1266,8 @@ def _sentence_lines(text):
     return re.sub(r'(?<=[.!?]) (?=[^\s])', '\n', text) if len(text) > 240 else text
 
 
-def _cited_filing_rows(context, output, source, *, investor_clarity=False, include_paired=False):
+def _cited_filing_rows(context, output, source, *, investor_clarity=False, include_paired=False,
+                       comparative_display=False):
     """Only show filing evidence used by the accepted economic judgment."""
     version = context.get('prompt_version', '')
     causal_display = b2.BUSINESS_METHOD_PROMPT_SUFFIX in version
@@ -1341,7 +1342,7 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False, inclu
             if (record.get('selection_version') != COMPARATIVE_VERSION or digest(record) != ref
                     or not table or model_table(table) != item['observation'].get('comparison_table')):
                 continue
-            text = display_table(table)
+            text = display_table(table, period_detail=comparative_display)
             if text:
                 rows.append(_row('business', 'comparative-filing-' + ref, text, facts=(ref,),
                     hashes=(ref, record['raw_artifact_sha256']), formatting='cited-filing-context'))
@@ -1516,7 +1517,8 @@ def _method_scenario_row(context, output, *, display_revision=None):
                                        for ref in row.get('evidence_refs', ())}))
     if value.get('economic_review_context'):
         refs = tuple(sorted(set(refs) | set(value['economic_review_context'].get('basis_evidence_refs', ()))))
-    explain_outcome = (display_revision == METHOD_REVIEW_DISPLAY_REVISION and bool(value.get('method_review_audit')))
+    explain_outcome = (display_revision in (METHOD_REVIEW_DISPLAY_REVISION, COMPARATIVE_DISPLAY_REVISION)
+                       and bool(value.get('method_review_audit')))
     lines = presentation_lines(value, explain_outcome=explain_outcome)
     if explain_outcome and value.get('candidate'):
         refs = tuple(sorted(set(refs) | {candidate['denominator']['ref_id']}))
@@ -1606,7 +1608,8 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
                 formatting=SOURCE_QUALITY_DISPLAY if investor_clarity else quality['contract']),)
     if step2:
         rows += tuple(_cited_filing_rows(context, output, base.source_stock,
-            investor_clarity=investor_clarity, include_paired=refined_display))
+            investor_clarity=investor_clarity, include_paired=refined_display,
+            comparative_display=display_revision == COMPARATIVE_DISPLAY_REVISION))
         from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows
         rows += tuple(_row('business', row['key'], row['text'], facts=tuple(row['source_refs']),
             hashes=(row['sha256'], digest(b2_request)), formatting='dart-economic-derived-context-v1')
@@ -1641,7 +1644,8 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         from app.services.technical_review_display import detail_row, quote_row
         # The existing registry owns the official numbers and their eligibility.
         scenario = assessment.scenario if scenario_row is not None and invalidation is not None else None
-        observation = detail_row(context, price_session, scenario)
+        observation = detail_row(context, price_session, scenario,
+                                 comparative=display_revision == COMPARATIVE_DISPLAY_REVISION)
         if observation is not None:
             rows += (observation,)
         if separate_quote := quote_row(context, price_session):
