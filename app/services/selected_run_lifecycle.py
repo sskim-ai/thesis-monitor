@@ -846,6 +846,9 @@ class SelectedRunLedger:
                         raise ValueError('selected_optional_dart_result_not_original_failure')
                     raise ValueError('selected_optional_night_result_not_original_failure'
                         if attempt.get('optional_night') else 'selected_optional_news_result_not_original_429')
+                if regular_night and self.identity.get('purpose') == 'EXACT_RESEARCH_NO_SEND':
+                    # Only after a verified logical RESULT, never merely on dispatch.
+                    s.setdefault('settled_optional_night', {})[optional] = v['key']
             s['pending'] = None
             s['completed'].append(v['key'])
             if not v['ok'] and optional is None:

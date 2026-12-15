@@ -166,6 +166,8 @@ class Probe:
                    "body_preserved": False, "token_storage": "MEMORY_ONLY",
                    "headers_preserved": False}
         # Never serialize the auth response, including unexpected error descriptions.
+        if not success and isinstance(body, dict) and body.get("error_code") == "EGW00133":
+            receipt["provider_error_code"] = "EGW00133"
         self.save("auth-receipt.json", receipt)
         if not success:
             raise ProbeStop("AUTH_FAILURE")

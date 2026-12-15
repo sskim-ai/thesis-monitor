@@ -538,9 +538,58 @@ def source_accounting(ledger):
     return {'physical_http': sum(providers.values()), 'provider_http': providers}
 
 
-def _confirmed_source_failure(ledger):
+def _confirmed_kis_auth_failure(ledger, state, root):
+    from app.services.campaign_runtime_cap import optional_regular_night_result
+    runtime = state['runtime']
+    attempts = runtime['attempts']
+    first = runtime['first_external_failure']
+    failed = attempts.get(first, {})
+    kr = ledger.identity['children'].get('kr', {})
+    if (ledger.identity.get('purpose') != 'EXACT_RESEARCH_NO_SEND' or state['model_total']
+            or state['state'] != 'STOPPED_NO_SEND' or state['pending'] is not None or runtime['pending']
+            or len(attempts) != len(state['completed']) or not state['completed']
+            or state['completed'][-1] != 'HTTP:kr:kis-wire:1'
+            or any(failed.get(k) != v for k,v in dict(endpoint='KIS_AUTH', provider='kis', market='kr',
+                generation=kr.get('generation'), method='POST', owner='production_kis_worker', phase='SOURCE',
+                outcome='HTTP_RESPONSE', status=403, research_logical_slot='kis-wire:1').items())):
+        return None
+    unknown = False
+    for key, row in attempts.items():
+        if row.get('transport_entered') is not True:
+            return None
+        if row.get('outcome') == 'HTTP_RESPONSE':
+            if key != first and row.get('status') != 200:
+                return None
+            continue
+        if (row.get('outcome') != 'TRANSPORT_UNKNOWN' or row.get('provider') != 'kis_night_rest'
+                or row.get('endpoint') != 'KIS_NIGHT_CHART' or row.get('method') != 'GET'
+                or row.get('error_type') not in {'TimeoutError','ReadTimeout'}
+                or not optional_regular_night_result(row, ledger.identity)
+                or state.get('settled_optional_night', {}).get(key) != 'HTTP:kr:' + row['optional_regular_kis_night']):
+            return None
+        unknown = True  # Only the local workflow is settled. Remote receipt is unknown.
+    try:
+        worker = json.loads((root/'kis-worker-exit.json').read_bytes())
+        auth = json.loads((root/'kis/auth-receipt.json').read_bytes())
+        terminal = json.loads((root/'kis/terminal.json').read_bytes())
+        if (worker['stage'] != 'KIS_WORKER' or worker['generation_id'] != kr['generation']
+                or worker['child_reaped'] is not True or worker['status'] != 'FAIL'
+                or type(worker['returncode']) is not int or worker['returncode'] != 1
+                or auth['http_status'] != 403 or auth['success'] is not False or terminal['state'] != 'AUTH_FAILURE'):
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return ('EXACT_RESEARCH_KIS_AUTH_HTTP_403_OPTIONAL_NIGHT_TIMEOUT_REMOTE_UNKNOWN' if unknown
+            else 'EXACT_RESEARCH_KIS_AUTH_HTTP_403')
+
+
+def _confirmed_source_failure(ledger, *, root=None, error=None):
     state = ledger.state()
     runtime = state['runtime'] or {}
+    if (root is not None and str(error) == 'production_kis_acquisition_failed'
+            and runtime.get('attempts', {}).get(runtime.get('first_external_failure'), {}).get('endpoint') == 'KIS_AUTH'
+            and runtime['attempts'][runtime['first_external_failure']].get('status') == 403):
+        return _confirmed_kis_auth_failure(ledger, state, root)
     if (state['pending'] is not None or runtime.get('pending')
             or any(row.get('outcome') == 'TRANSPORT_UNKNOWN' for row in runtime.get('attempts', {}).values())):
         return None
@@ -712,7 +761,7 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
                     acquisition_outcome_sha256=sha256_bytes(outcome.read_bytes())), exclusive=True)
                 raise ExactResearchSourceRefusal('EXACT_RESEARCH_PROVIDER_EVIDENCE_INCOMPLETE',
                                                  source_accounting(ledger)['provider_http']) from error
-            if code := _confirmed_source_failure(ledger):
+            if code := _confirmed_source_failure(ledger, root=root, error=error):
                 raise ExactResearchSourceRefusal(code, source_accounting(ledger)['provider_http']) from error
             raise
         availability = datetime.fromisoformat(child.plan.cohort.cutoff)

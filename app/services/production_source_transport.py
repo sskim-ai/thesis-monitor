@@ -44,6 +44,37 @@ def require_selected_issuer_scope(root, frozen, rebuilt, runtime_cap):
     raise ValueError('PLAN_INCOMPLETE:us:issuer_auxiliary')
 
 
+# tokenP is shared by the optional night feed and the KR fundamentals worker.
+# Keep the established per-process credential custody and the original Source cutoff.
+_KIS_TOKEN_INTERVAL = 60.0
+
+
+def _kis_worker_reserve(plan, night):
+    if plan is None:
+        return 0
+    seconds = plan['data_max'] * plan['minimum_spacing_seconds'] + plan['timeout_seconds'] + 10
+    # Protect the mandatory worker when the optional fetch may need to issue a token.
+    if 'auth' in night['chart']['slots']:
+        seconds += _KIS_TOKEN_INTERVAL
+    return seconds
+
+
+async def _space_kis_auth(outcome, *, deadline):
+    """Count elapsed work since this run's actual auth response, including cleanup."""
+    phase = outcome['phases'].get('kis-night-rest') or {}
+    rows = (phase.get('value') or {}).get('attempts', ())
+    auth = [r for r in rows if r['slot'] == 'auth']
+    if not auth:
+        return
+    received = datetime.fromisoformat(auth[-1]['received_at'])
+    elapsed = (datetime.now(timezone.utc) - received).total_seconds()
+    wait = max(0.0, _KIS_TOKEN_INTERVAL - max(0.0, elapsed))
+    if wait:
+        if time.monotonic() + wait >= deadline:
+            raise ValueError('production_kis_auth_spacing_exceeds_source_deadline')
+        await asyncio.sleep(wait)
+
+
 async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_ledger=None):
     path = root / "production-frozen-source-plan.json"
     if frozen.get('scope')=='SELECTED_ORIGINAL_RESEARCH_V1':
@@ -160,14 +191,16 @@ class NativeProductionSourceTransport:
             inner=self.http_transport_factory(), policy=self.source_policy or POLICY, guard=guard, native_settings=self.native_settings, **(
                 dict(retained_sec=retained_sec) if retained_pins else {}), **(
                 dict(regular_night_cutoff=datetime.now(timezone.utc) + timedelta(seconds=max(0, deadline-time.monotonic())),
-                     regular_night_worker_reserve=(kis_plan['data_max'] * kis_plan['minimum_spacing_seconds']
-                         + kis_plan['timeout_seconds'] + 10) if kis_plan is not None else 0)
+                     regular_night_worker_reserve=_kis_worker_reserve(kis_plan, dispatcher.plan.kis_night_rest))
                 if selected and dispatcher.plan.kis_night_rest is not None else {}))
         outcome = read(root / "acquisition-outcome.json")
         if "systemic_stop" in outcome["phases"]:
             raise ValueError("production_source_systemic_stop")
         if kis_plan is not None:
             guard()
+            if selected and dispatcher.plan.kis_night_rest is not None:
+                await _space_kis_auth(outcome, deadline=deadline)
+                guard()
             await self.kis_worker(root=root, frozen=frozen, plan=kis_plan, credentials=credentials,
                                   remaining=min(600, deadline - time.monotonic()),
                                   **({'run_ledger':self.run_ledger} if selected else {}))
