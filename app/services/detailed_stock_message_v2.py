@@ -1620,6 +1620,15 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
             precise_rr=display_revision in FINAL_DISPLAY_REVISIONS)
         if scenario_row is not None:
             rows += (scenario_row,)
+    if integrated and context.get('technical_review'):
+        from app.services.technical_review_display import detail_row, quote_row
+        # The existing registry owns the official numbers and their eligibility.
+        scenario = assessment.scenario if scenario_row is not None and invalidation is not None else None
+        observation = detail_row(context, price_session, scenario)
+        if observation is not None:
+            rows += (observation,)
+        if separate_quote := quote_row(context, price_session):
+            rows += (separate_quote,)
     provider_reference = _provider_reference_row(context)
     if provider_reference is not None:
         rows += (provider_reference,)

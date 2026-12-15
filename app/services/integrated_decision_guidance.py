@@ -9,7 +9,7 @@ from copy import deepcopy
 from app.services.provider_native_technical import INDICATORS
 
 
-VERSION = 'integrated-decision-explanation-v4'
+VERSION = 'integrated-decision-explanation-v5'
 
 NATIVE_REASON = '''Use qualitative Korean prose and the exact supplied indicator keys.
 If an indicator name contains digits, copy its full key, including the period,
@@ -43,7 +43,16 @@ change field and its enums only when the existing schema provides them and the
 observations support the choice; introduce no required field or new state.
 Distinguish completed observations from provisional weekly/monthly references;
 a bar label is not a completion timestamp and a partial bar cannot prove a
-completed trend. Keep this reason qualitative, with exact available refs and
+completed trend. When technical_review is present, compare the past episode, its last event
+and current counterevidence. Use the named Native fields' existing evidence_refs
+and the matching frame or candidate refs. Dates are completed bar labels.
+A rising upper line may reflect widening despite a falling middle. Separate
+line crossings and falling-band effects from actual price progress. Compare
+initial, crossing-day and current ranges, dispersion, failures and retests.
+A base hold alone is not an early turn. Weigh close, MACD line and gap, RSI,
+volume and candle together. Distinguish a fresh daily attempt from a damaged
+weekly or monthly structure and its box. Never add overlapping frame sightings
+as independent votes. Keep this reason qualitative, with exact available refs and
 the existing numeric-display owner.'''
 
 OVERALL_REASON = '''Explain the decisive issuer-specific operating driver, its effect
@@ -68,7 +77,11 @@ Distinguish proactive exposure review from defensive reduction after a thesis
 failure. If an alternative is not favored, explain why. Keep the existing
 fundamental Holder predicate: price/technical evidence alone cannot create its
 REDUCE state. A HOLDABLE label may still explain a conditional partial-reduction
-alternative. Do not assume a long-term holder or invent holdings, taxes or costs.'''
+alternative. Compare maintaining exposure, a conditional addition and proactive reduction
+where relevant. New-entry ineligibility alone cannot imply a sale. Distinguish
+technical weakness from a broken business thesis. Use only the permitted company
+axis reasons here. Personal additions belong to eligible personal review.
+Do not assume a long-term holder or invent holdings, taxes or costs.'''
 
 METHOD_REASON = '''State why the selected method or no-method choice is appropriate.
 When no candidate is available, distinguish an unavailable denominator from an
@@ -104,6 +117,20 @@ resistance. Explain what supplied observation or confirmation would favor the
 alternative. If the evidence does not distinguish them, say that instead of
 inventing superiority. With no alternative, do not fabricate one. A scenario's
 observation horizon does not establish the user's unknown investment horizon.
+Read technical_review.paths by tactical_choice. route indexes routes, goal and
+level ids index levels (all zero based). Read arrays in their supplied column
+order. A null zone high equals low. Use matching frame refs for horizontal
+observations and exact Native line refs for dynamic levels. Cite only permitted
+refs, never an index or hash.
+via are intermediate observations, at_target are overlapping observations. Count a
+zone once. Only the supplied first eligible target and official RR govern ENTRY.
+Contrast the most relevant recent independent low and the official stop. Compare
+current versus anticipatory, pullback and confirmation costs where supported.
+If economic evidence is strong, consider an early approach on its merits. A high
+conditional RR can coexist with narrow ATR risk and intervening barriers. A lost
+line requires a fresh case. Dynamic bands must be rechecked, obstacles are not a
+mandatory checklist. A distant goal does not prove current appeal. Confirmation
+requires repricing. Do not mix the valuation quote and adjusted chart price.
 Keep each option's anchors, price basis, invalidation, target and RR together;
 neither the nearest support nor the highest RR is an automatic selection rule.
 An old confirmation date alone does not negate a supplied later reclaim. Missing

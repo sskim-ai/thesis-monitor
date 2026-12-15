@@ -285,7 +285,8 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
                    completed_close_source: dict | None = None,
                    completed_price_source: dict | None = None, cycle_owner=None,
                    prospective_owner=None, execution_purpose=None,
-                   kr_stock_chart_v3=False, kr_stock_flow_source=None, us_selected_dated_sr=None) -> dict:
+                   kr_stock_chart_v3=False, kr_stock_flow_source=None, us_selected_dated_sr=None,
+                   observation_sources=None) -> dict:
     """No path lookup, providers, prior assessments or downstream model output."""
     for key, value in (("local", local_seed), ("financial", financial), ("components", components),
                        ("receipts", receipts), ("plan", plan.model_dump(mode="json"))):
@@ -494,7 +495,7 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
                     and technical.native_view.allowed_use == "MONITORING_TECHNICAL")
     structure = analyze_chart_structure(structure_periods, timeframe_contexts=timeframes,
         provider_native=technical.native_view is not None,
-        defer_entry_scenarios=native_entry) if structure_ready else {}
+        defer_entry_scenarios=native_entry, observation_sources=observation_sources) if structure_ready else {}
     if kr_stock_chart_v3 is not False:
         _exact(kr_stock_chart_v3, expected_hashes["kr_stock_chart_v3"])
         if kr_stock_chart_v3 is not True or market != "kr":
@@ -566,7 +567,10 @@ def assemble_stock(*, plan: StockPlan, ticker: str, receipts: dict, artifacts: d
                 or number(v3_close) != number(quote["value"])):
             proposals = []
         structure = project_entry_scenarios(structure, periods=structure_periods,
-            timeframes=timeframes, quote=quote, session=session_key, v3_proposals=proposals)
+            timeframes=timeframes, quote=quote, session=session_key, v3_proposals=proposals,
+            observation_sources=observation_sources if structure_ready else None)
+        if observation_sources is not None and observation_sources.get("frames"):
+            observation_sources.update(ticker=ticker, market=market, native_hash=technical.native_view.source_hash)
     else:
         structure.pop("v3_entry_proposals", None)
         structure.pop("v3_entry_basis_close", None)
