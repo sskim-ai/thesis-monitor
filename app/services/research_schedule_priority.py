@@ -119,16 +119,14 @@ def _calendar(row, starts):
                 or type(hour) is not int or not 0 <= hour < 24
                 or type(minute) is not int or not 0 <= minute < 60
                 or type(duration) is not int or duration <= 0
-                or kind not in {None, "regular", "preopen", "stock_screener", "us_listing_master"}
+                or kind not in {None, "regular", "preopen", "stock_screener", *_MASTER_ROWS}
                 or ("reservation_lead_seconds" in row
                     and (kind != "preopen" or type(lead) is not int or not 0 <= lead < 86400))
                 or kind in {"regular", "preopen"} and market not in {"kr", "us"}
                 or "run_root" in row and (kind != "regular" or not isinstance(row["run_root"], str)
                     or not Path(row["run_root"]).is_absolute() or ".." in Path(row["run_root"]).parts)):
             raise ValueError
-        if kind == "us_listing_master" and (row['timezone'] != 'Asia/Seoul'
-                or days != [0,1,2,3,4] or (hour, minute, duration) != (20,0,665)
-                or market is not None or 'dates' in row or 'stock_runtime' in row):
+        if kind in _MASTER_ROWS and row != _MASTER_ROWS[kind]:
             raise ValueError
         span = timedelta(seconds=duration)
         if "dates" in row:
@@ -151,7 +149,10 @@ def _calendar(row, starts):
 
 
 US_LISTING_MASTER_RESERVATION = dict(kind='us_listing_master', timezone='Asia/Seoul',
-    weekdays=[0,1,2,3,4], hour=20, minute=0, reservation_seconds=665)
+    weekdays=list(range(7)), hour=4, minute=0, reservation_seconds=665)
+US_PROVIDER_MASTER_RESERVATION = dict(kind='us_provider_master', timezone='Asia/Seoul',
+    weekdays=list(range(5)), hour=0, minute=10, reservation_seconds=665)
+_MASTER_ROWS = {r['kind']: r for r in (US_LISTING_MASTER_RESERVATION, US_PROVIDER_MASTER_RESERVATION)}
 
 
 def with_us_listing_master_reservation(policy):
@@ -161,12 +162,14 @@ def with_us_listing_master_reservation(policy):
     rows = result.get('protected_calendar')
     if not isinstance(rows, list) or not rows:
         raise ValueError('standing_research_protected_calendar_invalid')
-    existing = [row for row in rows if row.get('kind') == 'us_listing_master']
-    if existing:
-        if existing != [US_LISTING_MASTER_RESERVATION]:
-            raise ValueError('us_listing_master_reservation_conflict')
-        return result
-    rows.append(deepcopy(US_LISTING_MASTER_RESERVATION))
+    existing = [row for row in rows if row.get('kind') in _MASTER_ROWS]
+    legacy = dict(US_LISTING_MASTER_RESERVATION, hour=20, weekdays=list(range(5)))
+    if existing == [legacy]:
+        rows[rows.index(legacy):rows.index(legacy)+1] = deepcopy(list(_MASTER_ROWS.values()))
+    elif not existing:
+        rows.extend(deepcopy(list(_MASTER_ROWS.values())))
+    elif len(existing) != len(_MASTER_ROWS) or any(existing.count(r) != 1 for r in _MASTER_ROWS.values()):
+        raise ValueError('us_listing_master_reservation_conflict')
     return result
 
 

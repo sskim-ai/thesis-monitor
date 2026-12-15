@@ -66,6 +66,19 @@ def test_finished_daily_releases_at_1804(runtime):
     assert read(row, kst(8, 18, 4), kst(8, 20)) == kst(8, 20)
 
 
+def test_45_minute_grace_requires_matching_ledger_and_idle(runtime):
+    row, db = runtime
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE grant_state SET config=?", (json.dumps({"start_lag_seconds": 2700}),))
+    with pytest.raises(ValueError, match="stock_schedule_grace_changed"):
+        read(row, kst(15, 17, 44), kst(15, 19))
+    row["reservation_seconds"] = 2700
+    assert read(row, kst(15, 17, 44), kst(15, 19)) == kst(15, 17, 44)
+    assert read(row, kst(15, 17, 45), kst(15, 19)) == kst(15, 19)
+    slot(db, 15, "RUNNING")
+    assert read(row, kst(15, 18), kst(15, 19)) == kst(15, 18)
+
+
 def test_last_trading_day_pending_and_terminal(runtime):
     row, db = runtime
     slot(db, 11, "COMPLETE")
