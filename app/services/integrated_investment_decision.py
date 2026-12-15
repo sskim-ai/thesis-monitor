@@ -195,6 +195,8 @@ def prepare_business_valuation(session, ticker):
     inputs = _alias_business_denominators(inputs)
     inputs.update(evidence=evidence, business_descriptions=descriptions,
         assumption_stage='BUSINESS_CORE', source_business_evidence_version=SOURCE_EVIDENCE_VERSION)
+    if methods.multi_source(inputs):
+        inputs['multiple_stress_review'] = True
     inputs = _sealed(inputs)
     visible = dict(subject=deepcopy(inputs['subject']),
         denominators=[methods.denominator_projection(row, business_only=True) for row in inputs['denominators']],
@@ -204,7 +206,17 @@ def prepare_business_valuation(session, ticker):
     prompt = ASSUMPTION_PROMPT
     if methods.multi_source(inputs):
         visible['valuation_source_policy'] = methods.MULTI_SOURCE_POLICY
-        prompt += '\n' + methods.MULTI_SOURCE_PROMPT
+        prompt += '\n' + methods.MULTI_SOURCE_PROMPT + '''
+Test whether uncertainty changes the defensible multiple or destroys the
+denominator's usefulness. For cyclical or concentrated earnings, hold the stated
+EPS fixed and contrast cash conversion under fading, persistent and improving
+margins. For a growth investment, tie the premium to profit after reinvestment.
+For book value, test realizable assets and returns after financing costs.
+If distinct scenarios support BUSINESS_JUDGMENT, explain the size of the discount
+or premium at each boundary and what would break it. A missing exact normalized
+EPS, peer or payout formula alone need not prevent this approach. If even the
+scale of the multiple is unsupported, explain why the downside case cannot
+bound that uncertainty. Never backsolve a forecast or force a price.'''
     return dict(inputs=inputs, model_context=visible, schema=methods.review_schema(inputs),
                 prompt=prompt)
 

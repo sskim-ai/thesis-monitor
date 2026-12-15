@@ -229,3 +229,31 @@ def assumption_diagnostics(candidate, quote):
                    implied_value=output, value_kind='DERIVED_FROM_FACT_AND_BASE_ASSUMPTION',
                    exceeds_one=(implied > 1))
     return row
+
+
+def multiple_stress(candidate, quote):
+    """Change in the same per-share input that would equate each case to the quote."""
+    denominator = candidate['denominator']
+    if (candidate['status'] != 'MODEL_METHOD_REVIEW_REQUIRED'
+            or candidate['assumptions']['basis'] not in ('BUSINESS_JUDGMENT', 'COMPARABLE_MULTIPLES')
+            or not denominator_comparison_allowed(denominator)
+            or quote.get('denominator_ref') != denominator['ref_id']
+            or quote.get('quote_state') != 'QUALIFIED_COMPLETED_CLOSE'):
+        return None
+    price = _positive(quote.get('quote_value'))
+    if price is None:
+        return None
+    changes = {}
+    with localcontext() as ctx:
+        ctx.prec = 50
+        for boundary in ('low', 'base', 'high'):
+            amount = _positive(candidate['calculation']['prices'][boundary])
+            if amount is None:
+                return None
+            delta = _rounded((price / amount - 1) * 100)
+            if delta is None:
+                return None
+            changes[boundary] = delta
+    return dict(candidate_id=candidate['candidate_id'], denominator_ref=denominator['ref_id'],
+                fixed_multiple_change_pct=changes, price_target_authority=False,
+                assumption_basis='FIXED_MODEL_MULTIPLE_VS_ECONOMIC_QUOTE_ONLY')
