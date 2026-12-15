@@ -75,8 +75,10 @@ def observer(tmp_path, monkeypatch, priority):
     monkeypatch.setattr(subprocess, "check_output", checked_output)
 
     def observe(requested, *, extra_windows=()):
-        policy = dict(protected_calendar=[priority.US_LISTING_MASTER_RESERVATION],
-                      protected_windows=list(extra_windows))
+        policy = dict(protected_calendar=[priority.US_LISTING_MASTER_RESERVATION,
+                                          priority.US_PROVIDER_MASTER_RESERVATION],
+                      protected_windows=[dict(starts_at=at(22, 25).isoformat(),
+                                              ends_at=at(22, 35).isoformat()), *extra_windows])
         policy_path.write_text(json.dumps(policy))
         policy_path.chmod(0o600)
         policy_hash = sha256(policy_path.read_bytes()).hexdigest()
@@ -97,8 +99,9 @@ def observer(tmp_path, monkeypatch, priority):
 
 @pytest.mark.parametrize("requested, expected_boundary, expected_deadline", [
     (at(19, 30), at(19, 30, 30), at(19, 30)),
-    (at(20), at(20), at(19, 59, 30)),
-    (at(19, 59, 50), at(20), at(19, 59, 30)),
+    (at(20), at(20, 0, 30), at(20)),
+    (at(22, 25), at(22, 25), at(22, 24, 30)),
+    (at(22, 24, 50), at(22, 25), at(22, 24, 30)),
 ])
 def test_observed_calendar_keeps_operator_deadline_and_protection(
         observer, requested, expected_boundary, expected_deadline):

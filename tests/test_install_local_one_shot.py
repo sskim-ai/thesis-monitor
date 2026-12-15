@@ -32,7 +32,9 @@ def installation(tmp_path, monkeypatch):
     module.write_text("# Existing installed MCP module fixture\n")
     policy = tmp_path / "HOST_POLICY.json"
     policy.write_text(json.dumps({"protected_calendar": [dict(kind="us_listing_master",
-        timezone="Asia/Seoul", weekdays=[0, 1, 2, 3, 4], hour=20, minute=0, reservation_seconds=665)]}))
+        timezone="Asia/Seoul", weekdays=list(range(7)), hour=4, minute=0, reservation_seconds=665),
+        dict(kind="us_provider_master", timezone="Asia/Seoul", weekdays=list(range(5)), hour=0,
+             minute=10, reservation_seconds=665)]}))
     root = tmp_path / "runs/us"
     root.mkdir(parents=True)
     lease = tmp_path / "pair.lease"
@@ -59,7 +61,7 @@ def installation(tmp_path, monkeypatch):
         ProgramArguments=[python, "-m", "scripts.research_job_worker", "--serve", "--policy", str(policy),
                           "--policy-sha256", sha256(policy.read_bytes()).hexdigest(), "--shared-lease", str(lease)])
     consumer.write_bytes(plistlib.dumps(consumer_spec))
-    args = SimpleNamespace(regular_source=str(source), regular_python=python, regular_config=str(config),
+    args = SimpleNamespace(market="us", regular_source=str(source), regular_python=python, regular_config=str(config),
         regular_plist=str(base_plist), mcp_source=str(mcp), mcp_python=python, policy=str(policy),
         consumer_plist=str(consumer), control_root=str(tmp_path / "private-control"), tag=deploy.DEFAULT_TAG,
         scheduled_at="2026-12-08T18:30:00+09:00", deadline_at="2026-12-08T20:00:00+09:00",
@@ -124,10 +126,55 @@ def test_install_preserves_actual_base_and_binds_observed_consumer(installation)
     spec = plistlib.loads(Path(plan["plist"]).read_bytes())
     assert spec["StartCalendarInterval"] == dict(Month=12, Day=8, Hour=9, Minute=30)
     assert spec["LaunchOnlyOnce"] is True and spec["KeepAlive"] is False and spec["RunAtLoad"] is False
-    assert spec["EnvironmentVariables"] == f.base_spec["EnvironmentVariables"]
+    assert spec["EnvironmentVariables"] == dict(f.base_spec["EnvironmentVariables"],
+        NOTIFICATION_DRY_RUN="true", UNIFIED_SNAPSHOT_LIVE_DELIVERY_AUTHORIZED="false")
     assert "private-value" not in json.dumps(result)
     assert all(p.read_bytes() == raw for p, raw in before.items())
     assert len([c for c in f.commands if c[:2] == ["/bin/launchctl", "bootstrap"]]) == 1
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+def test_live_base_private_no_send_only(installation, monkeypatch, market):
+    f = installation
+    f.args.market = market
+    if market == "kr":
+        f.args.tag = "kr" + f.args.tag[2:]
+        f.args.target_session = "2026-12-08"
+    f.original.update(market=market, mode="LIVE_REPORT_SEND", analysis_topology="INTEGRATED_ANALYSIS_V1",
+                      execution_profile="SOL_62_HIGH_EXECUTION_V1")
+    f.config.write_text(json.dumps(f.original))
+    argv = f.base_spec["ProgramArguments"]
+    argv[argv.index("--market")+1] = market
+    f.base_spec["EnvironmentVariables"].update(NOTIFICATION_DRY_RUN="false",
+        UNIFIED_SNAPSHOT_LIVE_DELIVERY_AUTHORIZED="true", KIS_SHARED_TOKEN_CACHE_DIR="/private/cache")
+    f.base_plist.write_bytes(plistlib.dumps(f.base_spec))
+    before = [p.read_bytes() for p in (f.config, f.base_plist)]
+    assert deploy.install(f.args)["status"] == "REGISTERED"
+    path = Path(f.args.control_root) / f.args.tag / "plan.json"
+    plan = json.loads(path.read_bytes())
+    assert plan["market"] == market and plan["target_session"] == f.args.target_session
+    env = plistlib.loads(Path(plan["plist"]).read_bytes())["EnvironmentVariables"]
+    assert env == dict(f.base_spec["EnvironmentVariables"], NOTIFICATION_DRY_RUN="true",
+                       UNIFIED_SNAPSHOT_LIVE_DELIVERY_AUTHORIZED="false")
+    assert deploy.regular.read_local_configuration(plan["configuration"], market).mode == "LIVE_NO_SEND"
+    assert before == [p.read_bytes() for p in (f.config, f.base_plist)]
+    f.clock[0] = datetime.fromisoformat(f.args.scheduled_at)
+    async def run(config, actual, **kwargs):
+        assert actual == market and kwargs["one_shot_tag"] == f.args.tag
+        return {"status":"SYNTHETIC"}
+    monkeypatch.setattr(deploy.regular, "run_local_scheduled", run)
+    assert asyncio.run(deploy.execute(path))["status"] == "SYNTHETIC"
+
+
+@pytest.mark.parametrize("change", [dict(market="kr"), dict(target_session="2026-12-03")])
+def test_plan_cannot_switch_market_or_session(installation, monkeypatch, change):
+    f = installation
+    deploy.install(f.args)
+    path = Path(f.args.control_root) / f.args.tag / "plan.json"
+    path.write_text(json.dumps(json.loads(path.read_bytes()) | change))
+    f.clock[0] = datetime.fromisoformat(f.args.scheduled_at)
+    monkeypatch.setattr(deploy.regular, "run_local_scheduled", lambda *a, **k: pytest.fail("unexpected call"))
+    assert asyncio.run(deploy.execute(path))["status"] == "NOT_STARTED"
 
 
 def test_same_tag_cannot_register_from_another_control_directory(installation):

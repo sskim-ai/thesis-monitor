@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from pathlib import Path
 import pytest
 from app.services.configured_regular_backfill import (
-    uses_regular_source, uses_regular_us_backfill, regular_night_run_root,
+    uses_regular_source, uses_regular_backfill, uses_regular_us_backfill, regular_night_run_root,
 )
 
 TAG = 'us-20261205-abcd1234'
@@ -46,3 +46,15 @@ def test_recurring_schedule_unchanged():
     assert uses_regular_source(c, None)
     assert not uses_regular_us_backfill(c, None)
     assert regular_night_run_root(c, directory, None) == directory.parent
+
+
+def test_kr_uses_own_market_root_and_not_us_exception():
+    tag = 'kr-20261215-abcd1234'
+    slot = SimpleNamespace(tag=tag)
+    c = config(one_shot=slot, market='kr', run_root='/tmp/kr-regular')
+    assert uses_regular_backfill(c, tag) and uses_regular_source(c, tag)
+    assert not uses_regular_us_backfill(c, tag)
+    assert regular_night_run_root(c, Path(c.run_root)/'one-shot/2026-12-15'/tag, tag) == Path(c.run_root)
+    for bad in [dict(mode='LIVE_REPORT_SEND'), dict(market='us'), dict(kr_market_timeout_retry=True),
+                dict(core_timeout_retry_mode='SPLIT_SINGLETON_V1')]:
+        assert not uses_regular_backfill(SimpleNamespace(**(vars(c) | bad)), tag)

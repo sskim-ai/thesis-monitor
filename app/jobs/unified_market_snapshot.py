@@ -23,7 +23,7 @@ from pydantic import Field, model_serializer, model_validator
 from app.config import get_settings
 from app.services.production_model_selection import ModelSelectionConfiguration
 from app.services.configured_regular_backfill import (
-    uses_regular_source, uses_regular_us_backfill, regular_night_run_root,
+    uses_regular_source, uses_regular_backfill, regular_night_run_root,
 )
 from app.services.scheduled_report_delivery import LIVE_REPORT_SEND, scheduled_report_destination, scheduled_report_notifier
 from app.services.unified_market_run import KST, RunConfiguration, UnifiedMarketRun
@@ -418,7 +418,7 @@ def _local_model_cap(config, one_shot_tag, *, subjects=None):
                 or one_shot_tag in (KR_RECOVERY_20261123_TAG, KR_C42_20261123_TAG)):
             raise ValueError('local_schedule_all_stage_retry_conflict')
         mode = getattr(config, 'core_timeout_retry_mode', None)
-        if (one_shot_tag is not None and not uses_regular_us_backfill(config, one_shot_tag)
+        if (one_shot_tag is not None and not uses_regular_backfill(config, one_shot_tag)
                 and (mode or getattr(config, 'model_execution_policy', None) == ALL_MODEL_STAGE_TWO_RETRY_V2)):
             raise ValueError('local_core_singleton_requires_regular_full_retry_policy')
         return None if subjects is None else roster_model_ceiling(subjects, core_timeout_retry_mode=mode,

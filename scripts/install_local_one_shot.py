@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.jobs import unified_market_snapshot as regular
-from app.services.configured_regular_backfill import uses_regular_us_backfill
+from app.services.configured_regular_backfill import uses_regular_backfill
 from app.services.production_source_configuration import ProtocolFile
 from app.services.unified_run_artifacts import durable_bytes, durable_json
 from app.services.unified_snapshot_contract import encoded
@@ -110,14 +110,14 @@ def _loaded_arguments(shown):
 
 
 def _regular_launch_settings(args):
-    """Reuse the installed normal US Python flags and environment privately."""
+    """Reuse the normal market launcher without inheriting live delivery."""
     path = _path(args.regular_plist)
     spec = plistlib.loads(path.read_bytes())
     program = spec["ProgramArguments"]
     _need(path.stat().st_uid == os.getuid() and spec["WorkingDirectory"] == str(ROOT)
           and program[0] == args.regular_python and "--local-scheduled" in program
           and _argument(program, "-m") == "app.jobs.unified_market_snapshot"
-          and _argument(program, "--market") == "us"
+          and _argument(program, "--market") == args.market
           and _argument(program, "--configuration") == args.regular_config,
           "one_shot_existing_direct_regular_launcher_required")
     shown = _job(spec["Label"])
@@ -127,7 +127,8 @@ def _regular_launch_settings(args):
     _need(isinstance(environment, dict) and all(isinstance(k, str) and isinstance(v, str)
           for k, v in environment.items()), "one_shot_regular_environment_invalid")
     # No secret/environment value is logged or returned in the public receipt.
-    return program[:program.index("-m")], environment, _pin(path)
+    return program[:program.index("-m")], dict(environment,
+        NOTIFICATION_DRY_RUN="true", UNIFIED_SNAPSHOT_LIVE_DELIVERY_AUTHORIZED="false"), _pin(path)
 
 
 def _installed_schedule(args, config):
@@ -215,6 +216,13 @@ def _abandon_unregistered(index, index_bytes, bundle, files, *, run, intent, lab
         return False
 
 
+def _configured(config, slot):
+    configured = regular.LocalScheduleConfiguration.model_validate(
+        {**config.model_dump(mode="json"), "mode": "LIVE_NO_SEND", "one_shot": slot.model_dump(mode="json")})
+    _need(uses_regular_backfill(configured, slot.tag), "one_shot_existing_normal_v2_source_required")
+    return configured
+
+
 def install(args):
     scheduled = datetime.fromisoformat(args.scheduled_at)
     deadline = datetime.fromisoformat(args.deadline_at)
@@ -223,7 +231,7 @@ def install(args):
     if _now() >= scheduled:
         return _reply("NOT_STARTED", "SCHEDULED_TIME_MISSED")
     _need(_path(args.regular_source) == ROOT, "one_shot_use_actual_regular_checkout")
-    config = regular.read_local_configuration(args.regular_config, "us")
+    config = regular.read_local_configuration(args.regular_config, args.market)
     _need(config.enabled and config.one_shot is None, "one_shot_enabled_regular_base_required")
     regular._verify_local_code_pin(config)
     _need(Path(args.regular_python).is_absolute() and os.access(args.regular_python, os.X_OK),
@@ -234,9 +242,7 @@ def install(args):
     slot = regular.LocalUsOneShot(tag=args.tag, scheduled_at=scheduled,
         target_session=args.target_session, deadline_at=deadline,
         schedule_binding=ProtocolFile(path=str(binding_path), sha256="0" * 64, purpose="PROTOCOL_CONTROL"))
-    configured = regular.LocalScheduleConfiguration.model_validate(
-        {**config.model_dump(mode="json"), "one_shot": slot.model_dump(mode="json")})
-    _need(uses_regular_us_backfill(configured, slot.tag), "one_shot_existing_normal_v2_source_required")
+    _configured(config, slot)
     run, intent, index = _paths(config, slot)
     label = "local.thesis-monitor.one-shot." + slot.tag
     if bundle.exists() or index.exists() or intent.exists() or run.exists() or _job(label, optional=True):
@@ -249,9 +255,7 @@ def install(args):
     files[binding_path.name] = encoded(binding) + b"\n"
     slot = slot.model_copy(update={"schedule_binding": ProtocolFile(path=str(binding_path),
         sha256=sha256(files[binding_path.name]).hexdigest(), purpose="PROTOCOL_CONTROL")})
-    configured = regular.LocalScheduleConfiguration.model_validate(
-        {**config.model_dump(mode="json"), "one_shot": slot.model_dump(mode="json")})
-    _need(uses_regular_us_backfill(configured, slot.tag), "one_shot_existing_normal_v2_source_required")
+    configured = _configured(config, slot)
     config_path = bundle / "configuration.json"
     files[config_path.name] = encoded(configured.model_dump(mode="json")) + b"\n"
     plan_path = bundle / "plan.json"
@@ -265,7 +269,8 @@ def install(args):
         StandardOutPath=str(bundle / "launchd-stdout.log"),
         StandardErrorPath=str(bundle / "launchd-stderr.log"))
     files[plist_path.name] = plistlib.dumps(spec, sort_keys=True)
-    plan = dict(tag=slot.tag, label=label, regular_source=str(ROOT),
+    plan = dict(tag=slot.tag, label=label, regular_source=str(ROOT), market=config.market,
+        target_session=slot.target_session.isoformat(),
         code_commit=config.code_commit, configuration=str(config_path),
         run_directory=str(run), regular_plist_sha256=base_plist_sha,
         configuration_sha256=sha256(files[config_path.name]).hexdigest(), scheduled_at=scheduled.isoformat(),
@@ -334,9 +339,14 @@ async def execute(plan_path):
             _need(_pin(plan["configuration"]) == plan["configuration_sha256"]
                   and _pin(plan["plist"]) == plan["plist_sha256"],
                   "one_shot_registered_files_changed")
-            config = regular.read_local_configuration(plan["configuration"], "us")
-            _need(config.code_commit == plan["code_commit"] and config.one_shot is not None
-                  and config.one_shot.tag == plan["tag"] and config.one_shot.scheduled_at == scheduled,
+            # Older deployed plans were US-only and bound the session via the config digest.
+            market = plan.get("market", "us")
+            config = regular.read_local_configuration(plan["configuration"], market)
+            _need(config.code_commit == plan["code_commit"] and uses_regular_backfill(config, plan["tag"])
+                  and config.one_shot.scheduled_at == scheduled
+                  and config.one_shot.deadline_at == datetime.fromisoformat(plan["deadline_at"])
+                  and (("market" not in plan and "target_session" not in plan) or
+                       plan.get("target_session") == config.one_shot.target_session.isoformat()),
                   "one_shot_registered_configuration_changed")
             # Existing code owns the live shared lease, actual Stock Daily /
             # TOP100 ledger, unresolved dispatch, deadline and financial/model
@@ -344,7 +354,7 @@ async def execute(plan_path):
             if not scheduled <= _now() < scheduled + timedelta(minutes=1):
                 result = _reply("NOT_STARTED", "SCHEDULED_MINUTE_MISSED", tag=plan["tag"])
             else:
-                result = await regular.run_local_scheduled(plan["configuration"], "us",
+                result = await regular.run_local_scheduled(plan["configuration"], market,
                                                            one_shot_tag=plan["tag"])
             if result.get("status") in {"NO_RUN", "DISABLED"}:
                 result = {**result, "status": "NOT_STARTED"}
@@ -361,6 +371,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     setup = sub.add_parser("install", help="Prepare private config and register one future launchd event")
+    setup.add_argument("--market", choices=("kr", "us"), default="us")
     for key in ("regular-source", "regular-python", "regular-config", "mcp-source", "mcp-python",
                 "policy", "consumer-plist", "control-root"):
         setup.add_argument("--" + key, required=True)
