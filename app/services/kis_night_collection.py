@@ -614,7 +614,9 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
     if plan.session is None:
         result['coverage']['session'] = 'KIS_NIGHT_SESSION_UNRESOLVED'
         return result
+    from app.services.kis_shared_token import KisSharedTokenStore, expired_response
     credentials = _credentials(settings)
+    shared = token_store if isinstance(token_store,KisSharedTokenStore) else None
     token = token_store.valid(credentials, clock()) if token_store is not None else None
     stopped = None
     last_sent_at = None
@@ -655,7 +657,18 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
                 if started >= cutoff or started < earliest:
                     coverage[slot] = stopped = NOT_DISPATCHED_DEADLINE
                     return None
+        if shared is not None and slot == 'auth':
+            now = _clock(clock())
+            delay = shared.delay(credentials,now)
+            if now+timedelta(seconds=delay) >= cutoff:
+                coverage[slot] = stopped = NOT_DISPATCHED_DEADLINE
+                return None
+            if delay:
+                await sleep(delay)
+            shared.attempt(credentials,clock())
         response = await execute(request)
+        if shared is not None and slot == 'auth' and not isinstance(response,NightNotDispatched):
+            shared.finished(credentials,clock())
         if isinstance(response, NightNotDispatched):
             if response.reason not in {NOT_DISPATCHED_DEADLINE, NOT_DISPATCHED_PROVIDER_STOP,
                                        NOT_DISPATCHED_APPROVAL_DENIED}:
@@ -671,6 +684,10 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
             summary['transport_error'] = _error_code(response.error, 'TRANSPORT_FAILURE')
         attempts.append(summary)
         result['physical_http'] += 1
+        token_expired = shared is not None and slot != 'auth' and expired_response(response.status,response.body)
+        if token_expired:
+            shared.invalidate(credentials,token)
+            stopped = NOT_DISPATCHED_PROVIDER_STOP
         if response.status in PROVIDER_STOP_STATUSES:
             stopped = NOT_DISPATCHED_PROVIDER_STOP
         last_sent_at = _clock(response.sent_at)
@@ -694,7 +711,9 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
             except ValueError as exc:
                 response_denial = _error_code(exc, 'KIS_NIGHT_RESPONSE_INVALID')
                 summary['body_status'] = 'PROVIDER_BODY_INELIGIBLE'
-        if stopped:
+        if token_expired:
+            reason = 'KIS_NIGHT_TOKEN_EXPIRED'
+        elif stopped:
             reason = f'HTTP_{response.status}_PROVIDER_STOP'
         elif _clock(response.received_at) > cutoff:
             reason = 'KIS_NIGHT_RECEIVED_AFTER_CUTOFF'
@@ -712,7 +731,9 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
             else:
                 if retained:
                     result['admissions'].append(dict(slot=slot, mode='NEW_ORIGINAL', **retained))
-                coverage[slot] = summary['status'] = 'CAPTURED' if retained else 'AUTHENTICATED_MEMORY_ONLY'
+                coverage[slot] = summary['status'] = ('CAPTURED' if retained else
+                    'AUTHENTICATED_PRIVATE_CACHE' if summary.get('token_storage') == 'PRIVATE_LOCAL_CACHE'
+                    else 'AUTHENTICATED_MEMORY_ONLY')
                 return parsed
         coverage[slot] = summary['status'] = reason
         return None
@@ -725,14 +746,18 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
         contracts = await obtain(_master_request(), lambda receipt, raw, _: _contracts(
             receipt, raw, plan.session, cutoff)) if 'master' in available else None
         contracts = contracts or {}
-    if contracts and 'auth' in plan.slots and credentials:
+    if contracts and 'auth' in plan.slots and credentials and token:
+        coverage['auth'] = 'REUSED_VALID_TOKEN'
+    elif contracts and 'auth' in plan.slots and credentials:
         def accept_auth(_, raw, __):
             payload = _parse_payload(raw)
             value = payload.get('access_token')
             if (not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9._~+/-]{8,2048}={0,2}', value)):
                 raise ValueError('KIS_NIGHT_AUTH_PROVIDER_ERROR')
             if token_store is not None:
-                token_store.remember(value, credentials, payload, _clock(attempts[-1]['received_at']))
+                cached = token_store.remember(value, credentials, payload, _clock(attempts[-1]['received_at']))
+                if shared is not None and cached:
+                    attempts[-1]['token_storage'] = 'PRIVATE_LOCAL_CACHE'
             return value
 
         token = await obtain(_auth_request(credentials), accept_auth)

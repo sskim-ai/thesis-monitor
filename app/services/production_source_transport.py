@@ -45,16 +45,16 @@ def require_selected_issuer_scope(root, frozen, rebuilt, runtime_cap):
 
 
 # tokenP is shared by the optional night feed and the KR fundamentals worker.
-# Keep the established per-process credential custody and the original Source cutoff.
+# Keep the original Source cutoff and fallback spacing if sharing is disabled.
 _KIS_TOKEN_INTERVAL = 60.0
 
 
-def _kis_worker_reserve(plan, night):
+def _kis_worker_reserve(plan, night, *, valid_shared_token=False):
     if plan is None:
         return 0
     seconds = plan['data_max'] * plan['minimum_spacing_seconds'] + plan['timeout_seconds'] + 10
     # Protect the mandatory worker when the optional fetch may need to issue a token.
-    if 'auth' in night['chart']['slots']:
+    if not valid_shared_token and 'auth' in night['chart']['slots']:
         seconds += _KIS_TOKEN_INTERVAL
     return seconds
 
@@ -75,7 +75,7 @@ async def _space_kis_auth(outcome, *, deadline):
         await asyncio.sleep(wait)
 
 
-async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_ledger=None):
+async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_ledger=None, kis_shared_token_cache_dir=None):
     path = root / "production-frozen-source-plan.json"
     if frozen.get('scope')=='SELECTED_ORIGINAL_RESEARCH_V1':
         if run_ledger is None or frozen.get('shared_run_ledger')!=run_ledger.worker_binding():
@@ -83,6 +83,8 @@ async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_
     frame = dict(contract="production-kis-worker-authorization-v1", root=str(root),
         frozen_sha256=sha256_bytes(path.read_bytes()), plan_sha256=digest(plan), seconds_remaining=remaining,
         credentials=dict(app_key=credentials["kis"][0], app_secret=credentials["kis"][1]))
+    if kis_shared_token_cache_dir:
+        frame["kis_shared_token_cache_dir"] = kis_shared_token_cache_dir
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
     env.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", THESIS_MONITOR_ENV_FILE="",
         DATABASE_URL="sqlite://", NOTIFICATION_DRY_RUN="true", ENABLE_LIVE_PROVIDERS="false",
@@ -187,21 +189,29 @@ class NativeProductionSourceTransport:
                 raise ValueError('selected_campaign_cannot_enter_full22_transport')
             dispatcher=ProductionSourceDispatcher(**options)
 
+        shared = getattr(self.settings,'kis_shared_token_cache_dir',None)
+        valid_shared_token = False
+        if shared and kis_plan is not None and selected and dispatcher.plan.kis_night_rest is not None:
+            from app.services.kis_shared_token import KisSharedTokenStore
+            valid_shared_token = bool(KisSharedTokenStore(shared).valid(credentials['kis'],
+                datetime.now(timezone.utc) + timedelta(seconds=max(0, deadline-time.monotonic()))))
         await acquire_all(root=root, frozen=frozen, settings=self.settings, dispatcher=dispatcher,
             inner=self.http_transport_factory(), policy=self.source_policy or POLICY, guard=guard, native_settings=self.native_settings, **(
                 dict(retained_sec=retained_sec) if retained_pins else {}), **(
                 dict(regular_night_cutoff=datetime.now(timezone.utc) + timedelta(seconds=max(0, deadline-time.monotonic())),
-                     regular_night_worker_reserve=_kis_worker_reserve(kis_plan, dispatcher.plan.kis_night_rest))
+                     regular_night_worker_reserve=_kis_worker_reserve(kis_plan, dispatcher.plan.kis_night_rest,
+                         valid_shared_token=valid_shared_token))
                 if selected and dispatcher.plan.kis_night_rest is not None else {}))
         outcome = read(root / "acquisition-outcome.json")
         if "systemic_stop" in outcome["phases"]:
             raise ValueError("production_source_systemic_stop")
         if kis_plan is not None:
             guard()
-            if selected and dispatcher.plan.kis_night_rest is not None:
+            if not shared and selected and dispatcher.plan.kis_night_rest is not None:
                 await _space_kis_auth(outcome, deadline=deadline)
                 guard()
             await self.kis_worker(root=root, frozen=frozen, plan=kis_plan, credentials=credentials,
                                   remaining=min(600, deadline - time.monotonic()),
-                                  **({'run_ledger':self.run_ledger} if selected else {}))
+                                  **({'run_ledger':self.run_ledger} if selected else {}),
+                                  **({'kis_shared_token_cache_dir':shared} if shared else {}))
         return outcome

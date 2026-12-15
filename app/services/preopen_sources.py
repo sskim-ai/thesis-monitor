@@ -688,12 +688,14 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
         from app.services.kis_night_rest import verified_kis_period_only
         from app.services.research_artifact_budget import ResearchArtifactBudget, active_budget, artifact_scope
 
-        token_store = KisNightTokenStore()
+        from app.services.kis_shared_token import shared_store
         network = allow_provider_request and market == 'kr' and enable_network and capture is not None
+        shared = shared_store(settings) if network and transport is None else None
+        token_store = shared or KisNightTokenStore()
         cache = kis_night_cache_path(run_roots, settings)
         evidence = 'PROVIDER_RETAINED' if transport is None else 'SYNTHETIC'
         plan = prepare_kis_night(as_of=started, cache_directory=cache, settings=settings,
-            token_store=token_store, evidence=evidence, network_allowed=network and cache is not None)
+            token_store=None if shared else token_store, evidence=evidence, network_allowed=network and cache is not None)
         if network and plan.slots:
             # Authentication bypasses general HTTP capture. This collector retains
             # its original quote bodies and emits the physical attempt ledger.
