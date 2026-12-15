@@ -314,7 +314,7 @@ def dispatch_accounted_kis_request(request, send, *, accounting, source_plan_sha
 
 
 def acquire(root, *, plan, credentials, inventories, static, guard,
-            physical_accounting=None, source_plan_sha256=None):
+            physical_accounting=None, source_plan_sha256=None, shared_token_store=None):
     """One fresh acquisition. Transport failures terminate; no fallback/retry."""
     if plan['contract']!=CONTRACT and physical_accounting is None:
         raise ValueError('SELECTED_KIS_PHYSICAL_ACCOUNTING_REQUIRED_BEFORE_ACQUIRE')
@@ -333,12 +333,21 @@ def acquire(root, *, plan, credentials, inventories, static, guard,
                     ordinal=self.attempts,plan_sha256=plan['receipt_sha256'],before_io=True,
                     started_at=base.now(),retries=0)).encode(),exclusive=True)
             if physical_accounting is not None:
-                return dispatch_accounted_kis_request(request,super().handle_request,
+                response=dispatch_accounted_kis_request(request,super().handle_request,
                     accounting=physical_accounting,source_plan_sha256=source_plan_sha256,
                     logical_id='kis-wire:'+str(self.attempts))
-            return super().handle_request(request)
+            else:
+                response=super().handle_request(request)
+            if shared_token_store is not None and request.url.path != base.AUTH_PATH:
+                from app.services.kis_shared_token import expired_response
+                if expired_response(response.status_code,response.read()):
+                    bearer=request.headers.get('authorization','')
+                    if bearer.startswith('Bearer '):
+                        shared_token_store.invalidate((credentials.app_key,credentials.app_secret),bearer[7:])
+            return response
     with httpx.Client(timeout=45, follow_redirects=False, transport=Guarded(retries=0)) as client:
         probe = FreshProbe(root, credentials, client, plan=plan)
+        probe.shared_token_store,probe.auth_guard=shared_token_store,guard
         actions = None
         terminal = 'KIS_FRESH_ACQUISITION_COMPLETE_REPLAY_REQUIRED'
         try:

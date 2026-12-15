@@ -12,7 +12,7 @@ from scripts import kr8_kis_integration as kis
 
 
 def run(frame):
-    if (set(frame) != {"contract", "root", "frozen_sha256", "plan_sha256", "seconds_remaining", "credentials"}
+    if (set(frame) - {"kis_shared_token_cache_dir"} != {"contract", "root", "frozen_sha256", "plan_sha256", "seconds_remaining", "credentials"}
             or frame["contract"] != "production-kis-worker-authorization-v1"
             or not 0 < frame["seconds_remaining"] <= 600):
         raise ValueError("production_kis_worker_authorization")
@@ -48,6 +48,9 @@ def run(frame):
     frame["credentials"].clear()
     extra={} if accounting is None else dict(physical_accounting=accounting,
         source_plan_sha256=_source_plan(frozen).plan_sha256)
+    if frame.get("kis_shared_token_cache_dir"):
+        from app.services.kis_shared_token import KisSharedTokenStore
+        extra["shared_token_store"] = KisSharedTokenStore(frame["kis_shared_token_cache_dir"])
     return kis.acquire(root / "kis", plan=plan, credentials=credentials, inventories=inventory,
                        static=root / "static/kis", guard=guard,**extra)
 

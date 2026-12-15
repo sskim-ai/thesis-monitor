@@ -139,9 +139,24 @@ class Probe:
             raise ProbeStop("DISK_GAP")
 
     def authenticate(self):
-        if self.auth_count:
+        if self.auth_count or self.token:
             raise ProbeStop("AUTH_BUDGET_EXCEEDED")
         self.disk_guard()
+        shared = getattr(self,'shared_token_store',None)
+        binding = (self.credentials.app_key,self.credentials.app_secret)
+        if shared is not None:
+            stamp = datetime.now(timezone.utc)
+            cached = shared.valid(binding,stamp)
+            if cached is not None:
+                self.token = cached
+                self.secrets.append(cached.encode())
+                self.save("auth-receipt.json",dict(status="REUSED_VALID_TOKEN",success=True,
+                    ended_at=now(),body_preserved=False,headers_preserved=False,token_storage="PRIVATE_LOCAL_CACHE"))
+                return
+            if delay := shared.delay(binding,stamp):
+                time.sleep(delay)
+            getattr(self,'auth_guard',lambda:None)()
+            shared.attempt(binding,datetime.now(timezone.utc))
         self.auth_count += 1
         self.save("auth-attempt.json", {"started_at": now(), "operation": "tokenP", "attempt": 1})
         try:
@@ -151,9 +166,14 @@ class Probe:
                 headers={"content-type": "application/json", "accept": "application/json",
                          "user-agent": "ThesisMonitor/1.0"})
         except httpx.HTTPError:
+            if shared is not None:
+                shared.finished(binding,datetime.now(timezone.utc))
             self.save("auth-receipt.json", {"status": "TRANSPORT_FAILURE", "ended_at": now(),
                                            "body_preserved": False})
             raise ProbeStop("TRANSPORT_FAILURE") from None
+        received = datetime.now(timezone.utc)
+        if shared is not None:
+            shared.finished(binding,received)
         try:
             body = response.json()
         except (ValueError, UnicodeError):
@@ -166,6 +186,10 @@ class Probe:
                    "body_preserved": False, "token_storage": "MEMORY_ONLY",
                    "headers_preserved": False}
         # Never serialize the auth response, including unexpected error descriptions.
+        if not success and isinstance(body, dict) and body.get("error_code") == "EGW00133":
+            receipt["provider_error_code"] = "EGW00133"
+        if success and shared is not None and shared.remember(token,binding,body,received):
+            receipt["token_storage"] = "PRIVATE_LOCAL_CACHE"
         self.save("auth-receipt.json", receipt)
         if not success:
             raise ProbeStop("AUTH_FAILURE")

@@ -333,8 +333,9 @@ async def collect_regular_night(*, plan, settings, ledger, root, inner, guard, c
         async with httpx.AsyncClient(transport=counted, follow_redirects=False) as client:
             return await execute_kis_night_request(client, request, clock, deadline=deadline)
 
+    from app.services.kis_shared_token import shared_store
     result = await collect_kis_night(chart, execute=kis_execute, cache_directory=cache,
-        settings=settings, clock=clock, cutoff=cutoff)
+        settings=settings, clock=clock, cutoff=cutoff, token_store=shared_store(settings))
     if regular_night_dispatched_slots(ledger, plan) != tuple(row['slot'] for row in result['attempts']):
         raise ValueError('regular_kis_night_physical_dispatch_drift')
     try:

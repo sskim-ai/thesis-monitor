@@ -239,7 +239,8 @@ def _night_collection_lines(sources):
                 {'D': 0, 'W': 1, 'M': 2}.get(period, 3))
     for slot in sorted(coverage, key=order):
         reason = coverage[slot]
-        if reason in {'CAPTURED', 'REUSED_ORIGINAL', 'AUTHENTICATED_MEMORY_ONLY'}:
+        if reason in {'CAPTURED', 'REUSED_ORIGINAL', 'AUTHENTICATED_MEMORY_ONLY',
+                      'AUTHENTICATED_PRIVATE_CACHE', 'REUSED_VALID_TOKEN'}:
             continue
         subject = {'master': '마스터', 'auth': '인증 단계'}.get(slot, slot.replace('KOSPI200', '코스피200')
                   .replace('KOSDAQ150', '코스닥150').replace(':D', ' 일봉').replace(':W', ' 주봉').replace(':M', ' 월봉'))
