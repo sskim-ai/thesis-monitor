@@ -21,6 +21,32 @@ from app.services.unified_live_source_transport import SourceSafetyStop
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _regular_dart_root(root, frozen, identity):
+    """Read regular filings from the market root; write only into this Source."""
+    from app.services.research_artifact_budget import plain_path
+    from app.services.prospective_class_c_owner import SCOPE
+
+    if root.name == 'source' and re.fullmatch(r'kr-[0-9]{4}-[0-9]{2}-[0-9]{2}', root.parent.name):
+        return root.parent.parent
+
+    # A configured backfill adds one-shot/<session>/<tag> under that same root.
+    run = plain_path(root).parent
+    session = frozen.get('sessions', {}).get('kr')
+    tag = run.name
+    master = f'local-kr-{session}-once-{tag}'
+    if (root.name != 'source' or run.parent.parent.name != 'one-shot'
+            or run.parent.name != session or session != frozen.get('query_kst_date')
+            or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', session)
+            or not re.fullmatch('kr-' + session.replace('-', '') + '-[a-z0-9]{8}', tag)
+            or frozen.get('execution_purpose') != SCOPE or frozen.get('selected_market') != 'kr'
+            or identity.get('send') is not False or identity.get('plan_http_market') != 'kr'
+            or not master == frozen.get('master_id') == identity.get('master_id')
+            or not master + '-source' == frozen.get('generation_id') == identity.get('children', {}).get('kr', {}).get('generation')
+            or frozen.get('shared_run_ledger') != dict(path=str(run/'campaign.jsonl'), identity_sha256=digest(identity))):
+        raise ValueError('dart_report_regular_run_root_required')
+    return run.parent.parent.parent
+
+
 def require_selected_issuer_scope(root, frozen, rebuilt, runtime_cap):
     from app.services.issuer_business_bridge import issuer_identity_errors
     from app.services.selected_source_plan import require_issuer_descriptors
@@ -179,10 +205,8 @@ class NativeProductionSourceTransport:
                     retained_root = Path(frozen['research_kr_archive_root'])
                     if not retained_root.is_absolute() or any(p.is_symlink() for p in (retained_root,*retained_root.parents)):
                         raise ValueError('exact_research_dart_archive_path_denied')
-                elif root.name != 'source' or not re.fullmatch(r'kr-[0-9]{4}-[0-9]{2}-[0-9]{2}', root.parent.name):
-                    raise ValueError('dart_report_regular_run_root_required')
                 else:
-                    retained_root = root.parent.parent
+                    retained_root = _regular_dart_root(root, frozen, self.run_ledger.identity)
                 dispatcher.dart_report_store = DartReportStore(retained_root, source_root=root)
         else:
             if self.run_ledger is not None:
