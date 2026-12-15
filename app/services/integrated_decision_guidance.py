@@ -89,7 +89,14 @@ eligible method examined but not proposed, and from a proposal excluded by the
 backend. Give the actual economic link missing for each material eligible method
 and a relevant reassessment condition; "no candidate" alone is not the reason.
 Use only the supplied catalog and BUSINESS_CORE assumptions. Do not fabricate a
-range, require every method or repeat a full accounting checklist.'''
+range, require every method or repeat a full accounting checklist.
+Compare the adverse case with the base case. If a boundary is defensible despite
+the main counterexample, explain why that specific registered boundary earns
+CONDITIONAL_PREFERRED. If VALUE_RANGE_ONLY, name the missing protection and
+what would justify a preference. Never upgrade sensitivity-only inputs.
+At fixed assumed multiples the per-share change diagnostic measures the change
+from the supplied EPS or BPS needed to match the economic quote. Interpret
+qualitatively only when present; it is neither a forecast nor a chart level.'''
 
 ECONOMIC_REASON = '''Assess current economic attractiveness independently of whether
 an independent numeric value range can be proposed. Compare the strongest

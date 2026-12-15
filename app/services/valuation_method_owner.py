@@ -611,7 +611,7 @@ def _visible_review_audit(bundle, typed, catalog):
 
 
 def _visible_economic_review(bundle, typed, catalog):
-    from app.services.economic_review_context import assumption_diagnostics
+    from app.services.economic_review_context import assumption_diagnostics, multiple_stress
     review = _quote_review(bundle['inputs'], [r.model_dump(mode='json') for r in typed['denominators']])
     if review is None:
         return None
@@ -620,6 +620,8 @@ def _visible_economic_review(bundle, typed, catalog):
     scenarios = []
     for candidate in catalog['candidates']:
         result = assumption_diagnostics(candidate, quotes.get(candidate['denominator']['ref_id'], {}))
+        if result is None and bundle['inputs'].get('multiple_stress_review') is True:
+            result = multiple_stress(candidate, quotes.get(candidate['denominator']['ref_id'], {}))
         if result is not None:
             scenarios.append(result)
     result = dict(version=review['version'], quote_diagnostics=rows, assumption_diagnostics=scenarios)
@@ -760,6 +762,24 @@ def _method_outcome_lines(value):
     return result
 
 
+def _selected_stress(value):
+    candidate = value.get('candidate')
+    if (not candidate or not value.get('method_review_audit')
+            or value.get('state') not in ('VALUE_RANGE_ONLY', 'CONDITIONAL_PREFERRED')
+            or value['comparison']['state'] != 'CURRENT_PRICE_COMPARISON_QUALIFIED'):
+        return None
+    diagnostics = value.get('economic_review_context', {})
+    for row in diagnostics.get('assumption_diagnostics', ()):
+        if ('fixed_multiple_change_pct' in row and row['candidate_id'] == candidate['candidate_id']
+                and row['denominator_ref'] == candidate['denominator']['ref_id']):
+            quote = next((q for q in diagnostics['quote_diagnostics']
+                          if q['denominator_ref'] == row['denominator_ref']), {})
+            from app.services.economic_review_context import multiple_stress
+            if row != multiple_stress(candidate, quote):
+                raise ValueError('fixed_multiple_diagnostic_mismatch')
+            return row['fixed_multiple_change_pct']
+
+
 def presentation_lines(value, *, compact=False, explain_outcome=False):
     if value is None:
         return []
@@ -775,6 +795,11 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
     if not compact and any(r['chart_relationship'] == 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED' for r in diagnostics):
         basis_lines.append('가격 기준 제한 · 가치평가용 적격 종가와 차트 가격이 다릅니다. '
             '세션·조정 기준 동등성은 이 진단으로 확인되지 않으므로 이 수치만으로 직접 결합할 수 없습니다.')
+    if not compact and (changes := _selected_stress(value)):
+        metric = 'BPS' if candidate['method_id'] == BOOK else 'EPS'
+        change = ' / '.join(f'{changes[k]:+.2f}%' for k in ('low', 'base', 'high'))
+        basis_lines.append(f'하단·기준·상단 배수를 각각 고정할 때 가치평가용 종가와 같아지는 '
+                           f'{metric} 변화율(위 분모 대비) {change}. 실적 전망이나 매매 기준은 아닙니다.')
     if candidate is None:
         if not value.get('method_review_audit'):
             return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
@@ -879,6 +904,15 @@ def numeric_registry(value):
                     value_kind='MODEL_ASSUMPTION', registered=True, input_kind='EXPLICIT_MODEL_ASSUMPTION',
                     raw_value=amount, raw_unit=scenario['unit'], candidate_id=candidate['candidate_id'],
                     owner_receipt_sha256=value['owner_receipt_sha256']))
+    if changes := _selected_stress(value):
+        for boundary, amount in changes.items():
+            result.append(dict(key=candidate['candidate_id'] + ':fixed_multiple_change_pct.' + boundary,
+                value=amount, unit='%', value_kind='DERIVED', registered=True,
+                input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION',
+                formula='100 * (qualified economic close / candidate price - 1)',
+                denominator_ref=candidate['denominator']['ref_id'], boundary=boundary,
+                candidate_id=candidate['candidate_id'], catalog_sha256=value['catalog_sha256'],
+                owner_receipt_sha256=value['owner_receipt_sha256']))
     from app.services.economic_entry_review import owned_numeric_registry
     derived = owned_numeric_registry(value)
     input_keys = {v['key'] for v in result}
