@@ -1,5 +1,6 @@
 """Pure, offline tests of changed boundaries. No approval, provider, model or DB."""
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -10,7 +11,7 @@ from app.services.completed_observation_change import changed_observation
 from app.services.technical_review_display import detail_row, quote_row
 from app.services.investor_report_brief import _opening_actions
 from app.services.integrated_decision_guidance import prompt_guidance
-from app.services.model_input_projection import project_context
+from app.services.model_input_projection import project_context, projection_receipt
 from app.services.new_buyer_v2_contract import technical_refs
 from app.services.unified_snapshot_contract import digest
 
@@ -249,6 +250,42 @@ def test_distinct_routes_survive_the_real_compact_projection():
     assert compact["levels"][a[0]][2] == 115
     assert technical_refs({"technical_review": review}) == []
     assert "technical_review.paths" in prompt_guidance()
+
+
+@pytest.mark.parametrize("storage", ["sorted_json", "reverse", "rotate"])
+def test_b2_route_ids_follow_candidate_order_across_storage(storage):
+    frames, levels, _ = case()
+    review = dict(frames=frames, levels=levels, paths={
+        "z": dict(current=dict(via=[0], at_target=[1]),
+                  band_mid=dict(via=[1], at_target=[2], alternatives=[
+                      dict(via=[1, 2], at_target=[3], goal=3, conditional_rr=2.5)])),
+        "a": dict(current=dict(via=[0, 1], at_target=[2])),
+        "m": dict(current=dict(via=[1], at_target=[2])),
+    })
+    context = dict(technical_review=review, entry_structure_comparison=dict(
+        candidates=[dict(candidate_id=k) for k in ("z", "no_path", "a", "m")]))
+
+    def project(source):
+        wire, _ = project_context("B2", source)
+        payload = dict(prompt="B2", input=wire, response_schema={})
+        receipt = projection_receipt("B2", ["subject"], source, payload, validation_schema={})
+        return wire, digest(payload), receipt
+
+    expected = project(context)
+    paths = expected[0]["technical_review"]["paths"]
+    assert set(paths) == {"z", "a", "m"}
+    assert paths["z"]["current"]["route"] == 0
+    assert paths["z"]["band_mid"]["route"] == paths["m"]["current"]["route"] == 1
+    assert paths["z"]["band_mid"]["alternatives"] == [[3, 2, 2.5]]
+    assert paths["a"]["current"]["route"] == 3
+    saved = json.loads(json.dumps(context, sort_keys=storage == "sorted_json"))
+    if storage != "sorted_json":
+        items = list(saved["technical_review"]["paths"].items())
+        saved["technical_review"]["paths"] = dict(
+            reversed(items) if storage == "reverse" else items[1:] + items[:1])
+    assert saved == context
+    assert project(saved) == expected
+    assert saved == context
 
 
 def test_no_goal_beyond_invalidated_setup():

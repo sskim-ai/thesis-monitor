@@ -455,7 +455,14 @@ def compact_review(wire, removed):
         row["route"] = routes_by_levels[key]
         del row["via"], row["at_target"]
 
-    for path in review["paths"].values():
+    # Canonical JSON reorders mapping keys. Allocate shared route IDs in the
+    # original candidate order, skipping candidates without an eligible path.
+    paths = review["paths"]
+    candidates = (wire.get("entry_structure_comparison") or {}).get("candidates")
+    ordered = paths.values() if candidates is None else [
+        paths[c["candidate_id"]] for c in candidates if c["candidate_id"] in paths
+    ]
+    for path in ordered:
         for key in ("current", "band_mid"):
             variant = path.get(key, {})
             share(variant)
@@ -482,7 +489,7 @@ def compact_review(wire, removed):
     review["alternative_columns"] = ["goal", "route", "conditional_rr"]
     review["dynamic_ref"] = "native_technical_context.periods[frame].evidence_refs[line]"
     review["horizontal_ref"] = "frames[frame].ref"
-    for path in review["paths"].values():
+    for path in ordered:
         for key in ("current", "band_mid"):
             variant = path.get(key, {})
             if "alternatives" in variant:
