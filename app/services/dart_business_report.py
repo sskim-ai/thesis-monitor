@@ -388,6 +388,49 @@ def _select(candidates, limit):
     return selected
 
 
+_ALLOCATION_SECTION = re.compile(r"배당|주식의\s*총수|자기\s*주식|기업\s*가치\s*제고|주주\s*환원|작성기준일\s*이후")
+_ALLOCATION_TOPICS = (
+    ("value_plan", re.compile(r"기업\s*가치\s*제고\s*(?:계획|목표|이행)|밸류업\s*(?:계획|이행)")),
+    ("retirement", re.compile(r"(?:자기\s*주식|자사주).{0,90}(?:소각|취득|매입|처분)")),
+    ("payout", re.compile(r"주주\s*환원|배당\s*정책|결산\s*배당|배당\s*성향|정규\s*배당")),
+    ("debt", re.compile(r"차입금.{0,24}(?:상환|감축)|금융비용.{0,24}(?:절감|감축)")),
+)
+
+
+def _capital_passages(doc, section, begin, end, lineno, report_year):
+    """Complete narrative only. Preserve negations, dates and reference-only language."""
+    for kind, a, b in _blocks(doc, begin, end):
+        if kind != 'text':
+            continue
+        # DART can split a date inside a reference across inline spans.
+        raw = re.sub(r'(?<=</SPAN>)\s+(?=<A\b)', '', doc[a:b], flags=re.I)
+        raw = re.sub(r'</?(?:A|SPAN|B|I|U|SUP|SUB)(?=[\s/>])[^<>]*>', '', raw, flags=re.I)
+        paragraph = plain(raw)
+        paragraph = re.sub(r'^.{0,45}배당정책에 관한 사항\s+', '', paragraph)
+        if '<' in paragraph or '>' in paragraph:
+            continue
+        for passage in re.split(r'(?<=[다요]\.)(?=\s*\S)', paragraph):
+            passage = passage.strip()
+            if not 24 <= len(passage) <= 340 or not passage.endswith(('.', '니다')):
+                continue
+            topic = next((k for k, rx in _ALLOCATION_TOPICS if rx.search(passage)), None)
+            if topic is None or not re.search(r'당사|회사|이사회|실시|시행|결의|처리|결정|지급|계획|완료|공시|추진|소각|취득|상환|매입', passage):
+                continue
+            linked = bool(re.search(r'참고|참조|공시를?\s*확인', passage))
+            executed = re.search(r'(?:소각|지급|매입|상환|실시|완료)(?:하였|했)|연속\s*결산배당', passage)
+            planned = (_OUTLOOK.search(passage) or re.search(r'향후|예정|목표|검토|할 계획', passage)
+                       or (not executed and re.search(r'정책|결의|결정', passage)))
+            classification = ('DISCLOSURE_LIMIT' if linked else 'MANAGEMENT_OUTLOOK_OR_ESTIMATE'
+                              if planned else 'COMPANY_REPORTED_OBSERVATION')
+            if linked:
+                topic = 'policy_reference'
+            rank = 3 * bool(executed) + 5 * (report_year in passage) - 2 * linked
+            rank += 2 * bool(re.search(r'환원할 계획|배당을 유지|재원으로', passage))
+            rank += 2 * bool(re.search(r'정책|이행|수립|재원|공시|소각', passage))
+            yield rank, topic, dict(section=section, scope='capital_allocation', line=lineno(a),
+                                     source_text=passage, classification=classification, excerpt=passage)
+
+
 def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, revenue_periods=None,
                                comparison_proofs=None, comparison_diagnostics=False) -> dict:
     doc = xml.decode("utf-8-sig")
@@ -398,8 +441,11 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
     def lineno(pos):
         return bisect.bisect_left(newlines, pos) + 1
     texts, numbers, sections = [], [], []
+    capital = []
     economic_tables = revenue_periods is not None
     for chapter, sub, begin, stop in _areas(doc):
+        if economic_tables and _ALLOCATION_SECTION.search(sub or chapter):
+            capital.extend(_capital_passages(doc, sub or chapter, begin, stop, lineno, end[:4]))
         if not re.match(r"I[IV]*\s*\.", chapter):
             continue
         if sub and ("주석" in sub or chapter.startswith("II.") or chapter.startswith("IV.")):
@@ -518,6 +564,9 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
             used += cost
     result = dict(period_start=start, period_end=end, sections=sections,
                   texts=_select(texts, 8), numbers=selected)
+    # Keep the admitted business passages. Bound only the additional evidence.
+    seen = {row['excerpt'] for row in result['texts']}
+    result['texts'].extend(row for row in _select(capital, 2) if row['excerpt'] not in seen)
     if comparison_proofs or comparison_diagnostics:
         from app.services.dart_batch2_context import collect_groups
         diagnostic = {} if comparison_diagnostics else None

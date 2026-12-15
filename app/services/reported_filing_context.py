@@ -22,6 +22,7 @@ _TOPICS = {
     'operations': r'\b(?:revenues?|sales|profit(?:ability)?|margin|pricing|utilization|volumes?|shipments?)\b',
     'investment': r'\b(?:capacit(?:y|ies)|capital expenditures?|production|manufacturing|facilit(?:y|ies)|construction)\b',
     'customers': r'\b(?:contracts?|agreements?|customer commitments?|deliver(?:ed|ies)|commercialization)\b',
+    'capital_allocation': r'\b(?:repurchased|retired|redeemed)\b.{0,100}\b(?:shares|debt|notes)\b|\b(?:share repurchase|dividend) (?:policy|program|authorization)\b|\b(?:paid|declared|suspended|reduced) (?:cash )?dividends?\b',
     'cash': r'\b(?:cash flows?|cash outflows?|cash used in|working capital|capital returns?|repurchases?|dividends?)\b',
     'asset_remeasurement': r'\b(?:(?:gain|loss)(?:s|es)? on digital assets|fair value remeasurement|mark.to.market)\b',
     'company_adjusted_earnings': r'\badjusted (?:EBITDA|earnings|net income)\b',
@@ -105,7 +106,7 @@ _COVERAGE_TOPICS = (
     'asset_remeasurement', 'company_adjusted_earnings', 'reported_operating_result',
     'primary_revenue', 'revenue_total', 'incident_definition', 'incident_impact',
     'loss_recognition', 'cash_payment', 'operating_cost_drivers', 'customer_activity',
-    'mix', 'cash', 'operations', 'investment', 'customers',
+    'mix', 'cash', 'operations', 'investment', 'customers', 'capital_allocation',
 )
 _TABLE_LABELS = (
     ('company_adjusted_earnings', re.compile(r'^adjusted (?:EBITDA|earnings|net income)\b', re.I)),
@@ -192,7 +193,7 @@ class _FilingDocument(InlineDocument):
                 continue
             topics = [key for key, regex in _TOPIC_WORDS.items() if regex.search(sentence)]
             if not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence) or _REPORTED.search(sentence)
-                    or set(topics) & {'acquisition_timing', 'consolidation_scope'}):
+                    or set(topics) & {'acquisition_timing', 'consolidation_scope', 'capital_allocation'}):
                 continue
             outlook = bool(_PLAN.search(sentence) or _FUTURE_ALLOCATION.search(sentence))
             if _PRO_FORMA.search(sentence) and set(topics) & {'acquisition_timing', 'consolidation_scope'}:

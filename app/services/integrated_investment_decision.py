@@ -33,6 +33,12 @@ CONTRACT = 'integrated-investment-decision-v1'
 BUSINESS_VALUATION = 'integrated-business-valuation-v1'
 SOURCE_EVIDENCE_VERSION = 'business-source-observations-v1'
 HOLDER_OPTIONS = 'integrated-holder-quantitative-options-v1'
+FOLLOWING_EPS_GUIDANCE = '''following_eps is the next fiscal estimate from the SAME single KIS
+house and vintage. Use only to question the persistence implicit in FY1 for valuation.
+Contrast the implied operating assumptions with reported margins and cash conversion.
+It supplies no evidence ID, consensus, normalized earnings, price, independent
+corroboration, direction vote or alternative denominator. Do not quote new numbers.'''
+
 ASSUMPTION_PROMPT = '''Review the eligible denominator families in valuation_assumptions.
 Use only the original business observation references supplied there. Assess
 representative earnings, cash conversion, reinvestment, funding and book quality.
@@ -203,6 +209,8 @@ def prepare_business_valuation(session, ticker):
         methods=[{key: deepcopy(value) for key, value in row.items() if key != 'history_gate'}
                  for row in inputs['methods'] if row['method_id'] in methods.method_ids(inputs)],
         evidence=deepcopy(descriptions), scope='BUSINESS_ASSUMPTIONS_WITHOUT_MARKET_PRICE')
+    if inputs.get('following_eps'):
+        visible['following_eps'] = deepcopy(inputs['following_eps'])
     prompt = ASSUMPTION_PROMPT
     if methods.multi_source(inputs):
         visible['valuation_source_policy'] = methods.MULTI_SOURCE_POLICY
@@ -217,6 +225,8 @@ or premium at each boundary and what would break it. A missing exact normalized
 EPS, peer or payout formula alone need not prevent this approach. If even the
 scale of the multiple is unsupported, explain why the downside case cannot
 bound that uncertainty. Never backsolve a forecast or force a price.'''
+    if visible.get('following_eps'):
+        prompt += '\n' + FOLLOWING_EPS_GUIDANCE
     return dict(inputs=inputs, model_context=visible, schema=methods.review_schema(inputs),
                 prompt=prompt)
 
@@ -577,6 +587,8 @@ def build(session, ticker):
     method_inputs = b2.semantic_input(first).get('valuation_method_owner', {}).get('inputs', {})
     if methods.multi_source(method_inputs):
         prompt += '\n' + methods.MULTI_SOURCE_PROMPT
+    if model_input.get('valuation_method_catalog', {}).get('economic_review_diagnostics', {}).get('following_eps'):
+        prompt += '\n' + FOLLOWING_EPS_GUIDANCE
     if ctx.get('economic_context', {}).get('reported_review_index'):
         prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
     if 'holder_quantitative_input_version' in model_input:

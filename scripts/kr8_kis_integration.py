@@ -219,6 +219,8 @@ def qualify_estimates(root, plan, *, inventories, docs, controls, scale):
         row = protocol.qualify(code, est, identity, inventory, plan['securities'][code]['corp_code'],
             date.fromisoformat(plan['as_of'][:10]), docs, controls, scale,
             receipt['ended_at'], date.fromisoformat(receipt['ended_at'][:10]))
+        if outlook := protocol.following_eps(est, row['eps']):
+            row['following_eps'] = outlook
         row['fiscal_projection'] = projection
         rows.append(row)
     return rows

@@ -8,6 +8,7 @@ from datetime import date, datetime
 from fractions import Fraction
 from hashlib import sha256
 from itertools import permutations
+from math import isfinite
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -309,3 +310,51 @@ def action_window_guard(receipt, *, security_code, estdate, price_date):
         valid = False
     return {"state": "ACTION_WINDOW_CLEAR" if valid and not receipt["events"] else "UNAVAILABLE_CORPORATE_ACTION_BASIS",
             "metric_permission": False, "scope": "OFFLINE_INTERFACE_NOT_CONFIGURED_SOURCE_OWNER"}
+
+
+def following_context(eps, observation):
+    """Project a second column only under the original verified EPS row and fiscal labels."""
+    verified(eps, SNAPSHOT)
+    verified(observation, 'KIS_FOLLOWING_EPS_COLUMN_V1')
+    forecast = eps['forecast']
+    column = eps['column'] + 1
+    year, suffix = eps['period'].split('.')
+    period = forecast.get('fy2')
+    if (eps['state'] != STATES['EPS'] or eps['metric'] != 'EPS' or eps['unit'] != UNITS['EPS']
+            or eps['source_kind'] != 'KIS_HOUSE_RESEARCH_NOT_CONSENSUS'
+            or forecast['state'] != 'QUALIFIED' or forecast['fy1'] != eps['period']
+            or forecast['fy1_column'] != eps['column'] or not suffix.endswith('E')
+            or period != f'{int(year)+1}.{suffix}' or column > len(forecast['period_labels'])
+            or forecast['period_labels'][column-1] != period
+            or observation['fy1_receipt_sha256'] != eps['receipt_sha256']
+            or observation['estimate_sha256'] != eps['estimate_sha256']
+            or observation['column'] != column or observation['row_index'] != eps['row_index']):
+        raise SemanticGap('FOLLOWING_EPS_SOURCE_SCOPE')
+    value = number(observation['raw'])
+    if value is None or not isfinite(float(value)):
+        raise SemanticGap('FOLLOWING_EPS_CELL_UNAVAILABLE')
+    return dict(period=period, value=decimal_string(value * number(eps['factor'])),
+                estdate=eps['estdate'], unit=eps['unit'], source_kind=eps['source_kind'],
+                fy1_receipt_sha256=eps['receipt_sha256'], use='VALUATION_CONTEXT_ONLY')
+
+
+def following_eps(estimate, eps):
+    """Reuse the same response, including the existing uniquely matched partial EPS row."""
+    if eps.get('state') != STATES['EPS'] or not eps.get('forecast', {}).get('fy2'):
+        return None
+    try:
+        payload, rows = _rows(estimate)
+        row = rows[eps['row_index']]
+        col = eps['column'] + 1
+        if (estimate.sha256 != eps['estimate_sha256']
+                or payload['output1']['sht_cd'] != 'A' + eps['security_code']
+                or [p['dt'] for p in payload['output4']] != eps['forecast']['period_labels']
+                or row[f'data{col-1}'] != eps['raw']):
+            return None
+        observation = sealed(dict(contract='KIS_FOLLOWING_EPS_COLUMN_V1', column=col,
+                                  raw=row[f'data{col}'], row_index=eps['row_index'],
+                                  estimate_sha256=estimate.sha256, fy1_receipt_sha256=eps['receipt_sha256']))
+        following_context(eps, observation)
+        return observation
+    except (SemanticGap, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+        return None

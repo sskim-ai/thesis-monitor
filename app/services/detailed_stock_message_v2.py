@@ -1294,7 +1294,10 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False, inclu
                    and item['observation'].get('selection_version')==COMPARATIVE_VERSION}
     comparison_coverage = {ref for ref, item in available.items() if item['kind']=='DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
                            and item['observation'].get('selection_version')==COVERAGE_VERSION}
-    cited.extend(ref for ref in available if ref in supplemental or ref in comparative or ref in comparison_coverage)
+    capital = {ref for ref, item in available.items() if item['kind'] == 'DART_BUSINESS_EXCERPT_CONTEXT_ONLY'
+               and item['observation'].get('statement_basis') == 'capital_allocation'}
+    cited.extend(ref for ref in available if ref in supplemental or ref in comparative
+                 or ref in comparison_coverage or ref in capital)
     if investor_clarity:
         from app.services.reported_absolute_display import presentation_rows as absolute_rows
         rows.extend(_row('business', row['key'], row['text'], facts=row['source_refs'],
@@ -1306,6 +1309,20 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False, inclu
             continue
         record = native[ref]['observation']
         kind = item['kind']
+        if ref in capital:
+            if (digest(record) != ref or record.get('statement_basis') != 'capital_allocation'
+                    or record['excerpt'] != item['observation'].get('excerpt')):
+                continue
+            topic = ('자기주식' if re.search(r'자기\s*주식|자사주', record['excerpt']) else
+                     '배당·주주환원' if re.search(r'배당|주주\s*환원', record['excerpt']) else '자본배분')
+            label = {'DISCLOSURE_LIMIT': '다른 공시 참조 · 해당 원문과 이행 여부는 별도 확인',
+                     'MANAGEMENT_OUTLOOK_OR_ESTIMATE': '정책·계획 언급 · 지급이나 이행 확정과 구분',
+                     'COMPANY_REPORTED_OBSERVATION': '회사 보고 내용 · 향후 지속 여부 별도 확인'}
+            note = label[record['classification']]
+            text = f"정기보고서 참고 · {topic} · {note} ({record['document']} · {record['section']})"
+            rows.append(_row('business', 'capital-context-' + ref, text, facts=(ref,),
+                hashes=(ref, record['raw_artifact_sha256']), formatting='cited-filing-context'))
+            continue
         if ref in comparison_coverage:
             coverage = record.get('comparison_coverage')
             if (record.get('selection_version') != COVERAGE_VERSION or digest(record) != ref

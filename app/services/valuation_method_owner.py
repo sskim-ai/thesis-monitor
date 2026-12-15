@@ -370,6 +370,10 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
                 if (method.get('state') == 'UNAVAILABLE'
                         and any(row['kind'] == kinds.get(method['method_id']) for row in excluded)):
                     method['reasons'] = ['SOURCE_USE_RESTRICTED']
+    if (forward_view is not None and forward.kis.get('following_eps')
+            and any(d.kind == 'FY1_EPS' for d in denominators)):
+        from scripts.kis_output3_protocol_owner import following_context
+        value['following_eps'] = following_context(forward.kis['eps'], forward.kis['following_eps'])
     from app.services.economic_review_context import VERSION, SCENARIO_GUIDANCE_VERSION
     from app.services.economic_entry_review import OWNED_PRESENTATION_VERSION
     value['economic_review_context'] = dict(version=VERSION,
@@ -625,6 +629,8 @@ def _visible_economic_review(bundle, typed, catalog):
         if result is not None:
             scenarios.append(result)
     result = dict(version=review['version'], quote_diagnostics=rows, assumption_diagnostics=scenarios)
+    if bundle['inputs'].get('following_eps') and any(d.kind == 'FY1_EPS' for d in typed['denominators']):
+        result['following_eps'] = deepcopy(bundle['inputs']['following_eps'])
     if 'scenario_guidance_version' in review:
         result['scenario_guidance_version'] = review['scenario_guidance_version']
     return result
@@ -688,6 +694,8 @@ def accept_selection(selection, model_input):
                                         for ref in r.evidence_refs}),
             assumption_diagnostics=[deepcopy(r) for r in review['assumption_diagnostics']
                                     if result['candidate'] and r['candidate_id'] == selected.candidate_id])
+        if 'following_eps' in review:
+            result['economic_review_context']['following_eps'] = deepcopy(review['following_eps'])
     return result
 
 
@@ -795,6 +803,11 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
     if not compact and any(r['chart_relationship'] == 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED' for r in diagnostics):
         basis_lines.append('가격 기준 제한 · 가치평가용 적격 종가와 차트 가격이 다릅니다. '
             '세션·조정 기준 동등성은 이 진단으로 확인되지 않으므로 이 수치만으로 직접 결합할 수 없습니다.')
+    if not compact and (next_eps := value.get('economic_review_context', {}).get('following_eps')):
+        from decimal import Decimal
+        basis_lines.append(f"KIS 단일 증권사 추정({next_eps['estdate']}) · FY2 {next_eps['period']} "
+                           f"EPS {Decimal(next_eps['value']):,f}원. 전망 비교용이며 시장 합의치나 "
+                           "정상화 이익, 채택한 평가 분모가 아닙니다.")
     if not compact and (changes := _selected_stress(value)):
         metric = 'BPS' if candidate['method_id'] == BOOK else 'EPS'
         change = ' / '.join(f'{changes[k]:+.2f}%' for k in ('low', 'base', 'high'))
@@ -880,9 +893,15 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
 
 def numeric_registry(value):
     candidate = value.get('candidate')
+    context_keys = []
+    if nxt := value.get('economic_review_context', {}).get('following_eps'):
+        context_keys.append(dict(key='kis-following-eps:' + nxt['fy1_receipt_sha256'],
+            value=float(nxt['value']), unit='KRW_PER_SHARE', value_kind='REPORTED_ESTIMATE',
+            registered=True, input_kind='KIS_HOUSE_RESEARCH_NOT_CONSENSUS',
+            period=nxt['period'], observed_on=nxt['estdate'], owner_receipt_sha256=value['owner_receipt_sha256']))
     if candidate is None:
-        return []
-    result = [dict(key=candidate['candidate_id'] + ':calculation.prices.' + boundary,
+        return context_keys
+    result = context_keys + [dict(key=candidate['candidate_id'] + ':calculation.prices.' + boundary,
         value=amount, unit=candidate['subject']['currency'], value_kind='DERIVED', registered=True,
         input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION', formula=candidate['calculation']['formula'],
         candidate_id=candidate['candidate_id'], catalog_sha256=value['catalog_sha256'],
