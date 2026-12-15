@@ -75,7 +75,7 @@ def _messages(bridge, request, session, output):
         prepare_stock_message, finish_stock_message, limitation_message,
     )
     from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt
-    from app.services.investor_display import METHOD_REVIEW_DISPLAY_REVISION
+    from app.services.investor_display import COMPARATIVE_DISPLAY_REVISION
     from app.services.model_timeout_retry import verify_tail_coverage
     from app.services.model_execution_plan import verify_mixed_render
     budget = bridge.model.call_budget
@@ -104,7 +104,7 @@ def _messages(bridge, request, session, output):
             message = finish_stock_message(prepare_stock_message(session, ticker),
                 session.b2_request(ticker), IntegratedDecisionRenderReceipt.model_validate(row['render_receipt']),
                 row['result'], include_summary=summary, private_holder=holder,
-                display_revision=METHOD_REVIEW_DISPLAY_REVISION)
+                display_revision=COMPARATIVE_DISPLAY_REVISION)
         messages.append(message)
     if summary:
         from app.services.monitoring_summary import summary_message, telegram_message_parts
@@ -114,7 +114,7 @@ def _messages(bridge, request, session, output):
         regular_context = project_regular_summary(market=session.market, generation=session.gen,
             subjects=subjects, roster=roster_projection(request['snapshot'], request['snapshot_sha256']),
             market_decision=session.markets[session.market], cores=session.cores, decisions=session.brows,
-            b2_rows=rows, presentation_version=presentation, display_revision=METHOD_REVIEW_DISPLAY_REVISION)
+            b2_rows=rows, presentation_version=presentation, display_revision=COMPARATIVE_DISPLAY_REVISION)
         completed = session.projected[session.market]['packet']['market_context']['session'][
             'latest_completed_regular_session_date']
         message = summary_message(market=session.market, generation=session.gen, subjects=subjects,
