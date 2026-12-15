@@ -309,10 +309,8 @@ def _research_reference_evidence(view):
     return evidence
 
 
-def build_prompt(view, binding, *, stage, prior=None, stock_chart_receipt=None, analysis_as_of=None,
-                 lookup=None, personal_context=None):
-    if stage not in ('BLIND','ADJUDICATION') or (stage=='BLIND') != (prior is None):
-        raise ValueError('blind_adj_input_boundary')
+def bound_reference_catalog(view, binding, *, stock_chart_receipt, analysis_as_of, lookup=None):
+    """Validate dated sources and Stock references without constructing a model request."""
     if binding.get('byte_binding_verified') is not True:
         raise ValueError('original_byte_binding_required')
     catalog = reference_catalog(view)
@@ -320,6 +318,15 @@ def build_prompt(view, binding, *, stage, prior=None, stock_chart_receipt=None, 
         raise ValueError('stock_chart_receipt_and_research_cutoff_required_together')
     if stock_chart_receipt is not None:
         _add_stock_chart(view, catalog, stock_chart_receipt, analysis_as_of, lookup)
+    return catalog
+
+
+def build_prompt(view, binding, *, stage, prior=None, stock_chart_receipt=None, analysis_as_of=None,
+                 lookup=None, personal_context=None):
+    if stage not in ('BLIND','ADJUDICATION') or (stage=='BLIND') != (prior is None):
+        raise ValueError('blind_adj_input_boundary')
+    catalog = bound_reference_catalog(view, binding, stock_chart_receipt=stock_chart_receipt,
+                                      analysis_as_of=analysis_as_of, lookup=lookup)
     output_binding = _output_binding(view, binding, catalog)
     if prior is not None:
         validate_output(encoded(prior),view=view,binding=binding,stage='BLIND',catalog=catalog)

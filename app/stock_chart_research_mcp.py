@@ -258,7 +258,7 @@ def _research(directory, arguments, archive, archive_sha):
     result = prepare_from_receipt(
         record, receipt=receipt, ticker=instrument["symbol"], market=instrument["market"],
         analysis_as_of=arguments["analysis_as_of"], archive=archive, archive_sha=archive_sha,
-        allow_unavailable_subject=True,
+        allow_unavailable_subject=True, reference_only=True,
     )
     chart = result["external_technical_reference"]
     return {
@@ -288,6 +288,7 @@ def _ticker_research(directory, arguments, catalog, archive, archive_sha):
     result = prepare_research_request(
         **request, catalog=catalog, company_archive={"path": archive, "sha256": archive_sha},
         stock_receipt=receipt, stock_receipt_dir=directory if receipt else None,
+        stock_reference_only=receipt is not None,
     )
     sources = result["sources"]
     availability = {axis: {"status": data["status"]} for axis, data in sources.items()}

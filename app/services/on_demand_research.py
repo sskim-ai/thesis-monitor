@@ -7,7 +7,7 @@ import re
 from app.schemas.thesis import MonitoringItemCreate
 from app.services import canonical_research_publication as canonical
 from app.services.dated_research_model import (
-    CompanySubjectNotInArchive, build_prompt, digest, encoded, load_bound_view,
+    CompanySubjectNotInArchive, bound_reference_catalog, build_prompt, digest, encoded, load_bound_view,
     render_no_send, stock_chart_reference,
 )
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
@@ -180,7 +180,7 @@ def _prepare_saved_canonical(*, entry, source, ticker, market, exchange, cutoff,
 def prepare_research_request(*, ticker, market, exchange, analysis_as_of, purpose='ON_DEMAND_RESEARCH',
                              mode='PREVIEW_ONLY', issuer_id=None, security_id=None, catalog=None,
                              research_reference=None, company_archive=None, stock_receipt=None,
-                             stock_receipt_dir=None):
+                             stock_receipt_dir=None, stock_reference_only=False):
     """Prepare the existing BLIND inputs or read the exact saved generation, without I/O to providers."""
     market, exchange = market.lower(), _venue(exchange)
     # Ticker aliases are scoped to their market. A US symbol must not resolve into a KR alias.
@@ -247,12 +247,15 @@ def prepare_research_request(*, ticker, market, exchange, analysis_as_of, purpos
     # Source freshness reflects the declared research cutoff, including the bound generation cutoff for saved results.
     generation_cutoff = _cutoff(saved['analysis_as_of']) if saved else source_cutoff
     freshness = 'MISSING_SOURCE' if generation_cutoff is None else 'AVAILABLE' if generation_cutoff == cutoff else 'SOURCE_STALE'
-    if binding and view['ECONOMIC_REASONING_INPUT_READY']:
-        if record:
-            prompt,schema,_ = build_prompt(view,binding,stage='BLIND',stock_chart_receipt=record,analysis_as_of=analysis_as_of)
+    dated_ready = bool(binding and view['ECONOMIC_REASONING_INPUT_READY'])
+    if dated_ready:
+        args = dict(stock_chart_receipt=record, analysis_as_of=analysis_as_of) if record else {}
+        # The MCP preparation tool only reports the approval gate, even in EXECUTE_RESEARCH mode.
+        if record and stock_reference_only:
+            bound_reference_catalog(view, binding, **args)
         else:
-            prompt,schema,_ = build_prompt(view,binding,stage='BLIND')
-        model_input = dict(prompt=prompt.decode(),prompt_sha256=digest(prompt),output_schema=schema)
+            prompt, schema, _ = build_prompt(view, binding, stage='BLIND', **args)
+            model_input = dict(prompt=prompt.decode(),prompt_sha256=digest(prompt),output_schema=schema)
     sources = _observed_sources(view,chart,record,freshness)
     plan = _execution_plan(market, sources, identity_state, saved is not None, model_input is not None, mode)
     if mode == 'EXECUTE_RESEARCH':
@@ -261,7 +264,7 @@ def prepare_research_request(*, ticker, market, exchange, analysis_as_of, purpos
         status = 'RESEARCH_RESULT_READY'
     elif view and freshness == 'SOURCE_STALE':
         status = 'SOURCE_STALE'
-    elif model_input:
+    elif dated_ready:
         status = 'MODEL_NOT_RUN'
     elif view:
         status = 'MISSING_SOURCE'
