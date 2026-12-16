@@ -2188,6 +2188,7 @@ class ValuationSnapshotService:
             and not _preliminary_is_earnings_context_usable(row)
             for row in rows
         )
+        alpha_bundle = None
         if (
             session is not None
             and _supports_finnhub(exchange, ticker)
@@ -2436,17 +2437,13 @@ class ValuationSnapshotService:
                         "Alpha Vantage 일부 보조 데이터가 제공되지 않아 사용 가능한 항목만 교차검증했습니다."
                     )
 
-        alpha_estimate: ConsensusEstimate | None = None
         alpha_shares: ShareCountObservation | None = None
         if session is not None and self.source_policy is None:
-            alpha_estimate = session.exec(
-                select(ConsensusEstimate)
-                .where(
-                    ConsensusEstimate.ticker == ticker,
-                    ConsensusEstimate.provider == "alpha_vantage",
-                )
-                .order_by(ConsensusEstimate.estimate_period)
-            ).first()
+            # Both legacy and newly stored Alpha rows lack a proven estimate
+            # vintage, accounting, currency and traded-share basis. Keep the
+            # Finnhub direct multiple intact, with no inferred EPS or cross-check.
+            if getattr(alpha_bundle, 'annual_eps_observations', None):
+                snapshot.warnings.append('연간 예상 EPS는 수집 시점의 관측치입니다. 추정 기준일·통화·주식 기준 미확인으로 현재가 비교를 보류합니다.')
             alpha_shares = session.exec(
                 select(ShareCountObservation)
                 .where(
@@ -2455,78 +2452,6 @@ class ValuationSnapshotService:
                 )
                 .order_by(ShareCountObservation.observed_at.desc())
             ).first()
-        if alpha_estimate and alpha_estimate.estimate_mean is not None:
-            alpha_eps = alpha_estimate.estimate_mean
-            if snapshot.estimate_provider is None:
-                snapshot.estimate_provider = "alpha_vantage"
-                snapshot.estimate_as_of = alpha_estimate.estimate_as_of.isoformat()
-                snapshot.estimate_period = alpha_estimate.estimate_period
-                snapshot.estimate_mean = alpha_eps
-                snapshot.estimate_high = alpha_estimate.estimate_high
-                snapshot.estimate_low = alpha_estimate.estimate_low
-                snapshot.estimate_analyst_count = alpha_estimate.analyst_count
-                snapshot.estimate_revision_direction = alpha_estimate.revision_direction
-                snapshot.consensus_status = alpha_estimate.coverage_status
-            if (
-                snapshot.current_price
-                and basis_context.security_identity_state == VERIFIED_NON_DEPOSITARY
-            ):
-                alpha_forward_pe = snapshot.current_price / alpha_eps if alpha_eps > 0 else None
-                provider_forward_pe = (
-                    snapshot.forward_pe
-                    if snapshot.forward_pe_status == "value"
-                    and snapshot.forward_pe_source == "consensus_forward"
-                    and snapshot.forward_pe_method == "Finnhub forwardPE"
-                    else None
-                )
-                if provider_forward_pe is not None:
-                    snapshot.forward_eps = alpha_eps
-                    snapshot.forward_pe_input_period = alpha_estimate.estimate_period
-                    self._cross_check_forward(
-                        snapshot,
-                        provider_pe=provider_forward_pe,
-                        derived_pe=alpha_forward_pe,
-                        provider_pe_basis=_provider_multiple_basis(
-                            "pe",
-                            "provider_defined",
-                            snapshot.currency,
-                            "finnhub",
-                        ),
-                        derived_pe_basis=MultipleBasis(
-                            metric="pe",
-                            horizon="FY1",
-                            accounting_basis="unknown",
-                            earnings_attribution="common_eps",
-                            share_basis="unknown",
-                            security_basis="current_security",
-                            currency=snapshot.currency,
-                            denominator_period=alpha_estimate.estimate_period,
-                            source="alpha_vantage",
-                        ),
-                    )
-                elif alpha_forward_pe is not None and snapshot.forward_pe_status != "value":
-                    snapshot.forward_eps = alpha_eps
-                    snapshot.forward_pe = round(alpha_forward_pe, 4)
-                    snapshot.forward_pe_status = "value"
-                    snapshot.forward_pe_source = "consensus_forward"
-                    snapshot.forward_pe_method = "Alpha Vantage analyst EPS estimate"
-                    snapshot.forward_basis = alpha_estimate.estimate_period
-                    snapshot.forward_pe_input_period = alpha_estimate.estimate_period
-                    snapshot.forward_valuation_confidence = 0.65
-                    snapshot.consensus_status = alpha_estimate.coverage_status
-                if (
-                    provider_forward_pe is not None
-                    and alpha_forward_pe is not None
-                    and snapshot.forward_pe_comparability == "comparable"
-                ):
-                    discrepancy = abs(provider_forward_pe / alpha_forward_pe - 1)
-                    if discrepancy > self.settings.alpha_vantage_consensus_discrepancy_pct / 100:
-                        snapshot.consensus_disagreement = True
-                        snapshot.forward_valuation_confidence *= 0.7
-                        snapshot.warnings.append(
-                            "Finnhub와 Alpha Vantage의 forward EPS 추정치 차이가 커 신뢰도를 낮췄습니다."
-                        )
-                        snapshot.consensus_status = "conflicting"
 
         derived_pe, derived_pb = self._apply_derived_trailing(snapshot, rows, basis_context)
         unsafe_basis_statuses = {

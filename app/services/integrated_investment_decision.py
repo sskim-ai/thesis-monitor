@@ -203,6 +203,9 @@ def prepare_business_valuation(session, ticker):
         assumption_stage='BUSINESS_CORE', source_business_evidence_version=SOURCE_EVIDENCE_VERSION)
     if methods.multi_source(inputs):
         inputs['multiple_stress_review'] = True
+        if any(row['kind'] == 'REPORTED_EPS' and row.get('period') in {'PROVIDER_TTM', 'TTM'}
+               for row in inputs['denominators']):
+            inputs['reported_yield_review'] = True
     inputs = _sealed(inputs)
     visible = dict(subject=deepcopy(inputs['subject']),
         denominators=[methods.denominator_projection(row, business_only=True) for row in inputs['denominators']],
@@ -587,6 +590,12 @@ def build(session, ticker):
     method_inputs = b2.semantic_input(first).get('valuation_method_owner', {}).get('inputs', {})
     if methods.multi_source(method_inputs):
         prompt += '\n' + methods.MULTI_SOURCE_PROMPT
+    if any('reported_yield_pct' in diag for diag in model_input.get('valuation_method_catalog', {}).get(
+            'economic_review_diagnostics', {}).get('quote_diagnostics', ())):
+        prompt += ('\nUse reported_yield_pct only as trailing EPS divided by a qualified economic quote. '
+                   'Explain what may impair its persistence and what evidence could change the assessment. '
+                   'It is neither a forecast nor a distribution. Do not quote new numbers, infer FY1 EPS, '
+                   'or use it to invent a fair multiple, entry, or change in action.')
     if model_input.get('valuation_method_catalog', {}).get('economic_review_diagnostics', {}).get('following_eps'):
         prompt += '\n' + FOLLOWING_EPS_GUIDANCE
     if ctx.get('economic_context', {}).get('reported_review_index'):

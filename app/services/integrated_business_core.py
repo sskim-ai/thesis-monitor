@@ -221,6 +221,13 @@ def build_request_parts(session, spec):
     prompt = '\n'.join((domain.c.schemas.CORE_PROMPT, domain.c.schemas.A_BUSINESS_GUIDANCE,
                         domain.c.LIMIT_PROMPT, PROMPT, *method_prompts))
     from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
+    if any(getattr(session, 'integrated_valuation_inputs', {}).get(t, {}).get('reported_yield_review')
+           for t in regular):
+        prompt += '\n' + (
+            'For reported TTM EPS, distinguish temporary margin benefits and working-capital timing '
+            'from recurring cash conversion. Explain which mechanism changes the range or prevents '
+            'even a downside assumption. Identify a concrete operating observation that would resolve '
+            'a decline. Do not extrapolate one quarter or require a forecast for this method.')
     if regular:
         prompt += '\n' + operating_bridge_guidance(regular)
     if guidance := filing_coverage_guidance(contexts):
