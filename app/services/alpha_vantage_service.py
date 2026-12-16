@@ -65,12 +65,61 @@ def alpha_vantage_error_reason(payload: dict[str, object]) -> str | None:
 _provider_error_reason = alpha_vantage_error_reason
 
 
+def annual_eps_observations(payload, ticker, *, observed_at):
+    """Chronological ranks at retrieval only. No imputed currency or share basis."""
+    if (not isinstance(payload, dict) or observed_at.utcoffset() is None or not ticker
+            or alpha_vantage_error_reason(payload)):
+        return []
+    keys = ('annualEarningsEstimates', 'annual_earnings_estimates', 'annualEstimates', 'estimates')
+    populated = [k for k in keys if isinstance(payload.get(k), list) and payload[k]]
+    if len(populated) != 1:
+        return []
+    key = populated[0]
+    symbol = payload.get('symbol')
+    if (symbol is not None or key == 'estimates') and str(symbol).upper() != ticker.upper():
+        return []
+    periods = {}
+    observed = observed_at.astimezone(timezone.utc)
+    for index, item in enumerate(payload[key]):
+        if not isinstance(item, dict):
+            continue
+        horizon = str(item.get('horizon', '' if key == 'estimates' else 'fiscal year')).strip().lower()
+        if horizon != 'fiscal year':
+            continue
+        day = item.get('fiscalDateEnding') or item.get('fiscal_date_ending') or item.get('date')
+        if not (end := _date(day)) or end.isoformat() != day or end <= observed.date():
+            continue
+        periods.setdefault(end, []).append((index, item))
+    observations = []
+    for rank, end in enumerate(sorted(periods)[:2], 1):
+        # Missing or ambiguous first period must not rename the following one.
+        if len(periods[end]) != 1:
+            continue
+        index, row = periods[end][0]
+        def numeric(*names):
+            return next((_number(row[k]) for k in names if row.get(k) is not None), None)
+        mean = numeric('estimatedEPS', 'estimated_eps', 'estimateMean', 'eps_estimate_average')
+        high = numeric('estimatedEPSHigh', 'estimateHigh', 'eps_estimate_high')
+        low = numeric('estimatedEPSLow', 'estimateLow', 'eps_estimate_low')
+        count = numeric('numberOfAnalysts', 'analystCount', 'eps_estimate_analyst_count')
+        if (mean is None or (low is not None and low > mean) or (high is not None and high < mean)
+                or (count is not None and (not count.is_integer() or count <= 0 or count > 2147483647))):
+            continue
+        observations.append(dict(ticker=ticker, provider='alpha_vantage', horizon=f'FY{rank}',
+            observed_at=observed.isoformat(), fiscal_end=end.isoformat(), mean=mean, low=low, high=high,
+            analyst_count=int(count) if count is not None else None, source_array=key, source_index=index,
+            provider_as_of=None, currency=None, share_basis=None, accounting_basis=None,
+            use='OBSERVATION_ONLY', denominator_eligible=False, price_comparison_eligible=False))
+    return observations
+
+
 @dataclass
 class AlphaVantageBundle:
     ticker: str
     payloads: dict[str, dict[str, object]] = field(default_factory=dict)
     statuses: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    annual_eps_observations: list[dict] = field(default_factory=list)
 
 
 class AlphaVantageService:
@@ -256,100 +305,46 @@ class AlphaVantageService:
             result.statuses[function] = status
             if status in {"provider_failed", "rate_limited"}:
                 result.warnings.append(f"{function}:{status}")
-        self._store_estimates(session, ticker, result.payloads.get("EARNINGS_ESTIMATES", {}))
+        if payload := result.payloads.get('EARNINGS_ESTIMATES'):
+            cached = self._cached(session, ticker, 'EARNINGS_ESTIMATES')
+            if cached and cached.fetched_at and json.loads(cached.payload) == payload:
+                stamp = cached.fetched_at
+                if stamp.tzinfo is None:  # SQLite strips offsets from the UTC cache clock.
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                result.annual_eps_observations = self._store_estimates(session, ticker, payload, observed_at=stamp)
         self._store_shares(session, ticker, result.payloads.get("SHARES_OUTSTANDING", {}))
         self._store_dividends(session, ticker, result.payloads.get("DIVIDENDS", {}))
         session.flush()
         return result
 
-    def _store_estimates(
-        self, session: Session, ticker: str, payload: dict[str, object]
-    ) -> None:
-        rows = _first_list(
-            payload,
-            "annualEarningsEstimates",
-            "annual_earnings_estimates",
-            "annualEstimates",
-            "estimates",
-        )
-        annual_rows = [
-            item
-            for item in rows
-            if str(item.get("horizon", "fiscal year")).lower() == "fiscal year"
-        ]
-        for item in annual_rows[:3]:
-            period = str(
-                item.get("fiscalDateEnding")
-                or item.get("fiscal_date_ending")
-                or item.get("date")
-                or "FY1"
-            )
-            as_of = datetime.now(timezone.utc)
-            existing = session.exec(
-                select(ConsensusEstimate).where(
-                    ConsensusEstimate.ticker == ticker,
-                    ConsensusEstimate.provider == "alpha_vantage",
-                    ConsensusEstimate.estimate_period == period,
-                )
-            ).first()
-            row = existing or ConsensusEstimate(
-                ticker=ticker,
-                provider="alpha_vantage",
-                estimate_as_of=as_of,
-                estimate_period=period,
-            )
-            row.estimate_as_of = as_of
-            row.metric = "eps"
-            row.basis = "FY1"
-            row.estimate_mean = _number(
-                item.get("estimatedEPS")
-                or item.get("estimated_eps")
-                or item.get("estimateMean")
-                or item.get("eps_estimate_average")
-            )
-            row.value = row.estimate_mean
-            row.estimate_high = _number(
-                item.get("estimatedEPSHigh")
-                or item.get("estimateHigh")
-                or item.get("eps_estimate_high")
-            )
-            row.estimate_low = _number(
-                item.get("estimatedEPSLow")
-                or item.get("estimateLow")
-                or item.get("eps_estimate_low")
-            )
-            row.revenue_estimate_mean = _number(
-                item.get("estimatedRevenue")
-                or item.get("revenueEstimateMean")
-                or item.get("revenue_estimate_average")
-            )
-            row.analyst_count = _integer(
-                item.get("numberOfAnalysts")
-                or item.get("analystCount")
-                or item.get("eps_estimate_analyst_count")
-            )
-            revisions_up = _integer(
-                item.get("eps_estimate_revision_up_trailing_30_days")
-            ) or 0
-            revisions_down = _integer(
-                item.get("eps_estimate_revision_down_trailing_30_days")
-            ) or 0
-            row.revision_count = revisions_up + revisions_down
-            row.revision_direction = (
-                "up" if revisions_up > revisions_down else "down" if revisions_down > revisions_up else "unchanged"
-            )
-            row.quality = "fresh" if row.estimate_mean is not None else "partial"
-            row.coverage_status = (
-                "full"
-                if row.estimate_mean is not None
-                and row.analyst_count is not None
-                and period != "FY1"
-                else "partial"
-                if row.estimate_mean is not None
-                else "unavailable"
-            )
-            row.raw_reference = str(item.get("horizon") or "fiscal year")
+    def _store_estimates(self, session, ticker, payload, *, observed_at):
+        observations = annual_eps_observations(payload, ticker, observed_at=observed_at)
+        for obs in observations:
+            # Existing non-null storage key is the cache observation clock.
+            # A cache hit cannot create a new vintage or overwrite a prior one.
+            stamp = datetime.fromisoformat(obs['observed_at'])
+            existing = session.exec(select(ConsensusEstimate).where(
+                ConsensusEstimate.ticker == ticker, ConsensusEstimate.provider == 'alpha_vantage',
+                ConsensusEstimate.estimate_period == obs['fiscal_end'],
+                ConsensusEstimate.estimate_as_of == stamp)).first()
+            if existing is not None:
+                continue
+            item = payload[obs['source_array']][obs['source_index']]
+            row = ConsensusEstimate(ticker=ticker, provider='alpha_vantage', estimate_as_of=stamp,
+                estimate_period=obs['fiscal_end'], metric='eps', basis='OBSERVED_' + obs['horizon'],
+                value=obs['mean'], estimate_mean=obs['mean'], estimate_high=obs['high'],
+                estimate_low=obs['low'], analyst_count=obs['analyst_count'],
+                quality='observation_only', coverage_status='partial',
+                raw_reference=json.dumps(obs, sort_keys=True))
+            row.revenue_estimate_mean = _number(item.get('estimatedRevenue') or
+                item.get('revenueEstimateMean') or item.get('revenue_estimate_average'))
+            up = _integer(item.get('eps_estimate_revision_up_trailing_30_days'))
+            down = _integer(item.get('eps_estimate_revision_down_trailing_30_days'))
+            if up is not None and down is not None and min(up, down) >= 0:
+                row.revision_count = up + down
+                row.revision_direction = 'up' if up > down else 'down' if down > up else 'unchanged'
             session.add(row)
+        return observations
 
     def _store_shares(
         self, session: Session, ticker: str, payload: dict[str, object]

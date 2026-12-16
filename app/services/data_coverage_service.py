@@ -115,7 +115,8 @@ class DataCoverageService:
             select(SecurityMaster).where(SecurityMaster.ticker == ticker)
         ).first()
         estimates = list(
-            session.exec(select(ConsensusEstimate).where(ConsensusEstimate.ticker == ticker)).all()
+            session.exec(select(ConsensusEstimate).where(ConsensusEstimate.ticker == ticker,
+                ConsensusEstimate.provider != "alpha_vantage")).all()
         )
         share_observations = list(
             session.exec(

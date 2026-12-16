@@ -416,6 +416,9 @@ def _quote_review(inputs, denominators):
         return None
     result = dict(version=VERSION, quote_diagnostics=quote_diagnostics(inputs['subject'], denominators,
         inputs['current_prices'], review['chart_reference']))
+    if inputs.get('reported_yield_review') is True:
+        from app.services.economic_review_context import attach_reported_yield
+        attach_reported_yield(result['quote_diagnostics'], denominators)
     if review.get('scenario_guidance_version') == SCENARIO_GUIDANCE_VERSION:
         result['scenario_guidance_version'] = SCENARIO_GUIDANCE_VERSION
     return result
@@ -687,7 +690,7 @@ def accept_selection(selection, model_input):
     review = model_input['valuation_method_catalog'].get('economic_review_diagnostics')
     if review is not None:
         different = {r['denominator_ref'] for r in review['quote_diagnostics']
-                     if r['chart_relationship'] == 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED'}
+                     if r['chart_relationship'] == 'DIFFERENT_NUMERIC_PRICE_NOT_ALIGNED' or 'reported_yield_pct' in r}
         result['economic_review_context'] = dict(version=review['version'],
             quote_diagnostics=deepcopy(review['quote_diagnostics']),
             basis_evidence_refs=sorted({ref for r in typed['denominators'] if r.ref_id in different
@@ -794,6 +797,12 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
     candidate = value['candidate']
     diagnostics = value.get('economic_review_context', {}).get('quote_diagnostics', ())
     basis_lines = []
+    if not compact:
+        for q in diagnostics:
+            if 'reported_yield_pct' in q:
+                source = '공급자 보고' if q['reported_period'] == 'PROVIDER_TTM' else '공시 기준'
+                basis_lines.append(f"{source} 최근 12개월 EPS ÷ 가치평가 종가 · 이익수익률 {q['reported_yield_pct']:.2f}%. "
+                                   "이익의 지속성과 현금 전환을 따로 확인해야 합니다. 배당률·예상수익률로 사용할 수 없습니다.")
     for row in value.get('economic_review_context', {}).get('assumption_diagnostics', ()):
         if row.get('growth_funding_question') == 'FULL_PAYOUT_POSITIVE_GROWTH_REQUIRES_SEPARATE_SUPPORT' and not compact:
             basis_lines.append('모델 가정 점검 · 전액 배당 가정과 양의 성장률은 별도의 성장 재원 근거가 필요합니다.')
@@ -894,6 +903,12 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
 def numeric_registry(value):
     candidate = value.get('candidate')
     context_keys = []
+    for q in value.get('economic_review_context', {}).get('quote_diagnostics', ()):
+        if 'reported_yield_pct' in q:
+            context_keys.append(dict(key='reported-yield:' + q['denominator_ref'],
+                value=q['reported_yield_pct'], unit='%', value_kind='DERIVED', registered=True,
+                input_kind='TTM_REPORTED_AND_QUALIFIED_CLOSE', formula='100 * reported TTM EPS / qualified economic close',
+                denominator_ref=q['denominator_ref'], owner_receipt_sha256=value['owner_receipt_sha256']))
     if nxt := value.get('economic_review_context', {}).get('following_eps'):
         context_keys.append(dict(key='kis-following-eps:' + nxt['fy1_receipt_sha256'],
             value=float(nxt['value']), unit='KRW_PER_SHARE', value_kind='REPORTED_ESTIMATE',

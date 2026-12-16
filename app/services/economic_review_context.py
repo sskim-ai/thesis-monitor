@@ -151,6 +151,26 @@ def quote_diagnostics(subject, denominators, prices, chart):
     return rows
 
 
+def attach_reported_yield(diagnostics, denominators):
+    """Augment only the already subject/quote/role-filtered rows provided by the owner."""
+    by_ref = {r['ref_id']: r for r in denominators}
+    for row in diagnostics:
+        d = by_ref.get(row['denominator_ref'])
+        if (not d or row['quote_state'] != 'QUALIFIED_COMPLETED_CLOSE'
+                or row.get('combined_price_authority') is not False
+                or row['kind'] != 'REPORTED_EPS' or d['kind'] != row['kind']
+                or d.get('period') not in {'PROVIDER_TTM', 'TTM'}
+                or not denominator_comparison_allowed(d)):
+            continue
+        eps, close = _positive(d['value']), _positive(row.get('quote_value'))
+        if eps and close:
+            with localcontext() as ctx:
+                ctx.prec = 50
+                pct = _rounded(100 * eps / close)
+            if pct is not None and pct > 0:
+                row.update(reported_period=d['period'], reported_yield_pct=pct)
+
+
 def barrier_sensitivity(scenario):
     """Fixed-stop sensitivity for a distinct, still unconfirmed intermediate obstacle.
 
