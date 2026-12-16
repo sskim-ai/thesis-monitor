@@ -169,7 +169,7 @@ def _news_order(rows, provider, progress, events, *, at):
     return sorted(rows, key=priority)
 
 
-def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone, queried_from=None):
+def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone, queried_from=None, periodic_only=False):
     # Without a provider watermark, the base cutoff can exclude old headlines
     # from the preview. It cannot establish completed provider coverage.
     boundary = lower or base_cutoff
@@ -190,7 +190,15 @@ def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone, que
             continue
         outside_window = ((at < boundary if query_boundary_only else at <= boundary)
                           if at else day < boundary_date)
-        if outside_window:
+        # A DART periodic discovery check only covers financial reports.
+        # Unseen title metadata in this already fetched page can precede the
+        # last periodic check. It is never proof of a newly released fact.
+        uncovered = (periodic_only and queried_from is not None and candidate.get('official')
+                     and candidate.get('provider') == 'opendart'
+                     and candidate.get('evidence_scope') == 'FILING_METADATA'
+                     and candidate.get('document_checked') is False and at is None
+                     and queried_from <= day <= checked.astimezone(zone).date())
+        if outside_window and not uncovered:
             continue
         title = normalize_title(candidate['title'])
         if not candidate['official'] and title in titles:
@@ -198,7 +206,8 @@ def _incremental(candidates, *, lower, base_cutoff, previous, checked, zone, que
         seen.add(candidate['id'])
         if not candidate['official']:
             titles.add(title)
-        confirmed = lower is not None and (at is not None or day > lower.astimezone(zone).date())
+        confirmed = (not outside_window and lower is not None
+                     and (at is not None or day > lower.astimezone(zone).date()))
         result.append(dict(candidate, incremental='CONFIRMED' if confirmed else 'UNCONFIRMED'))
     return result
 
@@ -278,7 +287,12 @@ async def _dart(client, security, *, first, today, settings):
             continue
         revision = '정정' in title
         important = bool(set(_dart_keywords(title)) & DART_MATERIAL)
-        if not important and not revision:
+        compact = re.sub(r'[\sㆍ·・,]', '', title)
+        record_notice = '배당기준일' in compact
+        important = important or any(label in compact for label in (
+            '배당결정', '배당정책', '주주환원정책', '주주환원계획', '기업가치제고계획',
+            '기업가치제고이행', '밸류업계획'))
+        if not important and not revision and not record_notice:
             continue
         candidates.append(_event_row('opendart', receipt, title,
             f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}', filed, None,
@@ -953,7 +967,10 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                     gaps.append('EVENT_AFTER_QUERY_CUTOFF')
                 events = _incremental(candidates, lower=lower, base_cutoff=base_cutoff,
                                       previous=previous, checked=checked_through, zone=zone,
-                                      queried_from=first)
+                                      queried_from=first,
+                                      periodic_only=(provider == 'opendart' and lower is not None
+                                          and row['preopen']['event_watermarks'][provider].get('coverage')
+                                          == 'PERIODIC_FINANCIAL_FILINGS'))
                 if events:
                     result['events'].setdefault(ticker, []).extend(events)
                 if (provider == 'sec_edgar' and capture and base_cutoff is not None
