@@ -174,7 +174,7 @@ def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False
     # from a ticker/CIK and cannot transfer per-share or price authority.
     financial={t:make_plan(s,market=stock.market,cutoff=stock.frozen_at,run_id=stock.run_id,
         all_subjects_fresh=True,exact_financial_owner=exact_financial_owner,maximum_retries_per_request=0,
-        dart_business_report=dart_business_report, sec_ttm_accessions=sec_ttm_by_subject.get(t, ()))
+        dart_business_report=dart_business_report, recent_interim=True, sec_ttm_accessions=sec_ttm_by_subject.get(t, ()))
         for t,s in identities.items()}
     auxiliary = {}
     if auxiliary_security is not None or auxiliary_identity_sha256 is not None:

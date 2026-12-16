@@ -125,7 +125,7 @@ def acquisition_plan(stock_plan, identities, *, kr_max_pages, exact_financial_ow
     if set(identities) != expected:
         raise ValueError('exact_22_current_security_identities_required')
     financial = {t: make_plan(identities[t], market=m, cutoff=stock.frozen_at,
-        run_id=stock.run_id, all_subjects_fresh=True, exact_financial_owner=exact_financial_owner,maximum_retries_per_request=retries)
+        run_id=stock.run_id, all_subjects_fresh=True, exact_financial_owner=exact_financial_owner,maximum_retries_per_request=retries, recent_interim=True)
         for m, subjects in universe.items() for t in subjects}
     auxiliary = {}
     if us_only:

@@ -1,6 +1,6 @@
 """Metadata-only finite FPI discovery. No filename grants financial authority."""
 from calendar import monthrange
-from datetime import date
+from datetime import date, datetime
 import re
 from typing import Literal
 
@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 
 from app.services.unified_snapshot_contract import ContractModel, digest
 
+DISCOVERY = 'bounded-recent-interim-v3'
 POLICY = 'EXACT_FISCAL_ANNUAL_AND_CURRENT_FPI_V1'
 CONTRACT = 'fpi-current-financial-candidate-plan-v1'
 NOMINATED_CONTRACT = 'fpi-source-nominated-candidate-plan-v2'
@@ -93,6 +94,13 @@ def _nominated_plan(rows, plan):
 
 
 def candidate_plan(rows, plan):
+    if 'interim_discovery' in plan:
+        if plan['interim_discovery'] != DISCOVERY or 'fpi_candidate_contract' in plan or 'fpi_nomination' in plan:
+            raise ValueError('unsupported_interim_discovery')
+        if type(plan.get('interim_cadence_days')) is not int or plan['interim_cadence_days'] <= 0:
+            raise ValueError('invalid_interim_discovery_cadence')
+        if len({r['accessionNumber'] for r in rows}) != len(rows):
+            raise ValueError('duplicate_accession_in_interim_discovery')
     version = plan.get('fpi_candidate_contract')
     if version == NOMINATED_CONTRACT:
         return _nominated_plan(rows, plan)
@@ -130,5 +138,27 @@ def candidate_plan(rows, plan):
         boundary_candidate_cap=2, current_annual_cap=1, outside_bound=outside,
         history_exhausted=False, purpose_authority='FETCHED_CONTENT_ONLY',
         indexes_per_candidate=1, primary_per_candidate=1, exhibits_per_candidate=plan['limits']['linked_exhibits'])
+    if plan.get('interim_discovery') == DISCOVERY and selected:
+        # No prior anchor means no demonstrated stale-period failure. In
+        # particular, don't expand empty plans for newly listed securities.
+        # Reassign the same three slots only if the old set has no timely
+        # anchor. No filename, monthly cadence, or document size establishes
+        # the purpose of a 6-K. Preserve unknown newer filings in projection.
+        last = max(r['reportDate'] for r in selected)
+        from app.services.bounded_financial_projection import financial_reporting_age_date
+        cutoff = financial_reporting_age_date(market='us', cutoff=datetime.fromisoformat(plan['cutoff']))
+        recent = sorted((r for r in rows if r['form'].split('/')[0] == '6-K'
+                         and r['filingDate'] > last),
+                        key=lambda r: (r['filingDate'], r['accessionNumber']), reverse=True)
+        if recent and (cutoff - date.fromisoformat(last)).days > plan['interim_cadence_days']:
+            ordered = list({r['accessionNumber']: r for r in [*recent, *annual[:1], *eligible[:2]]}.values())
+            chosen = ordered[:3]
+            value.update(contract=DISCOVERY, boundary_candidate_cap=3,
+                         candidates=[{**r, 'role': 'current'} for r in chosen],
+                         outside_bound=[dict(filing=r, reason='OUTSIDE_RECENT_INTERIM_BOUND',
+                                             purpose='NOT_INSPECTED_PURPOSE_UNKNOWN')
+                                        for r in rows if r not in chosen],
+                         last_boundary_hint=last, report_date_semantics='DISCOVERY_METADATA_ONLY',
+                         selection_reason='NO_RECENT_QUARTER_BOUNDARY_ANCHOR')
     value['receipt_sha256'] = digest(value)
     return value

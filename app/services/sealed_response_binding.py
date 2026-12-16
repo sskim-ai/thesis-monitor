@@ -63,6 +63,7 @@ class ResponseBinding(ContractModel):
                 exact_financial_owner=bool(policy.get('financial_owner_policy')),
                 dart_business_report=policy.get('dart_business_report', False),
                 fpi_nomination=policy.get('fpi_nomination'),
+                recent_interim='interim_discovery' in policy,
                 maximum_retries_per_request=policy.get('maximum_retries_per_request', 2),
                 sec_ttm_accessions=policy.get('sec_ttm_accessions', ()))
             if rebuilt != policy:

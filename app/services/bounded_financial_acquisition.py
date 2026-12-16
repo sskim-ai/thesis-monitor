@@ -60,7 +60,7 @@ DART = Limits(2, 200, 1, 1, 2, 0, 0, 0)
 
 def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exact_financial_owner=False,
               fpi_nomination=None, maximum_retries_per_request=2, dart_business_report=False,
-              sec_ttm_accessions=()):
+              sec_ttm_accessions=(), recent_interim=False):
     if type(dart_business_report) is not bool or dart_business_report and (market != "kr" or maximum_retries_per_request != 0):
         raise AcquisitionDenied("dart_report_requires_kr_no_retry_plan")
     if type(maximum_retries_per_request) is not int or not 0 <= maximum_retries_per_request <= 2:
@@ -135,6 +135,11 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
         plan['maximum_logical_requests'] += len(sec_ttm_accessions)
         plan['maximum_HTTP_attempts'] += len(sec_ttm_accessions)
         names['SEC_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
+    if recent_interim and exact_financial_owner and '6-K' in forms and fpi_nomination is None:
+        from app.services.sec_current_financial_candidates import DISCOVERY
+        from app.config import get_settings
+        plan['interim_discovery'] = DISCOVERY
+        plan['interim_cadence_days'] = get_settings().financial_reporting_cadence_days
     if fpi_nomination is not None:
         from app.services.sec_current_financial_candidates import NOMINATED_CONTRACT, validate_nomination
         nomination = validate_nomination(fpi_nomination, plan)
