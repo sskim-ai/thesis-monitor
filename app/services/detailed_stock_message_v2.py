@@ -26,7 +26,7 @@ from app.services import decision_presentation
 from app.services.integrated_render_receipt import IntegratedDecisionRenderReceipt, verify_render_receipt
 from app.services.investor_display import (
     AXIS_LABELS, DISPLAY_REVISION, REFINED_DISPLAY_REVISIONS, FINAL_DISPLAY_REVISIONS,
-    INVESTOR_DISPLAY_REVISIONS, METHOD_REVIEW_DISPLAY_REVISION, COMPARATIVE_DISPLAY_REVISION,
+    INVESTOR_DISPLAY_REVISIONS, METHOD_REVIEW_DISPLAY_REVISION, COMPARATIVE_REVISIONS, WAVE_DISPLAY_REVISION,
     NEW_BUYER_LABELS, VALUATION_LABELS, comparison_limit_text,
 )
 
@@ -1517,7 +1517,7 @@ def _method_scenario_row(context, output, *, display_revision=None):
                                        for ref in row.get('evidence_refs', ())}))
     if value.get('economic_review_context'):
         refs = tuple(sorted(set(refs) | set(value['economic_review_context'].get('basis_evidence_refs', ()))))
-    explain_outcome = (display_revision in (METHOD_REVIEW_DISPLAY_REVISION, COMPARATIVE_DISPLAY_REVISION)
+    explain_outcome = (display_revision in (METHOD_REVIEW_DISPLAY_REVISION, *COMPARATIVE_REVISIONS)
                        and bool(value.get('method_review_audit')))
     lines = presentation_lines(value, explain_outcome=explain_outcome)
     if explain_outcome and value.get('candidate'):
@@ -1609,7 +1609,7 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
     if step2:
         rows += tuple(_cited_filing_rows(context, output, base.source_stock,
             investor_clarity=investor_clarity, include_paired=refined_display,
-            comparative_display=display_revision == COMPARATIVE_DISPLAY_REVISION))
+            comparative_display=display_revision in COMPARATIVE_REVISIONS))
         from app.services.dart_economic_presentation import presentation_rows as dart_economic_rows
         rows += tuple(_row('business', row['key'], row['text'], facts=tuple(row['source_refs']),
             hashes=(row['sha256'], digest(b2_request)), formatting='dart-economic-derived-context-v1')
@@ -1645,7 +1645,8 @@ def build_detailed_plan_v2(*, packet, base, b2_request, b2_result, authorization
         # The existing registry owns the official numbers and their eligibility.
         scenario = assessment.scenario if scenario_row is not None and invalidation is not None else None
         observation = detail_row(context, price_session, scenario,
-                                 comparative=display_revision == COMPARATIVE_DISPLAY_REVISION)
+                                 comparative=display_revision in COMPARATIVE_REVISIONS,
+                                 wave_history=display_revision == WAVE_DISPLAY_REVISION)
         if observation is not None:
             rows += (observation,)
         if separate_quote := quote_row(context, price_session):

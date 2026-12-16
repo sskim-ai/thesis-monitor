@@ -20,7 +20,7 @@ def _name(level):
     return FRAME[level["frame"]] + " " + KIND[level["kind"]]
 
 
-def _observations(daily, price, *, comparative=False):
+def _observations(daily, price, *, comparative=False, wave_history=False):
     lines = []
     bands = daily["bands"]
     trend = bands.get("bb36")
@@ -80,9 +80,25 @@ def _observations(daily, price, *, comparative=False):
         lines.append(line)
     env = daily.get("env") or {}
     wave = env.get("wave") or {}
+    failure = env.get("last_failure") or {}
+    show_prior = (wave_history and failure.get("low") and failure.get("low_day") and failure.get("day")
+                  and (failure.get("early") or failure.get("reclaim")))
+    if show_prior:
+        history = ["이전 파동 저점 " + price(failure["low"]) + "(" + failure["low_day"] + ")"]
+        for field, label in (("early", "초기 회복 시도"), ("reclaim", "하단 회복")):
+            stamp = failure.get(field)
+            if isinstance(stamp, dict):
+                stamp = stamp.get("day")
+            if stamp:
+                history.append(label + " " + stamp)
+        reason = ("저점 종가 이탈" if failure.get("close_lost") else
+                  "저점 장중 하회" if failure.get("undercut") else
+                  "하단 재이탈" if failure.get("env_relapse") else "파동 종료")
+        history.append(failure["day"] + " " + reason + " · 새 파동과 분리해 평가")
+        lines.append(" → ".join(history))
     if wave.get("early") or wave.get("reclaim") or wave.get("hold"):
         state = []
-        if env.get("last_failure"):
+        if env.get("last_failure") and not show_prior:
             state.append("이전 파동 종료 " + env["last_failure"]["day"])
         state.append(
             "엔벨롭 하단 접촉 파동 저점 " + price(wave["low"]) + "(" + wave["low_day"] + ")"
@@ -120,13 +136,22 @@ def _distinct_goals(levels, alternatives):
     return [choices[0], second] if second else choices[:1]
 
 
-def _route_notes(levels, goal, variant, describe, price):
+def _route_notes(levels, goal, variant, describe, price, *, wave_history=False):
     """Summarize only this route, keeping entry, first overlap and later barriers apart."""
     first, entry = variant["first"], variant["entry"]
     via = sorted((levels[i] for i in goal["via"] if levels[i]["kind"] != "support"
                   and levels[i]["low"] != first), key=lambda z: (z["low"], -z["high"]))
     notes = []
     crossing = next((z for z in via if z["low"] <= entry < z["high"]), None)
+    first_zone = None
+    if wave_history:
+        crossing = max((z for z in via if z["low"] <= entry < z["high"]),
+                       key=lambda z: z["high"], default=None)
+        first_zone = max((levels[i] for i in goal["via"] if levels[i]["kind"] == "resistance"
+                          and levels[i]["low"] == first < levels[i]["high"]),
+                         key=lambda z: z["high"], default=None)
+        if first_zone:
+            notes.append("첫 저항 구간 상단 " + price(first_zone["high"]))
     if crossing:
         notes.append("출발 구간 상단 " + price(crossing["high"]))
     start = crossing["high"] if crossing else entry
@@ -137,7 +162,15 @@ def _route_notes(levels, goal, variant, describe, price):
     if overlap:
         notes.append("첫 저항과 겹치는 " + describe(overlap))
     # One observed price structure and one independent moving level when available.
-    after = [z for z in via if z["low"] > first and
+    end = first_zone["high"] if wave_history and first_zone else first
+    if first_zone:
+        # Keep any visible extension, but avoid counting contained levels twice.
+        for z in via:
+            if z["kind"] == "resistance" and first < z["low"] <= end < z["high"]:
+                end = z["high"]
+        if end > first_zone["high"]:
+            notes.append("겹치는 후속 저항 상단 " + price(end))
+    after = [z for z in via if z["low"] > end and
              not any(x and x["low"] <= z["low"] <= x["high"] for x in (crossing, overlap))]
     zone = next((z for z in after if z["kind"] != "dynamic"), None)
     moving = [z for z in after if z["kind"] == "dynamic"
@@ -149,7 +182,7 @@ def _route_notes(levels, goal, variant, describe, price):
     return notes
 
 
-def _selected(review, sc, price, *, comparative=False):
+def _selected(review, sc, price, *, comparative=False, wave_history=False):
     path = review["paths"].get(sc.get("candidate_id"))
     if not path:
         return []
@@ -202,6 +235,13 @@ def _selected(review, sc, price, *, comparative=False):
             if cur["risk_atr"] < 1:
                 text += "(해당 주기 평균 진폭보다 좁음)"
         risk.append(text)
+    if wave_history:
+        wave = (daily.get("env") or {}).get("wave") or {}
+        if stop and wave.get("low") and wave["low"] < stop and wave.get("low_day"):
+            risk.append("일봉 파동 저점이 공식 참고선 아래에 있습니다. 장중 저가만으로 "
+                        + FRAME[path["risk_frame"]] + " 무효화 확정 여부를 판단할 수 없습니다.")
+        if sc.get("current_rr") is None and sc.get("current_rr_reason") == "ACTIVE_RESISTANCE_OVERLAP":
+            risk.append("기준가가 저항 구간과 겹쳐 공식 손익비 미산출 · 중기 가정으로 대체할 수 없습니다.")
     if risk:
         lines.append(" / ".join(risk))
     first = cur["first"]
@@ -285,7 +325,7 @@ def _selected(review, sc, price, *, comparative=False):
                     previous = levels[goals[0]["goal"]]
                     target = dict(target, via=[i for i in target["via"] if i not in old_ids
                                                and levels[i]["high"] > previous["high"]])
-                for note in _route_notes(levels, target, variant, describe, price):
+                for note in _route_notes(levels, target, variant, describe, price, wave_history=wave_history):
                     step += " · " + note
                 step += " · 조건부 중기 " + describe(level)
                 if level["high"] != level["low"]:
@@ -339,7 +379,7 @@ def _selected(review, sc, price, *, comparative=False):
     return lines
 
 
-def detail_row(context, session, scenario=None, *, comparative=False):
+def detail_row(context, session, scenario=None, *, comparative=False, wave_history=False):
     review = context.get("technical_review")
     if not review or review["as_of"] != session:
         return None
@@ -354,10 +394,10 @@ def detail_row(context, session, scenario=None, *, comparative=False):
     def price(x):
         return reference_price_display(x, review["currency"])
 
-    lines = _observations(daily, price, comparative=comparative)
+    lines = _observations(daily, price, comparative=comparative, wave_history=wave_history)
     refs = [daily["ref"]]
     if scenario:
-        lines.extend(_selected(review, scenario, price, comparative=comparative))
+        lines.extend(_selected(review, scenario, price, comparative=comparative, wave_history=wave_history))
         refs.append(scenario["evidence_ref"])
     if not lines:
         return None

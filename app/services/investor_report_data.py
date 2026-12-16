@@ -361,6 +361,20 @@ def project_financial_pairs(core_input=None, source_view=None):
     return sorted(result, key=lambda r: (order.get(r['metric'], 99), r['current']['period']['start'] or ''))
 
 
+def _separate_provider_lines(rows):
+    """Both fresh projections and reused regular rows may have a provider annotation."""
+    clean = _copy(rows)
+    for r in clean:
+        if not isinstance(r, dict) or r.get('price_basis') != 'OFFICIAL_CURRENT_MULTIPLE':
+            continue
+        text = _text(r.get('display'))
+        if not _number(r.get('value')) or not any(x in text for x in ('Finnhub', 'Kiwoom snapshot', '공급자')):
+            continue
+        r['provider_comparison_display'] = text
+        r['display'] = f"{r['value']:,.2f}배"
+    return clean
+
+
 def project_valuation_rows(row, reasons, source_view=None, forward=None):
     metrics = {m.get('metric'): _copy(m) for m in _rows(row.get('valuation_metrics')) if isinstance(m, Mapping)}
     for candidate in _rows(_mapping(_mapping(source_view).get('valuation_view')).get('metrics')):
@@ -412,7 +426,7 @@ def project_valuation_rows(row, reasons, source_view=None, forward=None):
             'note': ' · '.join(notes), 'reference_only': reference_only,
             'eligible': (False if reference_only else True if value else None),
         })
-    return result
+    return _separate_provider_lines(result)
 
 
 def _stock_prices(row):
@@ -452,11 +466,17 @@ def _stock_limitations(row, prices):
     limits = []
     if row.get('status') not in (None, 'COMPLETE'):
         limits.append('제한 분석 · ' + str(row.get('status')))
+    if row.get('financial_limitation'):
+        from app.services.financial_limitation_presentation import limitation_lines
+        limits.extend(limitation_lines(row['financial_limitation'], compact=True))
     if not prices['chart_available']:
         limits.append('차트 도식 표시 제한 · 보존 정규 가격 조건과 별도'
                       if prices.get('reference_date') and prices.get('current') else
                       '완료봉·차트 연결 제한 · 가격 구조를 새 진입 근거로 사용하지 않음')
     for period in prices['native_coverage']:
+        if (period.get('timeframe') == 'daily' and 'daily_last_completed_session_mismatch'
+                in (period.get('reasons') or ()) and period.get('as_of')):
+            limits.append(f"사용 가능한 일봉은 {period['as_of']}까지입니다. 대상 완료장과 달라 기존 일봉을 현재 근거로 승격하지 않습니다.")
         available = period.get('usable_indicator_count'); total = period.get('indicator_count')
         if _number(available) and _number(total) and available < total:
             tf = {'daily': '일봉', 'weekly': '주봉', 'monthly': '월봉'}.get(period.get('timeframe'), period.get('timeframe'))
@@ -671,7 +691,7 @@ def build_report_document(messages, *, report_context=None):
             'security_id': _mapping(preopen.get('security')).get('canonical_security_id'),
             'axis_available': {'valuation': valuation_state is not None},
             'action_text': row.get('action', '판단 자료 부족'), 'technical_text': row.get('technical'),
-            'prices': prices, 'valuation': _copy(message.get('report_valuation')) if isinstance(message.get('report_valuation'), list) else project_valuation_rows(row, reasons, view, financial.get('forward')),
+            'prices': prices, 'valuation': _separate_provider_lines(message.get('report_valuation')) if isinstance(message.get('report_valuation'), list) else project_valuation_rows(row, reasons, view, financial.get('forward')),
             'financial_pairs': _copy(financial_pairs), 'reasons': _copy(reasons), 'sections': _copy(detail.get('sections', [])),
             'limitations': _stock_limitations(row, prices),
             'source_quality': _copy(row.get('source_quality')), 'economic_method': _copy(row.get('economic_method')),

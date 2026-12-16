@@ -640,7 +640,9 @@ def _valuation(stock: dict) -> str:
             prominent = _display({"value": row["value"], "unit": row.get("unit")}, digits=2)
         else:
             prominent = "수치·기준 확인" if len(display) > 35 else display
-        if row.get('price_basis') == 'OFFICIAL_CURRENT_MULTIPLE' and any(x in display for x in ('Kiwoom snapshot','Finnhub','공급자')):
+        if row.get('price_basis') == 'OFFICIAL_CURRENT_MULTIPLE' and row.get('provider_comparison_display'):
+            display = '별도 공급자 표시값 · ' + row['provider_comparison_display']
+        elif row.get('price_basis') == 'OFFICIAL_CURRENT_MULTIPLE' and any(x in display for x in ('Kiwoom snapshot','Finnhub','공급자')):
             display = '별도 공급자 표시값 · ' + display
         full_line = f'<div class="small report-valuation-line">{_e(display)}</div>' if display != prominent else ""
         output.append(f'<div class="metric"><label>{_e(label)}</label><b>{_e(prominent)}</b>{full_line}{_source_note(row, include_note=False)}{note}</div>')
