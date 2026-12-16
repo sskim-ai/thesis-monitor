@@ -435,6 +435,22 @@ def _decision_changes(document):
           if change.get('same_day_observations') else []),
         *(['일부 이전 판단 축 구조화 미확보 · 해당 축 제외'] if change.get('skipped_axes') else [])])
 
+def _market_evidence(data, market, completed):
+    if market != 'us' or data.get('regime_label') != 'DATA_INSUFFICIENT':
+        return None
+    changes = {}
+    for row in market_index_rows(data, market):
+        key = row.get('series')
+        if (not key or key in changes or row.get('available') is not True
+                or not _number(row.get('change_pct')) or row.get('observed_date') != completed):
+            return None
+        changes[key] = row['change_pct']
+    if not changes:
+        return None
+    return (f"동일 완료장 ETF {len(changes)}개 중 상승 {sum(x > 0 for x in changes.values())}개"
+            f" · 하락 {sum(x < 0 for x in changes.values())}개 · 시장 국면 판정 유보")
+
+
 def render_telegram_brief(document):
     market = document['market']; kind = document.get('kind','regular')
     if kind == 'research':
@@ -456,6 +472,8 @@ def render_telegram_brief(document):
         blocks.append(_market_block(data,'us','[미국 직전 완료장 ETF]',dated=True))
     else:
         blocks.append(_market_block(data,market,'[주요 지수]' if market=='kr' else '[주요 지수 대용 ETF]',dated=False))
+    if not preopen and (observed := _market_evidence(data, market, completed)):
+        blocks.append(observed)
     blocks.append(_sector_block(data,market,preopen))
     if market=='kr':
         blocks.append(_flow_block(data,completed,preopen))
@@ -473,10 +491,13 @@ def render_telegram_brief(document):
     blocks.append('\n'.join(['[금리·경제 | 관측일]', *([_metric_line(r,dated=True) for r in rows] or ['금리·경제 자료 미확보'])]))
     counts = document.get('counts') or {}; entry=counts.get('entry') or {}; econ=counts.get('new_buyer') or {}
     lines = ['[신규·보유 판단'+(' | 정규 재사용]' if preopen else ']'),
-             '경제적 매력 · '+_names([s for s in stocks if s['axes']['new_buyer']=='ATTRACTIVE']),
+             '기업 방향 BUY · '+_names([s for s in stocks if s['axes'].get('overall')=='BUY']),
+             '현재 가격 경제성 지지 · '+_names([s for s in stocks if s['axes'].get('valuation')=='SUPPORTIVE']),
+             ('신규 경제적 매력 · '+_names([s for s in stocks if s['axes']['new_buyer']=='ATTRACTIVE'])
+              +' | ATTRACTIVE {} · WAIT {} · AVOID {}'.format(
+                  econ.get('ATTRACTIVE',0),econ.get('WAIT',0),econ.get('AVOID',0))),
              ('현재 진입 · 신규 검토 {} · 조건부 {} · 대기 {} · 회피 {}').format(
                  sum(entry.get(k,0) for k in ('REVIEW_NOW','REVIEW','ENTRY_REVIEW')),sum(entry.get(k,0) for k in ('CONDITIONAL','CONDITIONAL_ENTRY')),entry.get('WAIT',0),entry.get('AVOID',0)),
-             '경제적 신규 매력 · ATTRACTIVE {} · WAIT {} · AVOID {}'.format(econ.get('ATTRACTIVE',0),econ.get('WAIT',0),econ.get('AVOID',0)),
              '보유 재검토 · '+_names([s for s in stocks if s['axes']['holder']=='REVIEW'])]
     reduce=[s for s in stocks if s['axes']['holder'] in {'REDUCE','EXIT','SELL'}]
     if reduce:
@@ -486,6 +507,10 @@ def render_telegram_brief(document):
     blocks.append('\n'.join(lines))
     blocks.append(_opening_actions(document) if preopen else _decision_changes(document))
     incomplete=[s for s in stocks if s.get('status') not in (None,'COMPLETE')]
+    for stock in incomplete:
+        reason = next((t for t in stock.get('limitations', ()) if t.startswith('재무자료 최신성 제한')), None)
+        if reason:
+            blocks.append(_names([stock]) + ' · ' + reason)
     footer=[f'대상 {len(stocks)}종목 · 완료 {len(stocks)-len(incomplete)} · 제한/미완료 {len(incomplete)}' if incomplete else f'분석 {len(stocks)}종목']
     if document.get('missing_subjects'):
         footer.append('상세 미완료 '+' / '.join(map(str,document['missing_subjects'])))
