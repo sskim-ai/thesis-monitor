@@ -1,5 +1,6 @@
 """Combine the current operating Watchlist with accepted research and the historical shortlist."""
 
+from collections import Counter
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,8 @@ from sqlalchemy.pool import NullPool
 from sqlmodel import Session, create_engine, select
 
 from app.models.security import SecurityMaster
+from app.models.thesis import InvestmentThesis
+from app.services.monitoring_regular_status import attach_regular
 from app.services.dated_research_model import _timestamp
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
 from app.services.monitoring_registration_preview import _saved_registration_identity
@@ -33,7 +36,7 @@ def inventory_connection_allowed(uri):
     return uri is not None and uri == _OPERATING_READ.get()
 
 
-def read_operating_inventory(database, candidate_tickers):
+def read_operating_inventory(database, candidate_tickers, *, theses=None):
     """Use the existing Watchlist listing inside a single SQLite read-only snapshot."""
     url = f"sqlite:///{database}"
 
@@ -41,7 +44,9 @@ def read_operating_inventory(database, candidate_tickers):
         expected = database.as_uri() + "?mode=ro"
         token = _OPERATING_READ.set(expected)
         try:
-            return readonly_connection(url, read_tables={"watchlistitem", "securitymaster"})
+            columns = {("investmentthesis", key) for key in (
+                "ticker", "status", "version", "created_at")} if theses is not None else ()
+            return readonly_connection(url, read_tables={"watchlistitem", "securitymaster"}, read_columns=columns)
         finally:
             _OPERATING_READ.reset(token)
 
@@ -55,6 +60,18 @@ def read_operating_inventory(database, candidate_tickers):
                 SecurityMaster.ticker, SecurityMaster.exchange, SecurityMaster.country, SecurityMaster.company_name,
                 SecurityMaster.identity_provider, SecurityMaster.identity_quality, SecurityMaster.canonical_security_id,
             ).where(SecurityMaster.ticker.in_(tickers))).all()
+            if theses is not None and watchlist:
+                t = InvestmentThesis
+                try:
+                    current = session.exec(select(t.ticker, t.version, t.created_at).where(
+                        t.ticker.in_([row.ticker for row in watchlist]), t.status == "active"
+                    ).order_by(t.version.desc())).all()
+                    for row in current:
+                        theses.setdefault(normalize_ticker(row.ticker), row)
+                except (SQLAlchemyError, sqlite3.Error, ValueError, TypeError):
+                    # Older DBs still expose membership. Never reuse a decision
+                    # without a verified activation and current thesis date.
+                    theses.clear()
             return watchlist, {normalize_ticker(row.ticker): row for row in identity}
     finally:
         engine.dispose()
@@ -147,6 +164,7 @@ def _operating_row(item, identity):
     change = prior.get("result") if isinstance(prior,dict) else None
     status = state if state != "ACTIVE" or category == "ACTIVE" else "ACTIVE_FLAGS_CONFLICT"
     return dict(
+        membership_status="PAUSED" if category == "INACTIVE" and state == "PAUSED" else category,
         market=market, ticker=normalize_ticker(item.ticker), exchange=exchange, category=category,
         company_name=identity.company_name if verified else item.company_name,
         operating_status=status, onboarding_state=state, active=item.active, production_eligible=item.production_eligible,
@@ -186,7 +204,7 @@ def _candidate(ticker, research, historical, identity, operating_ready):
     )
 
 
-def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=100, ticker=None):
+def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=100, ticker=None, regular_roots=None):
     requested_ticker=ticker.upper() if ticker else None
     now = datetime.now(timezone.utc).isoformat
     sources = {}
@@ -206,10 +224,14 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
     candidates = set(research) | set(historical)
     operating = {}
     identities = {}
+    theses, watches = {}, {}
+    observed = datetime.now(timezone.utc)
     try:
         if database is None:
             raise SchemaStartupDenied("inventory_database_not_configured")
-        watchlist, identities = read_operating_inventory(database, candidates)
+        options = {"theses": theses} if regular_roots and view not in ("RESEARCH_READY", "WATCH_CANDIDATES") else {}
+        watchlist, identities = read_operating_inventory(database, candidates, **options)
+        watches = {normalize_ticker(item.ticker): item for item in watchlist}
         operating = {normalize_ticker(item.ticker): _operating_row(item, identities.get(normalize_ticker(item.ticker)))
                      for item in watchlist}
         sources["operating_db"] = dict(status="READY", observed_at=now(), access="READ_ONLY")
@@ -244,6 +266,10 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
     active = [item for item in by_market if item["category"] == "ACTIVE"]
     active_production_eligible = sum(bool(item["production_eligible"]) for item in active)
     counts = dict(
+        active_by_market={country: sum(item["market"] == country for item in active)
+                          for country in ("KR", "US") if market in ("ALL", country)} if operating_ready else None,
+        operating_paused=sum(item["membership_status"] == "PAUSED" for item in operating.values()
+                             if market in ("ALL", item["market"])) if operating_ready else None,
         operating_active=len(active) if operating_ready else None,
         operating_active_production_eligible=active_production_eligible if operating_ready else None,
         operating_active_not_production_eligible=(len(active) - active_production_eligible) if operating_ready else None,
@@ -259,10 +285,25 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
     status = "READY" if all(source["status"] == "READY" for source in sources.values()) else "PARTIAL"
     if not operating_ready and not matched:
         status = "OPERATING_DB_UNAVAILABLE"
+    view_status = status
+    if view in ("ACTIVE", "INACTIVE", "PENDING"):
+        view_status = sources["operating_db"]["status"]
+    elif view in ("RESEARCH_READY", "WATCH_CANDIDATES") and operating_ready:
+        owner = "accepted_research_catalog" if view == "RESEARCH_READY" else "historical_shortlist"
+        view_status = sources[owner]["status"]
+        if view == "WATCH_CANDIDATES" and sources["accepted_research_catalog"]["status"] != "READY":
+            view_status = "PARTIAL" if view_status == "READY" else view_status
+    regular = attach_regular(matched[:limit], regular_roots, watches, identities, theses, observed)
+    counts["returned_active_regular_status"] = dict(Counter(
+        item.get("regular", {}).get("selected_status", "UNCONFIRMED")
+        for item in matched[:limit] if item["category"] == "ACTIVE"
+    )) if operating_ready else None
     return dict(
+        view_status=view_status, truncated=len(matched) > limit, regular_by_market=regular,
+        production_readiness_scope="STORED_ONBOARDING_DIAGNOSTIC_ONLY",
         status=status, queried_at=now(), sources=sources, market=market, view=view, limit=limit,
         counts=counts, items=matched[:limit], NO_SEND=True,
-        scope_note="Active membership and recorded production eligibility are reported separately. "
+        scope_note="Use view_status for membership. Legacy eligibility is not a regular outcome. "
                    "The shortlist is historical. Any exact new ticker may be submitted for research preparation. "
                    "A new registration uses an accepted common research result; a verified prior membership may resume.",
     )

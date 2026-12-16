@@ -55,7 +55,7 @@ def file_metadata(path):
     return result
 
 
-def readonly_connection(url, journal=None, *, read_tables=()):
+def readonly_connection(url, journal=None, *, read_tables=(), read_columns=()):
     path = sqlite_path(url)
     files = file_metadata(path)
     # SQLite mode=ro may still update WAL shared-memory read marks.
@@ -78,7 +78,7 @@ def readonly_connection(url, journal=None, *, read_tables=()):
             action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION)
             or action == sqlite3.SQLITE_READ and (
                 one in ("sqlite_master", "sqlite_schema", "sqlite_temp_master")
-                or database == "main" and one in read_tables
+                or database == "main" and (one in read_tables or (one, two) in read_columns)
             )
             or action == sqlite3.SQLITE_FUNCTION and two in ("like", "lower", "length")
             or action == sqlite3.SQLITE_PRAGMA and (

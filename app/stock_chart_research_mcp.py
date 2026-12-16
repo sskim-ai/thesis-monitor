@@ -231,7 +231,8 @@ LIST_JOBS_TOOL = _tool(
 
 INVENTORY = "list_monitoring_inventory"
 INVENTORY_TOOL = _tool(
-    INVENTORY, "List current monitoring status and stored research or historical candidates without registration. NO_SEND.",
+    INVENTORY, "List monitoring membership, verified regular results and separate research/candidates. "
+    "Use view_status for the requested list. production_eligible is a legacy diagnostic. NO_SEND.",
     {
         "market": {"enum": ["ALL", "KR", "US"], "default": "ALL"},
         "view": {"enum": ["ALL", "ACTIVE", "PENDING", "INACTIVE", "RESEARCH_READY", "WATCH_CANDIDATES"], "default": "ALL"},
@@ -354,7 +355,7 @@ def _ticker_research(directory, arguments, catalog, archive, archive_sha):
 def create_server(directory: Path, *, archive: Path | None = None, archive_sha: str | None = None,
                   research_catalog: dict | None = None, enable_ticker_research: bool = False,
                   jobs: ResearchJobs | None = None, inventory_database: Path | None = None,
-                  authenticated_research_ingress: bool = False):
+                  regular_roots: dict | None = None, authenticated_research_ingress: bool = False):
     if not directory.is_absolute():
         raise ValueError("absolute_private_research_directory_required")
     directory = plain_path(directory)
@@ -404,7 +405,8 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
             if params.name == LIST_JOBS:
                 return _reply(await asyncio.to_thread(jobs.list_for_subject, arguments))
             if params.name == INVENTORY:
-                return _reply(await asyncio.to_thread(monitoring_inventory, current_catalog(), inventory_database, **arguments))
+                return _reply(await asyncio.to_thread(monitoring_inventory, current_catalog(), inventory_database,
+                                                      regular_roots=regular_roots, **arguments))
             if params.name == PREPARE_TICKER:
                 return _reply(await asyncio.to_thread(_ticker_research, directory, arguments,
                                                       current_catalog(), archive, archive_sha))
@@ -470,7 +472,7 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
                        "For a large Stock Export, relay each verified transport envelope to accept_stock_chart_technical_chunk; "
                        "a partial transfer is not an accepted receipt. "
                        "Explicit monitoring changes are queued for the existing authorized Consumer; the MCP never writes the operating database. "
-                       "No current prices or investment decisions."
+                       "Inventory reports stored regular outcomes only. No live price lookup or new decisions."
                        if jobs else "references and prepare research inputs only. No current prices, investment decisions, "
                                     "database or monitoring operations.")),
     )
@@ -503,9 +505,15 @@ def main():
     parser.add_argument("--authenticated-research-ingress", action="store_true",
                         help="Enable only behind the approved account-bound transport")
     parser.add_argument("--inventory-database", type=Path)
+    for market in ("kr", "us"):
+        parser.add_argument(f"--inventory-{market}-run-root", type=Path)
     args = parser.parse_args()
     if args.inventory_database is not None and not args.inventory_database.is_absolute():
         parser.error("absolute_inventory_database_required")
+    regular_roots = {m.upper(): path for m in ("kr", "us")
+                     if (path := getattr(args, f"inventory_{m}_run_root")) is not None}
+    if any(not path.is_absolute() or ".." in path.parts for path in regular_roots.values()):
+        parser.error("absolute_inventory_run_root_required")
     sys.addaudithook(_offline_only)
     try:
         catalog = None
@@ -528,7 +536,7 @@ def main():
         server = create_server(
             args.artifact_dir, archive=args.company_archive, archive_sha=args.company_archive_sha256,
             research_catalog=catalog, enable_ticker_research=args.enable_ticker_research_preview, jobs=jobs,
-            inventory_database=args.inventory_database,
+            inventory_database=args.inventory_database, regular_roots=regular_roots,
             authenticated_research_ingress=args.authenticated_research_ingress,
         )
     except (ValueError, OSError, TypeError):
