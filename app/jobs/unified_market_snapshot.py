@@ -872,7 +872,19 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
     except BaseException:
         locks.close()
         raise
-    with locks:
+    def publish_view():
+        # Never put the optional inventory reader on the critical path
+        # to the financial run or to the scheduled notification.
+        try:
+            from app.services.monitoring_regular_projection import publish
+            if not one_shot_tag or re.fullmatch(rf'{market}-[0-9]{{8}}-[a-z0-9]{{8}}', one_shot_tag):
+                publish(config.run_root, market, session)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning('monitoring_view_unavailable %s %s %s',
+                                                market, session, type(exc).__name__)
+
+    with ExitStack() as finished, locks:
         # Same durable intent/terminal conventions as the canonical cycle.
         # Any interrupted/failed attempt is consumed, not a retry invitation.
         if any((directory/name).exists() for name in ('intent.json', 'terminal.json', 'campaign.jsonl', 'STOP')):
@@ -952,29 +964,33 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
             _record_local_failure(directory, exc, config=config, session=session.isoformat())
             durable_json(directory/'terminal.json', dict(status='STOPPED_NO_SEND',
                 error_type=type(exc).__name__, normal_messages_sent=False), exclusive=True)
+            finished.callback(publish_view)
             raise
         durable_json(directory/'terminal.json', result, exclusive=True)
-    # Transmitting never owns the Source/model lease or mutates the analysis terminal.
-    from app.services.research_no_send_run import TERMINAL
-    if one_shot_tag is None and result.get('status') == TERMINAL and result.get('investor_report') is not None:
-        try:
-            notifier = scheduled_report_notifier(config, expected_fingerprint=fingerprint) if live_report else None
-            delivery = await _deliver_completed_local_report(directory, market=market, session=session.isoformat(),
-                                                            notifier=notifier)
-        except Exception as exc:
-            failure = dict(status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY', error_type=type(exc).__name__,
-                           normal_messages_sent=None if live_report else False)
-            durable_json(directory/'report-delivery-failure.json', failure, exclusive=True)
-            if live_report:
-                return dict(result, report_delivery=failure)
-        else:
-            if live_report:
-                return dict(result, report_delivery=dict(status='COMPLETE', normal_messages_sent=True,
-                                                        physical_count=delivery['physical_count']))
-    elif live_report:
-        return dict(result, report_delivery=dict(status='REPORT_DELIVERY_NOT_ELIGIBLE',
-                                                normal_messages_sent=False))
-    return result
+    try:
+        # Transmitting never owns the Source/model lease or mutates the analysis terminal.
+        from app.services.research_no_send_run import TERMINAL
+        if one_shot_tag is None and result.get('status') == TERMINAL and result.get('investor_report') is not None:
+            try:
+                notifier = scheduled_report_notifier(config, expected_fingerprint=fingerprint) if live_report else None
+                delivery = await _deliver_completed_local_report(directory, market=market, session=session.isoformat(),
+                                                                notifier=notifier)
+            except Exception as exc:
+                failure = dict(status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY', error_type=type(exc).__name__,
+                               normal_messages_sent=None if live_report else False)
+                durable_json(directory/'report-delivery-failure.json', failure, exclusive=True)
+                if live_report:
+                    return dict(result, report_delivery=failure)
+            else:
+                if live_report:
+                    return dict(result, report_delivery=dict(status='COMPLETE', normal_messages_sent=True,
+                                                            physical_count=delivery['physical_count']))
+        elif live_report:
+            return dict(result, report_delivery=dict(status='REPORT_DELIVERY_NOT_ELIGIBLE',
+                                                    normal_messages_sent=False))
+        return result
+    finally:
+        publish_view()
 
 
 class UnqualifiedAdapter:
