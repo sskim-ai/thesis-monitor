@@ -127,6 +127,36 @@ def logical_document_purpose(groups, filing, *, ambiguous=False):
     return False, None
 
 
+def _administrative_link(groups):
+    # Exhibit number and description may occupy separate anchors. Only
+    # unanimous, specific administrative captions can save an attachment slot.
+    labels = {' '.join(g['normalized_label'].split()) for g in groups}
+    titles = [t for t in labels if not re.fullmatch(r'(?:exhibit\s+)?99[.]\d+', t, re.I)]
+    if len(titles) == 1 and re.fullmatch(
+            r'Monthly Return for Equity Issuer on Movements in Securities|'
+            r'Announcement\s*[-–—:]\s*(?:Grant of Restricted Share Units'
+            r'(?: Pursuant to (?:the )?(?:20\d\d )?Share (?:Incentive )?Plan)?|Date of Board Meeting)',
+            titles[0], re.I):
+        return 'ADMINISTRATIVE_EXHIBIT_ONLY'
+
+
+def _quarter_link(label, filing, child):
+    # A filing-date reportDate is not an accounting period. Require the
+    # dated quarter on the exact link and a matching latest statement end.
+    from datetime import datetime
+    if filing.get('reportDate') != filing['filingDate']:
+        return False
+    ends = re.findall(r'\bquarter ended\s+([A-Za-z]+ \d{1,2}, 20\d\d)\b', label, re.I)
+    if len(ends) != 1:
+        return False
+    try:
+        end = datetime.strptime(ends[0], '%B %d, %Y').date()
+    except ValueError:
+        return False
+    quarters = [p['end'] for p in child['economic_periods'] if p['role'] == 'single-quarter']
+    return bool(quarters and end.isoformat() == max(quarters) and end.isoformat() < filing['filingDate'])
+
+
 def document_slot_plan(index, primary_text, plan, filing):
     from app.services.bounded_financial_acquisition import (
         sec_base,
@@ -180,6 +210,10 @@ def document_slot_plan(index, primary_text, plan, filing):
         ambiguous = any(a["ambiguous"] for a in inventory["anchors"]
                         if a["target"] and a["target"]["document_identity"] == identity)
         nonfinancial, purpose_denial = logical_document_purpose(groups, filing, ambiguous=ambiguous)
+        if plan.get('interim_discovery') and filing['form'].split('/')[0] == '6-K' and not ambiguous:
+            nonfinancial = _administrative_link(groups)
+            if nonfinancial:
+                purpose_denial = None
         candidate = identity != primary and discovered and cls not in AUXILIARY and not nonfinancial
         rows.append(
             dict(
@@ -197,6 +231,7 @@ def document_slot_plan(index, primary_text, plan, filing):
                 if identity == primary
                 else "AUXILIARY_NOT_REQUIRED_BY_EXACT_PARSER"
                 if cls in AUXILIARY
+                else "ADMINISTRATIVE_CAPTION_NO_FETCH" if nonfinancial == "ADMINISTRATIVE_EXHIBIT_ONLY"
                 else "OFFICIAL_ANNUAL_EXHIBIT_DESCRIPTION_NON_FINANCIAL_NO_FETCH"
                 if nonfinancial
                 else "OUTSIDE_FROZEN_LINK_DISCOVERY_RULE"
@@ -458,7 +493,8 @@ def build_graph(*, documents, source_documents, indexes, plan):
                 or re.search(r"(?i)unrelated|not\s+(?:part|included)|historical\s+only", label)
             ):
                 continue
-            if filing.get("reportDate") not in {p["end"] for p in child["economic_periods"]}:
+            if (filing.get("reportDate") not in {p["end"] for p in child["economic_periods"]}
+                    and not (plan.get('interim_discovery') and _quarter_link(label, filing, child))):
                 continue
             proposed.append(
                 dict(

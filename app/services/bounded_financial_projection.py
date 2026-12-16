@@ -836,7 +836,9 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
             captured = {d['url'] for d in source_documents}
             uncaptured = [f for f in inventory['inspection_window']
                           if sec_base(plan, f) + f['primaryDocument'] not in captured]
-            if plan.get('fpi_candidate_contract'):
+            from app.services.sec_current_financial_candidates import DISCOVERY
+            if (plan.get('fpi_candidate_contract') or
+                    inventory.get('current_financial_plan', {}).get('contract') == DISCOVERY):
                 # Excluding a source from the fetch budget does not prove that
                 # it is nonfinancial or irrelevant to a newer-period claim.
                 uncaptured.extend(r['filing'] for r in inventory['current_financial_plan']['outside_bound']

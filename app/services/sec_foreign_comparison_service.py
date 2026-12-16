@@ -132,6 +132,10 @@ def period_from_headers(headers):
 
 
 def table_unit(text):
+    column = re.fullmatch(r"(RMB|CNY|US\$|USD|TWD|KRW)\s*[’']\s*000", text, re.I)
+    if column:
+        label = column[1].upper()
+        return {'RMB': 'CNY', 'US$': 'USD'}.get(label, label), 1000, text
     values = unit_candidates(text)
     return values[0] if values and len({v[:2] for v in values}) == 1 else (None, None, None)
 
@@ -155,8 +159,107 @@ def amount(text):
         return None
 
 
+def _column_semantic(label):
+    if label.lower() in {'operating loss', 'loss from operations'}:
+        return 'operating_income', 'statement_operating_income'
+    return semantic(label)
+
+
+def _signed_cell(row, ci):
+    cell = row[ci]
+    text = cell['text']
+    close = None
+    if text.startswith('(') and not text.endswith(')'):
+        if ci + 1 >= len(row) or not row[ci+1] or row[ci+1]['text'] != ')':
+            return None
+        close = row[ci+1]['cell_index']
+        text += ')'
+    if not re.fullmatch(r'(?:-?|[(])(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.]\d+)?[)]?', text):
+        return None
+    value = amount(text)
+    if value is None:
+        return None
+    return dict(value_text=text, raw_text=cell['text'], cell=cell['cell_index'], closing_cell=close)
+
+
+def _reported_rows(rows):
+    """Locate directly reported totals. Never synthesize a missing total."""
+    active = None
+    for ri, row in enumerate(rows):
+        if not row or not row[0]:
+            continue
+        label = row[0]['text']
+        populated = any(c and c['text'] and c['column_index'] > 0 for c in row)
+        if not label and not populated:
+            continue
+        if not populated and label.lower() in {'revenue', 'revenues', 'net sales'}:
+            active = (ri, [])
+            continue
+        if active and re.fullmatch(r'.+ (?:revenue|revenues|sales)', label, re.I) and not semantic(label)[0]:
+            active[1].append(ri)
+            continue
+        if active and not label and len(active[1]) >= 2:
+            yield ri, 'Revenue', active
+        elif populated and (semantic(label)[0] or label.lower() in {'operating loss','loss from operations'}):
+            yield ri, label, None
+        if populated or label:
+            active = None
+
+
+def _column_rows(rows, boundary):
+    """One unambiguous paired reporting currency. Ignore convenience translations."""
+    if (boundary['denial_reasons'] != ['statement_unit_ownership_unresolved']
+            or boundary.get('unit_header_dom_paths') or boundary['statement_basis'] != 'consolidated'):
+        return
+    headers = []
+    for row in rows:
+        if row and row[0] and (semantic(row[0]['text'])[0] or row[0]['text'].lower() == 'revenues'):
+            break
+        headers.append(row)
+    for ri, label, subtotal in _reported_rows(rows):
+        row = rows[ri]
+        columns = []
+        loss = label.lower() in {'operating loss', 'loss from operations'}
+        for ci, cell in enumerate(row):
+            if not ci or not cell or not cell['text'] or cell['column_index'] != ci or cell['text'] == ')':
+                continue
+            owners = [h[ci] for h in headers if ci < len(h) and h[ci] and h[ci]['text']]
+            texts = [c['text'] for c in owners]
+            if len(texts) != 3 or not re.fullmatch(r'(?:for the )?(?:three|3) months ended [A-Za-z]+ \d{1,2},?', texts[0], re.I):
+                continue
+            period = period_from_headers(texts)
+            currency, scale, unit = table_unit(texts[-1])
+            if period['period_scope'] != 'single-quarter' or not currency or not re.fullmatch('20[0-9]{2}', texts[1]):
+                continue
+            value = _signed_cell(row, ci)
+            if not value or (loss and amount(value['value_text']) >= 0):
+                continue
+            if subtotal:
+                start, components = subtotal
+                parts = []
+                for j in components:
+                    if ci >= len(rows[j]) or not rows[j][ci] or not (part := _signed_cell(rows[j], ci)):
+                        break
+                    parts.append(dict(part, row=j, label=rows[j][0]['text']))
+                if (len(parts) != len(components) or
+                        sum(amount(c['value_text']) for c in parts) != amount(value['value_text'])):
+                    continue
+                value['subtotal'] = dict(heading_row=start, heading=rows[start][0]['text'], components=parts)
+            owned = dict(boundary, status='PASS', denial_reasons=[], currency=currency, unit_scale=scale,
+                         unit_evidence=unit, method='explicit_column_unit', unit_cell=owners[-1]['cell_index'])
+            columns.append((ci, value, owners, period, owned))
+        pairs = {a['currency'] for _, _, _, p, a in columns for _, _, _, q, b in columns
+                 if a['currency'] == b['currency'] and a['unit_scale'] == b['unit_scale']
+                 and p['period_end'][4:] == q['period_end'][4:]
+                 and int(p['period_end'][:4]) == int(q['period_end'][:4])+1}
+        if len(pairs) == 1:
+            for ci, value, owners, period, owned in columns:
+                if owned['currency'] in pairs:
+                    yield ri, ci, label, value, owners, period, owned
+
+
 def extract_occurrences(html, *, issuer_cik, accession, document_type, filing_date, source_url, payload_sha256,
-                        quarter_period_policy=None):
+                        quarter_period_policy=None, column_units=False):
     quarter_document = None
     if quarter_period_policy is not None:
         from app.services.sec_reported_quarter_period import POLICY, QuarterDocument
@@ -169,14 +272,39 @@ def extract_occurrences(html, *, issuer_cik, accession, document_type, filing_da
     boundaries = statement_boundaries(html)
     evidence_class = document_evidence_class(html)
     result = []
+    def emit(source_cell, field, meaning, ownership, period):
+        reported = amount(source_cell["value_text"])
+        basis = ownership["statement_basis"]
+        currency, scale, unit = (ownership[k] for k in ("currency", "unit_scale", "unit_evidence"))
+        occurrence = dict(contract=CONTRACT, provider=PROVIDER, issuer_cik=str(issuer_cik).zfill(10),
+            accession=accession, document_type=document_type, filing_date=filing_date,
+            source_url=source_url, field=field, semantic=meaning, statement_basis=basis,
+            basis_evidence=ownership["caption"], statement_boundary=ownership, currency=currency,
+            unit_scale=scale, unit_evidence=unit, reported_value=float(reported),
+            value=float(reported * scale) if scale else None,
+            source_payload_sha256=payload_sha256, source_cell=source_cell,
+            source_row_identity=sha(dict(payload=payload_sha256, cell=source_cell)),
+            parse_method=PARSE_METHOD, **period)
+        if evidence_class:
+            occurrence['document_evidence_class'] = dict(evidence_class, source_url=source_url,
+                                                        source_payload_sha256=payload_sha256)
+        occurrence["occurrence_id"] = sha(occurrence)
+        result.append(occurrence)
+
     for table in parser.tables:
         if table["nested"]:
             continue
         ownership = boundaries[table["index"]]
         if ownership["status"] != "PASS":
+            if column_units:
+                rows = grid(table)
+                for ri, ci, label, value, owners, period, owned in _column_rows(rows, ownership):
+                    field, meaning = _column_semantic(label)
+                    source_cell = dict(value, table=table["index"], row=ri, column=ci,
+                        html_id=rows[ri][ci]["html_id"], row_label=label,
+                        headers=[{k: c[k] for k in ("row_index", "column_index", "cell_index", "text")} for c in owners])
+                    emit(source_cell, field, meaning, owned, period)
             continue
-        basis = ownership["statement_basis"]
-        currency, scale, unit = (ownership[k] for k in ("currency", "unit_scale", "unit_evidence"))
         rows = grid(table)
         headers = []
         for ri, row in enumerate(rows):
@@ -211,20 +339,7 @@ def extract_occurrences(html, *, issuer_cik, accession, document_type, filing_da
                 source_cell = dict(table=table["index"], row=ri, cell=cell["cell_index"], column=ci,
                                    html_id=cell["html_id"], row_label=label["text"], value_text=cell["text"],
                                    headers=[{k: c[k] for k in ("row_index", "column_index", "cell_index", "text")} for c in owners])
-                occurrence = dict(contract=CONTRACT, provider=PROVIDER, issuer_cik=str(issuer_cik).zfill(10),
-                    accession=accession, document_type=document_type, filing_date=filing_date,
-                    source_url=source_url, field=field, semantic=meaning, statement_basis=basis,
-                    basis_evidence=ownership["caption"], statement_boundary=ownership, currency=currency,
-                    unit_scale=scale, unit_evidence=unit, reported_value=float(reported),
-                    value=float(reported * scale) if scale else None,
-                    source_payload_sha256=payload_sha256, source_cell=source_cell,
-                    source_row_identity=sha(dict(payload=payload_sha256, cell=source_cell)),
-                    parse_method=PARSE_METHOD, **period)
-                if evidence_class:
-                    occurrence['document_evidence_class'] = dict(evidence_class, source_url=source_url,
-                                                                source_payload_sha256=payload_sha256)
-                occurrence["occurrence_id"] = sha(occurrence)
-                result.append(occurrence)
+                emit(source_cell, field, meaning, ownership, period)
     return list({o["occurrence_id"]: o for o in result}.values())
 
 
@@ -239,8 +354,17 @@ def occurrence_errors(o, cutoff, *, source_documents=None):
         errors.append("foreign_occurrence_identity_mismatch")
     try:
         cell, payload = o["source_cell"], o["source_payload_sha256"]
+        column = o["statement_boundary"].get("method") == "explicit_column_unit"
+        if column:
+            subtotal = cell.get('subtotal')
+            if (not cell['headers'] or cell['headers'][-1]['text'] != o['unit_evidence']
+                    or cell['headers'][-1]['cell_index'] != o["statement_boundary"]["unit_cell"]
+                    or cell['raw_text'] + (')' if cell['closing_cell'] is not None else '') != cell['value_text']
+                    or (subtotal and (len(subtotal['components']) < 2 or
+                        sum(amount(c['value_text']) for c in subtotal['components']) != amount(cell['value_text'])))):
+                errors.append("foreign_column_proof_invalid")
         if (not re.fullmatch(r"[a-f0-9]{64}", payload) or o["source_row_identity"] != sha(dict(payload=payload, cell=cell))
-                or semantic(cell["row_label"]) != (o["field"], o["semantic"])):
+                or (_column_semantic if column else semantic)(cell["row_label"]) != (o["field"], o["semantic"])):
             errors.append("foreign_cell_identity_mismatch")
         period = period_from_headers(list(dict.fromkeys(c["text"] for c in cell["headers"])))
         if o.get('period_source_proof') or o.get('period_resolution_method') == 'source_bound_calendar_quarter_derivation_v1':
@@ -492,7 +616,8 @@ def current_projection(occurrence_list, *, required_role='single-quarter', inlin
 
 
 def parse_document(html, *, issuer_cik, accession, document_type, filing_date, source_url, raw_payload,
-                   quarter_period_policy=None):
+                   quarter_period_policy=None, column_units=False):
     return extract_occurrences(html, issuer_cik=issuer_cik, accession=accession,
         document_type=document_type, filing_date=filing_date, source_url=source_url,
-        payload_sha256=sha256(raw_payload).hexdigest(), quarter_period_policy=quarter_period_policy)
+        payload_sha256=sha256(raw_payload).hexdigest(), quarter_period_policy=quarter_period_policy,
+        column_units=column_units)

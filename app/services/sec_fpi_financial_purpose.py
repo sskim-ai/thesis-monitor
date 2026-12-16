@@ -35,7 +35,7 @@ def classify_document(raw, *, url, filing, plan, context_documents=(), quarter_p
     occurrences = parse_document(html, issuer_cik=plan['issuer'],
         accession=filing['accessionNumber'], document_type=filing['form'],
         filing_date=filing['filingDate'], source_url=identity, raw_payload=raw,
-        quarter_period_policy=quarter_period_policy)
+        quarter_period_policy=quarter_period_policy, column_units=bool(plan.get('interim_discovery')))
     from app.services.sec_reported_quarter_period import source_record
     sources = source_record(raw, issuer_cik=plan['issuer'], accession=filing['accessionNumber'],
         document_type=filing['form'], filing_date=filing['filingDate'], source_url=identity) if quarter_period_policy else None
@@ -60,6 +60,7 @@ def classify_document(raw, *, url, filing, plan, context_documents=(), quarter_p
                             r'|(?:consolidated|separate).*?statements? of|earnings release', text)):
         # These labels are diagnostics, never an affirmative financial authority.
         for state, pattern in (
+            ('CORPORATE_EVENT_NONFINANCIAL', r'(?i)announcement\s*[-–—:]\s*date of board meeting\s+signatures' if plan.get('interim_discovery') else '(?!)'),
             ('RUMOR_OR_DISCLOSURE_RESPONSE', r'(?i)response to (?:a |the )?(?:disclosure |media )?(?:inquiry|rumou?r)|(?:clarification|disclosure) (?:of|regarding) (?:a |the )?rumou?r'),
             ('DIVIDEND_OR_CAPITAL_RETURN', r'(?i)dividend(?: per share| adjustment| distribution| payment)|cash dividend'),
             ('GOVERNANCE_OR_COMPENSATION', r'(?i)restricted share|share (?:award|incentive) (?:plan|scheme)|compensation|share option|equity incentive|monthly return.*(?:equity issuer|securities)|changes in (?:the )?shareholdings of'),
