@@ -68,7 +68,7 @@ def _identity(context):
                 auth_sha256=digest(auth.model_dump(mode="json")), render_context_sha256=context.descriptor_sha256)
 
 
-def prepare_supplement(opening, market, window, base, run_root, *, now=None):
+def prepare_supplement(opening, market, window, base, run_root, *, now=None, current_subjects=None):
     """Recover and verify optional inputs before taking model capacity; freeze M and order."""
     from app.services.stock_render_context import load_saved_render_context
 
@@ -83,6 +83,8 @@ def prepare_supplement(opening, market, window, base, run_root, *, now=None):
     integrated = base.terminal['child_binding'].get('analysis_topology', LEGACY) == INTEGRATED
     plan.recovery = recovery_eligibility(base, window, now=now)
     for ticker, row in plan.recovery['subjects'].items():
+        if current_subjects is not None and ticker not in current_subjects:
+            continue
         if integrated:
             plan.statuses[ticker] = INTEGRATED_CONTINUATION_UNAVAILABLE
         elif row['earliest_missing_stage'] != 'B2':
@@ -95,7 +97,8 @@ def prepare_supplement(opening, market, window, base, run_root, *, now=None):
     if integrated:
         return plan  # A derived B2 view never enters the saved B2 executor.
     limited = set(base.terminal["child_binding"].get("limitation_subjects", ()))
-    tickers = [t for t in base.subjects if t not in limited and base.omitted.get(t, {}).get("status") == "B2_UNISSUED_TIMEOUT"]
+    tickers = [t for t in base.subjects if t not in limited and base.omitted.get(t, {}).get("status") == "B2_UNISSUED_TIMEOUT"
+               and (current_subjects is None or t in current_subjects)]
     if not tickers:
         return plan
     path = plain_path(opening / "supplement-plan.json")

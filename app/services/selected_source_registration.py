@@ -27,8 +27,8 @@ def database_target(settings, *, runtime_directory):
     return path.absolute(), stat.st_dev, stat.st_ino
 
 
-def current_monitoring_subjects(database, *, device, inode, market):
-    """Read only current ACTIVE monitoring candidates; original capture decides eligibility."""
+def current_monitoring_subjects(database, *, device, inode, market, regular_day=None, opening=False, base_cutoff=None):
+    """Read ACTIVE membership; a regular freeze also excludes future eligible cycles."""
     import sqlite3
     import time
     from app.services.market_session import market_scope_for_security
@@ -48,15 +48,35 @@ def current_monitoring_subjects(database, *, device, inode, market):
         connection.set_progress_handler(lambda: int(time.monotonic()>deadline),1000)
         connection.execute('PRAGMA query_only=ON')
         boundary.boot = False
+        # Inventory needs only membership. The day filter is a regular-run
+        # concern. Opening also needs two local timestamps, never thesis text.
+        extra = ",w.first_eligible_session" if regular_day is not None else ",NULL"
+        if opening:
+            extra += (",w.activated_at,(SELECT t.created_at FROM investmentthesis t "
+                      "WHERE t.ticker=w.ticker AND t.status='active' ORDER BY t.version DESC LIMIT 1)")
         rows = connection.execute(
-            "SELECT w.ticker,w.exchange,s.exchange FROM watchlistitem w "
+            "SELECT w.ticker,w.exchange,s.exchange" + extra + " FROM watchlistitem w "
             "LEFT JOIN securitymaster s ON s.ticker=w.ticker "
             "WHERE w.active=1 AND w.monitoring_requested=1 AND w.onboarding_state='ACTIVE' "
             "ORDER BY w.ticker").fetchall()
-        subjects = tuple(t for t,exchange,security_exchange in rows
-            if market_scope_for_security(t,exchange or security_exchange)==market)
+        scoped = [row for row in rows if market_scope_for_security(row[0],row[1] or row[2])==market
+                  and (regular_day is None or row[3] is None or row[3]<=regular_day.isoformat())]
+        subjects = tuple(row[0] for row in scoped)
         if len(subjects)!=len(set(subjects)) or len(subjects)>100:
             raise ValueError('selected_current_roster_duplicate_or_existing_capacity_limit')
+        if opening:
+            from datetime import datetime, timezone
+            def covered(value):
+                if not value or base_cutoff is None or base_cutoff.utcoffset() is None:
+                    return False
+                try:
+                    stamp=datetime.fromisoformat(value)
+                    return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc) <= base_cutoff
+                except (ValueError, TypeError):
+                    return False
+            # Reactivation or a new thesis invalidates the previous stock
+            # decision, even if today's ticker set is exactly the same.
+            return subjects, tuple(row[0] for row in scoped if not all(map(covered,row[4:])))
         return subjects
     finally:
         connection.close()

@@ -55,9 +55,9 @@ _COVERAGE_GAPS = {'NEWS_RESULTS_CAPPED': '검색 결과 상한 도달',
                   'NEWS_NO_IN_WINDOW_RESULT_UNVERIFIED': '조회 기간 내 기사 확인 범위 미확정'}
 
 
-def _display_rows(base, effective, roster):
+def _display_rows(base, effective, roster, *, monitoring_roster_status=None):
     rows = tuple(effective.rows if effective else base.rows)
-    if not roster:
+    if not roster and monitoring_roster_status is None:
         return rows, 'BASE_COHORT_ONLY'
     saved = {row['ticker']: row for row in rows}
     # Only the separately verified lookup roster supplies the current universe.
@@ -68,9 +68,9 @@ def _display_rows(base, effective, roster):
         if ticker in seen:
             raise ValueError('preopen_duplicate_lookup_subject')
         seen.add(ticker)
-        row = saved.get(ticker)
+        row = None if lookup.get("awaiting_new_base") else saved.get(ticker)
         result.append(row if row is not None else dict(ticker=ticker, status='NO_BASE_ANALYSIS'))
-    return tuple(result), 'VERIFIED_LOOKUP_ROSTER'
+    return tuple(result), monitoring_roster_status or 'VERIFIED_LOOKUP_ROSTER'
 
 
 def _accepted_sections(row, detail, *, modern=False):
@@ -286,7 +286,7 @@ def _collection_lines(sources, *, modern=False):
 
 
 def render_compact_briefing(market, window, base, sources, generated_at, *, effective=None, roster=(),
-                           presentation_version=PRESENTATION, display_revision=None):
+                           presentation_version=PRESENTATION, display_revision=None, monitoring_roster_status=None):
     from app.services.preopen_briefing import (
         _event_line, _news_coverage_line, _price_line, _quote_from_capture, _stock_coverage,
         _summary_changes, _supplement_line,
@@ -298,9 +298,10 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         raise ValueError('preopen_display_revision')
     investor_clarity = display_revision == DISPLAY_REVISION
     clarify = presentation_version in {'PREOPEN_COMPACT_V2', 'PREOPEN_COMPACT_V3'}
-    rows, universe = _display_rows(base, effective, roster)
+    rows, universe = _display_rows(base, effective, roster, monitoring_roster_status=monitoring_roster_status)
     labels = opening_stock_labels(market, rows, roster)
-    original_base = {message['message_id']: message for message in base.messages}
+    unbased = {r["ticker"] for r in roster if r.get("awaiting_new_base")}
+    original_base = {message['message_id']: message for message in base.messages if message["message_id"] not in unbased}
     originals = {message['message_id']: message for message in (effective.messages if effective else base.messages)}
     supplements = effective.supplements if effective else {}
     market_id, summary_id = 'MARKET_' + market.upper(), 'SUMMARY_' + market.upper()
@@ -316,6 +317,8 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     selected_label = _BASE_LABELS.get(selected_kind, '저장 본 분석')
     if not base.is_current and base.session is not None:
         selected_label += ' · 이전 기준 참고'
+    for ticker in unbased:
+        originals.pop(ticker, None)
     for row in rows:
         ticker = row['ticker']
         events = sorted(sources['events'].get(ticker, ()), key=lambda event: (
@@ -348,12 +351,14 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
             report_rows[ticker] = deepcopy(row)
         supplement = _supplement_line(supplements[ticker], base, zone, clock_name) if ticker in supplements else None
         accepted = _accepted_sections(row, originals.get(ticker), modern=modern)
-        context = _accepted_context(row, originals.get(summary_id)) if modern else {}
+        context = _accepted_context(row, originals.get(summary_id)) if modern and ticker not in unbased else {}
         holder_reason = context.get('holder_reason') or accepted.get('holder')
         summary_stocks.append(OpeningSummaryStock(row, result, price_line, synthetic, supplement,
                                                  holder_reason, context.get('economic_reason')))
         heading = [f'[{country} 장전 종목] {labels.get(ticker, ticker)} · {window.opening_session}',
                    f'기준본 {base.session or "미확보"} · {selected_label}']
+        if ticker in unbased:
+            heading.append('모니터링 등록·재개 또는 논지 변경 이후 첫 정규 분석 대기')
         if row.get('status') != 'COMPLETE':
             heading.append('본 분석 상태 · ' + _omission(row.get('status', 'NO_BASE_ANALYSIS'), modern=modern))
         else:
@@ -406,8 +411,11 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
               + (' · ' + _STATUS_LABELS.get(selected_status, selected_status) if selected_status else '')]
     if base.cutoff:
         header.append(f'본 분석 자료 기준 {base.cutoff.astimezone(zone):%Y-%m-%d %H:%M} {clock_name}')
-    header.append(f'종목 범위 {len(rows)}개 · ' + ('검증된 종목 명단' if universe == 'VERIFIED_LOOKUP_ROSTER'
-                                                else '기준본 명단 참고 · 현재 조회 명단 미확인'))
+    header.append(f'종목 범위 {len(rows)}개 · ' + ({
+        'CURRENT_OPERATING_ROSTER': '현재 활성 모니터링 명단',
+        'OPERATING_ROSTER_UNAVAILABLE': '운영 명단 미확인 · 시장 관측만',
+        'VERIFIED_LOOKUP_ROSTER': '검증된 종목 명단',
+    }.get(universe, '기준본 명단 참고 · 현재 조회 명단 미확인')))
     report_opening_market = {} if modern else None
     market_lines = market_environment_lines(market, window, base, sources, compact=True, as_of=cutoff,
         modern=modern, report_capture=report_opening_market)

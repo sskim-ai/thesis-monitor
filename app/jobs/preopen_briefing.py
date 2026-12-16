@@ -185,7 +185,24 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                            retained_kis_opening=None):
     prepared_at = clock()
     base = read_preopen_base(run_roots[market], market, window.base_session, as_of=prepared_at)
-    roster = base.query_rows()
+    from app.services.preopen_roster import current_membership_rows
+    current_subjects = None
+    membership_status = "RETAINED_BASE_ONLY"
+    unbased = ()
+    if collect and configuration is not None and (
+            getattr(configuration,"all_stage_timeout_retry",False) or getattr(configuration,"mode",None)==LIVE_REPORT_SEND):
+        from app.jobs.unified_market_snapshot import _local_monitoring_subjects
+        import sqlite3
+        try:
+            current_subjects, unbased = _local_monitoring_subjects(configuration, opening=True, base_cutoff=base.cutoff)
+            membership_status = "CURRENT_OPERATING_ROSTER"
+        except (OSError, ValueError, sqlite3.Error, AttributeError, TypeError):
+            # Keep useful market observations, but do not publish an old list
+            # as today's active membership when the read-only DB is unavailable.
+            current_subjects = ()
+            membership_status = "OPERATING_ROSTER_UNAVAILABLE"
+    reusable = None if current_subjects is None else tuple(t for t in current_subjects if t not in unbased)
+    roster, display_roster = current_membership_rows(base, current_subjects, unbased=unbased)
     source_execution = dict(contract='PREOPEN_SOURCE_EXECUTION_V1',
         collection_requested=bool(collect), prepared_at=prepared_at.isoformat(),
         lease_status='NOT_REQUESTED', collector_mode='RETAINED_ONLY',
@@ -207,7 +224,8 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             supplement_status = 'CODE_PIN_UNAVAILABLE'
         else:
             try:
-                plan = prepare_supplement(opening, market, window, base, run_roots[market], now=clock())
+                plan = prepare_supplement(opening, market, window, base, run_roots[market], now=clock(),
+                    **({"current_subjects":reusable} if reusable is not None else {}))
             except (OSError, ValueError):
                 supplement_status = 'BASE_RENDER_INPUT_UNAVAILABLE'
         if supplement_status:
@@ -290,8 +308,16 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
         attach_retained_kis_opening(sources, roster, retained_kis_opening, opening / 'source',
             session=window.opening_session, start=window.collection_start,
             cutoff=min(window.collection_end, generated_at))
+    if current_subjects is not None:
+        supplements = {t:r for t,r in supplements.items() if t in reusable}
+        # Retained provider observations cannot re-introduce removed subjects.
+        for key in ("events", "quotes"):
+            if isinstance(sources.get(key), dict):
+                sources[key] = {t:r for t,r in sources[key].items() if t in reusable}
+        sources["coverage"] = [r for r in sources["coverage"] if r.get("topic") == "market" or not r.get("ticker") or r["ticker"] in reusable]
     view = effective_view(market, base, supplements)
-    messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=roster,
+    messages = render_briefing(market, window, base, sources, generated_at, effective=view, roster=display_roster,
+                              monitoring_roster_status=membership_status if current_subjects is not None else None,
                               presentation_version=PREOPEN_COMPACT_V3, display_revision=DISPLAY_REVISION)
     from app.services.investor_report import write_report_bundle
     from app.services.investor_report_integration import opening_report_context
@@ -299,7 +325,8 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
 
     messages = render_preopen_messages([dict(message, NO_SEND=True) for message in messages])
     investor_report = write_report_bundle(opening / 'investor-report', messages,
-        report_context=opening_report_context(market, window, base, sources, generated_at, view))
+        report_context=opening_report_context(market, window, base, sources, generated_at, view,
+            current_monitoring_subjects=current_subjects, unbased=unbased))
     return await freeze_opening(
         opening=opening, **delivery_scope, messages=messages,
         metadata=dict(
@@ -314,6 +341,9 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
             lookup_roster_source=getattr(base, 'lookup_source', None),
             base_source_generation_id=base.source_generation_id, base_code_commit=base.code_commit,
             subjects=list(base.subjects),
+            monitoring_roster_status=membership_status,
+            awaiting_new_base=list(unbased),
+            current_monitoring_subjects=list(current_subjects) if current_subjects is not None else None,
             base_messages_sha256=base.messages_sha256,
             base_cutoff=base.cutoff.isoformat() if base.cutoff else None,
             base_completed_at=base.completed_at.isoformat() if base.completed_at else None,

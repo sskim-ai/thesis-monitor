@@ -174,14 +174,19 @@ def preserved_report_context(record, reader, *, regular_run_root=None):
     return result
 
 
-def opening_report_context(market, window, base, sources, generated_at, effective):
+def opening_report_context(market, window, base, sources, generated_at, effective, *, current_monitoring_subjects=None, unbased=()):
     """Keep opening observations separate from the reused regular decisions."""
     return dict(kind='preopen', market=market, generation=base.generation_id,
         completed=base.session.isoformat() if base.session else None,
         opening_session=window.opening_session.isoformat(),
         cutoff=min(window.collection_end, generated_at).isoformat(),
         generated_at=generated_at.isoformat(), base_status=base.status,
-        regular_messages=deepcopy(list(effective.messages)),
+        regular_messages=deepcopy([m for m in effective.messages
+            if current_monitoring_subjects is None or (m["message_id"] in current_monitoring_subjects and m["message_id"] not in unbased)
+            or m["message_id"].startswith(("MARKET_", "SUMMARY_"))]),
+        **({"current_monitoring_subjects":list(current_monitoring_subjects),
+            "monitoring_cohort_changed":bool(unbased) or set(current_monitoring_subjects) != set(base.subjects)}
+           if current_monitoring_subjects is not None else {}),
         opening_sources={'coverage': deepcopy(sources.get('coverage', []))})
 
 

@@ -37,6 +37,7 @@ class OnboardingState(StrEnum):
     ACTIVE = "ACTIVE"
     ONBOARDING_FAILED = "ONBOARDING_FAILED"
     INACTIVE = "INACTIVE"
+    PAUSED = "PAUSED"
 
 
 class OnboardingRequirement(StrEnum):
@@ -231,7 +232,7 @@ def evaluate_identity_discovery(item: WatchlistItem, security: SecurityMaster | 
         raise ValueError('identity_discovery_aware_cutoff_required')
     denials = []
     market = market_scope_for_security(item.ticker, item.exchange)
-    if (not item.monitoring_requested or item.onboarding_state == OnboardingState.INACTIVE
+    if (not item.monitoring_requested or item.onboarding_state in {OnboardingState.INACTIVE, OnboardingState.PAUSED}
             or item.registration_requested_at is None
             or item.registration_requested_at.replace(
                 tzinfo=item.registration_requested_at.tzinfo or UTC) > cutoff):
@@ -266,7 +267,7 @@ def evaluate_source_intake(item: WatchlistItem, security: SecurityMaster | None,
     if cutoff.utcoffset() is None:
         raise ValueError('source_intake_aware_cutoff_required')
     denials = []
-    if not item.monitoring_requested or item.onboarding_state == OnboardingState.INACTIVE:
+    if not item.monitoring_requested or item.onboarding_state in {OnboardingState.INACTIVE, OnboardingState.PAUSED}:
         denials.append('source_intake_user_disabled')
     requested = item.registration_requested_at
     if requested is None or requested.replace(tzinfo=requested.tzinfo or UTC) > cutoff:
@@ -507,7 +508,7 @@ def begin_onboarding(
     renew_request = (
         not item.monitoring_requested
         or item.onboarding_state
-        in {OnboardingState.ACTIVE, OnboardingState.ONBOARDING_FAILED, OnboardingState.INACTIVE}
+        in {OnboardingState.ACTIVE, OnboardingState.ONBOARDING_FAILED, OnboardingState.INACTIVE, OnboardingState.PAUSED}
     )
     item.monitoring_requested = True
     item.active = False
@@ -710,6 +711,13 @@ def canonical_registration_eligibility(*, ticker, item, security, thesis, compan
                     and item.first_eligible_session is not None
                     and validate_initial_evidence(explicit, ticker=ticker,
                         thesis_version=thesis.version if thesis else 0)[0])
+            if not monitor_pass:
+                # A validated canonical research or existing active membership can
+                # establish SOURCE membership without fabricating a legacy decision.
+                from app.services.monitoring_membership import membership_valid
+                from app.services.production_source_context import POLICY
+                monitor_pass = membership_valid(item, security, thesis, company, cutoff=cutoff,
+                    policy=POLICY, intake=evaluate_source_intake)
             check('monitoring_eligible',monitor_pass,'MONITORING_EVIDENCE_NOT_ELIGIBLE')
         check('activation_present',item.activated_at is not None,'MISSING_ACTIVATION_TIME')
         check('activation_available',item.activated_at is None or available(item.activated_at),'ACTIVATED_AFTER_CUTOFF')

@@ -95,3 +95,18 @@ def query_rows(base):
         # Unavailable optional Source data only limits the affected lookup targets.
         pass
     return tuple(regular[t] for t in base.subjects)
+
+
+def current_membership_rows(base, current_subjects, *, unbased=()):
+    """Filter the verified lookup roster, and mark newly enrolled subjects for display only.
+    The original base (including its proof and message hashes) stays untouched.
+    """
+    lookups = base.query_rows()
+    if current_subjects is None:
+        return lookups, lookups
+    active = tuple(current_subjects)
+    if len(active) != len(set(active)):
+        raise ValueError("preopen_duplicate_current_membership")
+    existing = {r["ticker"]: r for r in lookups if r["ticker"] not in unbased}
+    return (tuple(existing[t] for t in active if t in existing),
+            tuple({"ticker":t,"awaiting_new_base":True} if t in unbased else existing.get(t, {"ticker": t}) for t in active))

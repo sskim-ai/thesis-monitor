@@ -368,3 +368,11 @@ def test_restored_armed_guard_uses_bound_positive_exit_observation(setup, monkey
     assert setup.calls == [first, *later] and "dispatch_stop" not in report
     assert rows[first]["status"] == "OUTCOME_UNKNOWN"
     assert report["rendered_completed"] == len(later)
+
+
+def test_monitoring_only_current_unchanged_members_reach_supplement(setup, tmp_path):
+    plan=supplement.prepare_supplement(setup.opening,"us",setup.window,setup.base,tmp_path,
+                                       current_subjects=("BETA","HEALTHY","NEWX"))
+    assert set(plan.contexts)=={"BETA"}
+    setup.complete(plan)
+    assert setup.calls==["BETA"]

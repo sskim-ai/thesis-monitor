@@ -881,7 +881,9 @@ def _stock_details(document: dict) -> str:
             axis_cells.append(f'<div class="axis"><label>{_e(_AXIS_LABELS[axis])}</label>{_pill(_axis(stock,axis),axis=axis)}</div>')
         action = _entry_text(stock)
         action_items = ''.join(f'<li>{_e(part.strip())}</li>' for part in action.split(' · ') if part.strip())
-        entry_label = "정규 판단 재사용 · 진입 행동" if document.get("kind") == "preopen" else "현재 진입 행동"
+        no_base = document.get("kind") == "preopen" and stock.get("status") == "NO_BASE_ANALYSIS"
+        entry_label = "첫 정규 분석 대기" if no_base else (
+            "정규 판단 재사용 · 진입 행동" if document.get("kind") == "preopen" else "현재 진입 행동")
         axis_cells.append(f'<div class="axis action"><label>{entry_label}</label>{_pill(_axis(stock,"entry"),axis="entry")}<ul class="report-actions">{action_items}</ul></div>')
         limits = _texts(stock.get("limitations"))
         limit_block = '<div class="report-limit"><ul>' + ''.join(f'<li>{_e(text)}</li>' for text in dict.fromkeys(limits)) + '</ul></div>' if limits else ''
@@ -901,7 +903,7 @@ def _stock_details(document: dict) -> str:
             f'<details class="stock" id="{_e(_anchor(ticker))}"><summary><div class="report-stock-summary"><div class="stock-title">{_e(name)}</div><span class="ticker">{_e(ticker)}</span>'
             f'<div class="pills">{_pill(_axis(stock,"entry"),axis="entry")}<span class="small">보유 {_e(_axis(stock,"holder"))}</span></div></div>'
             f'<div class="stock-price">{_e(_price_text(stock))}</div></summary><div class="inner">'
-            f'<div class="report-time">판단 기준 {_e(stock.get("decision_basis_session") or document.get("completed") or "미확보")}</div>'
+            f'<div class="report-time">판단 기준 {_e("미확보" if no_base else stock.get("decision_basis_session") or document.get("completed") or "미확보")}</div>'
             f'{_opening_card(stock) if document.get("kind") == "preopen" else ""}'
             f'<div class="report-axis-grid">{"".join(axis_cells)}</div>{limit_block}'
             f'<section class="report-section"><h3>가치평가 배수</h3>{_valuation(stock)}</section>'

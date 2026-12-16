@@ -650,7 +650,7 @@ def build_report_document(messages, *, report_context=None):
         # or silently add a formerly monitored stock from the regular parent.
         opening_ids = {m.get('message_id') for m in source_messages
                        if not _text(m.get('message_id')).startswith(('MARKET_', 'SUMMARY_'))}
-        if opening_ids:
+        if opening_ids or "current_monitoring_subjects" in context:
             message_rows = {t: m for t, m in message_rows.items() if t in opening_ids}
         for ticker, opening_message in opening_messages.items():
             opening_row = _mapping(opening_message.get('report_row'))
@@ -659,6 +659,9 @@ def build_report_document(messages, *, report_context=None):
     for ticker, message in message_rows.items():
         row = _mapping(message.get('summary_row') or message.get('report_row'))
         reasons = dict(_mapping(_mapping(regular.get('stocks')).get(ticker)) or _mapping(message.get('report_reasons')))
+        no_base = kind == 'preopen' and row.get('status') == 'NO_BASE_ANALYSIS'
+        if no_base:
+            reasons = {}
         detail = _mapping(message.get('report_detail'))
         for key in ('overall_reason', 'holder_reason', 'economic_reason', 'technical_reason'):
             if key not in reasons and detail.get(key):
@@ -696,10 +699,10 @@ def build_report_document(messages, *, report_context=None):
             'limitations': _stock_limitations(row, prices),
             'source_quality': _copy(row.get('source_quality')), 'economic_method': _copy(row.get('economic_method')),
             'plan_sha256': message.get('plan_sha256'), 'content_sha256': message.get('content_sha256'),
-            'decision_basis_session': preopen.get('close_session') or binding.get('completed'),
+            'decision_basis_session': None if no_base else preopen.get('close_session') or binding.get('completed'),
             'opening_observation': opening_price,
             'opening_assessment': opening_assessment,
-            'entry_basis_note': '기존 정규 판단 재사용' if kind == 'preopen' else '수락된 종목 판단',
+            'entry_basis_note': '첫 정규 분석 대기' if no_base else '기존 정규 판단 재사용' if kind == 'preopen' else '수락된 종목 판단',
             'original_text': message.get('text', ''),
         })
     # A summary can exist without every detailed message. Keep the absence clear
@@ -718,7 +721,8 @@ def build_report_document(messages, *, report_context=None):
         'generation': context.get('generation') or binding.get('generation') or market_message.get('generation_id'),
         'market_data': market_data, 'stocks': stocks, 'counts': counts,
         'original_messages': [{'message_id': m.get('message_id'), 'text': m.get('text', '')} for m in source_messages],
-        'regular_original_messages': [{'message_id': m.get('message_id'), 'text': m.get('text', '')} for m in regular_messages],
+        'regular_original_messages': [{'message_id': m.get('message_id'), 'text': m.get('text', '')} for m in regular_messages
+            if not context.get("monitoring_cohort_changed") or not _text(m.get("message_id")).startswith("SUMMARY_")],
         'opening_coverage': [{key: item[key] for key in ('ticker', 'topic', 'provider', 'status', 'reason') if key in item}
             for item in _rows(_mapping(context.get('opening_sources')).get('coverage'))
             if isinstance(item, Mapping)],

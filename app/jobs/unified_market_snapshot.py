@@ -434,7 +434,7 @@ def _local_model_cap(config, one_shot_tag, *, subjects=None):
     return 42 if config.market == 'us' else 18
 
 
-def _local_monitoring_subjects(config):
+def _local_monitoring_subjects(config, *, opening=False, base_cutoff=None):
     from app.config import Settings
     from app.services.production_source_configuration import ProductionSourceConfiguration
     from app.services.selected_source_registration import database_target, current_monitoring_subjects
@@ -444,7 +444,9 @@ def _local_monitoring_subjects(config):
     source_config = ProductionSourceConfiguration.model_validate_json(config.source_configuration.read())
     if str(target)!=source_config.database_path:
         raise ValueError('local_schedule_active_database_mismatch')
-    return current_monitoring_subjects(target,device=device,inode=inode,market=config.market)
+    return current_monitoring_subjects(target,device=device,inode=inode,market=config.market,
+        regular_day=None if opening else datetime.now(KST).date(),
+        opening=opening, base_cutoff=base_cutoff)
 
 
 async def _local_registered_cycle(config, directory, session, *, one_shot_tag=None, registered_subjects=None, effective_deadline=None):
