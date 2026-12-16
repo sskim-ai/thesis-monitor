@@ -45,7 +45,7 @@ def test_regular_active_roster_sizes_use_the_frozen_plan(tmp_path, market, size,
     record_property('synthetic_roster_review',json.dumps(report,sort_keys=True))
 
 
-def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxiliary=None, fixture_roster=None):
+def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxiliary=None, fixture_roster=None, source_only=False):
     extra = '175421' if market == 'kr' else 'NEWX'
     registration_order = (fixture_roster if fixture_roster is not None else
                           (*UNIVERSE[market], *((extra,) if expand else ())))
@@ -71,6 +71,22 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
                            (str(10000000+index),ticker))
             else:
                 db.execute("UPDATE securitymaster SET cik=? WHERE ticker=?", (str(123400+index),ticker))
+    if source_only:
+        from sqlmodel import Session, create_engine, select
+        from app.models.watchlist import WatchlistItem
+        from app.models.security import SecurityMaster
+        from app.services.monitoring_membership import KEY, membership_proof, readiness, save_readiness
+        with Session(create_engine("sqlite:///"+str(database_fixture.database))) as session:
+            for ticker in requested:
+                item=session.exec(select(WatchlistItem).where(WatchlistItem.ticker==ticker)).one()
+                security=session.exec(select(SecurityMaster).where(SecurityMaster.ticker==ticker)).one()
+                now=datetime.now(timezone.utc)-timedelta(minutes=1)
+                item.production_eligible=False
+                item.first_eligible_session=now.date()
+                value=readiness(item)
+                value[KEY]=membership_proof(item,security,now=now,prior=True)
+                save_readiness(item,value)
+            session.commit()
     subjects = current_monitoring_subjects(database_fixture.database, device=database_fixture.device,
         inode=database_fixture.inode, market=market)
     assert subjects == requested
@@ -167,3 +183,20 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
         kis_auth=kis['auth_max'] if kis else 0, kis_conditioned_continuations=kis['action_continuation_max'] if kis else 0,
         conditional_dart_reports=len(reports), issuer_auxiliary_dart_slots=sum(d.subject=='000660' and d.provider=='opendart'
             and market=='us' for d in plan.descriptors), network_calls=0)
+
+
+@pytest.mark.parametrize("market,subject", [("kr","800001"),("us","TESTAA")])
+def test_source_only_membership_reaches_existing_regular_source_plan(tmp_path,market,subject):
+    report=regular_financial_plan(tmp_path,market,False,fixture_roster=(subject,),source_only=True)
+    assert report["subjects"]==(subject,)
+
+
+def test_future_membership_is_visible_for_inventory_but_not_frozen_regular_cycle(tmp_path):
+    from datetime import date
+    fixture=database(tmp_path,[("AAA","us"),("BBB","us")])
+    with sqlite3.connect(fixture.database) as db:
+        db.execute("UPDATE watchlistitem SET first_eligible_session=? WHERE ticker='BBB'",("2026-12-17",))
+    args=dict(device=fixture.device,inode=fixture.inode,market="us")
+    assert current_monitoring_subjects(fixture.database,**args)==("AAA","BBB")
+    assert current_monitoring_subjects(fixture.database,**args,regular_day=date(2026,12,16))==("AAA",)
+    assert current_monitoring_subjects(fixture.database,**args,regular_day=date(2026,12,17))==("AAA","BBB")
