@@ -31,8 +31,10 @@ def _atomic_json_write(path: Path, payload: object) -> None:
     os.replace(temporary_path, path)
 
 
-def export_thesis(thesis: InvestmentThesis) -> None:
-    ensure_data_layout()
+def export_thesis(thesis: InvestmentThesis, *, data_dir: Path | None = None) -> None:
+    if data_dir is None:
+        ensure_data_layout()
+        data_dir = _data_root()
     payload = {
         "ticker": thesis.ticker,
         "version": thesis.version,
@@ -53,7 +55,7 @@ def export_thesis(thesis: InvestmentThesis) -> None:
         "source": thesis.source,
         "created_at": thesis.created_at,
     }
-    _atomic_json_write(_data_root() / "theses" / f"{thesis.ticker}.json", payload)
+    _atomic_json_write(data_dir / "theses" / f"{thesis.ticker}.json", payload)
 
 
 def export_assessment_history(session: Session, ticker: str) -> None:

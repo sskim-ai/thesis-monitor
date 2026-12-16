@@ -573,11 +573,23 @@ def _advance_queued(jobs, record, state, recovering, shared_lease, executor, pub
         return disposition
 
 
-def drain_queue_once(jobs, *, shared_lease, executor=None, publisher=publish_result):
+def drain_queue_once(jobs, *, shared_lease, executor=None, publisher=publish_result, monitoring_database=None, monitoring_data_dir=None):
     """Claim at most one approved request under the existing worker lock."""
     try:
         with _worker_lock(jobs):
-            for unstarted, _, _, record, state in _queued_jobs(jobs):
+            queued = _queued_jobs(jobs)
+            # Reconcile an existing dispatch first. Management is a short local
+            # transaction serialized by the very same worker and shared lease.
+            if monitoring_database is not None and not _active_dispatch(jobs) and not any(not r[0] for r in queued):
+                from app.services.monitoring_management import pending_changes, run_change
+                changes = pending_changes(jobs)
+                if changes:
+                    with shared_lease.acquire() as acquired:
+                        if acquired:
+                            _, _, _, record, state = changes[0]
+                            return run_change(jobs, record, state, database=monitoring_database,
+                                              data_dir=monitoring_data_dir)
+            for unstarted, _, _, record, state in queued:
                 result = _advance_queued(jobs, record, state, not unstarted, shared_lease, executor or execute,
                                          publisher)
                 if result is _WAIT_TO_RECONCILE:
@@ -591,14 +603,14 @@ def drain_queue_once(jobs, *, shared_lease, executor=None, publisher=publish_res
     return None
 
 
-def serve(jobs, *, shared_lease):
+def serve(jobs, *, shared_lease, monitoring_database=None, monitoring_data_dir=None):
     """Stay available without a job-specific terminal or server."""
     stopped = Event()
     previous = {number: signal.signal(number, lambda *_: stopped.set()) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
         reported = None
         while not stopped.is_set():
-            result = drain_queue_once(jobs, shared_lease=shared_lease)
+            result = drain_queue_once(jobs, shared_lease=shared_lease, monitoring_database=monitoring_database, monitoring_data_dir=monitoring_data_dir)
             issue = result if result and result.get("missing") in ([RECONCILIATION_REQUIRED], [UNVERIFIED_OUTCOME]) else None
             if issue is not None and issue != reported:
                 print(encoded(dict(request_id=issue["request_id"], missing=issue["missing"], NO_SEND=True)).decode(),
@@ -766,11 +778,20 @@ def main():
     mode.add_argument("--approve-queued", action="store_true",
                       help="Confirm local approval and queue one existing research request")
     mode.add_argument("--serve", action="store_true", help="Consume locally approved research requests")
+    parser.add_argument("--monitoring-database", type=Path,
+                        help="The exact existing operating database already exposed by MCP inventory")
+    parser.add_argument("--monitoring-data-dir", type=Path,
+                        help="Existing operating data directory for the legacy thesis export")
     parser.add_argument("--shared-lease", type=Path,
                         help="Existing shared lease used by the regular and preopen jobs")
     parser.add_argument("--recovery-start",help="Start of the new approval window, with timezone")
     parser.add_argument("--recovery-end",help="End of the new approval window, with timezone")
     args=parser.parse_args()
+    if args.monitoring_database is not None or args.monitoring_data_dir is not None:
+        if (not args.serve or args.monitoring_database is None or args.monitoring_data_dir is None
+                or not args.monitoring_database.is_absolute() or not args.monitoring_data_dir.is_absolute()
+                or not args.monitoring_database.is_file() or not args.monitoring_data_dir.is_dir()):
+            parser.error("monitoring database and data directory must be existing absolute operating paths in --serve")
     if args.serve:
         if args.request_id or not args.shared_lease or not args.shared_lease.is_absolute():
             parser.error("--serve requires an absolute --shared-lease and no --request-id")
@@ -783,7 +804,7 @@ def main():
     policy=read_pinned({"path":str(args.policy),"sha256":args.policy_sha256})
     jobs=ResearchJobs(args.job_root,base_catalog={"path":str(args.base_catalog),"sha256":args.base_catalog_sha256},policy=policy)
     if args.serve:
-        serve(jobs, shared_lease=SharedResearchLease(args.shared_lease))
+        serve(jobs, shared_lease=SharedResearchLease(args.shared_lease), monitoring_database=args.monitoring_database, monitoring_data_dir=args.monitoring_data_dir)
         return
     if args.recover_from:
         result = prepare_child(jobs,args.recover_from,args.request_id,args.recovery_start,args.recovery_end)

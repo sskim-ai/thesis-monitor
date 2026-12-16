@@ -232,6 +232,10 @@ def _monitoring_item_read(
             "현재 상태: ACTIVE_READY\n"
             "다음 eligible cycle부터 자동 점검"
         )
+    elif not item.monitoring_requested and item.onboarding_state in {"PAUSED","INACTIVE"}:
+        registration_message = "모니터링 일시 중지" if item.onboarding_state=="PAUSED" else "모니터링 해제"
+    elif item.monitoring_member and readiness.get("monitoring_membership"):
+        registration_message = "활성 모니터링 · 정규 분석 대상 (기존 투자판단 자격과 별도)"
     else:
         remaining = ", ".join(blocker_values) or "자동 온보딩 재검증"
         registration_message = (
@@ -457,7 +461,8 @@ def register_monitoring_item(
     payload: MonitoringItemCreate,
     *,
     registration_security: SecurityMaster | None = None,
-) -> MonitoringItemRead:
+    managed_transaction: bool = False,
+) -> MonitoringItemRead | None:
     ticker = normalize_ticker(payload.ticker)
     item = session.exec(select(WatchlistItem).where(WatchlistItem.ticker == ticker)).first()
     create_only = registration_security is not None
@@ -489,7 +494,7 @@ def register_monitoring_item(
             item.ordinary_share_identifier = registration_security.ordinary_share_identifier
             item.adr_ratio = registration_security.adr_ratio
         session.add(item)
-    else:
+    elif not managed_transaction:
         item.company_name = payload.company_name
         item.exchange = payload.exchange
 
@@ -502,7 +507,7 @@ def register_monitoring_item(
                 exchange=payload.exchange,
             )
         )
-    elif not create_only:
+    elif not create_only and not managed_transaction:
         company.company_name = payload.company_name
         company.exchange = payload.exchange
     active_thesis = None if create_only else _latest_thesis(session, ticker)
@@ -545,10 +550,21 @@ def register_monitoring_item(
             _json_dict_list(active_thesis.macro_exposures),
         )
 
-    if existing_values == requested_values:
+    if managed_transaction and active_thesis is not None:
+        # Writer is shared; preserve non-editable attributes exactly, including
+        # legacy JSON fields a current schema might not know.
+        same = (active_thesis.core_thesis == payload.core_thesis and
+                _json_list(active_thesis.validation_metrics) == payload.validation_metrics)
+    else:
+        same = existing_values == requested_values
+    if same:
         thesis = active_thesis
     else:
         version = (active_thesis.version + 1) if active_thesis else 1
+        if managed_transaction:
+            latest=session.exec(select(InvestmentThesis.version).where(
+                InvestmentThesis.ticker==ticker).order_by(InvestmentThesis.version.desc())).first()
+            version=(latest or 0)+1
         if active_thesis is not None:
             active_thesis.status = "superseded"
         thesis = InvestmentThesis(
@@ -591,6 +607,12 @@ def register_monitoring_item(
             ),
             status="active",
         )
+        if managed_transaction and active_thesis is not None:
+            for key in InvestmentThesis.model_fields:
+                if key not in {"id","version","core_thesis","validation_metrics","created_at","status"}:
+                    setattr(thesis,key,getattr(active_thesis,key))
+            if _json_list(active_thesis.validation_metrics)==payload.validation_metrics:
+                thesis.validation_metrics=active_thesis.validation_metrics
         session.add(thesis)
 
     requires_onboarding = bool(
@@ -602,9 +624,13 @@ def register_monitoring_item(
             and item.onboarding_state == "ACTIVE"
         )
     )
-    if requires_onboarding:
+    if requires_onboarding and not managed_transaction:
         begin_onboarding(item)
     session.flush()
+    if managed_transaction:
+        # The authenticated monitoring owner commits the membership, thesis
+        # version and request witness together, without legacy research collection.
+        return None  # Owner reads the four registration rows before commit.
     if not create_only:
         reconcile_onboarding(session, item)
     session.commit()

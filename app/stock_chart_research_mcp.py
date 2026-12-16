@@ -167,7 +167,12 @@ def _job_tool(name, description, *, properties, required, statuses, read_only, d
             },
         )
     if name == MONITOR_CHANGE:
-        result.update(executed={"const":False}, action=properties["action"])
+        result.update(executed={"type":"boolean"}, action=properties["action"],
+                      onboarding_state={"type":"string"}, active={"type":"boolean"},
+                      monitoring_requested={"type":"boolean"}, production_eligible={"type":"boolean"},
+                      thesis_version={"type":["integer","null"]},
+                      first_eligible_session={"type":["string","null"]},
+                      thesis_export_status={"enum":["EXPORTED","UNAVAILABLE"]})
     tool.output_schema = {"type":"object", "oneOf": [
         {"type":"object", "properties":result, "additionalProperties":False,
          "required":[*JOB_SUBJECT,"status","NO_SEND", *(["action","executed"] if name == MONITOR_CHANGE else [])]},
@@ -197,8 +202,10 @@ JOB_TOOLS = [
               properties=JOB_SUBJECT, required=list(JOB_SUBJECT),
               statuses=["READY","APPROVAL_REQUIRED","QUEUED","RUNNING","FAILED","MISSING_SOURCE",
                         "UNSUPPORTED","REQUEST_CONFLICT","UNAVAILABLE","NOT_FOUND"], read_only=True),
-    _job_tool(MONITOR_CHANGE, "Prepare a monitoring registration request for separate operator approval. "
-              "Other monitoring actions are disabled. NO_SEND.",
+    _job_tool(MONITOR_CHANGE, "Request an explicit monitoring registration, pause, removal, resume or thesis update. "
+              "Authenticated requests are queued for the existing local Consumer; reuse the exact ID and arguments to read completion. "
+              "REGISTER uses an accepted canonical research reference for a new listing; existing inactive members can RESUME. "
+              "REMOVE only stops monitoring and preserves all history. No financial collection, research or delivery. NO_SEND.",
               properties={**JOB_SUBJECT,"action":{"enum":["REGISTER","UPDATE_THESIS","PAUSE","RESUME","REMOVE"]},
                           "research_reference":{"type":"string","maxLength":37,"pattern":RESEARCH_REFERENCE},
                           "monitoring_thesis":{"type":"string","maxLength":2000},
@@ -206,7 +213,8 @@ JOB_TOOLS = [
                           "change_reason":{"type":"string","maxLength":400}},
               required=[*JOB_SUBJECT,"action"],statuses=["FEATURE_DISABLED","MISSING_INPUT","NOT_READY","BLOCKED",
                         "ALREADY_ACTIVE","ALREADY_REGISTERED","APPROVAL_REQUIRED","REQUEST_CONFLICT",
-                        "REGISTERED_PENDING_ONBOARDING"],read_only=False,destructive=True),
+                        "REGISTERED_PENDING_ONBOARDING","MONITORING_QUEUED","MONITORING_WRITE_STARTED",
+                        "MONITORING_APPLIED","MONITORING_NO_CHANGE","NOT_FOUND"],read_only=False,destructive=True),
 ]
 
 LIST_JOBS_TOOL = _tool(
@@ -226,8 +234,9 @@ INVENTORY_TOOL = _tool(
     INVENTORY, "List current monitoring status and stored research or historical candidates without registration. NO_SEND.",
     {
         "market": {"enum": ["ALL", "KR", "US"], "default": "ALL"},
-        "view": {"enum": ["ALL", "ACTIVE", "PENDING", "RESEARCH_READY", "WATCH_CANDIDATES"], "default": "ALL"},
+        "view": {"enum": ["ALL", "ACTIVE", "PENDING", "INACTIVE", "RESEARCH_READY", "WATCH_CANDIDATES"], "default": "ALL"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100},
+        "ticker": JOB_SUBJECT["ticker"],
     },
     required=[], read_only=True,
 )
@@ -242,6 +251,8 @@ TICKER_INPUT_ERRORS = {
 
 def _reply(value, *, error=False):
     text = value["error_code"] if error else "Stored chart research. See structuredContent."
+    if not error and value.get("action") in {"REGISTER","UPDATE_THESIS","PAUSE","RESUME","REMOVE"}:
+        text = f'{value["ticker"]} {value["action"]} {value["status"]}. See structuredContent.'
     return CallToolResult(
         content=[TextContent(type="text", text=text)], structured_content=value, is_error=error,
     )
@@ -412,6 +423,10 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
                 state.pop("approval_plan", None)
                 return _reply(state)
             if params.name == MONITOR_CHANGE:
+                if authenticated_research_ingress and inventory_database is not None:
+                    from app.services.monitoring_management import request_change
+                    return _reply(await asyncio.to_thread(request_change, jobs, arguments,
+                        authenticated=True, database=inventory_database))
                 if arguments["action"] == "REGISTER":
                     return _reply(await asyncio.to_thread(request_registration, jobs, arguments))
                 return _reply(dict(**{key:arguments[key] for key in (*JOB_SUBJECT,"action")},
@@ -454,7 +469,8 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
                        "Discover requests by exact security before admitting new research when the Request ID is unknown. "
                        "For a large Stock Export, relay each verified transport envelope to accept_stock_chart_technical_chunk; "
                        "a partial transfer is not an accepted receipt. "
-                       "No current prices, investment decisions, or operating database writes."
+                       "Explicit monitoring changes are queued for the existing authorized Consumer; the MCP never writes the operating database. "
+                       "No current prices or investment decisions."
                        if jobs else "references and prepare research inputs only. No current prices, investment decisions, "
                                     "database or monitoring operations.")),
     )

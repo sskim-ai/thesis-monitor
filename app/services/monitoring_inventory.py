@@ -14,6 +14,7 @@ from app.models.security import SecurityMaster
 from app.services.dated_research_model import _timestamp
 from app.services.market_session import KR_EXCHANGES, US_EXCHANGES
 from app.services.monitoring_registration_preview import _saved_registration_identity
+from app.services import canonical_research_publication as canonical
 from app.services.onboarding_readiness_service import OnboardingRequirement
 from app.services.readonly_schema_startup import SchemaStartupDenied, readonly_connection
 from app.services.security_identity_service import identity_source_tier, TIER_A_AUTHORITATIVE
@@ -93,7 +94,8 @@ def _accepted_research(catalog):
         for _, reference, as_of in sorted(ordered, reverse=True):
             try:
                 entry = generations[reference]
-                market = saved_research_market(read_pinned(entry["input"])).upper()
+                source = read_pinned(entry["input"])
+                market = saved_research_market(source).upper()
                 identity, _ = _saved_registration_identity(catalog, ticker, reference, market)
             except RESEARCH_ERRORS:
                 invalid += 1
@@ -101,6 +103,7 @@ def _accepted_research(catalog):
             results[ticker] = dict(
                 market=market, exchange=identity["exchange"], company_name=identity["company_name"],
                 research_reference=reference, analysis_as_of=as_of, research_status="RESEARCH_RESULT_READY",
+                canonical_registration_source=source.get("contract")==canonical.CONTRACT,
             )
             break
     return results, invalid
@@ -112,8 +115,12 @@ def _production_readiness(item):
     except (TypeError, ValueError):
         readiness = None
     blockers = readiness.get("blocking_requirements") if isinstance(readiness, dict) else None
+    from app.services.monitoring_membership import KEY, ENROLLMENT
+    marker = readiness.get(KEY) if isinstance(readiness,dict) else None
+    source_only = bool(item.monitoring_member and isinstance(marker,dict)
+                       and marker.get("contract") == ENROLLMENT)
     return dict(
-        status="ELIGIBLE" if item.production_eligible else "NOT_ELIGIBLE",
+        status="ELIGIBLE" if item.production_eligible else "MONITORING_SOURCE_READY" if source_only else "NOT_ELIGIBLE",
         blocking_requirements=[reason for reason in blockers if isinstance(reason, str)
                                and reason in _ONBOARDING_REQUIREMENTS] if isinstance(blockers, list) else [],
     )
@@ -134,14 +141,19 @@ def _operating_row(item, identity):
         next_step = "REVIEW_ONBOARDING_FAILURE" if state == "ONBOARDING_FAILED" else "ONBOARDING_IN_PROGRESS"
     else:
         category = "INACTIVE" if state in {"PAUSED", "INACTIVE"} or not item.monitoring_requested else "OPERATING_OTHER"
-        next_step = "REVIEW_EXISTING_REGISTRATION"
+        next_step = "RESUME" if category == "INACTIVE" else "REVIEW_EXISTING_REGISTRATION"
+    from app.services.monitoring_membership import readiness
+    prior = readiness(item).get("last_monitoring_change")
+    change = prior.get("result") if isinstance(prior,dict) else None
     status = state if state != "ACTIVE" or category == "ACTIVE" else "ACTIVE_FLAGS_CONFLICT"
     return dict(
         market=market, ticker=normalize_ticker(item.ticker), exchange=exchange, category=category,
         company_name=identity.company_name if verified else item.company_name,
         operating_status=status, onboarding_state=state, active=item.active, production_eligible=item.production_eligible,
         production_readiness=_production_readiness(item),
-        monitoring_requested=item.monitoring_requested, identity_status="OFFICIAL_SECURITY_MASTER" if verified else "OPERATING_WATCHLIST",
+        last_managed_thesis_version=change.get("thesis_version") if isinstance(change,dict) else None,
+        monitoring_requested=item.monitoring_requested,
+        first_eligible_session=str(item.first_eligible_session) if item.first_eligible_session else None, identity_status="OFFICIAL_SECURITY_MASTER" if verified else "OPERATING_WATCHLIST",
         registration_next_step=next_step, candidate_origin=[], registration_approved=False,
         research_status="NOT_VERIFIED", research_reference=None, analysis_as_of=None,
     )
@@ -156,7 +168,8 @@ def _candidate(ticker, research, historical, identity, operating_ready):
     verified = _official_identity(identity, exchange, market)
     if research:
         category = "RESEARCH_ACCEPTED_NOT_ACTIVE" if operating_ready else "RESEARCH_REGISTRATION_UNKNOWN"
-        next_step = "NEEDS_THESIS_AND_TRIGGERS" if verified else "NEEDS_IDENTITY"
+        next_step = ("NEEDS_THESIS_AND_TRIGGERS" if research.get("canonical_registration_source")
+                     else "NEEDS_CANONICAL_RESEARCH")
     else:
         category, next_step = "WATCH_CANDIDATE", "NEEDS_RESEARCH"
     return dict(
@@ -173,7 +186,8 @@ def _candidate(ticker, research, historical, identity, operating_ready):
     )
 
 
-def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=100):
+def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=100, ticker=None):
+    requested_ticker=ticker.upper() if ticker else None
     now = datetime.now(timezone.utc).isoformat
     sources = {}
     historical = {}
@@ -220,11 +234,13 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
 
     by_market = [item for item in entries if market == "ALL" or item["market"] == market]
     categories = {
-        "ACTIVE": {"ACTIVE"}, "PENDING": {"PENDING"},
+        "ACTIVE": {"ACTIVE"}, "PENDING": {"PENDING"}, "INACTIVE": {"INACTIVE"},
         "RESEARCH_READY": {"RESEARCH_ACCEPTED_NOT_ACTIVE", "RESEARCH_REGISTRATION_UNKNOWN"},
         "WATCH_CANDIDATES": {"WATCH_CANDIDATE"},
     }
     matched = by_market if view == "ALL" else [item for item in by_market if item["category"] in categories[view]]
+    if requested_ticker:
+        matched = [item for item in matched if item["ticker"] == requested_ticker]
     active = [item for item in by_market if item["category"] == "ACTIVE"]
     active_production_eligible = sum(bool(item["production_eligible"]) for item in active)
     counts = dict(
@@ -248,5 +264,5 @@ def monitoring_inventory(catalog, database, *, market="ALL", view="ALL", limit=1
         counts=counts, items=matched[:limit], NO_SEND=True,
         scope_note="Active membership and recorded production eligibility are reported separately. "
                    "The shortlist is historical. Any exact new ticker may be submitted for research preparation. "
-                   "Accepted research is one prerequisite for registration approval.",
+                   "A new registration uses an accepted common research result; a verified prior membership may resume.",
     )

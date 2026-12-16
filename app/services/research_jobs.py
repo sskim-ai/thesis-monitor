@@ -329,7 +329,7 @@ class ResearchJobs:
             except FileExistsError:
                 pass
             previous = self.request_record(selection["request_id"])
-        if not _same_research_request(previous, fixed):
+        if "monitoring_registration" in previous or not _same_research_request(previous, fixed):
             return _response(selection, "REQUEST_CONFLICT")
         return self.status(selection)
 
