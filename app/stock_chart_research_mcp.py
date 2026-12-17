@@ -14,6 +14,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
 
 from app.services.monitoring_inventory import inventory_connection_allowed, monitoring_inventory
+from app.services.monitoring_report import monitoring_report
 from app.services.dated_research_model import digest, encoded
 from app.services.research_artifact_budget import plain_path
 from app.services.monitoring_registration_preview import preview_registration, request_registration
@@ -242,6 +243,19 @@ INVENTORY_TOOL = _tool(
     required=[], read_only=True,
 )
 
+REPORT = "get_monitoring_report"
+REPORT_TOOL = _tool(
+    REPORT, "Read the frozen regular or preopen investor report for an exchange session. "
+    "LATEST means the latest scheduled due session; no older fallback. Without ticker returns the saved brief "
+    "and roster; with ticker returns its original saved message. Historical report, not live membership or delivery proof. "
+    "No research, collection, analysis or send.",
+    {"market": {"enum": ["KR", "US"]},
+     "report_type": {"enum": ["REGULAR", "PREOPEN"]},
+     "date": {"type": "string", "pattern": r"^(LATEST|[0-9]{4}-[0-9]{2}-[0-9]{2})$", "default": "LATEST"},
+     "ticker": JOB_SUBJECT["ticker"]},
+    required=["market", "report_type"], read_only=True,
+)
+
 TICKER_INPUT_ERRORS = {
     "invalid_research_request", "research_subject_mismatch", "research_issuer_mismatch",
     "research_security_identity_mismatch", "research_security_or_issuer_mismatch",
@@ -252,6 +266,8 @@ TICKER_INPUT_ERRORS = {
 
 def _reply(value, *, error=False):
     text = value["error_code"] if error else "Stored chart research. See structuredContent."
+    if not error and value.get("report_type") in {"REGULAR", "PREOPEN"}:
+        text = "Stored monitoring report. See structuredContent."
     if not error and value.get("action") in {"REGISTER","UPDATE_THESIS","PAUSE","RESUME","REMOVE"}:
         text = f'{value["ticker"]} {value["action"]} {value["status"]}. See structuredContent.'
     return CallToolResult(
@@ -355,7 +371,8 @@ def _ticker_research(directory, arguments, catalog, archive, archive_sha):
 def create_server(directory: Path, *, archive: Path | None = None, archive_sha: str | None = None,
                   research_catalog: dict | None = None, enable_ticker_research: bool = False,
                   jobs: ResearchJobs | None = None, inventory_database: Path | None = None,
-                  regular_roots: dict | None = None, authenticated_research_ingress: bool = False):
+                  regular_roots: dict | None = None, preopen_roots: dict | None = None,
+                  authenticated_research_ingress: bool = False):
     if not directory.is_absolute():
         raise ValueError("absolute_private_research_directory_required")
     directory = plain_path(directory)
@@ -382,9 +399,9 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
     if jobs:
         if not enable_ticker_research:
             raise ValueError("stable_research_tools_require_existing_five_tools")
-        tools = [*tools, *JOB_TOOLS, INVENTORY_TOOL, LIST_JOBS_TOOL]
+        tools = [*tools, *JOB_TOOLS, INVENTORY_TOOL, LIST_JOBS_TOOL, REPORT_TOOL]
         validators.update({tool.name: Draft202012Validator(tool.input_schema)
-                           for tool in (*JOB_TOOLS, INVENTORY_TOOL, LIST_JOBS_TOOL)})
+                           for tool in (*JOB_TOOLS, INVENTORY_TOOL, LIST_JOBS_TOOL, REPORT_TOOL)})
     tools.append(TRANSFER_TOOL)
     validators[ACCEPT_CHUNK] = Draft202012Validator(TRANSFER_TOOL.input_schema)
 
@@ -407,6 +424,9 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
             if params.name == INVENTORY:
                 return _reply(await asyncio.to_thread(monitoring_inventory, current_catalog(), inventory_database,
                                                       regular_roots=regular_roots, **arguments))
+            if params.name == REPORT:
+                return _reply(await asyncio.to_thread(monitoring_report, regular_roots=regular_roots,
+                                                      preopen_roots=preopen_roots, **arguments))
             if params.name == PREPARE_TICKER:
                 return _reply(await asyncio.to_thread(_ticker_research, directory, arguments,
                                                       current_catalog(), archive, archive_sha))
@@ -472,7 +492,8 @@ def create_server(directory: Path, *, archive: Path | None = None, archive_sha: 
                        "For a large Stock Export, relay each verified transport envelope to accept_stock_chart_technical_chunk; "
                        "a partial transfer is not an accepted receipt. "
                        "Explicit monitoring changes are queued for the existing authorized Consumer; the MCP never writes the operating database. "
-                       "Inventory reports stored regular outcomes only. No live price lookup or new decisions."
+                       "Inventory reports stored regular outcomes; get_monitoring_report reads frozen regular or preopen reports. "
+                       "No live price lookup or new decisions."
                        if jobs else "references and prepare research inputs only. No current prices, investment decisions, "
                                     "database or monitoring operations.")),
     )
@@ -507,12 +528,15 @@ def main():
     parser.add_argument("--inventory-database", type=Path)
     for market in ("kr", "us"):
         parser.add_argument(f"--inventory-{market}-run-root", type=Path)
+        parser.add_argument(f"--report-{market}-preopen-root", type=Path)
     args = parser.parse_args()
     if args.inventory_database is not None and not args.inventory_database.is_absolute():
         parser.error("absolute_inventory_database_required")
     regular_roots = {m.upper(): path for m in ("kr", "us")
                      if (path := getattr(args, f"inventory_{m}_run_root")) is not None}
-    if any(not path.is_absolute() or ".." in path.parts for path in regular_roots.values()):
+    preopen_roots = {m.upper(): path for m in ("kr", "us")
+                     if (path := getattr(args, f"report_{m}_preopen_root")) is not None}
+    if any(not path.is_absolute() or ".." in path.parts for path in (*regular_roots.values(), *preopen_roots.values())):
         parser.error("absolute_inventory_run_root_required")
     sys.addaudithook(_offline_only)
     try:
@@ -536,7 +560,7 @@ def main():
         server = create_server(
             args.artifact_dir, archive=args.company_archive, archive_sha=args.company_archive_sha256,
             research_catalog=catalog, enable_ticker_research=args.enable_ticker_research_preview, jobs=jobs,
-            inventory_database=args.inventory_database, regular_roots=regular_roots,
+            inventory_database=args.inventory_database, regular_roots=regular_roots, preopen_roots=preopen_roots,
             authenticated_research_ingress=args.authenticated_research_ingress,
         )
     except (ValueError, OSError, TypeError):

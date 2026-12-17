@@ -173,6 +173,34 @@ def with_us_listing_master_reservation(policy):
     return result
 
 
+def with_monitoring_schedule_reservations(policy):
+    """Change the two existing recurring rows; preserve all other policy fields."""
+    from copy import deepcopy
+    result = deepcopy(policy)
+    rows = result.get("protected_calendar")
+    if not isinstance(rows, list):
+        raise ValueError("standing_research_protected_calendar_invalid")
+    for kind, market, before, after in (
+        ("regular", "us",
+         dict(timezone="Asia/Seoul", weekdays=[1, 2, 3, 4, 5], hour=8, minute=10),
+         dict(timezone="America/New_York", weekdays=[0, 1, 2, 3, 4], hour=16, minute=0)),
+        ("preopen", "kr",
+         dict(timezone="Asia/Seoul", weekdays=[0, 1, 2, 3, 4], hour=7, minute=30),
+         dict(timezone="Asia/Seoul", weekdays=[0, 1, 2, 3, 4], hour=8, minute=0)),
+    ):
+        matches = [row for row in rows if row.get("kind") == kind and row.get("market") == market]
+        if len(matches) != 1 or "dates" in matches[0]:
+            raise ValueError("monitoring_schedule_reservation_conflict")
+        row = matches[0]
+        current = {key: row.get(key) for key in before}
+        if current == after:
+            continue
+        if current != before:
+            raise ValueError("monitoring_schedule_reservation_conflict")
+        row.update(after)
+    return result
+
+
 def _session(row, trigger):
     kind, market = row.get("kind"), row.get("market")
     if kind == "regular":

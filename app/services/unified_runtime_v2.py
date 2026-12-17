@@ -1,7 +1,6 @@
 """Operational v2 envelope. The v1 and economic owner contracts remain intact."""
 from datetime import date, datetime, time
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 from app.services.unified_snapshot_contract import (
     ContractModel, SnapshotPolicy, digest, validate_stage,
@@ -16,7 +15,8 @@ TIMES = {"us": (time(8, 10), time(8, 15), time(8, 20)),
 
 
 def scheduled_slots(market: str, day: date) -> tuple[datetime, ...]:
-    return tuple(datetime.combine(day, value, ZoneInfo("Asia/Seoul")) for value in TIMES[market])
+    from app.services.monitoring_schedule import regular_slots
+    return regular_slots(market, day, kr_start=TIMES["kr"][0])
 
 
 class StageResultV2(ContractModel):

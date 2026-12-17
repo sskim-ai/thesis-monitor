@@ -14,7 +14,7 @@ from app.services.research_jobs import ResearchJobs
 from app.services.stock_chart_handoff import MAX_BYTES, load_handoff_receipt
 from app.services.unified_run_artifacts import durable_json
 from app.stock_chart_research_mcp import (
-    ACCEPT, ACCEPT_CHUNK, JOB_STATUS, LIST_JOBS, RESEARCH, REQUEST_JOB, create_server,
+    ACCEPT, ACCEPT_CHUNK, JOB_STATUS, LIST_JOBS, RESEARCH, REPORT, REQUEST_JOB, create_server,
 )
 from test_stock_chart_handoff import payload  # noqa: F401
 from test_stock_chart_research_mcp import _session
@@ -56,10 +56,14 @@ def test_discover_without_request_id_is_read_only_and_advertised(tmp_path):
     server, jobs = full_server(tmp_path)
     tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
     by_name = {tool.name: tool for tool in tools}
-    assert len(by_name) == len(tools) == 11
+    assert len(by_name) == len(tools) == 12
     assert set(by_name[LIST_JOBS].input_schema["required"]) == {"ticker", "market", "exchange"}
     assert "request_id" not in by_name[LIST_JOBS].input_schema["properties"]
     assert by_name[LIST_JOBS].annotations.read_only_hint is True
+    assert by_name[REPORT].annotations.read_only_hint is True
+    response = call(server, REPORT, {"market":"US", "report_type":"PREOPEN"})
+    assert not response.is_error and response.structured_content["status"] == "REPORT_ROOT_UNCONFIGURED"
+    assert call(server, REPORT, {"market":"US", "report_type":"PREOPEN", "date":"../bad"}).is_error
     assert by_name[ACCEPT_CHUNK].annotations.read_only_hint is False
     assert by_name[ACCEPT].input_schema["properties"]["export_json"]["maxLength"] == MAX_BYTES
     before = {p.relative_to(jobs.root): p.read_bytes() for p in jobs.root.rglob("*") if p.is_file()}
