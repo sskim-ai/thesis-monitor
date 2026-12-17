@@ -1320,7 +1320,26 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False, inclu
                      'MANAGEMENT_OUTLOOK_OR_ESTIMATE': '정책·계획 언급 · 지급이나 이행 확정과 구분',
                      'COMPANY_REPORTED_OBSERVATION': '회사 보고 내용 · 향후 지속 여부 별도 확인'}
             note = label[record['classification']]
-            text = f"정기보고서 참고 · {topic} · {note} ({record['document']} · {record['section']})"
+            from app.services.dart_capital_disclosure import VERSION as CAPITAL_VERSION
+            if record.get('selection_version') == CAPITAL_VERSION:
+                source_label = '수시공시 원문 참고' if record.get('disclosure_body_verified') else '수시공시 제목만 확인'
+                if not record.get('disclosure_body_verified'):
+                    note = '내용 및 실제 이행 미확인'
+                text = f"{source_label} · {record['document']} ({record['filing_date']}) · {note}"
+                if record.get('disclosure_body_verified'):
+                    # Existing text display rules: no unregistered numeric quote
+                    # is smuggled into final prose as an official measure.
+                    if ordinary_filing_quote(record['excerpt'], dart=True, preserve_period_labels=True):
+                        text += ' · 회사 공시: “' + record['excerpt'] + '”'
+                    else:
+                        summary = qualitative_filing_excerpt(record['excerpt'], dart=True,
+                            classification=record['classification'], preserve_contract_clauses=False)
+                        if summary:
+                            text += ' · 회사 설명 요지: ' + summary
+                if record.get('disclosure_scope') == 'FIRST_PAGE_ONLY':
+                    text += ' · 최근 목록 첫 페이지 범위'
+            else:
+                text = f"정기보고서 참고 · {topic} · {note} ({record['document']} · {record['section']})"
             rows.append(_row('business', 'capital-context-' + ref, text, facts=(ref,),
                 hashes=(ref, record['raw_artifact_sha256']), formatting='cited-filing-context'))
             continue

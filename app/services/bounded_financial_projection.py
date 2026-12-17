@@ -143,19 +143,20 @@ def reported_filing_context(plan, acquisition, directory, receipts, *, report_di
                 or not filing.get('receipt_date') or filing['receipt_date'] > plan['cutoff'][:10]):
             return []
         document = _dart_cfs_document(plan, filing, acquisition, directory, receipts, optional=True)
-        accounts = []
+        from app.services.dart_capital_disclosure import replay as capital_context
+        accounts = capital_context(plan, acquisition, directory, receipts)
         revenue_periods = []
         comparison_proofs = {}
         if document:
             raw, rows = document
-            accounts = dart_operating_observations(plan, filing, rows, sha256_bytes(raw))
+            accounts += dart_operating_observations(plan, filing, rows, sha256_bytes(raw))
             from app.services.dart_operating_quality import revenue_periods as bind_revenue, same_period_pairs
             revenue_periods = bind_revenue(plan, filing, rows, sha256_bytes(raw))
             from app.services.dart_batch2_context import comparison_periods
             comparison_proofs = comparison_periods(plan, filing, rows, sha256_bytes(raw))
             pairs = same_period_pairs(plan, filing, rows, sha256_bytes(raw))
             if pairs:
-                accounts = [r for r in accounts if r['observation']['metric'] != 'gross_profit'] + pairs
+                accounts = [r for r in accounts if r['observation'].get('metric') != 'gross_profit'] + pairs
             from app.services.reported_earnings_context import dart_observations as earnings_observations
             accounts.extend(earnings_observations(plan, filing, rows, sha256_bytes(raw)))
         if acquisition.get('dart_report'):
@@ -643,7 +644,10 @@ def verify_capture(plan, acquisition, directory, receipts):
         selected=[{'role':role,**asdict(f),'receipt_date':f.receipt_date.isoformat()} for role,f in dart_selection(rows,plan)]
     if acquisition['selected_filings'] != selected:
         raise ValueError('selected_filing_discovery_replay_mismatch')
-    if plan.get('sec_ttm_accessions'):
+    if plan['provider'] == 'opendart':
+        from app.services.dart_capital_disclosure import replay as verify_capital
+        verify_capital(plan, acquisition, directory, receipts)
+    if plan.get('sec_ttm_accessions') or plan.get('sec_ttm_slot_cap'):
         from app.services.bounded_financial_acquisition import sec_ttm_selection
         facts = [r for r in receipts if r['stage']=='companyfacts' and not r['failure_class']]
         artifact = acquisition.get('companyfacts_artifact')

@@ -704,6 +704,7 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
             consumer_policy=consumer, master_id=master, ohlcv_source_url=settings.ohlcv_base_url.rstrip('/')+'/ohlcv',
             enabled=True, run_ledger=ledger, include_kr_stock_flow=market == 'kr', kr_stock_chart_v3=market == 'kr',
             us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary,
+            enrich_financial_context=True,
             kis_night_settings=settings, kis_night_run_root=source_policy['kr_archive_root'])
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
         try:

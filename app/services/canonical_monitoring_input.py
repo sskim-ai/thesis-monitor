@@ -562,7 +562,8 @@ def filing_observations(view):
             if dart_text:
                 keys = ('source_document_id','document','source_document_type','report_start','report_end',
                         'filing_date','section','line','statement_basis','classification','excerpt')
-                keys += tuple(k for k in ('selection_version','comparison_table','comparison_coverage') if k in source)
+                keys += tuple(k for k in ('selection_version','comparison_table','comparison_coverage',
+                    'disclosure_scope','disclosure_body_verified') if k in source)
             else:
                 keys = ('source_document_id','document','document_type','report_end','classification','excerpt')
                 keys += tuple(k for k in ('evidence_topics','excerpt_format','numeric_authority','table_headers',
@@ -760,14 +761,18 @@ def reported_per_share_observations(view):
     The selected source and its official per-share owner are already bound by
     the session. Reuse the same selector used by price diagnostics; no new EPS,
     TTM, denominator qualification or directional proposition is constructed.
-    The US filing context keeps its existing separate path.
+    New SEC annual originals are context only; legacy US filing context is unchanged.
     """
     owner = view.get('selected_financial_owner') or {}
-    if (view.get('market') != 'kr' or owner.get('owner_type') != 'direct_opendart'
-            or owner.get('bridge_receipt') or owner.get('monitored_security') != view.get('ticker')):
+    if owner.get('bridge_receipt') or owner.get('monitored_security') != view.get('ticker'):
         return []
     proof = ((view.get('valuation_view') or {}).get('official_per_share') or {}).get('PER') or {}
-    if 'annual_references' not in proof:
+    # Only new dynamic SEC original-annual evidence extends this context.
+    # Existing KR and archived US observations keep their current path.
+    if not ((view.get('market') == 'kr' and owner.get('owner_type') == 'direct_opendart'
+                and 'annual_references' in proof)
+            or (view.get('market') == 'us' and owner.get('owner_type') == 'direct_sec'
+                and proof.get('additional_primary_context'))):
         return []
     from app.services.new_buyer_input_owner import _filing_eps_observations
     return [dict(ref_id=row['occurrence_id'], as_of=row['period_end'],
@@ -963,6 +968,10 @@ def economic_context(view, context, classification, *, original_rows=None,
                 'Interpret reported metrics within their named business, period, unit and table notes. '
                 'Service groups can differ from accounting segments. Never sum overlapping scopes. '
                 'Undisclosed or pending figures remain unresolved. Excerpts and notes confer no independent numeric authority.')
+        if any(r.get('observation', {}).get('disclosure_scope') for r in filing_rows):
+            guidance.append('Capital-allocation disclosures: distinguish an announced target or decision from '
+                'actual execution. A list title alone does not establish an amount, timetable, or completed '
+                'retirement, dividend or deleveraging. A first-page search is not an exhaustive absence finding.')
         scope['filing_scope'] = ' '.join(guidance)
     if verified_cash_flow_refs:
         scope['filing_scope'] = (scope.get('filing_scope', '') + ' Reconciled cash-flow observations cover the '

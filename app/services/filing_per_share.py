@@ -352,12 +352,19 @@ def _primary_listed_shares(rows, *, plan, filing, equity, target, multi, primary
     title_key = re.sub(r'[^a-z0-9]', '', title.partition(',')[0].casefold())
 
     def matches(row):
-        if not row['is_instant'] or len(row['dims']) != 1 or row['decimals'] not in {'0', 'INF'} or not row['cell']:
+        if not row['is_instant'] or len(row['dims']) != 1 or not row['cell']:
+            return False
+        exact = row['decimals'] in {'0', 'INF'}
+        # A reported rounded count is a separate observation, never the
+        # exact official denominator. Only on the new production plan.
+        if not exact and not (plan.get('sec_ttm_slot_cap') and re.fullmatch(r'-[1-9][0-9]?', row['decimals'] or '')
+                              and _rounding_interval(row['value'], row['decimals'])):
             return False
         (axis_uri, axis), (member_uri, member) = row['dimension_qnames'][0]
         return (_GAAP.fullmatch(axis_uri)
                 and axis in {'StatementClassOfStockAxis', 'StatementEquityComponentsAxis'}
                 and member_uri.startswith(('http://', 'https://')) and member.endswith('Member')
+                and (exact or _GAAP.fullmatch(member_uri))
                 and re.sub(r'[^a-z0-9]', '', member[:-6].casefold()) == title_key)
 
     # A different class, date, context or nonidentical count is not a second
@@ -376,6 +383,8 @@ def _primary_listed_shares(rows, *, plan, filing, equity, target, multi, primary
         context_id=original['context_id'], dimensions=list(original['dims']), title=title, listing_exchange=exchange,
         primary_sha256=primary_hash, source_sha256=primary_hash, cell=original['cell'],
         cells=[row['cell'] for row in rows], source_row_ordinal=original['ordinal'])
+    if original['decimals'] not in {'0', 'INF'}:
+        evidence.update(reported_decimals=original['decimals'], rounded_observation_only=True)
     return dict(evidence, occurrence_id='valuation-occurrence:' + digest(evidence),
                 _book_context=original['book_context'])
 
@@ -645,7 +654,7 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
     selected = acq['selected_filings']
     documents = acq.get('documents', [])
     ttm_accessions = set()
-    if plan.get('sec_ttm_accessions'):
+    if plan.get('sec_ttm_accessions') or plan.get('sec_ttm_slot_cap'):
         from app.services.bounded_financial_projection import verify_capture
         verify_capture(plan, acq, Path(inputs['directory']), inputs['receipts'])
         selected = [*selected, *acq['ttm_filings']]
@@ -720,6 +729,7 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
     shares=[r for r in book if r['metric']=='common_shares_outstanding']
     same_context = (len(eq) == len(shares) == 1 and eq[0].get('_book_context') is not None
                     and eq[0]['_book_context'] == shares[0].get('_book_context')
+                    and not shares[0].get('rounded_observation_only')
                     and eq[0]['primary_sha256'] == shares[0]['primary_sha256']
                     and eq[0]['accession'] == shares[0]['accession'])
     for r in book:
@@ -732,11 +742,21 @@ def sec_methods(inputs, raw_scope, price=None, series=None):
             ('PARENT_EQUITY_EXCLUDING_NONCONTROLLING_INTEREST_MISSING',len(eq)!=1),
             ('COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED',len(eq)==1 and not eq[0]['zero_preferred_outstanding']),
             ('SAME_INSTANT_OUTSTANDING_COMMON_SHARES_UNPROVEN',len(shares)!=1 or shares[0]['value']<=0),
-            ('EQUITY_SHARE_CONTEXT_MISMATCH',len(eq)==len(shares)==1 and not same_context)) if bad]
+            ('EQUITY_SHARE_CONTEXT_MISMATCH',len(eq)==len(shares)==1 and not same_context),
+            ('ROUNDED_CLASS_SHARE_COUNT_OBSERVATION_ONLY',len(shares)==1 and shares[0].get('rounded_observation_only'))) if bad]
     # Keep the model input bounded. The exact occurrence inventory remains on Source.
     for key, observations in (('PER',eps),('PBR',book)):
         methods[key]['observations']=sorted(observations,key=lambda r:(
             r['metric']=='diluted_eps',r['period_end'],r['period_start'] or ''),reverse=True)[:8]
+    if plan.get('sec_ttm_slot_cap'):
+        # Keep a distinct verified prior annual row even if recent cumulative
+        # EPS filled the ordinary eight-row context cap.
+        annual_refs = [r for r in eps if r['role'] == 'ANNUAL' and r['accession'] in ttm_accessions]
+        if annual_refs:
+            annual = max(annual_refs, key=lambda r:(r['period_end'], r['metric']=='diluted_eps'))
+            if annual not in methods['PER']['observations']:
+                methods['PER']['observations'][-1:] = [annual]
+            methods['PER']['additional_primary_context'] = True
     return methods
 
 

@@ -224,9 +224,16 @@ def _row(ticker, owners, context, facts, typed_view):
         inputs = owners.availability_inputs
         require(inputs is not None and inputs['generation'] == owners.generation
                 and inputs['code'] == ticker and inputs['plan'] == owners.kis_plan, 'availability_generation_binding')
+        # kis_row is replayed by the current source owner from the same
+        # receipt-bound corpus. Never treat transport/identity/layout errors
+        # as successful negative availability.
+        eps = owners.kis_row['eps']
+        if eps.get('state') in availability.REJECTED_EPS_STATES and eps.get('field_rejection'):
+            inputs = dict(inputs, unusable_eps=eps)
         assessment = availability.assess(**inputs)
         availability.validate_assessment(assessment, **inputs)
-        if assessment['normal_empty_confirmed'] and assessment['owner_complete']:
+        if (assessment['owner_complete'] and (assessment['normal_empty_confirmed']
+                or assessment['field_decision'] == 'ESTIMATE_FIELD_UNUSABLE_AT_RETRIEVAL')):
             args = dict(evidence_inputs=inputs, old_eps=owners.kis_row['eps'], old_fper=owners.kis_row['current_fper'])
             prerequisite = scope.prerequisite_scope(assessment, **args)
             row, _ = scope.apply_to_coverage(row, assessment, prerequisite, **args)

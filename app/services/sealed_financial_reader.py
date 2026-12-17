@@ -116,9 +116,12 @@ class FinancialFragment:
             if status and status not in {'013', '014'}:
                 raise SourceSafetyStop('dart_document_provider_denied:' + str(status))
             extract_dart_xml(raw, self.filing['receipt_no'], corp_code=self.filing['corp_code'],
-                             report_code=self.filing['report_code'])
+                             report_code=self.filing.get('report_code'))
         elif self.descriptor.provider == 'opendart':
-            if json.loads(raw).get('status') not in {'000', '013'}:
+            status = json.loads(raw).get('status')
+            if status not in {'000', '013'}:
+                if self.descriptor.endpoint_operation == 'dart_capital_discovery' and isinstance(status,str):
+                    raise SourceSafetyStop('dart_capital_provider_denied:' + status)
                 raise ValueError('dart_provider_status_denied')
         elif self.descriptor.endpoint_operation != 'document':
             if not isinstance(json.loads(raw), dict):
@@ -208,7 +211,7 @@ class SealedFinancialReader(BoundedReader):
                 if comparable(original['filing']) == comparable(filing):
                     raw = _plain_read(entry['body'])
                     retained = (entry['proof'], raw)
-        store = getattr(self.dispatcher, 'dart_report_store', None) if stage == 'dart_report' else None
+        store = getattr(self.dispatcher, 'dart_report_store', None) if (stage == 'dart_report' and filing.get('role') == 'current') else None
         invalid_origin = False
         if store is not None:
             try:

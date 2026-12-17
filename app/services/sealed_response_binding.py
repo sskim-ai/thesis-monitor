@@ -23,7 +23,7 @@ class SlotNotSelected(ValueError):
 
 class ResponseBinding(ContractModel):
     kind: Literal['KIWOOM_CONTINUATION', 'KIWOOM_US_EXCHANGE', 'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT', 'SEC_TTM_PRIMARY',
-                  'DART_NEXT_PAGE', 'DART_STATEMENT', 'DART_REPORT']
+                  'DART_NEXT_PAGE', 'DART_STATEMENT', 'DART_REPORT', 'DART_CAPITAL_REPORT']
     parents: tuple[str, ...] = Field(min_length=1, max_length=3)
     policy_json: str
     policy_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -56,7 +56,7 @@ class ResponseBinding(ContractModel):
                     or not isinstance(policy['symbol'], str) or not policy['symbol']):
                 raise ValueError('binding_us_exchange_policy')
         else:
-            from app.services.bounded_financial_acquisition import make_plan
+            from app.services.bounded_financial_acquisition import make_plan, ttm_slot_cap
             from datetime import datetime
             rebuilt = make_plan(policy['security'], market=policy['market'],
                 cutoff=datetime.fromisoformat(policy['cutoff']), run_id=policy['run_id'], all_subjects_fresh=True,
@@ -65,7 +65,9 @@ class ResponseBinding(ContractModel):
                 fpi_nomination=policy.get('fpi_nomination'),
                 recent_interim='interim_discovery' in policy,
                 maximum_retries_per_request=policy.get('maximum_retries_per_request', 2),
-                sec_ttm_accessions=policy.get('sec_ttm_accessions', ()))
+                sec_ttm_accessions=policy.get('sec_ttm_accessions', ()),
+                sec_ttm_slot_cap=policy.get('sec_ttm_slot_cap', 0),
+                dart_capital_disclosures=policy.get('dart_capital_disclosures', False))
             if rebuilt != policy:
                 raise ValueError('binding_not_existing_financial_policy')
             market = 'us' if self.kind.startswith('SEC_') else 'kr'
@@ -73,7 +75,10 @@ class ResponseBinding(ContractModel):
                 raise ValueError('binding_policy_market')
             if self.kind == 'DART_REPORT' and (not policy.get('dart_business_report') or self.selection_ordinal != 1):
                 raise ValueError('binding_requires_current_dart_report_plan')
-            budget = (len(policy.get('sec_ttm_accessions', ())) if self.kind == 'SEC_TTM_PRIMARY'
+            if self.kind == 'DART_CAPITAL_REPORT' and not policy.get('dart_capital_disclosures'):
+                raise ValueError('binding_requires_capital_disclosure_plan')
+            budget = (policy['named_caps']['DART_MAX_CAPITAL_REPORT_DOCUMENTS'] if self.kind == 'DART_CAPITAL_REPORT'
+                      else ttm_slot_cap(policy) if self.kind == 'SEC_TTM_PRIMARY'
                       else policy['limits']['current'] + policy['limits']['prior'])
             if self.selection_ordinal > budget:
                 raise ValueError('binding_selection_budget')
@@ -87,6 +92,7 @@ def binding_owner_hash():
     names = ('app/services/sealed_response_binding.py',
              'app/services/bounded_financial_acquisition.py',
              'app/services/dart_report_artifact.py',
+             'app/services/dart_capital_disclosure.py',
              'app/services/sec_current_financial_candidates.py',
              'app/services/sec_ttm_primary_selection.py',
              'app/services/fpi_filing_document_graph.py',
@@ -205,6 +211,18 @@ def resolve_response_binding(template, binding, parents):
             if binding.item_ordinal > len(urls):
                 raise SlotNotSelected('NO_SELECTED_EXHIBIT')
             request['url'] = urls[binding.item_ordinal - 1]
+    elif binding.kind == 'DART_CAPITAL_REPORT':
+        from app.services.dart_capital_disclosure import selection
+        if sources[0]['status'] != 'PASS':
+            raise SlotNotSelected('CAPITAL_DISCLOSURE_INDEX_UNAVAILABLE')
+        filings, _ = selection(json.loads(sources[0]['raw']), policy)
+        if binding.selection_ordinal > len(filings):
+            raise SlotNotSelected('NO_CAPITAL_DISCLOSURE_SELECTED')
+        selected = filings[binding.selection_ordinal-1]
+        url = httpx.URL(request['url'])
+        params = dict(url.params)
+        params['rcept_no'] = selected['receipt_no']
+        request['url'] = str(url.copy_with(query=None).copy_merge_params(params)).replace('%5BREDACTED%5D', '[REDACTED]')
     else:
         first = sources[0]
         if first['status'] != 'PASS':

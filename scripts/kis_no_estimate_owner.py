@@ -5,6 +5,7 @@ KIS empty responses. New shapes require review. Existing valuation bytes stay
 with their original producers; this module has no production caller.
 """
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 import json
 import re
@@ -26,6 +27,9 @@ EMPTY_OUTPUT1 = {
     "rcmd_name": "", "capital": "0.0", "forn_item_lmtrt": "0.00",
 }
 REQUIRED_KEYS = {"output1", "output2", "output3", "output4", "rt_cd", "msg_cd", "msg1"}
+# Only these failures occur after the existing protocol has bound identity,
+# fiscal period and row semantics. This is not a generic source-error waiver.
+REJECTED_EPS_STATES = {"UNAVAILABLE_ESTDATE_OR_RETRIEVAL_TIME", "UNAVAILABLE_WIRE_VALUE"}
 
 
 class AvailabilityAssessment(BaseModel):
@@ -59,23 +63,26 @@ class AvailabilityAssessment(BaseModel):
     field: Literal["KIS_RESEARCH_ESTIMATE"] = "KIS_RESEARCH_ESTIMATE"
     field_decision: Literal[
         "USABLE_ESTIMATE_PRESENT", "NO_RESEARCH_ESTIMATE_AT_RETRIEVAL",
+        "ESTIMATE_FIELD_UNUSABLE_AT_RETRIEVAL",
         "SOURCE_FAILURE", "NOT_QUERIED", "IDENTITY_MISMATCH", "SEMANTIC_GAP",
     ]
     field_eligibility: Literal[
-        "ELIGIBLE_BY_EXISTING_POSITIVE_OWNER", "INELIGIBLE_NO_RESEARCH_ESTIMATE", "UNRESOLVED",
+        "ELIGIBLE_BY_EXISTING_POSITIVE_OWNER", "INELIGIBLE_NO_RESEARCH_ESTIMATE",
+        "INELIGIBLE_ESTIMATE_FIELD", "UNRESOLVED",
     ] = "UNRESOLVED"
     decision_reason_code: str
     observation_time: str | None = None
     temporal_scope: Literal["OBSERVED_AT_RETRIEVAL", "UNOBSERVED"] = "UNOBSERVED"
     field_effective_time_disposition: Literal[
-        "NOT_AVAILABLE_BECAUSE_FIELD_ABSENT", "OWNED_BY_EXISTING_POSITIVE_OWNER", "UNRESOLVED",
+        "NOT_AVAILABLE_BECAUSE_FIELD_ABSENT", "OWNED_BY_EXISTING_POSITIVE_OWNER",
+        "UNAVAILABLE_REJECTED_FIELD", "UNRESOLVED",
     ] = "UNRESOLVED"
     request_binding_state: Literal[
         "REQUEST_BOUND_NEGATIVE_AVAILABILITY_OBSERVATION", "EXACT_REQUEST_RESPONSE_BOUND", "NOT_QUERIED",
     ] = "NOT_QUERIED"
     provider_returned_security_identity_state: Literal[
         "UNAVAILABLE_NO_RETURNED_ESTIMATE_IDENTITY", "OWNED_BY_EXISTING_POSITIVE_OWNER",
-        "MISMATCH", "NOT_ASSESSED",
+        "MISMATCH", "NOT_ASSESSED", "RETURNED_CODE_MATCH_ONLY",
     ] = "NOT_ASSESSED"
     source_failure: bool = False
     provider_success: bool = False
@@ -125,7 +132,53 @@ def _result(base, decision, reason, **changes):
     return AvailabilityAssessment.model_validate(result).model_dump()
 
 
-def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None):
+def _valid_rejection(eps, payload, code, raw_hash, end):
+    from scripts.kis_eps_wire_calibration import number, valid_full_layout
+    from scripts.kis_fy1_semantic_owner import LAYOUT, period_pattern
+
+    proof = eps.get('field_rejection') or {}
+    if (set(eps) != {'state','value','field_rejection'} or eps['value'] is not None
+            or eps['state'] not in REJECTED_EPS_STATES
+            or proof.get('receipt_sha256') != digest({k:v for k,v in proof.items() if k != 'receipt_sha256'})
+            or (proof.get('metric'), proof.get('security_code'), proof.get('estimate_sha256'), proof.get('query_time'))
+               != ('EPS', code, raw_hash, end)):
+        return False
+    day = aware(end).astimezone(ZoneInfo('Asia/Seoul')).date()
+    if proof.get('observation_day') != day.isoformat():
+        return False
+    rows = payload['output3']
+    # Only the fully calibrated layout can independently replay this negative
+    # field proof here. Partial layouts still need their existing semantic owner.
+    if not valid_full_layout(rows):
+        return False
+    index, column = proof.get('row_index'), proof.get('column')
+    try:
+        parsed = period_pattern(payload)
+        if (type(index) is not int or not 0 <= index < len(rows) or type(column) is not int
+                or not 1 <= column <= len(parsed) or column != next(i+1 for i,p in enumerate(parsed) if p[2]=='E')
+                or index != LAYOUT.index('EPS')
+                or proof.get('period') != payload['output4'][column-1]['dt']
+                or proof.get('raw') != rows[index][f'data{column}']
+                or proof.get('estdate_raw') != payload['output1'].get('estdate')):
+            return False
+    except (KeyError, TypeError, ValueError, StopIteration, SemanticGap):
+        return False
+    try:
+        estimated = datetime.strptime(proof['estdate_raw'], '%Y%m%d').date()
+        date_bad = estimated > day
+    except (ValueError, TypeError):
+        date_bad = True
+    if eps['state'] == 'UNAVAILABLE_ESTDATE_OR_RETRIEVAL_TIME':
+        return date_bad
+    if date_bad:
+        return False
+    try:
+        return number(proof['raw']) is None
+    except SemanticGap:
+        return True
+
+
+def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None, unusable_eps=None):
     """Replay exact frozen inputs. Missing binding raises; malformed payload stays a gap."""
     if plan.get('contract')=='selected-original-kis-source-v1':
         from app.services.selected_kis_sources import validate_plan
@@ -141,7 +194,7 @@ def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None):
     base = dict(security_code=code, canonical_security_id=security["canonical_security_id"],
                 source_generation=generation, source_plan_sha256=plan["receipt_sha256"],
                 security_input_sha256=digest(security))
-    if raw is None and receipt is None and request is None and positive_eps is None:
+    if raw is None and receipt is None and request is None and positive_eps is None and unusable_eps is None:
         return _result(base, "NOT_QUERIED", "NO_REQUEST_OBSERVATION")
     if not isinstance(raw, bytes) or not isinstance(receipt, dict) or not isinstance(request, dict):
         raise SemanticGap("AVAILABILITY_SOURCE_BINDING_GAP")
@@ -199,7 +252,7 @@ def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None):
         return _result(base, "IDENTITY_MISMATCH", "RETURNED_ESTIMATE_SECURITY_MISMATCH",
                        provider_returned_security_identity_state="MISMATCH")
     if payload["output1"] == EMPTY_OUTPUT1 and all(payload[name] == [] for name in ("output2", "output3", "output4")):
-        if positive_eps is not None:
+        if positive_eps is not None or unusable_eps is not None:
             raise SemanticGap("AVAILABILITY_CONTRADICTORY_POSITIVE_OWNER")
         return _result(base, "NO_RESEARCH_ESTIMATE_AT_RETRIEVAL", "OBSERVED_SUCCESS_EMPTY_SHAPE",
             field_eligibility="INELIGIBLE_NO_RESEARCH_ESTIMATE", normal_empty_confirmed=True,
@@ -207,6 +260,16 @@ def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None):
             request_binding_state="REQUEST_BOUND_NEGATIVE_AVAILABILITY_OBSERVATION",
             provider_returned_security_identity_state="UNAVAILABLE_NO_RETURNED_ESTIMATE_IDENTITY",
             owner_complete=True, blocks_metric_value_use=True)
+    if unusable_eps is not None:
+        if positive_eps is not None or not isinstance(unusable_eps, dict):
+            raise SemanticGap("AVAILABILITY_REJECTED_FIELD_BINDING_GAP")
+        if (payload["output3"] and returned == "A" + code
+                and _valid_rejection(unusable_eps, payload, code, raw_hash, end)):
+            return _result(base, "ESTIMATE_FIELD_UNUSABLE_AT_RETRIEVAL", unusable_eps["state"],
+                field_eligibility="INELIGIBLE_ESTIMATE_FIELD",
+                field_effective_time_disposition="UNAVAILABLE_REJECTED_FIELD",
+                provider_returned_security_identity_state="RETURNED_CODE_MATCH_ONLY",
+                owner_complete=True, blocks_metric_value_use=True)
     if payload["output3"] and returned == "A" + code and positive_eps is not None:
         from scripts.kis_current_fy1_owner import eps_receipt
         eps_receipt(positive_eps)

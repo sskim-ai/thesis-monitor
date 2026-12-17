@@ -72,6 +72,9 @@ def economic_price_diagnostics(official, model_input, blocked=()):
         if 'filing_observations' in row:
             row['filing_observations'] = [r for r in row['filing_observations']
                 if not {r['occurrence_id'], r.get('primary_sha256'), r.get('xml_sha256')} & set(blocked)]
+        if 'book_observations' in row:
+            row['book_observations'] = [r for r in row['book_observations']
+                if not {r['occurrence_id'], r.get('primary_sha256')} & set(blocked)]
         denominator = v1.number(direct.get(method, {}).get('value'))
         window = histories.get(method, {}).get('recent_five_years') or {}
         provider = dict(

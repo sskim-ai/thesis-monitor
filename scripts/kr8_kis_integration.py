@@ -3,7 +3,8 @@
 Current values are acquired anew; accepted protocol controls establish semantics
 only. Each conditional price/action request is bounded by the frozen KR8 scope.
 """
-from datetime import date, datetime
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 import json
 import shutil
@@ -198,6 +199,13 @@ def action_plan(rows, documentation, *, selected_subjects=None, continuation_max
         documentation_sha256=digest(documentation), retries=0)
 
 
+def _kis_observation_day(stamp):
+    observed = datetime.fromisoformat(stamp)
+    if observed.utcoffset() is None:
+        raise ValueError('KIS_OBSERVATION_TIMEZONE_REQUIRED')
+    return observed.astimezone(ZoneInfo('Asia/Seoul')).date()
+
+
 def qualify_estimates(root, plan, *, inventories, docs, controls, scale):
     subjects = _subjects(plan)
     def read(name):
@@ -218,8 +226,8 @@ def qualify_estimates(root, plan, *, inventories, docs, controls, scale):
                 raise ValueError('KIS_FRESH_RECEIPT_BINDING_GAP')
         inventory, projection = inventories[code]
         row = protocol.qualify(code, est, identity, inventory, plan['securities'][code]['corp_code'],
-            date.fromisoformat(plan['as_of'][:10]), docs, controls, scale,
-            receipt['ended_at'], date.fromisoformat(receipt['ended_at'][:10]))
+            _kis_observation_day(plan['as_of']), docs, controls, scale,
+            receipt['ended_at'], _kis_observation_day(receipt['ended_at']))
         if outlook := protocol.following_eps(est, row['eps']):
             row['following_eps'] = outlook
         row['fiscal_projection'] = projection
