@@ -18,10 +18,22 @@ from tests.test_newbuyer_b2_v2_coverage import compose
 
 def source_case(tmp_path, monkeypatch, *, kind="integrity", native=True):
     from scripts import r2b_r5_market_adapter
-    inputs = unavailable_inputs(tmp_path / "source", "IBM", kind, native=native)
+    from datetime import timedelta
+    from tests.rev10_source_fixtures import wire_clock
+    from tests.test_reported_business_native_projection import window
+    from tests.test_unified_stock_acquisition import plan as plan_fixture
+    # Strict monitoring requires an evidence-based business case even when
+    # the completed close is unavailable. Issue the existing comparison
+    # through its normal fixture owner; keep every quote denial unchanged.
+    plan = plan_fixture.__wrapped__()
+    with wire_clock(plan.frozen_at + timedelta(seconds=4)):
+        inputs = unavailable_inputs(tmp_path / "source", "IBM", kind, native=native)
+    assert inputs['technical_inputs']['plan'].frozen_at == plan.frozen_at
+    inputs.update(reported_comparison_business=True, source_window=window(plan))
     generation = "FICTIONAL-UNAVAILABLE-BLIND"
     result = prepare_fresh_subject(inputs, execution_generation_id=generation)
     assert result["readiness"]["status"] == "PASS"
+    assert result["prepared"]["mode"] == "EVIDENCE_BASED"
     stock = result["stock"]
     owner = SourceOwners(generation=stock["fresh_run_id"], stock=stock,
         security=inputs["financial_inputs"]["plan"]["security"],

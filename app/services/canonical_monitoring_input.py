@@ -684,6 +684,9 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
         'debt_including_current','interest_bearing_debt_total','inventory',
         'ppe_capex_cash_outflow','ocf_less_ppe_capex','basic_eps','diluted_eps','diluted_shares',
         'weighted_average_basic_shares','weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
+    if owner.get('owner_type') == 'direct_sec':
+        from app.services.reported_earnings_context import SEC_EARNINGS_CONCEPTS
+        context_metrics.update(SEC_EARNINGS_CONCEPTS.values())
     verified_per_share = {row['normalized_hash']: row for row in verified_per_share_fields(view, stock)}
     verified_duration = {row['normalized_hash']: row for row in verified_sec_duration_comparatives(view, stock)}
     fields = [row for row in (*projection.get('fields', ()), *stock.get('reported_absolute_context_fields', ()))

@@ -107,7 +107,14 @@ def test_existing_numeric_owner_controls_scenario_and_assumption_display(tmp_pat
     assert '모델 가정(하단)' in text and '요구수익률 12.00%' in text and '지속 ROE 10.00%' in text
     assert '주당 기준값:' in text and '가정별 산출값:' in text
     registry = methods.numeric_registry(value)
-    assert len(registry) == 13 and len({r['key'] for r in registry}) == 13
+    # The 13 method entries remain. The later reinvestment display also
+    # registers both base-case diagnostics against those existing keys.
+    derived = [r for r in registry if r.get('interpretation') == 'STEADY_STATE_ASSUMPTION_DIAGNOSTIC_ONLY']
+    original_keys = {r['key'] for r in registry if r not in derived}
+    assert len(original_keys) == 13
+    assert {r['field'] for r in derived} == {'implied_retention_pct', 'implied_payout_pct'}
+    assert all(set(r['input_registry_keys']) <= original_keys and r['action_authority'] is False for r in derived)
+    assert len(registry) == len({r['key'] for r in registry}) == 15
     assert sum(r['value_kind'] == 'MODEL_ASSUMPTION' for r in registry) == 9
     row = _method_scenario_row(b2.semantic_input(req), output)
     assert len(row.numeric_registry_keys) == len(registry) and len(transport.calls) == 1

@@ -98,6 +98,24 @@ At fixed assumed multiples the per-share change diagnostic measures the change
 from the supplied EPS or BPS needed to match the economic quote. Interpret
 qualitatively only when present; it is neither a forecast nor a chart level.'''
 
+PREFERENCE_REVIEW = '''Review the usefulness of a value range, the defensibility of a preferred
+economic ceiling and today's entry separately. First test the main adverse observation
+against the low, base and high mechanisms. Identify which risk is already reflected
+in earnings or the multiple, which risk could still invalidate the range, and
+whether a specific registered boundary compensates for that risk. Explain the
+decisive business or cash condition in method_scenario_review.rationale.
+If a boundary is defensible, consider CONDITIONAL_PREFERRED even with technical
+WAIT or an unavailable quote. Cite the selected candidate's own counterevidence_refs.
+Do not default to low, target the current quote, interpolate a new boundary, or
+require exact certainty. If no boundary protects against the remaining risk,
+VALUE_RANGE_ONLY should explain that risk and a concrete reassessment condition.
+Reject an unsound method. Geography, lack of peers, and incomplete technical data
+alone are not economic vetoes. A preferred boundary cannot establish current
+comparability, satisfy ENTRY/RR, override a blocker or prescribe a holder action.
+Where valuation_observation_refs is supplied, use it to look up the original
+economic observations for the cited source-business IDs. These links add no
+independent evidence or decision authority. Use only the IDs allowed by each field.'''
+
 ECONOMIC_REASON = '''Assess current economic attractiveness independently of whether
 an independent numeric value range can be proposed. Compare the strongest
 supported favorable case from eligible current PER/PBR or period-labelled fPER

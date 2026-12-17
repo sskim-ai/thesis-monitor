@@ -17,7 +17,7 @@ from app.services import new_buyer_request_owner as b2
 from app.services import new_buyer_compact_output as compact
 from app.services import valuation_method_owner as methods
 from app.services.integrated_valuation_policy import CURRENT_ONLY, current_only_projection
-from app.services.integrated_decision_guidance import prompt_guidance, with_reason_descriptions
+from app.services.integrated_decision_guidance import PREFERENCE_REVIEW, prompt_guidance, with_reason_descriptions
 from app.services.integrated_tactical_comparison import project_unselected_comparison
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.valuation_method_scenarios import BOOK, FY1, Evidence, Subject
@@ -203,8 +203,9 @@ def prepare_business_valuation(session, ticker):
         assumption_stage='BUSINESS_CORE', source_business_evidence_version=SOURCE_EVIDENCE_VERSION)
     if methods.multi_source(inputs):
         inputs['multiple_stress_review'] = True
-        if any(row['kind'] == 'REPORTED_EPS' and row.get('period') in {'PROVIDER_TTM', 'TTM'}
-               for row in inputs['denominators']):
+        inputs['eps_factor_version'] = methods.EPS_FACTOR_VERSION
+        from app.services.economic_review_context import trailing_eps_period
+        if any(trailing_eps_period(row) for row in inputs['denominators']):
             inputs['reported_yield_review'] = True
     inputs = _sealed(inputs)
     visible = dict(subject=deepcopy(inputs['subject']),
@@ -217,11 +218,32 @@ def prepare_business_valuation(session, ticker):
     prompt = ASSUMPTION_PROMPT
     if methods.multi_source(inputs):
         visible['valuation_source_policy'] = methods.MULTI_SOURCE_POLICY
+        if 'denominator_review' in inputs:
+            visible['denominator_review'] = methods.denominator_review(
+                inputs, inputs['denominators'], business_only=True)
         prompt += '\n' + methods.MULTI_SOURCE_PROMPT + '''
+Use denominator_review to compare eligible sources. Filing limits apply only to
+that filing method. A provider TTM is distinct from verified filing EPS. When
+both exist, explain which period and basis better represent earnings. No direct
+FY1 does not preclude reported EPS. Never infer a fourth quarter by EPS subtraction,
+annualize one quarter, turn a later year into FY1, or use issuer ordinary shares
+for a depositary instrument without an eligible traded-share denominator.
 Test whether uncertainty changes the defensible multiple or destroys the
-denominator's usefulness. For cyclical or concentrated earnings, hold the stated
-EPS fixed and contrast cash conversion under fading, persistent and improving
-margins. For a growth investment, tie the premium to profit after reinvestment.
+denominator's usefulness. Keep the supplied EPS intact. Use fixed EPS when the
+uncertainty is in the multiple. Where the schema offers eps_factors for a
+BUSINESS_JUDGMENT on FY1 or reported annual/TTM EPS, you may instead model a
+conditional earnings level at each boundary. Each positive factor is a ratio to
+that same original EPS (1 means unchanged). The backend computes owned EPS times
+factor times PER. Explain the mechanism in eps_factors.rationale and the size of
+each factor and multiple in boundary_rationales using driver_refs and
+counterevidence_refs. Separate margin or unusual-income effects on earnings from
+durability and capital costs affecting PER. Do not discount the same risk twice,
+invent a new EPS fact or extrapolate a quarterly gain. Use the fixed alternative
+or decline when a factor cannot be supported. For growth, test reinvestment.
+Separate a risk already reflected in a defensible adverse assumption from a gap
+that makes even that assumption arbitrary. For an unbounded gap, identify the
+decisive missing link and the observable change that would make the case testable.
+A favorable or adverse decision is reserved for the later investment review.
 For book value, test realizable assets and returns after financing costs.
 If distinct scenarios support BUSINESS_JUDGMENT, explain the size of the discount
 or premium at each boundary and what would break it. A missing exact normalized
@@ -505,6 +527,15 @@ def _verify_holder_option(context, request, tactical_choice):
         raise ValueError('integrated_holder_option_input_changed')
 
 
+def _valuation_observation_refs(model_input):
+    """Resolve cited aliases from this wire view alone, after all B2 restrictions."""
+    catalog = model_input.get('valuation_method_catalog') or {}
+    used = {fact['ref_id'] for c in catalog.get('candidates', ()) for fact in c.get('evidence', ())}
+    used.update(ref for item in catalog.get('method_review_audit', ()) for ref in item.get('evidence_refs', ()))
+    return {alias: ref for alias, ref in methods.visible_observation_aliases(model_input).items()
+            if alias in used}
+
+
 def build(session, ticker):
     """Build one per-subject request with all calculated alternatives visible."""
     prepared = prepare_decision_context(session, ticker)
@@ -590,6 +621,20 @@ def build(session, ticker):
     method_inputs = b2.semantic_input(first).get('valuation_method_owner', {}).get('inputs', {})
     if methods.multi_source(method_inputs):
         prompt += '\n' + methods.MULTI_SOURCE_PROMPT
+    if method_inputs.get('eps_factor_version') == methods.EPS_FACTOR_VERSION:
+        if links := _valuation_observation_refs(model_input):
+            model_input['valuation_observation_refs'] = links
+        prompt += '\n' + PREFERENCE_REVIEW
+        if model_input.get('valuation_method_catalog', {}).get(
+                'economic_review_diagnostics', {}).get('denominator_review'):
+            prompt += ('\nUse denominator_review to distinguish filing coverage, alternative reported '
+                       'inputs, missing direct forecasts and completed-bar rejection. Explain the '
+                       'binding limitation for the method in question. Do not invert a forward multiple, '
+                       'substitute a different close or manufacture an ADS conversion.')
+        prompt += ('\nWhere present, eps_factors and conditional_eps are scenario assumptions and their '
+                   'derived values. Check earnings persistence separately from the multiple. Reject a '
+                   'double discount of the same risk. Fixed-multiple change is relative to the original EPS. '
+                   'Never use a scenario EPS as a reported EPS, estimate, current multiple or technical input.')
     if any('reported_yield_pct' in diag for diag in model_input.get('valuation_method_catalog', {}).get(
             'economic_review_diagnostics', {}).get('quote_diagnostics', ())):
         prompt += ('\nUse reported_yield_pct only as trailing EPS divided by a qualified economic quote. '

@@ -20,12 +20,23 @@ DART_CONCEPTS = {
     'noncontrolling_net_income': ('ifrs-full_profitlossattributabletononcontrollinginterests',),
     'finance_income': ('ifrs-full_financeincome',),
     'finance_costs': ('ifrs-full_financecosts',),
+    'other_gains': ('dart_othergains',),
+    'other_losses': ('dart_otherlosses',),
+    'equity_method_profit_loss': (
+        'ifrs-full_shareofprofitlossofassociatesandjointventuresaccountedforusingequitymethod',),
 }
 COMPONENT_METRICS = {
     'GROSS_PROFIT': ('gross_profit',),
-    'OPERATING_EXPENSE_COMPONENTS': ('selling_general_administrative_expense',),
+    'OPERATING_EXPENSE_COMPONENTS': ('selling_general_administrative_expense', 'selling_general_admin_expense'),
+    'OTHER_GAINS_LOSSES': ('other_gains', 'other_losses'),
+    'EQUITY_METHOD_RESULT': ('equity_method_profit_loss',),
+    'CASH_GENERATION': ('operating_cash_flow', 'operating_cashflow', 'cash_flow_net_income'),
+    'OPERATING_BALANCE_CHANGES': ('operating_assets_liabilities_adjustment',),
+    'OPERATING_BALANCES': ('inventory', 'current_trade_receivables', 'current_contract_assets',
+                           'current_contract_liabilities'),
+    'REINVESTMENT_OUTFLOWS': ('ppe_capex_cash_outflow', 'intangible_cash_acquisition'),
     'OPERATING_RESULT': ('operating_income',),
-    'PRETAX_RESULT': ('income_before_tax',),
+    'PRETAX_RESULT': ('income_before_tax', 'continuing_operations_before_tax'),
     'FINANCE_COMPONENTS': ('finance_income', 'finance_costs'),
     'INCOME_TAX': ('income_tax_expense', 'income_tax_benefit'),
     'TOTAL_NET_INCOME': ('net_income',),
@@ -53,7 +64,13 @@ in this input does not make it comparable to every other component.
 When operating profit, total net income and EPS tell different stories, explain
 the distinct observed levels and use only compatible reported components or
 explicit issuer explanations to describe the difference. Finance income/costs
-are a partial subset, not all nonoperating profit. Profit attributable to
+are a partial subset, not all nonoperating profit. Other gains, losses and
+equity-method results may overlap broader subtotals. Read signs as filed.
+Test cash conversion and reinvestment against same-period earnings when possible.
+Contrast a quarter and cumulative cash flows as separate windows. Do not infer
+a cash movement from a balance, assign all operating adjustments to inventory,
+or label cash after selected acquisitions as complete free cash flow.
+Profit attributable to
 noncontrolling owners is not the balance-sheet minority-interest balance or
 comprehensive income. Read signed tax/finance amounts as reported. Do not derive
 residual profit, tax rates, share counts, normalized EPS, or a reconstructed EPS
@@ -76,7 +93,33 @@ limits. Do not force a facet, valuation proposal, price, or investment conclusio
 
 # Optional same-filing context; never another revenue/operating comparison owner.
 # Existing projection rows and existing current context hashes take precedence.
+SEC_EARNINGS_CONCEPTS = {
+    'IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest':
+        'continuing_operations_before_tax',
+    'IncomeTaxExpenseBenefit': 'income_tax_expense',
+    'NonoperatingIncomeExpense': 'non_operating_income_expense',
+    'InterestExpenseNonoperating': 'interest_expense_nonoperating',
+    'EquitySecuritiesFvNiGainLoss': 'equity_securities_gain_loss',
+    'EquitySecuritiesFvNiRealizedGainLoss': 'equity_securities_realized_gain_loss',
+    'EquitySecuritiesFvNiUnrealizedGainLoss': 'equity_securities_unrealized_gain_loss',
+}
+SEC_COMPONENTS = {
+    'NONOPERATING_RESULT': ('non_operating_income_expense',),
+    'NONOPERATING_INTEREST': ('interest_expense_nonoperating',),
+    'EQUITY_SECURITY_GAINS': ('equity_securities_gain_loss', 'equity_securities_realized_gain_loss',
+                              'equity_securities_unrealized_gain_loss'),
+}
+SEC_GUIDANCE = """Explain divergences between operating profit, pretax profit and net income
+using the signed, same-period SEC observations where material. Contrast quarter and
+year-to-date changes separately. Totals can contain the interest and investment
+items, and realized/unrealized gains can be parts of the same total. Never add
+overlapping rows, infer cash realization, label a gain automatically nonrecurring
+or subtract it to manufacture adjusted earnings. Explain how reversal or persistence
+would affect the defensibility of the reported EPS and carry the relevant refs
+into the business assessment and valuation review."""
+
 SEC_DURATION_CONCEPTS = {
+    **SEC_EARNINGS_CONCEPTS,
     'GrossProfit': 'gross_profit',
     'ProfitLoss': 'net_income',
     'NetIncomeLoss': 'owners_parent_net_income',
@@ -280,10 +323,21 @@ def dart_observations(plan, filing, rows, raw_sha):
     return _registered_observations(records, 'reported_operating', 'REPORTED_OPERATING_CONTEXT_ONLY')
 
 
+def has_sec_earnings(economic):
+    return any(r.get('kind') == 'REPORTED_ABSOLUTE_CONTEXT_ONLY'
+               and isinstance(o := r.get('observation'), dict)
+               and o.get('source_provider') == 'sec_edgar'
+               and o.get('metric') in SEC_EARNINGS_CONCEPTS.values()
+               for r in economic.get('observations', ()))
+
+
 def with_earnings_reference_index(economic):
     """Index original references without copying values or inventing a bridge."""
     result = deepcopy(economic)
-    components = {name: [] for name in COMPONENT_METRICS}
+    metrics_by_group = dict(COMPONENT_METRICS)
+    if has_sec_earnings(result):
+        metrics_by_group.update(SEC_COMPONENTS)
+    components = {name: [] for name in metrics_by_group}
     explanations = []
     for row in result.get('observations', ()):
         observation = row.get('observation')
@@ -291,7 +345,7 @@ def with_earnings_reference_index(economic):
         if not isinstance(observation, dict) or not isinstance(ref, str):
             continue
         if row.get('kind') in _NUMERIC_KINDS:
-            for name, metrics in COMPONENT_METRICS.items():
+            for name, metrics in metrics_by_group.items():
                 if observation.get('metric') in metrics and ref not in components[name]:
                     components[name].append(ref)
         if (row.get('kind') == 'FILING_EXCERPT_CONTEXT_ONLY'
@@ -308,5 +362,7 @@ def with_earnings_reference_index(economic):
 
 
 def guidance_for(contexts):
-    return GUIDANCE if any(row.get('economic_context', {}).get(INDEX_KEY, {}).get('version') == INDEX_VERSION
-                           for row in contexts.values()) else None
+    indexed = [row['economic_context'] for row in contexts.values()
+               if row.get('economic_context', {}).get(INDEX_KEY, {}).get('version') == INDEX_VERSION]
+    if indexed:
+        return GUIDANCE + ('\n' + SEC_GUIDANCE if any(map(has_sec_earnings, indexed)) else '')

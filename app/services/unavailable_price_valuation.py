@@ -107,7 +107,9 @@ def independent_denominators(*, ticker, run_id, security, price, projection, tar
     metadata = dict(price, current_price=None, as_of_date=str(target_session), price_basis='UNAVAILABLE_COMPLETED_CLOSE')
     methods = official_methods(inputs, scope.get('raw_source_projection'), security, metadata,
                                issuer_bridge=issuer_bridge)
-    if not methods or not any(row['qualified'] for row in methods.values()):
+    # Missing quote and insufficient filings are independent. Preserve an actual
+    # owner's negative reasons too. An absent owner still issues no receipt.
+    if not methods or not any(row['qualified'] or row.get('reasons') for row in methods.values()):
         return None
     scope['source_cutoff'] = inputs['plan']['cutoff']
     for metric, row in methods.items():
