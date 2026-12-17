@@ -31,7 +31,8 @@ TIMES = {"us": (time(8, 10), time(8, 15), time(8, 20)),
 
 
 def scheduled_slots(market: str, day: date) -> tuple[datetime, ...]:
-    return tuple(datetime.combine(day, t, KST) for t in TIMES[market])
+    from app.services.monitoring_schedule import regular_slots
+    return regular_slots(market, day, kr_start=TIMES["kr"][0])
 
 
 def target_session(market: str, scheduled: datetime) -> date | None:

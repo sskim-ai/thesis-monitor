@@ -468,7 +468,7 @@ def test_scheduler_plan_is_single_entry_and_inactive():
     assert plan["activation_allowed"] is False
     assert len(plan["new_agents"]) == 2
     assert [p["StartCalendarInterval"] for p in plan["new_agents"]] == [
-        {"Hour": 8, "Minute": 10}, {"Hour": 16, "Minute": 0}]
+        [{"Hour": h, "Minute": 0, "Weekday": w} for h in (5, 6) for w in range(2, 7)], {"Hour": 16, "Minute": 0}]
     assert all(p["Disabled"] for p in plan["new_agents"])
     assert len(RETIRED_AUTOMATIONS) == len(RETIRED_AGENTS) == 4
     assert not any("backup" in json.dumps(p) for p in plan["new_agents"])

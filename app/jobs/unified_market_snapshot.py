@@ -748,6 +748,10 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
             return dict(status='NO_RUN',reason='ONE_SHOT_FULL_CAMPAIGN_WINDOW_CLOSED',normal_messages_sent=False)
     else:
         diagnostic=False
+        if market == 'us':
+            from app.services.monitoring_schedule import natural_us_regular_window
+            if not natural_us_regular_window(now):
+                return dict(status='NO_RUN', reason='US_REGULAR_OTHER_CLOCK_SLOT', normal_messages_sent=False)
     sr5=bool(one_shot_tag and one_shot_tag.startswith('us5-'))
     session = latest_one_shot_session(market,now,one_shot_tag=one_shot_tag,config=config) if one_shot_tag is not None else target_session(market, now)
     if session is None:

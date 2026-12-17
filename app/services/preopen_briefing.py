@@ -36,17 +36,15 @@ def preopen_window(market: str, now: datetime) -> PreopenWindow | None:
     zone, calendar = {'kr': (SEOUL, 'XKRX'), 'us': (NEW_YORK, 'XNYS')}[market]
     local = now.astimezone(zone)
     day = local.date()
-    start, collection_end, delivery_end = (
-        (time(7, 30), time(7, 45), time(7, 50)) if market == 'kr'
-        else (time(8, 30), time(8, 55), time(9))
-    )
+    from app.services.monitoring_schedule import EFFECTIVE_KST_DATE, opening_times
+    start, collection_end, delivery_end = opening_times(market, day)
     if not start <= local.time() < delivery_end or not is_exchange_session_date(calendar, day):
         return None
     opened = exchange_session_open(calendar, day)
     base = preceding_exchange_session_date(calendar, day)
     if opened is None or base is None:
         return None
-    if market == 'kr':
+    if market == 'kr' and day < EFFECTIVE_KST_DATE:
         opened = min(opened, datetime.combine(day, time(8), zone))
     delivery = min(datetime.combine(day, delivery_end, zone), opened)
     if local >= delivery:
