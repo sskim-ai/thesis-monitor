@@ -75,6 +75,14 @@ def _normalized(value: object) -> str:
     return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
+def has_depositary_type(security):
+    """Instrument classification only. This does not verify a ratio or grant conversion."""
+    kind = _normalized(security.get("security_type"))
+    return (kind in _DEPOSITARY_SECURITY_TYPES
+            or kind in {"depositary_share", "american_depositary_shares", "american_depositary_receipts"}
+            or _normalized(security.get("issuer_type")) in _DEPOSITARY_ISSUER_TYPES)
+
+
 def _json_list(value: object) -> list[str]:
     if isinstance(value, list):
         return [str(item) for item in value if str(item).strip()]

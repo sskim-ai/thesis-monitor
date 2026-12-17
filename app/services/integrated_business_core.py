@@ -175,6 +175,34 @@ preflight still runs on the model's actual claims during acceptance.
     return result
 
 
+def _reference_valuation_copies(context):
+    """Keep one economic observation per alias in a fresh, expanded filing request.
+
+    Full evidence stays in the backend bundle. Only omit a duplicate payload
+    if the same ticker's visible economic observations resolve it exactly.
+    """
+    from app.services.reported_earnings_context import DART_VERSION, has_sec_earnings
+    economic = context.get('economic_context') or {}
+    if not (has_sec_earnings(economic) or any(
+            row.get('kind') == 'REPORTED_OPERATING_CONTEXT_ONLY'
+            and (row.get('observation') or {}).get('selection_version') == DART_VERSION
+            for row in economic.get('observations', ()))):
+        return
+    observations = economic['observations']
+    by_ref = {r['ref_id']: r for r in observations}
+    if len(by_ref) != len(observations):
+        return
+    valuation = context['valuation_assumptions']
+    for item in valuation['evidence']:
+        refs = item['source_refs']
+        if (len(refs) == 1 and refs[0] in by_ref and by_ref[refs[0]] == item['observation']
+                and item['ref_id'] == 'source-business:' + digest(item['observation'])):
+            del item['observation']
+    valuation['reference_guide'] = (
+        'Look up each source_refs ID in this ticker’s economic_context.observations. '
+        'Use the matching source-business ref_id for valuation evidence, and original IDs for business facets.')
+
+
 def build_request_parts(session, spec):
     """Build the shared batch context/schema; the session owns capture/dispatch."""
     contexts, regular, classifications, method_schemas, method_prompts = {}, {}, {}, {}, []
@@ -206,6 +234,7 @@ def build_request_parts(session, spec):
                 session.integrated_valuation_inputs = {}
             session.integrated_valuation_inputs[ticker] = valuation['inputs']
             context['valuation_assumptions'] = valuation['model_context']
+            _reference_valuation_copies(context)
             method_schemas[ticker] = valuation['schema']
             if valuation['prompt'] not in method_prompts:
                 method_prompts.append(valuation['prompt'])

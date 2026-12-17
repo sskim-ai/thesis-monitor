@@ -151,7 +151,20 @@ def quote_diagnostics(subject, denominators, prices, chart):
     return rows
 
 
-def attach_reported_yield(diagnostics, denominators):
+def trailing_eps_period(d):
+    if d.get('kind') != 'REPORTED_EPS':
+        return None
+    source = d.get('source_context') or {}
+    if (d.get('origin') == 'DERIVED_VERIFIED_VALUE' and source.get('provider') == 'official_filing'
+            and source.get('official_reproof') is True and source.get('period_basis') == 'TTM'
+            and d.get('period') and source.get('period_end') == d['period']):
+        return 'TTM'
+    if d.get('period') in ('PROVIDER_TTM', 'TTM'):
+        return d['period']
+    return None
+
+
+def attach_reported_yield(diagnostics, denominators, *, include_filing_ttm=False):
     """Augment only the already subject/quote/role-filtered rows provided by the owner."""
     by_ref = {r['ref_id']: r for r in denominators}
     for row in diagnostics:
@@ -159,8 +172,8 @@ def attach_reported_yield(diagnostics, denominators):
         if (not d or row['quote_state'] != 'QUALIFIED_COMPLETED_CLOSE'
                 or row.get('combined_price_authority') is not False
                 or row['kind'] != 'REPORTED_EPS' or d['kind'] != row['kind']
-                or d.get('period') not in {'PROVIDER_TTM', 'TTM'}
-                or not denominator_comparison_allowed(d)):
+                or (not include_filing_ttm and d.get('period') not in {'PROVIDER_TTM', 'TTM'})
+                or not trailing_eps_period(d) or not denominator_comparison_allowed(d)):
             continue
         eps, close = _positive(d['value']), _positive(row.get('quote_value'))
         if eps and close:
@@ -168,7 +181,7 @@ def attach_reported_yield(diagnostics, denominators):
                 ctx.prec = 50
                 pct = _rounded(100 * eps / close)
             if pct is not None and pct > 0:
-                row.update(reported_period=d['period'], reported_yield_pct=pct)
+                row.update(reported_period=trailing_eps_period(d), reported_yield_pct=pct)
 
 
 def barrier_sensitivity(scenario):
@@ -267,7 +280,16 @@ def multiple_stress(candidate, quote):
     with localcontext() as ctx:
         ctx.prec = 50
         for boundary in ('low', 'base', 'high'):
-            amount = _positive(candidate['calculation']['prices'][boundary])
+            # This diagnostic always measures change from the original EPS.
+            # Dividing by a scaled price would silently move the reference point.
+            if candidate['assumptions'].get('eps_factors'):
+                original = _positive(denominator['value'])
+                multiple = _positive(candidate['calculation']['applied_multiples'][boundary])
+                if original is None or multiple is None:
+                    return None
+                amount = original * multiple
+            else:
+                amount = _positive(candidate['calculation']['prices'][boundary])
             if amount is None:
                 return None
             delta = _rounded((price / amount - 1) * 100)

@@ -16,6 +16,7 @@ CONTRACT = 'production-economic-method-owner-v1'
 REVIEW_VERSION = 2
 MULTI_SOURCE_POLICY = 'MULTI_SOURCE_INVESTMENT_VALUATION_V1'
 PROPOSAL_REFERENCE_VERSION = 1
+EPS_FACTOR_VERSION = 'conditional-earnings-factors-v1'
 # Exact method vocabulary emitted by the existing SEC/DART denominator owners.
 # Scope, identity, period and source binding are still checked by _book first.
 OFFICIAL_EPS_PERIODS = {
@@ -101,6 +102,7 @@ def _verify(value, field='receipt_sha256'):
 
 
 def _subject(context, view, security, assessment_date):
+    from app.services.security_identity_service import has_depositary_type
     # `security` is the existing fresh-stock owner's bounded identity projection,
     # not the full SecurityMaster; its enclosing Source hash is checked by the
     # session before every capture. The original full identity hash stays on view.
@@ -112,7 +114,7 @@ def _subject(context, view, security, assessment_date):
         raise ValueError('valuation_method_source_security_binding')
     return Subject(ticker=view.ticker, security_id=view.security_id,
         issuer_id=security['canonical_company_id'], share_class=security.get('share_class') or security['security_type'],
-        share_basis='CURRENT_TRADED_DEPOSITARY_SHARE' if security.get('security_type') in {'adr', 'ads'}
+        share_basis='CURRENT_TRADED_DEPOSITARY_SHARE' if has_depositary_type(security)
                     else 'CURRENT_TRADED_COMMON_SHARE', currency=view.currency,
         assessment_date=assessment_date, completed_session=view.price_session, source_generation=view.run_id)
 
@@ -211,10 +213,13 @@ def _provider_denominators(subject, view, price_state):
     quote = _provider_quote(subject, view, price_state)
     restricted = {d['metric'] for d in (view.economic_qualification or {}).get('decisions', ())
                   if d.get('reason_codes')}
-    result, prices = [], {}
+    result, prices, nonpositive = [], {}, []
     snapshots = {m.metric: m.native_snapshot for m in view.metrics if m.native_snapshot is not None}
     for row in rows:
-        if row['scenario_use'] == 'UNAVAILABLE_NONPOSITIVE' or row['metric'] in restricted:
+        if row['metric'] in restricted:
+            continue
+        if row['scenario_use'] == 'UNAVAILABLE_NONPOSITIVE':
+            nonpositive.append(row['metric'])
             continue
         context = {key: deepcopy(value) for key, value in row.items()
                    if key not in ('ref_id', 'value', 'metric', 'currency', 'period', 'origin')}
@@ -238,7 +243,7 @@ def _provider_denominators(subject, view, price_state):
         prices[denominator.ref_id] = quote.model_dump(mode='json') if comparable else MarketPrice(
             subject=subject, observed_on=subject.completed_session, status='UNAVAILABLE',
             value=None, owner_receipt_sha256=quote.owner_receipt_sha256).model_dump(mode='json')
-    return result, prices
+    return result, prices, nonpositive
 
 
 def multi_source(inputs):
@@ -295,6 +300,77 @@ def _evidence(subject, context):
     return result, descriptions
 
 
+_FILING_LIMITATIONS = {
+    'ANNUAL_OR_FOUR_CONTIGUOUS_SAME_SHARE_BASIS_QUARTERS_MISSING': '연간 또는 같은 주식 기준의 연속 분기 EPS 근거 부족',
+    'FOUR_REPORTED_STANDALONE_QUARTERS_INCOMPLETE': '독립 분기 EPS 연결 미완료',
+    'DART_FY_CROSS_FILING_BASIS_UNRESOLVED': '결산 공시 간 EPS 기준 미확인',
+    'SECURITY_CLASS_DIMENSIONS_UNRESOLVED': '주식 종류별 귀속 미확인',
+    'MULTIPLE_SHARE_CLASSES_REQUIRE_ALLOCATED_COMMON_EQUITY': '종류주식별 보통주 자본 귀속 미확인',
+    'COMMON_EQUITY_PREFERRED_ATTRIBUTION_UNRESOLVED': '우선청구권 차감 및 보통주 자본 귀속 미확인',
+    'SAME_INSTANT_OUTSTANDING_COMMON_SHARES_UNPROVEN': '같은 결산일의 유통 보통주 수 미확인',
+    'DEPOSITARY_OR_ISSUER_BRIDGE_HAS_NO_TRADED_SHARE_CONVERSION': '거래 증권 환산 근거 미확정',
+    'TRADED_COMMON_SECURITY_IDENTITY_UNRESOLVED': '거래 보통주 식별 미확정',
+}
+
+
+def _source_review(view, subject):
+    """Diagnostic subset of the verified view. Never supply new method evidence."""
+    independent = view.independent_filing_denominators
+    rows = independent['methods'] if independent else view.official_per_share or {}
+    reasons = {}
+    for metric in ('PER', 'PBR'):
+        row = rows.get(metric) or {}
+        allowed = [code for code in row.get('reasons', ()) if code in _FILING_LIMITATIONS]
+        if not row.get('qualified') and allowed:
+            reasons[metric] = sorted(set(allowed))
+    state = getattr(view, 'price_state', None)
+    return dict(filing_limits=reasons,
+                depositary=subject.share_basis == 'CURRENT_TRADED_DEPOSITARY_SHARE',
+                own_ohlc_rejected=(state is not None and view.price is None
+                    and state.reason_code == 'completed_close_own_ohlc_integrity_failed'),
+                forward_multiple_only=any(m.metric == 'FORWARD_PE' and m.status == 'QUALIFIED'
+                    and m.display_eligible and m.native_snapshot is not None for m in view.metrics))
+
+
+def denominator_review(inputs, rows, *, business_only):
+    """Summarize the sources left after exclusions, re-filtered for B2."""
+    source = inputs['denominator_review']
+    refs = {ref for method in inputs['methods'] if method.get('state') == 'PROPOSAL_REVIEW_REQUIRED'
+            for ref in method['denominator_refs']}
+    available = [d for d in rows if d['ref_id'] in refs]
+    def paths(kind):
+        labels = set()
+        for d in available:
+            if d['kind'] != kind:
+                continue
+            origin = d['origin']
+            meta = d.get('source_context') or {}
+            if origin == 'PROVIDER_REPORTED_VALUE':
+                if meta.get('scenario_use') == 'SENSITIVITY_ONLY':
+                    labels.add('PROVIDER_SENSITIVITY_ONLY')
+                elif meta.get('period_basis') in ('PROVIDER_TTM', 'TTM') and kind == 'REPORTED_EPS':
+                    labels.add('PROVIDER_TTM')
+                else:
+                    labels.add('PROVIDER_REPORTED')
+            elif origin == 'DERIVED_VERIFIED_VALUE':
+                if kind == 'BPS':
+                    labels.add('FILING_BPS')
+                elif meta.get('period_basis') in ('TTM', 'ANNUAL'):
+                    labels.add('FILING_' + meta['period_basis'])
+        return sorted(labels)
+
+    eligible = any(d['kind'] == 'FY1_EPS' for d in available)
+    result = dict(earnings=paths('REPORTED_EPS'), book=paths('BPS'),
+                  direct_fy1=eligible, depositary=source['depositary'],
+                  filing_limits=deepcopy(source['filing_limits']))
+    if source.get('nonpositive_provider_metrics'):
+        result['nonpositive_provider_metrics'] = list(source['nonpositive_provider_metrics'])
+    if not business_only:
+        result.update(own_ohlc_rejected=source['own_ohlc_rejected'],
+                      forward_multiple_without_estimate=source['forward_multiple_only'] and not eligible)
+    return result
+
+
 def build_inputs(*, context, valuation_view, security, assessment_date, forward_view=None,
                  include_reported_eps=False, completed_price_state=None, source_use_exclusions=()):
     from app.services.unavailable_price_valuation import parse_view
@@ -311,7 +387,7 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
         if earnings is not None:
             denominators.append(earnings)
             prices[earnings.ref_id] = earnings_price.model_dump(mode='json')
-        direct, provider_prices = _provider_denominators(subject, view, completed_price_state)
+        direct, provider_prices, nonpositive = _provider_denominators(subject, view, completed_price_state)
         denominators.extend(direct)
         prices.update(provider_prices)
     if forward_view is not None:
@@ -360,6 +436,12 @@ def build_inputs(*, context, valuation_view, security, assessment_date, forward_
                                 include_reported_eps=include_reported_eps))
     if include_reported_eps:
         value['valuation_source_policy'] = MULTI_SOURCE_POLICY
+        review = _source_review(view, subject)
+        if nonpositive and not blocked and not review['depositary']:
+            review['nonpositive_provider_metrics'] = sorted(set(nonpositive))
+        if blocked:
+            review['forward_multiple_only'] = False
+        value['denominator_review'] = review
         # Only newly built inputs opt into the tighter proposal wire shape.
         # Stored reviews without this field keep their original schema.
         value['proposal_reference_version'] = PROPOSAL_REFERENCE_VERSION
@@ -418,7 +500,8 @@ def _quote_review(inputs, denominators):
         inputs['current_prices'], review['chart_reference']))
     if inputs.get('reported_yield_review') is True:
         from app.services.economic_review_context import attach_reported_yield
-        attach_reported_yield(result['quote_diagnostics'], denominators)
+        attach_reported_yield(result['quote_diagnostics'], denominators,
+                              include_filing_ttm='denominator_review' in inputs)
     if review.get('scenario_guidance_version') == SCENARIO_GUIDANCE_VERSION:
         result['scenario_guidance_version'] = SCENARIO_GUIDANCE_VERSION
     return result
@@ -429,13 +512,16 @@ def _typed(inputs):
     return dict(subject=Subject.model_validate(inputs['subject']),
         denominators=[Denominator.model_validate(r) for r in inputs['denominators']],
         evidence=[Evidence.model_validate(r) for r in inputs['evidence']],
-        include_reported_eps=multi_source(inputs))
+        include_reported_eps=multi_source(inputs),
+        include_eps_factors=(multi_source(inputs) and inputs.get('assumption_stage') == 'BUSINESS_CORE'
+                             and inputs.get('eps_factor_version') == EPS_FACTOR_VERSION))
 
 
 def schema(inputs):
     typed = _typed(inputs)
     return proposal_schema(typed['subject'], typed['denominators'],
                            include_reported_eps=typed['include_reported_eps'],
+                           include_eps_factors=typed['include_eps_factors'],
                            strict_business_basis_refs=inputs.get('proposal_reference_version') == PROPOSAL_REFERENCE_VERSION)
 
 
@@ -448,6 +534,7 @@ def review_schema(inputs):
     typed = _typed(inputs)
     proposals = proposal_schema(typed['subject'], typed['denominators'],
         include_reported_eps=typed['include_reported_eps'],
+        include_eps_factors=typed['include_eps_factors'],
         strict_business_basis_refs=inputs.get('proposal_reference_version') == PROPOSAL_REFERENCE_VERSION)['items'].get('anyOf', [])
     props = {}
     for method in method_ids(inputs):
@@ -578,6 +665,16 @@ def bind_request_context(bundle, context, valuation_view):
     return _seal(adapted)
 
 
+def visible_observation_aliases(model_input):
+    '''One exact, non-ambiguous observation per ref in the consumer's own view.'''
+    rows = (model_input.get('economic_context') or {}).get('observations', ())
+    by_ref = {}
+    for row in rows:
+        if ref := row.get('ref_id'):
+            by_ref[ref] = row if ref not in by_ref else None
+    return {'source-business:' + digest(row): ref for ref, row in by_ref.items() if row}
+
+
 def _b2_catalog(bundle, model_input):
     """Apply the existing B2 exact source restrictions to each independent method."""
     typed = verify_bundle(bundle, authority=model_input['authority_digests'])
@@ -587,10 +684,19 @@ def _b2_catalog(bundle, model_input):
     descriptions = {r['ref_id']: r for r in bundle['inputs']['business_descriptions']}
     integrated_source = (bundle['inputs'].get('assumption_stage') == 'BUSINESS_CORE'
         and bundle['inputs'].get('source_business_evidence_version') == 'business-source-observations-v1')
-    typed['evidence'] = [row for row in typed['evidence'] if row.ref_id in claims or (
-        (row.ref_id.startswith('economic-assessment:')
-         or integrated_source and row.ref_id.startswith('source-business:'))
-        and row.ref_id in descriptions and set(descriptions[row.ref_id]['source_refs']) <= observations)]
+    exact = integrated_source and bundle['inputs'].get('eps_factor_version') == EPS_FACTOR_VERSION
+    aliases = visible_observation_aliases(model_input) if exact else {}
+
+    def visible(row):
+        ref = row.ref_id
+        if exact and ref.startswith('source-business:'):
+            return (ref in aliases and ref in descriptions
+                    and descriptions[ref]['source_refs'] == [aliases[ref]])
+        return ref in claims or (
+            (ref.startswith('economic-assessment:') or integrated_source and ref.startswith('source-business:'))
+            and ref in descriptions and set(descriptions[ref]['source_refs']) <= observations)
+
+    typed['evidence'] = [row for row in typed['evidence'] if visible(row)]
     blocked = {ref for row in model_input.get('typed_current_blockers', ())
                for ref in row.get('affected_metric_refs', ())}
     typed['denominators'] = [row for row in typed['denominators']
@@ -632,6 +738,9 @@ def _visible_economic_review(bundle, typed, catalog):
         if result is not None:
             scenarios.append(result)
     result = dict(version=review['version'], quote_diagnostics=rows, assumption_diagnostics=scenarios)
+    if 'denominator_review' in bundle['inputs']:
+        result['denominator_review'] = denominator_review(bundle['inputs'],
+            [d.model_dump(mode='json') for d in typed['denominators']], business_only=False)
     if bundle['inputs'].get('following_eps') and any(d.kind == 'FY1_EPS' for d in typed['denominators']):
         result['following_eps'] = deepcopy(bundle['inputs']['following_eps'])
     if 'scenario_guidance_version' in review:
@@ -683,6 +792,8 @@ def accept_selection(selection, model_input):
         catalog_sha256=catalog['catalog_sha256'],
         candidate=deepcopy(candidate) if result['prices'] else None,
         selection=selected.model_dump(mode='json'), action_authority=False)
+    if typed['include_eps_factors']:
+        result['eps_factor_version'] = EPS_FACTOR_VERSION
     if multi_source(bundle['inputs']):
         result['valuation_source_policy'] = MULTI_SOURCE_POLICY
     if bundle.get('method_review_version') == REVIEW_VERSION:
@@ -697,8 +808,9 @@ def accept_selection(selection, model_input):
                                         for ref in r.evidence_refs}),
             assumption_diagnostics=[deepcopy(r) for r in review['assumption_diagnostics']
                                     if result['candidate'] and r['candidate_id'] == selected.candidate_id])
-        if 'following_eps' in review:
-            result['economic_review_context']['following_eps'] = deepcopy(review['following_eps'])
+        for key in ('following_eps', 'denominator_review'):
+            if key in review:
+                result['economic_review_context'][key] = deepcopy(review[key])
     return result
 
 
@@ -713,6 +825,9 @@ def projection(context, output):
 
 
 _METHOD_REASON_LABELS = {
+    'valuation_eps_factor_not_permitted': '해당 방법·기간·분모에는 조건부 EPS 계수를 사용할 수 없음',
+    'valuation_eps_factor_explanation_missing': '조건부 EPS 적용 근거 미제시',
+    'valuation_scenario_order_mismatch': '하단·기준·상단 산출가격 순서 불일치',
     'INPUT_MISSING': '분모 원천 자료 미확보',
     'NONPOSITIVE_METHOD_DENOMINATOR': '양의 주당 기준값 조건 미충족',
     'DENOMINATOR_AVAILABLE_AFTER_CUTOFF': '분석 기준시각 이후 자료',
@@ -791,12 +906,45 @@ def _selected_stress(value):
             return row['fixed_multiple_change_pct']
 
 
+def _denominator_lines(review):
+    if not review:
+        return []
+    lines = []
+    if review['depositary']:
+        if not (review['earnings'] or review['book'] or review['direct_fy1']):
+            lines.append('예탁증권 기준 주당가치 미확정 · 원주와의 교환 비율만으로 이익·자본 귀속과 거래통화 환산을 확정할 수 없습니다.')
+    else:
+        for metric, label in [('PER', '공시 EPS'), ('PBR', '공시 BPS')]:
+            reasons = review['filing_limits'].get(metric, ())
+            if reasons:
+                lines.append(label + ' 제한 · ' + ' / '.join(_FILING_LIMITATIONS[c] for c in reasons))
+        for metric in review.get('nonpositive_provider_metrics', ()):
+            label = 'EPS' if metric == 'PER' else 'BPS'
+            lines.append(f'공급자 {label}가 양수가 아니어서 해당 값으로 배수를 적용할 수 없습니다.')
+        earnings = review['earnings']
+        if 'PROVIDER_TTM' in earnings:
+            if 'FILING_ANNUAL' in earnings:
+                lines.append('공시 연간 EPS와 공급자 TTM EPS는 기준 기간이 다를 수 있어 별도로 검토합니다.')
+            elif 'FILING_TTM' in earnings:
+                lines.append('공시 TTM EPS와 공급자 TTM EPS의 산정 기준은 다를 수 있습니다.')
+            else:
+                lines.append('공급자 TTM EPS는 조건부 검토용입니다. 이 평가에는 공시로 검증한 연간·연속 분기 EPS가 연결되지 않았습니다.')
+        if any('PROVIDER_SENSITIVITY_ONLY' in review[k] for k in ('earnings', 'book')):
+            lines.append('기간이 확인되지 않은 공급자 주당값은 민감도 비교에만 사용합니다.')
+    if review['forward_multiple_without_estimate']:
+        lines.append('공급자 예상 PER는 배수 관측입니다. 적격 FY1 EPS가 없어 예상 이익을 역산하지 않았습니다.')
+    if review['own_ohlc_rejected']:
+        lines.append('완료장 일봉의 시가·고가·저가·종가 정합성 검증 실패로 종가 비교를 보류했습니다. 독립 가치 산출 가능 여부는 별도로 판단합니다.')
+    return lines
+
+
 def presentation_lines(value, *, compact=False, explain_outcome=False):
     if value is None:
         return []
     candidate = value['candidate']
     diagnostics = value.get('economic_review_context', {}).get('quote_diagnostics', ())
-    basis_lines = []
+    source_review = value.get('economic_review_context', {}).get('denominator_review')
+    basis_lines = _denominator_lines(source_review) if not compact else []
     if not compact:
         for q in diagnostics:
             if 'reported_yield_pct' in q:
@@ -826,6 +974,12 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
         if not value.get('method_review_audit'):
             return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
         lines = ['독립 가치 시나리오 미선택 · ' + value['selection']['rationale']]
+        if compact and source_review:
+            if source_review['depositary'] and not (source_review['earnings'] or source_review['book']
+                                                    or source_review['direct_fy1']):
+                lines[0] += ' · 예탁증권 주당 기준 미확정'
+            if source_review['own_ohlc_rejected']:
+                lines[0] += ' · 일봉 정합성 오류로 종가 비교 보류'
         if explain_outcome and not compact:
             return lines + _method_outcome_lines(value) + basis_lines
         if not compact:
@@ -851,11 +1005,17 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
     label = '민감도' if state == 'SENSITIVITY_ONLY' else '조건부 가치 범위'
     low, base, high = (value['prices'][k] for k in ('low','base','high'))
     line = f'{method} {label}: {price(low)}–{price(high)}'
+    revised = value.get('eps_factor_version') == EPS_FACTOR_VERSION
     if state == 'CONDITIONAL_PREFERRED':
-        line += f" · {price(value['preferred_value'])} 이하 선호 검토"
+        if revised:
+            side = {'low': '하단', 'base': '기준', 'high': '상단'}[value['selection']['boundary']]
+            line += f" · 경제적 선호 상한({side}) {price(value['preferred_value'])}"
+        else:
+            line += f" · {price(value['preferred_value'])} 이하 선호 검토"
     else:
         line += ' · 선호가 미선택'
-    line += ' (모델 가정)'
+    factors = candidate['assumptions'].get('eps_factors')
+    line += ' (조건부 EPS 계수와 배수는 모델 가정)' if factors else ' (모델 가정)'
     if value['comparison']['state'] != 'CURRENT_PRICE_COMPARISON_QUALIFIED':
         line += ' · 현재가 비교 보류'
     if compact:
@@ -873,8 +1033,15 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
         labels = dict(required_return='요구수익률', sustainable_growth='지속 성장률',
                       sustainable_roe='지속 ROE', payout_fraction='배당성향', value='배수')
         names = dict(low='하단', base='기준', high='상단')
-        for boundary, assumptions in candidate['assumptions']['scenarios'].items():
+        if factors:
+            detail.append('원래 주당 기준값에 적용한 이익 가정 · ' + factors['rationale'])
+        scenarios = candidate['assumptions']['scenarios']
+        for boundary in (names if factors else scenarios):
+            assumptions = scenarios[boundary]
             parts = []
+            if factors:
+                parts.extend([f"EPS 적용계수 {factors[boundary]:g}배",
+                              f"조건부 EPS {price(candidate['calculation']['conditional_eps'][boundary])}"])
             for field, amount in assumptions.items():
                 if field == 'unit':
                     continue
@@ -884,7 +1051,8 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
             detail.append(f"모델 가정({names[boundary]}): " + ' · '.join(parts))
             boundary_reason = candidate['assumptions'].get('boundary_rationales', {}).get(boundary)
             if boundary_reason:
-                detail.append(f"배수 근거({names[boundary]}): {boundary_reason}")
+                title = '이익과 배수 근거' if factors else '배수 근거'
+                detail.append(f"{title}({names[boundary]}): {boundary_reason}")
         detail.append(f"가정별 산출값: {price(low)} / {price(base)} / {price(high)}")
     from app.services.economic_entry_review import owned_presentation_lines
     if explain_outcome:
@@ -894,8 +1062,13 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
         if candidate['rationale'] != value['selection']['rationale']:
             detail.append('방법 가정의 근거와 반대 검토: ' + candidate['rationale'])
         detail.extend(_method_outcome_lines(value))
+    selection_label = '채택 근거: '
+    if revised:
+        selection_label = {'CONDITIONAL_PREFERRED': '해당 경계를 선호하는 이유 · ',
+                           'VALUE_RANGE_ONLY': '범위만 채택한 이유와 재검토 조건 · ',
+                           'SENSITIVITY_ONLY': '민감도만 제시하는 이유 · '}[state]
     return [line, *detail, *basis_lines, *owned_presentation_lines(value),
-        '채택 근거: ' + value['selection']['rationale'],
+        selection_label + value['selection']['rationale'],
         *(['가정 무효 조건: ' + '; '.join(candidate['invalidators'])] if candidate['invalidators'] else []),
         '현재가·기술 조건·사업 위험은 별도 판단하며 즉시 매수 권한은 부여하지 않습니다.']
 
@@ -929,6 +1102,17 @@ def numeric_registry(value):
             input_kind=denominator['origin'], evidence_refs=denominator['evidence_refs'],
             candidate_id=candidate['candidate_id'], owner_receipt_sha256=value['owner_receipt_sha256']))
         for boundary, scenario in candidate['assumptions']['scenarios'].items():
+            if factors := candidate['assumptions'].get('eps_factors'):
+                binding = dict(registered=True, candidate_id=candidate['candidate_id'], boundary=boundary,
+                               denominator_ref=denominator['ref_id'], owner_receipt_sha256=value['owner_receipt_sha256'],
+                               catalog_sha256=value['catalog_sha256'])
+                result.append(dict(key=candidate['candidate_id'] + ':assumptions.eps_factors.' + boundary,
+                    value=factors[boundary], raw_value=factors[boundary], unit='x', raw_unit='MULTIPLE_X',
+                    value_kind='MODEL_ASSUMPTION', input_kind='EXPLICIT_MODEL_ASSUMPTION', **binding))
+                result.append(dict(key=candidate['candidate_id'] + ':calculation.conditional_eps.' + boundary,
+                    value=candidate['calculation']['conditional_eps'][boundary], unit=denominator['unit'],
+                    value_kind='DERIVED', input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION',
+                    formula='owned EPS * conditional EPS factor', **binding))
             for field, amount in scenario.items():
                 if field == 'unit':
                     continue
@@ -943,7 +1127,9 @@ def numeric_registry(value):
             result.append(dict(key=candidate['candidate_id'] + ':fixed_multiple_change_pct.' + boundary,
                 value=amount, unit='%', value_kind='DERIVED', registered=True,
                 input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION',
-                formula='100 * (qualified economic close / candidate price - 1)',
+                formula=('100 * (qualified economic close / (owned EPS * applied multiple) - 1)'
+                         if candidate['assumptions'].get('eps_factors')
+                         else '100 * (qualified economic close / candidate price - 1)'),
                 denominator_ref=candidate['denominator']['ref_id'], boundary=boundary,
                 candidate_id=candidate['candidate_id'], catalog_sha256=value['catalog_sha256'],
                 owner_receipt_sha256=value['owner_receipt_sha256']))

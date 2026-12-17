@@ -155,9 +155,17 @@ def test_archived_pins_never_selected_for_new_marker():
            'model_input_projection','valuation_method_owner','valuation_method_scenarios','valuation_history_windows']
     pre=dict(pins.REVIEWED_MODULE_SHA256,new_buyer_request_owner='03196e64e6bdfb4e6048f394165723ae9057a15e37e6d29cbd897ccc725f30bf',
              new_buyer_v2_contract='a52c99f1b75161b6bf736ea05bea344b5348cbe45dbb859d8f8cb3be7ff353b2')
-    assert old=={digest([pre[n] for n in names])}
+    # Both subsequently reviewed Batch 3 compositions accept this old shape.
+    # Context V1 alone is now archival. Only Batch 3A reviewed it without the
+    # presentation marker. Keep exact set equality for each generation.
+    from app.services.b2_batch3_archive_pins import _BATCH3A, _BATCH3B
+    assert old == {digest([pin[n] for n in names]) for pin in (pre, _BATCH3A, _BATCH3B)}
     legacy['valuation_method_owner']['inputs']['economic_review_context']={'version':VERSION}
-    assert execution._archive_validator_pins(req)==set()
+    assert execution._archive_validator_pins(req) == {
+        digest([_BATCH3A[n] for n in names + ['economic_review_context']])}
+    from app.services.decision_comparison_guidance import MARKER, VERSION as decision_version
+    legacy[MARKER] = decision_version
+    assert execution._archive_validator_pins(req) == set()
 
 
 @pytest.mark.parametrize('row,cutoff,expected',[

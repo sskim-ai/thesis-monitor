@@ -70,6 +70,8 @@ _OPERATING_ACCOUNT_LABELS = {
     'owners_parent_net_income': '지배기업 소유주 귀속 순손익',
     'noncontrolling_net_income': '비지배지분 귀속 순손익',
     'finance_income': '금융수익', 'finance_costs': '금융원가',
+    'other_gains': '기타수익', 'other_losses': '기타비용',
+    'equity_method_profit_loss': '관계기업·공동기업 지분법손익',
 }
 
 # Units produced by the report-cell extractor. Unrecognized pairs remain unregistered.
@@ -99,6 +101,15 @@ _DART_BUSINESS_MEASURES = {
 # or used as a valuation denominator. Existing fact-type resolution is unchanged.
 _ABSOLUTE_CURRENCIES = ('KRW', 'USD', 'TWD', 'JPY', 'EUR')
 _REPORTED_ABSOLUTE_DISPLAY_MEASURES = {
+    **{metric: (label, ('USD',)) for metric, label in {
+        'continuing_operations_before_tax': '계속사업 세전손익',
+        'income_tax_expense': '법인세비용(수익)',
+        'non_operating_income_expense': '영업외손익',
+        'interest_expense_nonoperating': '영업외 이자비용',
+        'equity_securities_gain_loss': '당기손익 반영 지분증권 손익',
+        'equity_securities_realized_gain_loss': '당기손익 반영 지분증권 실현손익',
+        'equity_securities_unrealized_gain_loss': '당기손익 반영 지분증권 미실현손익',
+    }.items()},
     **{metric: (label, _ABSOLUTE_CURRENCIES) for metric, label in {
         'revenue': '매출', 'operating_income': '영업손익', 'net_income': '순손익',
         'owners_parent_net_income': '지배기업 소유주 귀속 순손익',
