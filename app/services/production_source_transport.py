@@ -136,15 +136,21 @@ async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_
     except (ValueError, UnicodeError):
         diagnostic = {}
     terminal_ok = diagnostic.get('terminal') == 'KIS_FRESH_ACQUISITION_COMPLETE_REPLAY_REQUIRED'
+    from app.services.kis_shared_token import TOKEN_EXPIRED
+    token_expired = diagnostic.get('terminal') == TOKEN_EXPIRED
     error_type = diagnostic.get('error_type', '')
     receipt = dict(status="PASS" if process.returncode == 0 and terminal_ok else "FAIL",
         returncode=process.returncode, stage='KIS_WORKER', child_reaped=True, generation_id=frozen["generation_id"],
         error_type=error_type if type(error_type) is str and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}', error_type) else 'UNREPORTED',
         stdout_bytes=len(stdout), stderr_bytes=len(stderr),
         stdout_sha256=sha256_bytes(stdout), stderr_sha256=sha256_bytes(stderr))
+    if token_expired:
+        receipt['failure_code'] = TOKEN_EXPIRED
     durable_json(root / "kis-worker-exit.json", receipt, exclusive=True)
     if process.returncode != 0 or not terminal_ok:
         if run_ledger is not None:run_ledger.stop('KIS_WORKER_FAILED')
+        if token_expired:
+            raise ValueError("production_kis_token_expired")
         raise ValueError("production_kis_acquisition_failed")
 
 

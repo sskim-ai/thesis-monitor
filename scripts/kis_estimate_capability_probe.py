@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import StringIO
 import json
@@ -138,7 +138,7 @@ class Probe:
         if shutil.disk_usage(self.output).free < 8 * 1024**3:
             raise ProbeStop("DISK_GAP")
 
-    def authenticate(self):
+    def authenticate(self, *, deadline=None):
         if self.auth_count or self.token:
             raise ProbeStop("AUTH_BUDGET_EXCEEDED")
         self.disk_guard()
@@ -146,7 +146,9 @@ class Probe:
         binding = (self.credentials.app_key,self.credentials.app_secret)
         if shared is not None:
             stamp = datetime.now(timezone.utc)
-            cached = shared.valid(binding,stamp)
+            required_at = (stamp if deadline is None else
+                           stamp + timedelta(seconds=max(0, deadline - time.monotonic())))
+            cached = shared.valid(binding,required_at)
             if cached is not None:
                 self.token = cached
                 self.secrets.append(cached.encode())
@@ -154,6 +156,8 @@ class Probe:
                     ended_at=now(),body_preserved=False,headers_preserved=False,token_storage="PRIVATE_LOCAL_CACHE"))
                 return
             if delay := shared.delay(binding,stamp):
+                if deadline is not None and time.monotonic() + delay >= deadline:
+                    raise ProbeStop("KIS_TOKEN_ISSUANCE_SPACING")
                 time.sleep(delay)
             getattr(self,'auth_guard',lambda:None)()
             shared.attempt(binding,datetime.now(timezone.utc))
