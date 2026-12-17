@@ -274,7 +274,11 @@ class FreshActions(ExactActionProbe):
                 self.data_count>=self.plan['maximum_data_calls']
                 or page>1 and self.extra_pages>=self.plan['maximum_continuation_calls']):
             raise base.ProbeStop('SELECTED_ACTION_BUDGET_EXHAUSTED')
-        return super().fetch(request,cursor,page)
+        receipt = super().fetch(request,cursor,page)
+        if receipt.get('msg_cd') == 'EGW00123':
+            # The action fetch has already preserved the rejected response.
+            raise base.ProbeStop('PROVIDER_RETURN_ERROR')
+        return receipt
 
     def disk_guard(self):
         if shutil.disk_usage(self.output).free < 10 * 1024**3:

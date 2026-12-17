@@ -238,10 +238,12 @@ def preserved_expiry():
 
 @pytest.mark.parametrize("case,status,terminal", [("retained",500,"TRANSPORT_FAILURE"),
     ("generic",500,"TRANSPORT_FAILURE"), ("generic",403,"TRANSPORT_FAILURE"), ("generic",429,"KIS_RATE_LIMIT_GAP"),
-    ("short_cache",500,"TRANSPORT_FAILURE")])
+    ("short_cache",500,"TRANSPORT_FAILURE"), ("retained_200",200,"PROVIDER_RETURN_ERROR"),
+    ("business_200",200,"TRANSPORT_FAILURE")])
 def test_real_worker_fetch_preserves_body_and_only_attributes_explicit_expiry(
         tmp_path, monkeypatch, request, case, status, terminal):
-    payload = request.getfixturevalue("preserved_expiry") if case == "retained" else b'{"rt_cd":"1"}'
+    retained = case.startswith("retained")
+    payload = request.getfixturevalue("preserved_expiry") if retained else b'{"rt_cd":"1"}'
     clock = Clock(monkeypatch)
     store = KisSharedTokenStore(tmp_path/"cache")
     renew = case == "short_cache"
@@ -250,13 +252,15 @@ def test_real_worker_fetch_preserves_body_and_only_attributes_explicit_expiry(
     routes = []
     route = dict(subject="000660", variant="merger_split", path="/uapi/domestic-stock/v1/ksdinfo/merger-split",
                  tr_id="HHKDB669104C0", params={})
+    following = dict(route, variant="rev_split", path="/uapi/domestic-stock/v1/ksdinfo/rights")
+    action_requests = [route, following] if status == 200 else [route]
     monkeypatch.setattr(kis, "_subjects", lambda plan: symbols)
     monkeypatch.setattr(kis, "semantic_inputs", lambda *a: dict.fromkeys(("docs","controls","scale","price_docs","action_docs")))
     monkeypatch.setattr(kis, "qualify_estimates", lambda *a, **kw: [
         dict(security_code=t, eps=dict(security_code=t,state="KIS_FY1_EPS_ESTIMATE_SNAPSHOT",security={"standard_code": t}))
         for t in symbols])
     monkeypatch.setattr(kis, "action_plan", lambda *a, **kw: dict(
-        contract="selected-original-exact-action-plan-v1", requests=[route], maximum_data_calls=1,
+        contract="selected-original-exact-action-plan-v1", requests=action_requests, maximum_data_calls=len(action_requests),
         maximum_continuation_calls=0))
     monkeypatch.setattr(kis.price, "eps_receipt", lambda e: 1)
     monkeypatch.setattr(kis.price, "price_receipt", lambda *a: {})
@@ -273,6 +277,8 @@ def test_real_worker_fetch_preserves_body_and_only_attributes_explicit_expiry(
         assert http_request.headers["authorization"] == "Bearer " + (ISSUED if renew else CACHED)
         if http_request.url.path == route["path"]:
             return httpx.Response(status, content=payload)
+        if http_request.url.path == following["path"]:
+            return httpx.Response(500, json={"rt_cd":"1"})
         return httpx.Response(200, json={"rt_cd":"0"}, headers={"tr_cont":"E"})
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", wire)
@@ -283,20 +289,24 @@ def test_real_worker_fetch_preserves_body_and_only_attributes_explicit_expiry(
     result = kis.acquire(root, plan=plan, credentials=CREDS, inventories={}, static=tmp_path,
         guard=lambda:None, shared_token_store=store, shared_token_deadline=clock.tick+180)
     action = root/"actions/action/000660"
-    assert routes[-1] == route["path"] and len(routes) == 22 + int(renew)
+    continued = case == "business_200"
+    assert routes[-1] == (following["path"] if continued else route["path"])
+    assert len(routes) == 22 + int(renew) + int(continued)
     assert (action/"merger_split-1.body").read_bytes() == payload
     receipt = read(action/"merger_split-1-receipt.json")
     assert (receipt["http_status"],receipt["raw_sha256"]) == (status,sha256(payload).hexdigest())
     final = read(root/"terminal.json")
     counters = read(root/"counters.json")
-    assert (counters["authentication"], counters["total_data"], counters["retries"]) == (int(renew), 22, 0)
+    assert (counters["authentication"], counters["total_data"], counters["retries"]) == (int(renew), 22+int(continued), 0)
     assert final["state"] == terminal
-    if case == "retained":
+    if retained:
         assert receipt["msg_cd"] == "EGW00123" and receipt["state"] == "SOURCE_INCOMPLETE"
         assert result == final["failure_code"] == TOKEN_EXPIRED and store.valid(BINDING, clock.at) is None
     else:
         assert result == terminal and "failure_code" not in final
         assert store.valid(BINDING, clock.at) == (ISSUED if renew else CACHED)
+        if continued:
+            assert receipt["state"] == "SOURCE_INCOMPLETE"
 
 
 def test_bounded_parent_and_regular_diagnostic(tmp_path, monkeypatch):
