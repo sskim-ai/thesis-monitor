@@ -446,6 +446,10 @@ def _market_section(document: dict) -> str:
     output.append('<div class="v2-section-title">환율 <small>각 지표의 관측일 기준</small></div>')
     output.append('<div class="v2-grid macro-grid">'+''.join(_kpi(row) for row in fx if row.get('series')!='DTWEXBGS')+'</div>' if fx else _empty('환율 자료 미확보'))
     market_notes = _texts(market.get("notes"))
+    if document.get('kind') == 'preopen':
+        from app.services.preopen_collection_report import opening_quote_scope_note
+        if quote_note := opening_quote_scope_note(document.get('opening_coverage') or []):
+            market_notes.append(quote_note)
     if document.get("kind") == "preopen" and market.get("opening_capture_status") == "METADATA_NOT_INCLUDED":
         output.append('<div class="report-limit">장전 수치 구조화 자료 미포함 · 장전 원문 참조</div>')
     unavailable = _rows(market.get("unavailable"))

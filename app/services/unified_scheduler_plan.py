@@ -19,6 +19,7 @@ def migration_plan(operating: Path, python: Path, *, host_timezone: str, runtime
         raise ValueError("launchd_schedule_requires_verified_kst_host")
     if runtime_version not in {1, 2}:
         raise ValueError("unsupported_scheduler_runtime_version")
+    from app.services.monitoring_schedule import us_regular_launch_calendar
     agents = []
     for market, hour, minute in (("us", 8, 10), ("kr", 16, 10 if runtime_version == 2 else 0)):
         label = "com.seungsoo.thesis-monitor.unified-" + market
@@ -26,7 +27,7 @@ def migration_plan(operating: Path, python: Path, *, host_timezone: str, runtime
             "Label": label, "Disabled": True,
             "ProgramArguments": [str(python), "-m", "app.jobs.unified_market_snapshot", "--market", market],
             "WorkingDirectory": str(operating),
-            "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+            "StartCalendarInterval": (us_regular_launch_calendar() if market == "us" else {"Hour": hour, "Minute": minute}),
             "StandardOutPath": str(operating / "logs" / (label + ".out.log")),
             "StandardErrorPath": str(operating / "logs" / (label + ".err.log")),
         })

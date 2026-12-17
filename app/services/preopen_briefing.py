@@ -36,17 +36,15 @@ def preopen_window(market: str, now: datetime) -> PreopenWindow | None:
     zone, calendar = {'kr': (SEOUL, 'XKRX'), 'us': (NEW_YORK, 'XNYS')}[market]
     local = now.astimezone(zone)
     day = local.date()
-    start, collection_end, delivery_end = (
-        (time(7, 30), time(7, 45), time(7, 50)) if market == 'kr'
-        else (time(8, 30), time(8, 55), time(9))
-    )
+    from app.services.monitoring_schedule import EFFECTIVE_KST_DATE, opening_times
+    start, collection_end, delivery_end = opening_times(market, day)
     if not start <= local.time() < delivery_end or not is_exchange_session_date(calendar, day):
         return None
     opened = exchange_session_open(calendar, day)
     base = preceding_exchange_session_date(calendar, day)
     if opened is None or base is None:
         return None
-    if market == 'kr':
+    if market == 'kr' and day < EFFECTIVE_KST_DATE:
         opened = min(opened, datetime.combine(day, time(8), zone))
     delivery = min(datetime.combine(day, delivery_end, zone), opened)
     if local >= delivery:
@@ -652,6 +650,9 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     actual_prices = observed_prices - synthetic_prices
     market_lines.append(f'장전 실제 가격 확인 {actual_prices}종목' if actual_prices else
                         '장전 주식 현재가 미확보' if completed_night else '장전 실제 가격 미확보')
+    from app.services.preopen_collection_report import opening_quote_scope_note
+    if quote_note := opening_quote_scope_note(coverage):
+        market_lines.append(quote_note)
     if synthetic_prices:
         market_lines.append(f'장전 합성 시세 재생 {synthetic_prices}종목')
     if any(row['provider'] == 'futures' and row['status'] == 'UNAVAILABLE' for row in coverage):

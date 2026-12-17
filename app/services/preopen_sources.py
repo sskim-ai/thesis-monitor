@@ -1007,7 +1007,9 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                     record['news_schedule'] = dict(deferred_openings=skipped,
                         last_checked_at=_iso(checked) if checked != _NO_NEWS_HISTORY else None,
                         last_attempted_at=_iso(attempted) if attempted != _NO_NEWS_HISTORY else None)
-    cover('quotes', 'premarket', 'UNAVAILABLE', reason='ELIGIBLE_SOURCE_UNVERIFIED')
+    # There is no authorized live stock-trade adapter in this collector.
+    # Distinguish an undispatched scope from a failed or empty provider response.
+    cover('quotes', 'premarket', 'NOT_QUERIED', reason='ELIGIBLE_SOURCE_UNVERIFIED')
     cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_LIVE_SOURCE_UNVERIFIED')
     result['collection_report'] = collection_report(market, result,
         network_requested=network_requested, network_client_ready=network_client_ready,

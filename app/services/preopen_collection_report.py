@@ -8,6 +8,27 @@ provider check.
 CONTRACT = 'PREOPEN_COLLECTION_REPORT_V1'
 
 
+def opening_quote_scope(coverage):
+    """Report dispatch and retained observations separately; no price authority."""
+    rows = [row for row in coverage if row.get('topic') == 'quotes']
+    route_missing = any(row.get('provider') == 'premarket'
+                        and row.get('status') == 'NOT_QUERIED'
+                        and row.get('reason') == 'ELIGIBLE_SOURCE_UNVERIFIED'
+                        for row in rows)
+    queried = {row['ticker'] for row in rows if row.get('ticker') and row.get('queried_at')}
+    if route_missing and not queried:
+        return 'NOT_REQUESTED_UNVERIFIED_SOURCE'
+    if queried:
+        return 'REQUESTED'
+    return 'NOT_ESTABLISHED'
+
+
+def opening_quote_scope_note(coverage):
+    if opening_quote_scope(coverage) == 'NOT_REQUESTED_UNVERIFIED_SOURCE':
+        return '장전 주식 시세 자동 요청 미실행 · 적격 수집 경로 미연결 · 새 완료봉 수집 아님'
+    return None
+
+
 def collection_report(market, result, *, network_requested, network_client_ready,
                       capture_configured, roster_count, identity_count):
     coverage = result.get('coverage', ())
@@ -47,6 +68,7 @@ def collection_report(market, result, *, network_requested, network_client_ready
                             'RETAINED_OR_EXISTING_US_ETF_FRED_ECOS'),
         night_read_policy='RETAINED_ONLY' if market == 'us' else 'EXISTING_KR_NIGHT_POLICY',
         issuer_read_policy='SEC_AND_GOOGLE' if market == 'us' else 'DART_AND_NAVER',
+        opening_quote_collection_status=opening_quote_scope(coverage),
         logical_read_attempts=logical,
         captured_http_attempts=captured,
         http_count_status='CAPTURED' if capture_complete else 'CAPTURE_NOT_CONFIGURED',

@@ -355,6 +355,9 @@ def _opening_actions(document):
               and not (s.get('opening_observation') or {}).get('synthetic_price')]
     lines = ['[오늘의 투자 대응]', f'장전 실제 가격 확인 {len(actual)}/{len(stocks)}종목'
              if document.get('opening_capture_present') else '장전 가격 확인 구조화 자료 미포함']
+    from app.services.preopen_collection_report import opening_quote_scope_note
+    if quote_note := opening_quote_scope_note(document.get('opening_coverage') or []):
+        lines.append(quote_note)
     candidates = [s for s in stocks if s.get('opening_assessment') and (s in actual or s['axes']['new_buyer']=='ATTRACTIVE'
                   or s['axes']['holder'] in {'REVIEW','REDUCE','EXIT','SELL'})]
     groups = {}
