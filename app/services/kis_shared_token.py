@@ -15,6 +15,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 ORIGIN = 'https://openapi.koreainvestment.com:9443'
+TOKEN_EXPIRED = 'KIS_TOKEN_EXPIRED'
 _INTERVAL = 60
 _MARGIN = timedelta(seconds=30)
 _TOKEN = re.compile(r'[A-Za-z0-9._~+/-]{8,2048}={0,2}')
@@ -52,15 +53,17 @@ def expiry(payload, received_at):
     return min(limits) if limits else None
 
 
-def expired_response(status, body):
-    # A general 403 is insufficient to establish token expiry.
-    if status == 401:
-        return True
+def reported_token_expiry(body):
     try:
         value = json.loads(body)
     except (TypeError, ValueError, UnicodeError):
         return False
     return isinstance(value, dict) and value.get('msg_cd') == 'EGW00123'
+
+
+def expired_response(status, body):
+    # Invalidation also covers an unqualified 401, which alone cannot diagnose expiry.
+    return status == 401 or reported_token_expiry(body)
 
 
 class KisSharedTokenStore:

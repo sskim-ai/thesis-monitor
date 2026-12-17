@@ -617,7 +617,7 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
     from app.services.kis_shared_token import KisSharedTokenStore, expired_response
     credentials = _credentials(settings)
     shared = token_store if isinstance(token_store,KisSharedTokenStore) else None
-    token = token_store.valid(credentials, clock()) if token_store is not None else None
+    token = token_store.valid(credentials, clock()) if token_store is not None and shared is None else None
     stopped = None
     last_sent_at = None
     coverage, attempts = result['coverage'], result['attempts']
@@ -665,7 +665,11 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
                 return None
             if delay:
                 await sleep(delay)
-            shared.attempt(credentials,clock())
+            now = _clock(clock())
+            if now >= cutoff:
+                coverage[slot] = stopped = NOT_DISPATCHED_DEADLINE
+                return None
+            shared.attempt(credentials,now)
         response = await execute(request)
         if shared is not None and slot == 'auth' and not isinstance(response,NightNotDispatched):
             shared.finished(credentials,clock())
@@ -746,6 +750,8 @@ async def collect_kis_night(plan, *, execute, cache_directory, settings=None, cl
         contracts = await obtain(_master_request(), lambda receipt, raw, _: _contracts(
             receipt, raw, plan.session, cutoff)) if 'master' in available else None
         contracts = contracts or {}
+    if shared is not None and contracts and execute is not None and not stopped:
+        token = shared.valid(credentials, max(cutoff, _clock(clock())))
     if contracts and 'auth' in plan.slots and credentials and token:
         coverage['auth'] = 'REUSED_VALID_TOKEN'
     elif contracts and 'auth' in plan.slots and credentials:

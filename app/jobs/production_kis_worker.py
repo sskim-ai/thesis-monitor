@@ -51,6 +51,7 @@ def run(frame):
     if frame.get("kis_shared_token_cache_dir"):
         from app.services.kis_shared_token import KisSharedTokenStore
         extra["shared_token_store"] = KisSharedTokenStore(frame["kis_shared_token_cache_dir"])
+        extra["shared_token_deadline"] = deadline
     return kis.acquire(root / "kis", plan=plan, credentials=credentials, inventories=inventory,
                        static=root / "static/kis", guard=guard,**extra)
 

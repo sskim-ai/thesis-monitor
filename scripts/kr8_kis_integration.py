@@ -12,6 +12,7 @@ import time
 import httpx
 
 from app.services.unified_run_artifacts import durable_bytes
+from app.services.kis_shared_token import TOKEN_EXPIRED, reported_token_expiry
 from scripts import kis_current_fy1_owner as price
 from scripts import kis_estimate_capability_probe as base
 from scripts import kis_exact_action_guard as action
@@ -92,8 +93,8 @@ class FreshProbe(base.Probe):
         if shutil.disk_usage(self.output).free < 10 * 1024**3:
             raise base.ProbeStop('DISK_GAP')
 
-    def authenticate(self):
-        super().authenticate()
+    def authenticate(self, *, deadline=None):
+        super().authenticate(deadline=deadline)
         self.last_finished = time.monotonic()
 
     def fetch(self, code, kind, *, eps=None):
@@ -316,7 +317,8 @@ def dispatch_accounted_kis_request(request, send, *, accounting, source_plan_sha
 
 
 def acquire(root, *, plan, credentials, inventories, static, guard,
-            physical_accounting=None, source_plan_sha256=None, shared_token_store=None):
+            physical_accounting=None, source_plan_sha256=None, shared_token_store=None,
+            shared_token_deadline=None):
     """One fresh acquisition. Transport failures terminate; no fallback/retry."""
     if plan['contract']!=CONTRACT and physical_accounting is None:
         raise ValueError('SELECTED_KIS_PHYSICAL_ACCOUNTING_REQUIRED_BEFORE_ACQUIRE')
@@ -325,7 +327,9 @@ def acquire(root, *, plan, credentials, inventories, static, guard,
     root.mkdir(parents=True, exist_ok=False, mode=0o700)
     class Guarded(httpx.HTTPTransport):
         attempts = 0
+        last_reported_expiry = False
         def handle_request(self, request):
+            self.last_reported_expiry = False
             guard()
             if plan['contract']!=CONTRACT:
                 if self.attempts>=plan['maximum_physical_HTTP']:
@@ -341,13 +345,14 @@ def acquire(root, *, plan, credentials, inventories, static, guard,
             else:
                 response=super().handle_request(request)
             if shared_token_store is not None and request.url.path != base.AUTH_PATH:
-                from app.services.kis_shared_token import expired_response
-                if expired_response(response.status_code,response.read()):
+                self.last_reported_expiry = reported_token_expiry(response.read())
+                if response.status_code == 401 or self.last_reported_expiry:
                     bearer=request.headers.get('authorization','')
                     if bearer.startswith('Bearer '):
                         shared_token_store.invalidate((credentials.app_key,credentials.app_secret),bearer[7:])
             return response
-    with httpx.Client(timeout=45, follow_redirects=False, transport=Guarded(retries=0)) as client:
+    transport = Guarded(retries=0)
+    with httpx.Client(timeout=45, follow_redirects=False, transport=transport) as client:
         probe = FreshProbe(root, credentials, client, plan=plan)
         probe.shared_token_store,probe.auth_guard=shared_token_store,guard
         actions = None
@@ -355,7 +360,7 @@ def acquire(root, *, plan, credentials, inventories, static, guard,
         try:
             guard()
             probe.save('plan.json', plan)
-            probe.authenticate()
+            probe.authenticate(deadline=shared_token_deadline)
             for code in subjects:
                 probe.fetch(code, 'estimate')
                 probe.fetch(code, 'identity')
@@ -391,14 +396,19 @@ def acquire(root, *, plan, credentials, inventories, static, guard,
         except Exception as exc:
             terminal = 'INTERNAL_GAP_' + type(exc).__name__
         finally:
+            failure_code = (TOKEN_EXPIRED if transport.last_reported_expiry
+                            and terminal in {'TRANSPORT_FAILURE', 'PROVIDER_RETURN_ERROR'} else None)
             counters = dict(authentication=probe.auth_count, basic_data=probe.data_count,
                 estimates=sum(k=='estimate' for _,k in probe.calls), identities=sum(k=='identity' for _,k in probe.calls),
                 prices=sum(k=='price' for _,k in probe.calls), actions=actions.counters() if actions else None,
                 total_data=probe.data_count+(actions.data_count if actions else 0),
                 retries=0, us_calls=0, models=0, telegram=0, production_mutations=0)
             probe.save('counters.json', counters)
-            probe.save('terminal.json', dict(state=terminal, ended_at=base.now()))
+            summary = dict(state=terminal, ended_at=base.now())
+            if failure_code:
+                summary['failure_code'] = failure_code
+            probe.save('terminal.json', summary)
             probe.token = None
             if actions:
                 actions.token = None
-    return terminal
+    return failure_code or terminal
