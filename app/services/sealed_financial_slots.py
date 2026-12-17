@@ -47,7 +47,8 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
                 add(f'filing{ordinal}:exhibit{exhibit}', 'document', base + f'exhibit{exhibit}.htm',
                     rule=binding('SEC_EXHIBIT', (discovery, index, primary),
                                  selection_ordinal=ordinal, item_ordinal=exhibit))
-        for ordinal in range(1, len(p.get('sec_ttm_accessions', ())) + 1):
+        from app.services.bounded_financial_acquisition import ttm_slot_cap
+        for ordinal in range(1, ttm_slot_cap(p) + 1):
             add(f'ttm{ordinal}:primary', 'document', base + 'primary.htm',
                 rule=binding('SEC_TTM_PRIMARY', (discovery, facts), selection_ordinal=ordinal), mandatory=False)
     else:
@@ -66,6 +67,14 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
             add('filing1:report', 'dart_report', DART_REPORT_URL,
                 params={'rcept_no': '00000000000000'}, mandatory=False,
                 rule=binding('DART_REPORT', tuple(parents), selection_ordinal=1))
+        if p.get('dart_capital_disclosures'):
+            from app.services.dart_capital_disclosure import CAP, list_params
+            capital_index = add('capital:discovery', 'dart_capital_discovery',
+                'https://opendart.fss.or.kr/api/list.json', params=list_params(p), mandatory=False)
+            for ordinal in range(1, CAP+1):
+                add(f'capital{ordinal}:report', 'dart_report', DART_REPORT_URL,
+                    params={'rcept_no':'00000000000000'}, mandatory=False,
+                    rule=binding('DART_CAPITAL_REPORT', (capital_index,), selection_ordinal=ordinal))
     if len(result) != p['maximum_logical_requests']:
         raise ValueError('financial_slot_budget_parity')
     return tuple(result)

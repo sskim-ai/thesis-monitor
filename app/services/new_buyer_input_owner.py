@@ -222,6 +222,24 @@ def _filing_eps_observations(proof):
                           and period_type(r) == period_type(current)
                           and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
             send = [current, *sorted(comparable, key=lambda r:r['period_end'], reverse=True)[:1]]
+            if proof.get('additional_primary_context'):
+                # Distinguish quarter, current/prior cumulative and annual
+                # originals; no arithmetic or denominator promotion here.
+                annual_rows = [r for r in rows if r['role'] == 'ANNUAL' and r['period_end'] < current['period_end']]
+                if annual_rows:
+                    for role in ('QUARTER', 'INTERIM_CUMULATIVE'):
+                        latest = [r for r in rows if r['role'] == role and r['period_end'] == current['period_end']
+                                  and r['accession'] == current['accession']]
+                        if latest:
+                            first = max(latest,key=lambda r:r['metric']=='diluted_eps')
+                            if first not in send:
+                                send.append(first)
+                            prior = [r for r in rows if r['metric'] == first['metric'] and r['role'] == role
+                                     and r['accession'] == first['accession']
+                                     and 350 <= (end - date.fromisoformat(r['period_end'])).days <= 380]
+                            if len(prior) == 1 and prior[0] not in send:
+                                send.append(prior[0])
+                    send.append(max(annual_rows, key=lambda r:(r['period_end'],r['metric']=='diluted_eps')))
     if annual:
         prior = max(annual, key=lambda r:(r['period_end'], r['metric'] == 'diluted_eps'))
         send.append({**prior, 'current_vintage_annual_reference': True})
@@ -299,6 +317,14 @@ def official_price_diagnostics(view, subject, *, current_diagnostic_details=Fals
             row['archive_history_sample'] = deepcopy(sample)
         if method == 'PER' and (observations := _filing_eps_observations(proof)):
             row['filing_observations'] = observations
+        if method == 'PBR' and current_diagnostic_details and any(
+                r.get('rounded_observation_only') for r in proof.get('observations', ())):
+            row['book_observations'] = [
+                {k: deepcopy(r[k]) for k in ('metric','value','unit','period_end','publication_date',
+                    'accession','occurrence_id','primary_sha256','context_id','dimensions','zero_preferred_outstanding',
+                    'reported_decimals','rounded_observation_only') if k in r}
+                for r in proof['observations'] if r['metric'] in ('common_equity','common_shares_outstanding')]
+            row['book_observation_scope'] = 'REPORTED_OPERANDS_ONLY_NO_BPS_OR_MULTIPLE_AUTHORITY'
         if proof.get('qualified') and value is not None:
             row['reported_per_share'] = {k: deepcopy(proof.get(k)) for k in
                 ('method', 'value', 'currency', 'period_start', 'period_end', 'publication_date',

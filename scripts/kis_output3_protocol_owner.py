@@ -200,6 +200,14 @@ def partial_binding(estimate, docs, protocol, *, stage_a=False):
         "matching_pairs": matches, "candidate_pairs": audits, "provider_per_qualified": False})
 
 
+class RejectedEstimateField(SemanticGap):
+    """The protocol reached an exact, already identified per-share field."""
+
+    def __init__(self, reason, proof):
+        super().__init__(reason)
+        self.proof = proof
+
+
 def snapshot(metric, estimate, identity, inventory, corp_code, cutoff, docs, controls, protocol,
              retrieval_time, as_of, *, stage_a=False):
     """Re-bind identity, fiscal and period from evidence, not caller-supplied booleans."""
@@ -221,17 +229,24 @@ def snapshot(metric, estimate, identity, inventory, corp_code, cutoff, docs, con
         if partial["state"] != "QUALIFIED":
             raise SemanticGap(partial["state"])
         index = partial["row_index"]
+    field_proof = dict(metric=metric, estimate_sha256=estimate.sha256, query_time=retrieval_time,
+        security_code=code, row_index=index, column=forecast['fy1_column'], period=forecast['fy1'],
+        estdate_raw=payload['output1'].get('estdate'), raw=rows[index][f"data{forecast['fy1_column']}"],
+        observation_day=as_of.isoformat(), protocol_sha256=protocol['receipt_sha256'])
     try:
         estdate = datetime.strptime(payload["output1"]["estdate"], "%Y%m%d").date()
         observed = datetime.fromisoformat(retrieval_time)
         if observed.tzinfo is None or not estdate <= observed.astimezone(ZoneInfo("Asia/Seoul")).date() <= as_of:
             raise ValueError
     except (KeyError, TypeError, ValueError):
-        raise SemanticGap("UNAVAILABLE_ESTDATE_OR_RETRIEVAL_TIME") from None
-    raw = rows[index][f"data{forecast['fy1_column']}"]
-    value = number(raw)
-    if value is None:
-        raise SemanticGap("UNAVAILABLE_WIRE_VALUE")
+        raise RejectedEstimateField("UNAVAILABLE_ESTDATE_OR_RETRIEVAL_TIME", field_proof) from None
+    raw = field_proof['raw']
+    try:
+        value = number(raw)
+        if value is None:
+            raise SemanticGap("UNAVAILABLE_WIRE_VALUE")
+    except SemanticGap:
+        raise RejectedEstimateField("UNAVAILABLE_WIRE_VALUE", field_proof) from None
     return sealed({"contract": SNAPSHOT, "state": STATES[metric], "metric": metric,
         "security_code": code, "security": security, "fiscal": fiscal, "forecast": forecast,
         "raw": raw, "row_index": index, "column": forecast["fy1_column"], "period": forecast["fy1"],
@@ -260,9 +275,16 @@ def qualify(code, estimate, identity, inventory, corp_code, cutoff, docs, contro
                 raise SemanticGap("UNAVAILABLE_SECURITY_IDENTITY")
             result[name] = snapshot(metric, estimate, identity, inventory, corp_code, cutoff, docs,
                 controls, protocol, retrieval_time, as_of, stage_a=stage_a)
+        except RejectedEstimateField as exc:
+            result[name] = {"state": str(exc), "value": None,
+                            "field_rejection": sealed(exc.proof)}
         except SemanticGap as exc:
             result[name] = {"state": str(exc), "value": None}
     eps = result["eps"]
+    # A provider PER is not an independently usable price multiple if its
+    # corresponding EPS failed the verified field semantics.
+    if eps["state"] != STATES["EPS"] and result["provider_per"]["state"] == STATES["PER"]:
+        result["provider_per"] = {"state": "UNAVAILABLE_EPS_PREREQUISITE", "value": None}
     reason = "UNAVAILABLE_EPS"
     if eps["state"] == STATES["EPS"]:
         reason = ("UNAVAILABLE_NONPOSITIVE_EPS" if number(eps["value"]) <= 0

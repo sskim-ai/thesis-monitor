@@ -52,9 +52,11 @@ def _latest_periods(facts, cutoff_day):
 
 def select_ttm_primaries(discovery, companyfacts, plan, business_filings):
     allow = plan.get('sec_ttm_accessions')
-    if not allow or not companyfacts or not business_filings:
+    cap = plan.get('sec_ttm_slot_cap', 0)
+    if not (allow or cap) or not companyfacts or not business_filings:
         return []
-    if str(companyfacts.get('cik') or '').lstrip('0') != plan['issuer'].lstrip('0'):
+    if any(str(parent.get('cik') or '').lstrip('0') != plan['issuer'].lstrip('0')
+           for parent in (companyfacts, discovery)):
         return []
     recent = discovery.get('filings', {}).get('recent', {})
     columns = [recent.get(k) for k in _NAMES]
@@ -89,9 +91,11 @@ def select_ttm_primaries(discovery, companyfacts, plan, business_filings):
                     or not plan['begin'] <= row['filingDate'] <= plan['cutoff'][:10]):
                 return None
             if accession not in existing:
-                if accession not in allow:
+                if not cap and accession not in allow:
                     return None
                 by_accn[accession] = {k: row[k] for k in _NAMES if k != 'acceptanceDateTime'}
+        if cap and len(by_accn) > cap:
+            return None
         return [dict(row, role='ttm_operand') for row in by_accn.values()]
 
     facts = companyfacts.get('facts', {}).get('us-gaap', {})
@@ -111,4 +115,20 @@ def select_ttm_primaries(discovery, companyfacts, plan, business_filings):
             chosen = nomination(reversed(quarters))
             if chosen is not None:
                 return chosen
+    if cap:
+        # Many US filers report annual and cumulative EPS, but not a separate
+        # fourth quarter. Retain the latest annual original as an observation,
+        # NOT an annual-minus-YTD synthetic EPS or a qualified TTM.
+        for metric in _EPS_TAGS:
+            periods = _latest_periods(facts.get(metric, {}).get('units', {}).get('USD/shares', []), cutoff_day)
+            for annual_end in sorted(periods, reverse=True):
+                if not 0 < (end - annual_end).days <= 380:
+                    continue
+                annual = [r for r in periods[annual_end] if 350 <= (annual_end - r[0]).days + 1 <= 378
+                          and index.get(r[2]) and index[r[2]]['form'].split('/')[0] == '10-K'
+                          and _date(index[r[2]]['reportDate']) == annual_end]
+                if len(annual) == 1:
+                    chosen = nomination(annual)
+                    if chosen is not None:
+                        return chosen
     return []

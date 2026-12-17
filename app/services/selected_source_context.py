@@ -34,7 +34,7 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
                             consumer_policy=None, master_id=None, ohlcv_source_url=None, enabled=False, run_ledger=None,
                             include_kr_stock_flow=False, kr_stock_chart_v3=False,
                             us_runtime_settings=None, issuer_auxiliary=None, kis_night_settings=None,
-                            kis_night_run_root=None, sec_ttm_by_subject=None):
+                            kis_night_run_root=None, sec_ttm_by_subject=None, enrich_financial_context=False):
     if enabled is not True:
         raise ValueError('selected_source_context_default_off')
     if run_ledger is None:
@@ -71,8 +71,16 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
         # Freeze the caller's finite accession scope through the existing
         # compiler and admission hashes; discovery never expands this map.
         compiler['sec_ttm_by_subject'] = sec_ttm_by_subject
+    # Only the existing plan-derived, unbounded-policy production path expands
+    # its finite optional slots. Keep explicit trial HTTP caps unchanged.
+    enrichment = (enrich_financial_context and run_ledger.identity.get('plan_http_market') == market
+                  and (not independent or run_ledger.identity['exact_research_limits']['max_http'] is None))
+    if enrichment and market == 'us' and sec_ttm_by_subject is None:
+        compiler['sec_ttm_auto'] = True
     if market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr':
         compiler['dart_business_report'] = True
+        if enrichment:
+            compiler['dart_capital_disclosures'] = True
     if include_kr_stock_flow is not False:
         compiler['include_kr_stock_flow'] = include_kr_stock_flow
     if kis_night_settings is not None:

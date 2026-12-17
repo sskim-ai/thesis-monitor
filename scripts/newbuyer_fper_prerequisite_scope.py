@@ -53,24 +53,31 @@ def nonconsumption_proof():
 
 def prerequisite_scope(assessment, *, evidence_inputs, old_eps, old_fper):
     validate_assessment(assessment, **evidence_inputs)
-    if (assessment["field_decision"] != "NO_RESEARCH_ESTIMATE_AT_RETRIEVAL"
-            or not assessment["normal_empty_confirmed"] or not assessment["owner_complete"]
-            or old_eps != {"state": "UNAVAILABLE_NO_KIS_RESEARCH_ESTIMATE", "value": None}):
+    empty = (assessment["field_decision"] == "NO_RESEARCH_ESTIMATE_AT_RETRIEVAL"
+             and assessment["normal_empty_confirmed"]
+             and old_eps == {"state": "UNAVAILABLE_NO_KIS_RESEARCH_ESTIMATE", "value": None})
+    rejected = (assessment["field_decision"] == "ESTIMATE_FIELD_UNUSABLE_AT_RETRIEVAL"
+                and evidence_inputs.get("unusable_eps") == old_eps
+                and old_eps.get("state") == assessment["decision_reason_code"] and old_eps.get("value") is None)
+    if not (assessment["owner_complete"] and (empty or rejected)):
         raise SemanticGap("SHORT_CIRCUIT_PREREQUISITE_NOT_OWNED")
     proof = nonconsumption_proof()
     from scripts.kis_current_fy1_owner import current_fper
     if old_fper != current_fper(old_eps, None, None):
         raise SemanticGap("SHORT_CIRCUIT_OLD_FPER_REPRODUCTION_GAP")
+    requirements = REQUIRED if empty else {
+        **REQUIRED, "SECURITY_IDENTITY": "REQUEST_AND_RETURNED_CODE_BINDING_ONLY",
+        "VALUATION_SOURCE_QUALITY": "OBSERVED_REJECTED_ESTIMATE_FIELD_ELIGIBILITY_ONLY"}
     rows = []
     for category in CATEGORIES:
-        required = category in REQUIRED
+        required = category in requirements
         rows.append(dict(category=category, metric="CURRENT_FY1_FPER",
             prerequisite="KIS_RESEARCH_ESTIMATE_AVAILABLE", prerequisite_owner_ref=assessment["receipt_sha256"],
             prerequisite_decision=assessment["field_decision"], required_on_this_path=required,
             proof_type="CURRENT_TYPED_OWNER" if required else "PRODUCER_SEMANTICS",
             producer_path=proof["producer_path"], producer_symbol=proof["producer_symbol"],
             positive_non_consumption_proof=None if required else proof["receipt_sha256"],
-            category_semantics=REQUIRED.get(category, "NOT_CONSUMED_ON_THIS_UNAVAILABLE_METRIC_PATH"),
+            category_semantics=requirements.get(category, "NOT_CONSUMED_ON_THIS_UNAVAILABLE_METRIC_PATH"),
             reason_code="TYPED_NEGATIVE_OBSERVATION_REQUIRED" if required else "PROVEN_EPS_PREREQUISITE_SHORT_CIRCUIT",
             scope="THIS_UNAVAILABLE_CURRENT_FY1_FPER_ONLY", positive_estimate_identity_granted=False))
     return sealed(dict(contract=CONTRACT, category_requirement_contract=REQUIREMENT,

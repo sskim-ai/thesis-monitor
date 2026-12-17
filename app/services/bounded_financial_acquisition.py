@@ -58,9 +58,13 @@ FOREIGN = Limits(1, 128, 2, 2, 3, 2, 1, 1)
 DART = Limits(2, 200, 1, 1, 2, 0, 0, 0)
 
 
+def ttm_slot_cap(plan):
+    return plan.get('sec_ttm_slot_cap', len(plan.get('sec_ttm_accessions', ())))
+
+
 def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exact_financial_owner=False,
               fpi_nomination=None, maximum_retries_per_request=2, dart_business_report=False,
-              sec_ttm_accessions=(), recent_interim=False):
+              sec_ttm_accessions=(), recent_interim=False, sec_ttm_slot_cap=0, dart_capital_disclosures=False):
     if type(dart_business_report) is not bool or dart_business_report and (market != "kr" or maximum_retries_per_request != 0):
         raise AcquisitionDenied("dart_report_requires_kr_no_retry_plan")
     if type(maximum_retries_per_request) is not int or not 0 <= maximum_retries_per_request <= 2:
@@ -122,6 +126,17 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
         plan['maximum_HTTP_attempts'] += 1
         names['DART_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] += 1
         names['DART_MAX_CURRENT_REPORT_DOCUMENTS'] = 1
+    if dart_capital_disclosures:
+        if (market != 'kr' or maximum_retries_per_request != 0
+                or dart_capital_disclosures is not True):
+            raise AcquisitionDenied('dart_capital_requires_kr_no_retry_plan')
+        from app.services.dart_capital_disclosure import CAP
+        plan['dart_capital_disclosures'] = True
+        names['DART_MAX_CAPITAL_DISCOVERY_PAGES'] = 1
+        names['DART_MAX_CAPITAL_REPORT_DOCUMENTS'] = CAP
+        plan['maximum_logical_requests'] += 1 + CAP
+        plan['maximum_HTTP_attempts'] += 1 + CAP
+        names['DART_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
     if sec_ttm_accessions:
         if (limits != DOMESTIC or market != 'us' or maximum_retries_per_request != 0
                 or security.get('security_type') not in {'common_stock', 'ordinary_shares'}
@@ -134,6 +149,17 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
         names['SEC_MAX_TTM_ADDITIONAL_PRIMARY_DOCUMENTS'] = len(sec_ttm_accessions)
         plan['maximum_logical_requests'] += len(sec_ttm_accessions)
         plan['maximum_HTTP_attempts'] += len(sec_ttm_accessions)
+        names['SEC_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
+    if sec_ttm_slot_cap:
+        if (type(sec_ttm_slot_cap) is not int or not 1 <= sec_ttm_slot_cap <= 3
+                or sec_ttm_accessions or limits != DOMESTIC or market != 'us'
+                or maximum_retries_per_request != 0
+                or security.get('security_type') not in {'common_stock', 'ordinary_shares'}):
+            raise AcquisitionDenied('sec_ttm_dynamic_scope_required')
+        plan['sec_ttm_slot_cap'] = sec_ttm_slot_cap
+        names['SEC_MAX_TTM_ADDITIONAL_PRIMARY_DOCUMENTS'] = sec_ttm_slot_cap
+        plan['maximum_logical_requests'] += sec_ttm_slot_cap
+        plan['maximum_HTTP_attempts'] += sec_ttm_slot_cap
         names['SEC_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
     if recent_interim and exact_financial_owner and '6-K' in forms and fpi_nomination is None:
         from app.services.sec_current_financial_candidates import DISCOVERY
@@ -298,6 +324,7 @@ class BoundedReader:
         self.receipts = []
         self.filings = []
         self.filing_counts = {}
+        self.capital_filings = []
 
     def select(self, filings):
         if self.filings:
@@ -306,7 +333,8 @@ class BoundedReader:
             if sum(r['role'] == role for r in filings) > self.plan['limits'][role]:
                 raise SystemicStop("filing_selection_budget_exceeded")
         extra = [r['accessionNumber'] for r in filings if r['role'] == 'ttm_operand']
-        if (len(set(extra)) != len(extra) or set(extra) - set(self.plan.get('sec_ttm_accessions', ()))
+        if (len(set(extra)) != len(extra) or len(extra) > ttm_slot_cap(self.plan)
+                or (not self.plan.get('sec_ttm_slot_cap') and set(extra) - set(self.plan.get('sec_ttm_accessions', ())))
                 or set(extra) & {r.get('accessionNumber') for r in filings if r['role'] != 'ttm_operand'}):
             raise SystemicStop('sec_ttm_outside_frozen_accessions')
         self.filings = json.loads(json.dumps(filings))
@@ -326,7 +354,16 @@ class BoundedReader:
                     rf'https://www\.sec\.gov/Archives/edgar/data/{int(plan["issuer"])}/\d{{18}}/[A-Za-z0-9_.-]+', url)):
                 raise SystemicStop("unexpected_provider_request")
         else:
+            if stage == 'dart_capital_discovery':
+                from app.services.dart_capital_disclosure import list_params
+                if (not plan.get('dart_capital_disclosures') or url != LIST_ENDPOINT
+                        or params != list_params(plan)):
+                    raise SystemicStop('unexpected_dart_capital_index_request')
+                return
             if stage == 'dart_report':
+                if plan.get('dart_capital_disclosures') and url == DART_REPORT_URL and any(
+                        params == {'rcept_no': r['receipt_no']} for r in self.capital_filings):
+                    return
                 current = [f for f in self.filings if f['role'] == 'current']
                 if (not plan.get('dart_business_report') or len(current) != 1 or url != DART_REPORT_URL
                         or not re.fullmatch(r'[0-9]{14}', str(current[0]['receipt_no']))
@@ -344,7 +381,8 @@ class BoundedReader:
         if digest(self.plan) != self.plan_sha:
             raise SystemicStop("plan_drift")
         limits = self.plan["limits"]
-        if stage == 'dart_report' and filing != next(f for f in self.filings if f['role'] == 'current'):
+        if stage == 'dart_report' and filing not in (
+                [f for f in self.filings if f['role'] == 'current'] + self.capital_filings):
             raise SystemicStop('report_not_in_frozen_selection')
         if stage in {'document', 'index', 'statement'}:
             if stage == 'statement':
@@ -371,10 +409,13 @@ class BoundedReader:
                     'end_de': self.plan['cutoff'][:10].replace('-', ''), 'pblntf_ty': 'A',
                     'last_reprt_at': 'N', 'page_count': 100, 'page_no': page}:
                 raise SystemicStop('discovery_outside_frozen_window')
-        maximum = {"dart_report": int(bool(self.plan.get("dart_business_report"))), "discovery": limits["discovery"], "companyfacts": limits["companyfacts"],
+        maximum = {"dart_report": int(bool(self.plan.get("dart_business_report"))) +
+                   self.plan['named_caps'].get('DART_MAX_CAPITAL_REPORT_DOCUMENTS', 0),
+                   "dart_capital_discovery": int(bool(self.plan.get("dart_capital_disclosures"))),
+                   "discovery": limits["discovery"], "companyfacts": limits["companyfacts"],
             "index": (limits["current"] + limits["prior"]) * limits["indexes_per_filing"],
             "document": (limits["current"] + limits["prior"]) * limits["documents_per_filing"]
-                        + len(self.plan.get('sec_ttm_accessions', ())),
+                        + ttm_slot_cap(self.plan),
             "statement": (limits["current"] + limits["prior"]) * limits["documents_per_filing"]}[stage]
         if self.logical >= self.plan["maximum_logical_requests"] or self.stage_counts.get(stage, 0) >= maximum:
             raise SystemicStop("request_budget_enforcement_stop")
@@ -413,9 +454,11 @@ class BoundedReader:
                     provider_status = document_error_status(raw)
                     if provider_status and provider_status not in {'013', '014'}:
                         raise SystemicStop('dart_document_provider_denied:' + str(provider_status))
-                    extract_dart_xml(raw, filing['receipt_no'], corp_code=filing['corp_code'], report_code=filing['report_code'])
+                    extract_dart_xml(raw, filing['receipt_no'], corp_code=filing['corp_code'], report_code=filing.get('report_code'))
                 elif self.plan["provider"] == "opendart" and status == 200:
                     provider_status = response.json().get("status")
+                    if stage == 'dart_capital_discovery' and provider_status not in {None, '000','013'}:
+                        raise SystemicStop('dart_capital_provider_denied:' + str(provider_status))
                 failed = status != 200 or (provider_status not in {None, "000", "013"})
                 transient = retryable(status=status, provider_status=provider_status)
                 failure = "TRANSIENT_PROVIDER" if failed and transient else "PROVIDER_DENIAL" if failed else None
@@ -465,7 +508,7 @@ async def collect(reader):
         output["selected_filings"] = filings
         # The opt-in selector requires both response parents before choosing
         # additional valuation-only filings; legacy selection is unchanged.
-        ttm_enabled = bool(plan.get('sec_ttm_accessions'))
+        ttm_enabled = bool(ttm_slot_cap(plan))
         if not ttm_enabled:
             reader.select(filings)
         payload = None
@@ -571,4 +614,28 @@ async def collect(reader):
                                   artifact=receipt['artifact'])
             else:
                 report['reason'] = 'NO_ELIGIBLE_CURRENT_RECEIPT'
+        if plan.get('dart_capital_disclosures'):
+            from app.services.dart_capital_disclosure import list_params, selection
+            report = dict(index_artifact=None, selected=[], documents=[], index_scope='INDEX_UNAVAILABLE')
+            output['dart_capital_disclosures'] = report
+            try:
+                raw, receipt = await reader.read('dart_capital_discovery', LIST_ENDPOINT, list_params(plan))
+            except SystemicStop:
+                raise
+            except AcquisitionDenied:
+                pass
+            else:
+                selected, scope = selection(json.loads(raw), plan)
+                report.update(index_artifact=receipt['artifact'], selected=selected, index_scope=scope)
+                reader.capital_filings = selected
+                for filing in selected:
+                    try:
+                        _, receipt = await reader.read('dart_report', DART_REPORT_URL,
+                            {'rcept_no': filing['receipt_no']}, filing=filing)
+                    except SystemicStop:
+                        raise
+                    except AcquisitionDenied:
+                        continue
+                    else:
+                        report['documents'].append(dict(filing=filing, artifact=receipt['artifact']))
     return output

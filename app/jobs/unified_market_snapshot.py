@@ -625,6 +625,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             ohlcv_source_url=settings.ohlcv_base_url.rstrip('/')+'/ohlcv', run_ledger=ledger, enabled=True,
             include_kr_stock_flow=market == 'kr', kr_stock_chart_v3=market == 'kr',
             us_runtime_settings=settings if market == 'us' else None, issuer_auxiliary=auxiliary,
+            enrich_financial_context=not one_shot_tag,
             **(dict(kis_night_settings=settings, kis_night_run_root=night_run_root) if regular_night else {}))
         plan = SelectedRequestPlan.model_validate(frozen['plan'])
         if regular_night and (plan.kis_night_rest or {}).get('cache_directory') != str(cache):

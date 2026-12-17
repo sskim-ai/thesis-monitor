@@ -88,16 +88,30 @@ def optional_news_result(attempt, identity):
         and attempt.get('outcome') == 'HTTP_RESPONSE' and attempt.get('status') == 429)
 
 
+def _optional_financial_slot(slot, subject):
+    return bool(re.fullmatch(rf'financial:{re.escape(subject)}:(?:filing1:report|capital:discovery|capital[12]:report)',
+                             slot or ''))
+
+
 def optional_dart_result(attempt, identity):
     subject = attempt.get('subject', '')
     slot = attempt.get('optional_dart')
     return (identity.get('plan_http_market') == 'kr' and attempt.get('market') == 'kr'
-        and slot is not None and slot == f'financial:{subject}:filing1:report'
+        and _optional_financial_slot(slot, subject)
         and attempt.get('provider') == 'opendart' and attempt.get('phase') == 'SOURCE'
         and attempt.get('method') == 'GET' and attempt.get('owner') == 'SelectedSourceDispatcher'
         and (attempt.get('outcome') == 'HTTP_RESPONSE' and attempt.get('status') in (404, 410)
             or attempt.get('outcome') == 'TRANSPORT_UNKNOWN'
             and attempt.get('error_type') in {'TimeoutError', 'TimeoutException', 'ReadTimeout'}))
+
+
+def optional_sec_ttm_result(attempt, identity):
+    slot, subject = attempt.get('optional_sec_ttm'), attempt.get('subject', '')
+    return (identity.get('plan_http_market') == 'us' and attempt.get('market') == 'us'
+        and bool(re.fullmatch(rf'financial:{re.escape(subject)}:ttm[123]:primary', slot or ''))
+        and attempt.get('provider') == 'sec_edgar' and attempt.get('phase') == 'SOURCE'
+        and attempt.get('method') == 'GET' and attempt.get('owner') == 'SelectedSourceDispatcher'
+        and attempt.get('outcome') == 'HTTP_RESPONSE' and attempt.get('status') in (404, 410))
 
 
 def optional_regular_night_result(attempt, identity):
@@ -173,6 +187,8 @@ def apply_runtime_event(state,event,value,identity):
                 raise ValueError('PHYSICAL_PENDING_PLAN_SLOT_REQUIRED')
             if value.get('optional_dart') and value['optional_dart'] != state.get('logical_slot'):
                 raise ValueError('PHYSICAL_OPTIONAL_DART_SLOT_MISMATCH')
+            if value.get('optional_sec_ttm') and value['optional_sec_ttm'] != state.get('logical_slot'):
+                raise ValueError('PHYSICAL_OPTIONAL_SEC_TTM_SLOT_MISMATCH')
             if value.get('optional_regular_kis_night') and value['optional_regular_kis_night'] != state.get('logical_slot'):
                 raise ValueError('PHYSICAL_OPTIONAL_REGULAR_NIGHT_SLOT_MISMATCH')
             max_http, provider_caps = state['http_budget']['total'], state['http_budget']['providers']
@@ -205,14 +221,15 @@ def apply_runtime_event(state,event,value,identity):
         state['attempts'][key]={**state['attempts'][key],**value}
         night_unavailable = optional_night_result(state['attempts'][key], identity)
         dart_unavailable = optional_dart_result(state['attempts'][key], identity)
+        ttm_unavailable = optional_sec_ttm_result(state['attempts'][key], identity)
         regular_night_unavailable = optional_regular_night_result(state['attempts'][key], identity)
         if (not optional_news_result(state['attempts'][key], identity)
-                and not (night_unavailable or dart_unavailable or regular_night_unavailable)
+                and not (night_unavailable or dart_unavailable or ttm_unavailable or regular_night_unavailable)
                 and identity['runtime_cap'].get('stop_on_first_external_failure') and
                 (value['outcome']=='TRANSPORT_UNKNOWN' or (value.get('status') or 0)>=400)):
             state['first_external_failure']=key
         if (night_unavailable or value.get('status') in (401,403,429)
-                or (value['outcome']=='TRANSPORT_UNKNOWN' and not (dart_unavailable or regular_night_unavailable))):
+                or (value['outcome']=='TRANSPORT_UNKNOWN' and not (dart_unavailable or ttm_unavailable or regular_night_unavailable))):
             if provider not in state['stopped_providers']:
                 state['stopped_providers'].append(provider)
     else:
@@ -354,13 +371,25 @@ class RuntimeCap:
             value['optional_regular_kis_night'] = optional_regular_kis_night
         if identity.get('plan_http_market') and provider == 'opendart':
             slot = state.get('logical_slot') or ''
-            document_slot = slot == f'financial:{subject}:filing1:report'
-            if path.startswith('/api/document.xml') or slot.endswith(':filing1:report'):
-                if (not document_slot or method != 'GET' or host != 'opendart.fss.or.kr'
-                        or path != '/api/document.xml' or market != 'kr' or phase != 'SOURCE'
+            document_slot = bool(re.fullmatch(rf'financial:{re.escape(subject)}:(?:filing1|capital[12]):report', slot))
+            capital_index = slot == f'financial:{subject}:capital:discovery'
+            if path.startswith('/api/document.xml') or document_slot or capital_index or slot.endswith(':filing1:report'):
+                if (not (document_slot or capital_index) or method != 'GET' or host != 'opendart.fss.or.kr'
+                        or path != ('/api/list.json' if capital_index else '/api/document.xml')
+                        or market != 'kr' or phase != 'SOURCE'
                         or subject not in child.get('subjects', ()) or owner != 'SelectedSourceDispatcher'):
                     raise ValueError('PHYSICAL_OPTIONAL_DART_ROUTE_MISMATCH')
                 value['optional_dart'] = slot
+        if identity.get('plan_http_market') == 'us' and provider == 'sec_edgar':
+            slot = state.get('logical_slot') or ''
+            if re.fullmatch(r'financial:[^:]+:ttm[123]:primary', slot):
+                if (not re.fullmatch(rf'financial:{re.escape(subject)}:ttm[123]:primary', slot)
+                        or method != 'GET' or host != 'www.sec.gov'
+                        or not re.fullmatch(r'/Archives/edgar/data/\d+/\d{18}/[A-Za-z0-9_.-]+', path)
+                        or market != 'us' or phase != 'SOURCE' or subject not in child.get('subjects', ())
+                        or owner != 'SelectedSourceDispatcher'):
+                    raise ValueError('PHYSICAL_OPTIONAL_SEC_TTM_ROUTE_MISMATCH')
+                value['optional_sec_ttm'] = slot
         self._locked('PHYSICAL_INTENT',value)
         return key
 

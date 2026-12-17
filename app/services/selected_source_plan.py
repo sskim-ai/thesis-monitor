@@ -13,6 +13,7 @@ from app.macro.providers.eia import EIA_SERIES
 from app.macro.providers.fred import FRED_SERIES
 from app.macro.providers.market import MARKET_SYMBOLS
 from app.services.bounded_financial_acquisition import make_plan
+from app.services.security_identity_service import is_foreign_us_reporting_direct_share
 from app.services.exact_research_admission import PURPOSE as EXACT_RESEARCH
 from app.services.kiwoom_kr_market_context_service import kiwoom_market_reads
 from app.services.market_session import korea_market_session, us_market_session
@@ -162,19 +163,23 @@ def build_stock_plan(*,market,identities,at,generation,code_sha,counts,native=No
 
 def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False,
                      auxiliary_security=None,auxiliary_identity_sha256=None,transient_retry_max=None,
-                     consumer_policy=None, dart_business_report=False, sec_ttm_by_subject=None):
+                     consumer_policy=None, dart_business_report=False, sec_ttm_by_subject=None, sec_ttm_auto=False, dart_capital_disclosures=False):
     if (type(stock) is not SelectedStockPlan or set(identities)!=set(stock.subjects)
             or type(transient_retry_max) is not int or transient_retry_max!=0):
         raise ValueError('selected_explicit_no_retry_scope_required')
     sec_ttm_by_subject = {} if sec_ttm_by_subject is None else sec_ttm_by_subject
     if (not isinstance(sec_ttm_by_subject, dict) or sec_ttm_by_subject.keys() - identities.keys()
-            or sec_ttm_by_subject and stock.market != 'us'):
+            or (sec_ttm_by_subject or sec_ttm_auto) and stock.market != 'us'
+            or type(sec_ttm_auto) is not bool or sec_ttm_auto and sec_ttm_by_subject):
         raise ValueError('selected_ttm_subject_scope_mismatch')
     # Direct financial ownership is generic. An issuer bridge is not guessed
     # from a ticker/CIK and cannot transfer per-share or price authority.
     financial={t:make_plan(s,market=stock.market,cutoff=stock.frozen_at,run_id=stock.run_id,
         all_subjects_fresh=True,exact_financial_owner=exact_financial_owner,maximum_retries_per_request=0,
-        dart_business_report=dart_business_report, recent_interim=True, sec_ttm_accessions=sec_ttm_by_subject.get(t, ()))
+        dart_business_report=dart_business_report, dart_capital_disclosures=dart_capital_disclosures,
+        recent_interim=True, sec_ttm_accessions=sec_ttm_by_subject.get(t, ()),
+        sec_ttm_slot_cap=3 if sec_ttm_auto and s.get('security_type') in {'common_stock','ordinary_shares'}
+        and (s.get('issuer_type') == 'domestic_us' or is_foreign_us_reporting_direct_share(s)) else 0)
         for t,s in identities.items()}
     auxiliary = {}
     if auxiliary_security is not None or auxiliary_identity_sha256 is not None:

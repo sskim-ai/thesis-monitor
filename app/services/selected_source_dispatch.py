@@ -37,9 +37,10 @@ def _night_attempt(cap, scope, identity):
 
 
 def _dart_unavailable(cap, logical, identity):
-    from app.services.campaign_runtime_cap import optional_dart_result
+    from app.services.campaign_runtime_cap import optional_dart_result, optional_sec_ttm_result
     for key, attempt in cap.state()['attempts'].items():
-        if attempt.get('optional_dart') == logical and optional_dart_result(attempt, identity):
+        if (attempt.get('optional_dart') == logical and optional_dart_result(attempt, identity)
+                or attempt.get('optional_sec_ttm') == logical and optional_sec_ttm_result(attempt, identity)):
             return key
     return None
 
@@ -128,8 +129,13 @@ class SelectedSourceDispatcher(SealedDispatcher):
             optional_night = (optional_night_scope(self.plan, descriptor) if
                 ledger.identity.get('runtime_cap', {}).get('optional_night') == OPTIONAL_NIGHT else None)
             dart_report = bool(ledger.identity.get('plan_http_market') == 'kr' and not descriptor.mandatory
-                and descriptor.endpoint_operation == 'dart_report' and descriptor.response_binding
-                and descriptor.response_binding.kind == 'DART_REPORT')
+                and (descriptor.endpoint_operation == 'dart_report' and descriptor.response_binding
+                     and descriptor.response_binding.kind in {'DART_REPORT','DART_CAPITAL_REPORT'}
+                     or descriptor.endpoint_operation == 'dart_capital_discovery'
+                     and logical == f'financial:{descriptor.subject}:capital:discovery'))
+            sec_ttm = bool(ledger.identity.get('plan_http_market') == 'us' and not descriptor.mandatory
+                and descriptor.response_binding and descriptor.response_binding.kind == 'SEC_TTM_PRIMARY')
+            optional_financial = dart_report or sec_ttm
             report_unavailable = None
             class CountedTransport:
                 optional_night_timeout = optional_night is not None
@@ -154,7 +160,7 @@ class SelectedSourceDispatcher(SealedDispatcher):
                                     market=parent.plan.market,phase='SOURCE',owner='SelectedSourceDispatcher',inner=wire,
                                     **({'subject':descriptor.subject, 'optional_news':optional} if optional else
                                        {'optional_night':optional_night} if optional_night else
-                                       {'subject':descriptor.subject} if dart_report else
+                                       {'subject':descriptor.subject} if optional_financial else
                                        {'subject':'000660'} if issuer_only else {}))
                             if descriptor.endpoint_operation=='usa20590':
                                 response=await _completed_close_on_lane(metered,request)
@@ -165,7 +171,7 @@ class SelectedSourceDispatcher(SealedDispatcher):
                     except BaseException:
                         unavailable = (_night_attempt(metered.cap, optional_night, ledger.identity)
                             if optional_night and metered is not None else None)
-                        if dart_report and metered is not None:
+                        if optional_financial and metered is not None:
                             report_unavailable = unavailable = _dart_unavailable(metered.cap, logical, ledger.identity)
                         parent.run_ledger.result(key, ok=False,
                             **({'optional_unavailable':unavailable} if unavailable else {}))
@@ -180,7 +186,7 @@ class SelectedSourceDispatcher(SealedDispatcher):
                         optional_attempt = matches[0]
                     if optional_night:
                         optional_attempt = _night_attempt(metered.cap, optional_night, ledger.identity)
-                    if dart_report and response.status_code in (404, 410):
+                    if optional_financial and response.status_code in (404, 410):
                         report_unavailable = optional_attempt = _dart_unavailable(metered.cap, logical, ledger.identity)
                         if optional_attempt is None:
                             raise SourceSafetyStop('selected_optional_dart_physical_result_missing')
@@ -197,7 +203,7 @@ class SelectedSourceDispatcher(SealedDispatcher):
         optional_429 = (ledger is not None and optional and final['status'] == 'FAILED'
             and len(final['attempts']) == 1 and final['attempts'][0]['status'] == 429
             and final['attempts'][0].get('error') is None)
-        if ledger is not None and dart_report and final['status'] == 'FAILED':
+        if ledger is not None and optional_financial and final['status'] == 'FAILED':
             if report_unavailable:
                 return final
             if any((a['status'] or 0) >= 400 or a.get('error') for a in final['attempts']):

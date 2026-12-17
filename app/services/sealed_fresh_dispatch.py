@@ -108,7 +108,7 @@ class FreshRequestDescriptor(ContractModel):
             raise ValueError('nonreadonly_or_undeclared_operation')
         if url.path == '/api/document.xml':
             if (self.endpoint_operation != 'dart_report' or self.market != 'kr' or self.mandatory
-                    or self.transient_retry_max or not self.response_binding or self.response_binding.kind != 'DART_REPORT'
+                    or self.transient_retry_max or not self.response_binding or self.response_binding.kind not in {'DART_REPORT','DART_CAPITAL_REPORT'}
                     or list(httpx.URL(value['url']).params.multi_items()) !=
                         [('rcept_no', '00000000000000'), ('crtfc_key', '[REDACTED]')]):
                 raise ValueError('dart_report_requires_single_selected_optional_request')
@@ -206,6 +206,8 @@ class RequestPlan(ContractModel):
                                 if d.provider == 'sec_edgar' else 'https://opendart.fss.or.kr/api/list.json')
                     if str(httpx.URL(json.loads(parents[0].request_json)['url']).copy_with(query=None)) != expected:
                         raise ValueError('binding_discovery_parent_mismatch')
+                    if rule.kind == 'DART_CAPITAL_REPORT' and parents[0].endpoint_operation != 'dart_capital_discovery':
+                        raise ValueError('binding_capital_discovery_parent_mismatch')
             seen[d.logical_request_id] = d
         return self
 
@@ -448,7 +450,8 @@ The live source controller has no route here until the *whole* plan is admitted.
                 try:
                     if not d.mandatory and (
                             d.provider == 'krx_night_futures' and getattr(transport, 'optional_night_timeout', False)
-                            or d.endpoint_operation == 'dart_report' and getattr(transport, 'optional_dart_timeout', False)):
+                            or d.endpoint_operation in {'dart_report','dart_capital_discovery'}
+                            and getattr(transport, 'optional_dart_timeout', False)):
                         # Share this exact request deadline with its metered
                         # transport. Only its own expired timer is a timeout;
                         # cancellation by the campaign/operator remains fatal.
