@@ -25,6 +25,11 @@ def uses_regular_source(config, tag):
     return tag is None or uses_regular_backfill(config, tag)
 
 
+def regular_report_comparison_root(config, tag):
+    # Report-only prior comparison follows the existing full-market scope.
+    return config.run_root if uses_regular_source(config, tag) else None
+
+
 def regular_night_run_root(config, directory, tag):
     # A one-shot directory is three levels below the configured market root.
     # Never create a second night-cache root under a one-shot date directory.

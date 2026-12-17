@@ -24,6 +24,7 @@ from app.config import get_settings
 from app.services.production_model_selection import ModelSelectionConfiguration
 from app.services.configured_regular_backfill import (
     uses_regular_source, uses_regular_backfill, regular_night_run_root,
+    regular_report_comparison_root,
 )
 from app.services.scheduled_report_delivery import LIVE_REPORT_SEND, scheduled_report_destination, scheduled_report_notifier
 from app.services.unified_market_run import KST, RunConfiguration, UnifiedMarketRun
@@ -673,7 +674,7 @@ async def _local_registered_cycle(config, directory, session, *, one_shot_tag=No
             return await run_registered(settings, source=source, model=model, mode='LIVE_NO_SEND',
                 record_market_terminal=True,
                 initial_code_identity=initial_code_identity,
-                regular_report_run_root=config.run_root if one_shot_tag is None else None,
+                regular_report_run_root=regular_report_comparison_root(config, one_shot_tag),
                 **(dict(configured_us_one_shot=config.one_shot)
                    if market == 'us' and getattr(config, 'one_shot', None) and one_shot_tag == config.one_shot.tag else {}),
                 **(dict(routine_us_no_send_source_seconds=1800) if market == 'us' else {}))

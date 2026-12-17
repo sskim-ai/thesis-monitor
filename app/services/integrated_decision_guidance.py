@@ -102,15 +102,25 @@ PREFERENCE_REVIEW = '''Review the usefulness of a value range, the defensibility
 economic ceiling and today's entry separately. First test the main adverse observation
 against the low, base and high mechanisms. Identify which risk is already reflected
 in earnings or the multiple, which risk could still invalidate the range, and
-whether a specific registered boundary compensates for that risk. Explain the
-decisive business or cash condition in method_scenario_review.rationale.
-If a boundary is defensible, consider CONDITIONAL_PREFERRED even with technical
-WAIT or an unavailable quote. Cite the selected candidate's own counterevidence_refs.
+whether a specific registered boundary compensates for that risk. Where the
+quote is qualified, compare the existing calculated boundaries with that quote;
+otherwise assess the boundaries without claiming present-price comparability.
+Test whether the adverse case actually represents the ongoing business, not
+merely a book stress reference or a numerically distant range. Compare the
+economic roles of supported candidates rather than choosing the widest discount.
+Distinguish a lower price that already compensates a bounded adverse outcome
+from an operating change that must still occur for the valuation to be credible.
+If a specific registered boundary compensates for the residual risk, consider
+CONDITIONAL_PREFERRED even with technical WAIT or an unavailable quote. Explain
+why that boundary is appropriate and what would invalidate it in
+method_scenario_review.rationale. Cite the selected candidate's own
+counterevidence_refs.
 Do not default to low, target the current quote, interpolate a new boundary, or
-require exact certainty. If no boundary protects against the remaining risk,
-VALUE_RANGE_ONLY should explain that risk and a concrete reassessment condition.
-Reject an unsound method. Geography, lack of peers, and incomplete technical data
-alone are not economic vetoes. A preferred boundary cannot establish current
+require exact certainty. For VALUE_RANGE_ONLY, explain why even the adverse
+boundary cannot supply a defensible preference and what specific evidence would
+change that assessment. Reject an unsound method rather than presenting its low
+case as an attractive price. Geography, lack of peers, and incomplete technical
+data alone are not economic vetoes. A preferred boundary cannot establish current
 comparability, satisfy ENTRY/RR, override a blocker or prescribe a holder action.
 Where valuation_observation_refs is supplied, use it to look up the original
 economic observations for the cited source-business IDs. These links add no

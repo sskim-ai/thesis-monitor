@@ -34,8 +34,10 @@ BUSINESS_VALUATION = 'integrated-business-valuation-v1'
 SOURCE_EVIDENCE_VERSION = 'business-source-observations-v1'
 HOLDER_OPTIONS = 'integrated-holder-quantitative-options-v1'
 FOLLOWING_EPS_GUIDANCE = '''following_eps is the next fiscal estimate from the SAME single KIS
-house and vintage. Use only to question the persistence implicit in FY1 for valuation.
-Contrast the implied operating assumptions with reported margins and cash conversion.
+house and vintage. Compare its implied direction with reported margins and cash
+conversion: it may support or challenge the persistence assumed in FY1, but is
+not independent corroboration or a precondition for using FY1. Consider what
+operating result would reconcile that direction with the actual business record.
 It supplies no evidence ID, consensus, normalized earnings, price, independent
 corroboration, direction vote or alternative denominator. Do not quote new numbers.'''
 
@@ -240,16 +242,29 @@ counterevidence_refs. Separate margin or unusual-income effects on earnings from
 durability and capital costs affecting PER. Do not discount the same risk twice,
 invent a new EPS fact or extrapolate a quarterly gain. Use the fixed alternative
 or decline when a factor cannot be supported. For growth, test reinvestment.
-Separate a risk already reflected in a defensible adverse assumption from a gap
-that makes even that assumption arbitrary. For an unbounded gap, identify the
-decisive missing link and the observable change that would make the case testable.
-A favorable or adverse decision is reserved for the later investment review.
-For book value, test realizable assets and returns after financing costs.
-If distinct scenarios support BUSINESS_JUDGMENT, explain the size of the discount
-or premium at each boundary and what would break it. A missing exact normalized
-EPS, peer or payout formula alone need not prevent this approach. If even the
-scale of the multiple is unsupported, explain why the downside case cannot
-bound that uncertainty. Never backsolve a forecast or force a price.'''
+For each eligible earnings family, first test whether its owned EPS is
+representative, identify actual temporary versus persistent profit/cash drivers,
+then test an adverse earnings level or fixed-EPS multiple against those drivers. An estimate
+is a conditional starting point, not a promise; future realization itself is not
+a prerequisite. Where a plausible downside can be bounded, explain its economic
+magnitude from the supplied evidence, not a generic precautionary discount, and
+consider a conditional range. Where it cannot, identify which factor or multiple
+cannot be bounded and why the supplied observations do not support its scale.
+Do not require a numerical normalization from Source before considering judgement
+on an eligible original EPS. A favorable or adverse decision is reserved for the
+later investment review.
+For book value, ask what shareholders can earn on or realize from the attributable
+capital, accounting for reinvestment, asset quality, recovery and financing costs.
+A book stress case may show asset downside without representing the value of an
+ongoing profitable business. Explain which role the method serves and why the
+boundary's discount or premium is economically sized: par book is not a neutral
+fair-value assumption without support for returns relative to required return.
+Compare supported earnings and book mechanisms when both are available. Do not
+substitute book merely because a forecast is uncertain; do not force earnings
+where it is unrepresentative. A missing exact normalized EPS, peer or payout
+formula alone need not prevent BUSINESS_JUDGMENT. No industry-wide multiplier,
+default factor or method hierarchy is imposed. Never backsolve a forecast or
+force a price.'''
     if visible.get('following_eps'):
         prompt += '\n' + FOLLOWING_EPS_GUIDANCE
     return dict(inputs=inputs, model_context=visible, schema=methods.review_schema(inputs),
