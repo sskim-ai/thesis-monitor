@@ -818,9 +818,15 @@ async def _deliver_completed_local_report(directory, *, market, session, notifie
             raise ValueError('regular_report_live_intent_or_destination_mismatch')
     delivery = ProductionDelivery(root=plain_path(directory / 'report-delivery'), fingerprint=fingerprint,
         dry_run=dry_run, live_authorized=not dry_run, notifier=notifier)
-    return await delivery.deliver_report(run_id=generation, generation_id=generation,
+    result = await delivery.deliver_report(run_id=generation, generation_id=generation,
         bundle_root=cycle / 'render' / 'investor-report', receipt=receipt, canonical_messages=messages,
         single_brief=not dry_run)
+    if not dry_run:
+        from app.services.gmail_report_delivery import optional_gmail_report
+        result['gmail_delivery'] = await optional_gmail_report(root=directory/'gmail-delivery',
+            run_id=generation, generation_id=generation, bundle_root=cycle/'render'/'investor-report',
+            receipt=receipt, canonical_messages=messages, settings=notifier.settings, live_report=True)
+    return result
 
 
 async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=None):
@@ -991,7 +997,8 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
             else:
                 if live_report:
                     return dict(result, report_delivery=dict(status='COMPLETE', normal_messages_sent=True,
-                                                            physical_count=delivery['physical_count']))
+                                                            physical_count=delivery['physical_count']),
+                                gmail_delivery=delivery['gmail_delivery'])
         elif live_report:
             return dict(result, report_delivery=dict(status='REPORT_DELIVERY_NOT_ELIGIBLE',
                                                     normal_messages_sent=False))

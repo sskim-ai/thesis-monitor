@@ -110,7 +110,13 @@ async def run_preopen(
                            normal_messages_sent=None)
             durable_json(opening / 'report-delivery-failure.json', failure, exclusive=True)
             return dict(result, report_delivery=failure)
-        return dict(result, report_delivery={k: live[k] for k in (
+        from app.services.gmail_report_delivery import optional_gmail_report
+        email = await optional_gmail_report(root=opening/'gmail-delivery',
+            run_id=manifest['session_sha256'], generation_id=manifest['session_sha256'],
+            bundle_root=opening/'investor-report', receipt=manifest['metadata']['investor_report'],
+            canonical_messages=manifest['messages'], settings=notifier.settings,
+            live_report=live['status']=='COMPLETE')
+        return dict(result, gmail_delivery=email, report_delivery={k: live[k] for k in (
             'status', 'normal_messages_sent', 'physical_count', 'completed_parts', 'uncertain_parts', 'manifest_path',
         ) if k in live})
 
