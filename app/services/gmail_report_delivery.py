@@ -7,6 +7,8 @@ import hashlib
 import hmac
 import smtplib
 import ssl
+import os
+import stat
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -24,10 +26,37 @@ def _send(address, password, message):
             raise RuntimeError("gmail_delivery_outcome_uncertain")
 
 
+def _private_settings(settings):
+    path = settings.gmail_report_config_file
+    if path is None:
+        return settings
+    from dotenv import dotenv_values
+    from pydantic import SecretStr
+    p = Path(path)
+    if not p.is_absolute() or p.is_symlink() or p.resolve(strict=True) != p:
+        raise ValueError("gmail_private_configuration_path_invalid")
+    info = p.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_size > 4096):
+        raise ValueError("gmail_private_configuration_permissions_invalid")
+    env = dotenv_values(p, interpolate=False)
+    if set(env) != {"GMAIL_REPORT_ENABLED", "GMAIL_REPORT_ADDRESS", "GMAIL_REPORT_APP_PASSWORD"}:
+        raise ValueError("gmail_private_configuration_shape_invalid")
+    if env["GMAIL_REPORT_ENABLED"] not in ("true", "false"):
+        raise ValueError("gmail_private_configuration_enabled_invalid")
+    return settings.model_copy(update={"gmail_report_enabled":env["GMAIL_REPORT_ENABLED"]=="true",
+        "gmail_report_address":env["GMAIL_REPORT_ADDRESS"],
+        "gmail_report_app_password":SecretStr(env["GMAIL_REPORT_APP_PASSWORD"] or "")})
+
+
 async def deliver_gmail_report(*, root, run_id, generation_id, bundle_root, receipt,
                                canonical_messages, settings, live_report):
     """Send once; existing intent without a result always blocks automatic retry."""
-    if not live_report or not settings.gmail_report_enabled:
+    if not live_report:
+        return {"status": "NOT_ENABLED_OR_NO_SEND"}
+    settings = _private_settings(settings)
+    if not settings.gmail_report_enabled:
         return {"status": "NOT_ENABLED_OR_NO_SEND"}
     verify_production_delivery_authority(settings)
     from app.services.investor_report import verify_report_bundle

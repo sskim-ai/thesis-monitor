@@ -5,9 +5,12 @@ and HTML to the same Gmail account used for SMTP authentication. This feature
 is disabled by default. It does not apply to research, one-shot, QC, or
 NO_SEND execution and does not change Telegram authorization.
 
-The existing launch configuration's private Settings environment must provide
+The existing launch configuration can specify `GMAIL_REPORT_CONFIG_FILE`,
+an absolute path to an owner-only mode 0600 regular file. The file contains
 `GMAIL_REPORT_ENABLED=true`, `GMAIL_REPORT_ADDRESS`, and
-`GMAIL_REPORT_APP_PASSWORD` before operational activation. The address is
+`GMAIL_REPORT_APP_PASSWORD`. A symlink or other permissions are rejected.
+Without the path the feature stays disabled unless the existing Settings
+environment explicitly provides the three values. The address is
 both sender and sole recipient. Do not put credentials into Git, logs, result
 archives, or chat. A Gmail app password may be unavailable for some accounts;
 the connected ChatGPT Gmail tool is not assumed to be available to launchd.

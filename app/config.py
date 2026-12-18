@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     macro_alert_min_magnitude: int = 3
     notification_dry_run: bool = True
     gmail_report_enabled: bool = False
+    gmail_report_config_file: str | None = None
     gmail_report_address: str | None = None
     gmail_report_app_password: SecretStr | None = None
     notification_channel: str = "telegram"

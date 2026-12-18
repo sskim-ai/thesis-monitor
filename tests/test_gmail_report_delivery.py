@@ -80,6 +80,32 @@ def test_timeout_is_not_retried_and_does_not_report_success(report, monkeypatch)
     assert asyncio.run(mail.optional_gmail_report(**report))["status"] == "GMAIL_FAILED_OR_UNCERTAIN_NO_AUTOMATIC_RETRY"
 
 
+def test_private_config_is_owner_only_and_never_read_for_no_send(report, monkeypatch, tmp_path):
+    from app.services.unified_run_artifacts import load_json
+    private=tmp_path/"private.env"
+    private.write_text("GMAIL_REPORT_ENABLED=true\nGMAIL_REPORT_ADDRESS=report@example.com\n"
+                       "GMAIL_REPORT_APP_PASSWORD=synthetic-password\n")
+    private.chmod(0o600)
+    report["settings"]=report["settings"].model_copy(update={"gmail_report_enabled":False,
+        "gmail_report_config_file":str(private)})
+    calls=[]
+    monkeypatch.setattr(mail,"_send",lambda *args:calls.append(1))
+    assert run(report)["status"]=="SENT" and calls==[1]
+    receipt=next(report["root"].glob("*.result.json"))
+    assert "synthetic-password" not in receipt.read_text()
+    assert "report@example.com" not in receipt.read_text()
+    report["live_report"]=False
+    private.unlink()
+    assert run(report)["status"]=="NOT_ENABLED_OR_NO_SEND"
+    report["live_report"]=True
+    private.write_text("GMAIL_REPORT_ENABLED=true\nGMAIL_REPORT_ADDRESS=report@example.com\n"
+                       "GMAIL_REPORT_APP_PASSWORD=synthetic-password\n")
+    private.chmod(0o644)
+    with pytest.raises(ValueError,match="permissions_invalid"):
+        run(report)
+    assert calls==[1] and load_json(receipt)["status"]=="SENT"
+
+
 def test_tampering_and_destination_change_are_not_sent(report, monkeypatch):
     calls=[]
     monkeypatch.setattr(mail, "_send", lambda *args: calls.append(1))
