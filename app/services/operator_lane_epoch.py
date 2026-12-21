@@ -117,3 +117,185 @@ def acknowledge_cold_restart(root, *, operation_id, expected_state_sha256,
         _seal(journal/'complete.json',json.dumps(receipt,sort_keys=True).encode())
         return receipt
     finally:os.close(fd)
+
+
+def acknowledge_clean_boot_restart(root, *, operation_id, expected_state_sha256,
+        expected_activation_sha256, expected_lock_identity, operator_message_sha256,
+        account_exclusive_confirmed, quiet_pids, explicit_approval=False, _crash_at=None):
+    """Rebind ONLY a demonstrably clean prior boot using the existing operator path.
+
+    The trusted local operator must first quiesce all participants, verify current
+    dispatch/lease/usage ledgers and same-account exclusion, and confirm the same
+    host/storage/implementation. Old PID numbers are not current-boot identities.
+    This is not invoked by a request, model, normal lane constructor or AUTO retry.
+    """
+    import fcntl
+    import math
+    import uuid
+
+    contract = 'operator-acknowledged-clean-boot-restart-v1'
+    quiet_pids = tuple(quiet_pids)
+    if (explicit_approval is not True or account_exclusive_confirmed is not True
+            or not re.fullmatch(r'[a-zA-Z0-9_-]{8,80}', operation_id)
+            or any(not re.fullmatch(r'[0-9a-f]{64}', s) for s in
+                   (expected_state_sha256, expected_activation_sha256, operator_message_sha256))):
+        raise ValueError('epoch_explicit_operator_admission_required')
+
+    def boot_uuid(value):
+        try:
+            return isinstance(value, str) and str(uuid.UUID(value)) == value
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+    def require_quiet():
+        # These are observed CURRENT-boot participants, not the archived PID.
+        for pid in quiet_pids:
+            if type(pid) is not int or pid <= 0:
+                raise ValueError('epoch_pid_invalid')
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            raise ValueError('epoch_current_process_live_or_unknown')
+
+    def encode(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False).encode()
+
+    root = Path(root).absolute()
+    protocol._private(root, True)
+    boot = protocol.boot_identity()
+    code = _sha(Path(protocol.__file__).read_bytes())
+    if not boot_uuid(boot):
+        raise ValueError('epoch_current_boot_invalid')
+    lock = root/'lane.lock'
+    st = protocol._private(lock)
+    identity = (st.st_dev, st.st_ino)
+    if tuple(expected_lock_identity) != identity:
+        raise ValueError('epoch_lock_changed')
+    # The old constructor cannot be used: its fail-closed boot gate is correct.
+    # Use the SAME inode and flock, never a replacement file or alternate lane.
+    fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        def check_lock():
+            held = os.fstat(fd)
+            named = protocol._private(lock)
+            if (held.st_dev, held.st_ino) != identity or (named.st_dev, named.st_ino) != identity:
+                raise ValueError('epoch_lock_changed')
+
+        check_lock()
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError('epoch_live_lock_busy') from exc
+        check_lock()
+        require_quiet()
+
+        archive = root/'operator-epochs'
+        if not archive.exists():
+            archive.mkdir(mode=0o700)
+        protocol._private(archive, True)
+        journal = archive/operation_id
+        state_raw = _raw(root/'state.json')
+        activation_raw = _raw(root/'activation.json')
+        existing = journal.exists()
+        if existing:
+            protocol._private(journal, True)
+            original_state = _raw(journal/'state.json')
+            original_activation = _raw(journal/'activation.json')
+        else:
+            original_state, original_activation = state_raw, activation_raw
+        if (_sha(original_state) != expected_state_sha256
+                or _sha(original_activation) != expected_activation_sha256):
+            raise ValueError('epoch_stop_hash_mismatch')
+
+        old_state, old_activation = json.loads(original_state), json.loads(original_activation)
+        if (not isinstance(old_activation, dict)
+                or set(old_activation) != {'protocol', 'generation', 'boot_identity', 'implementation_sha256'}
+                or old_activation['protocol'] != protocol.PROTOCOL
+                or old_activation['implementation_sha256'] != code
+                or not isinstance(old_activation['generation'], str) or not old_activation['generation']
+                or not boot_uuid(old_activation['boot_identity'])
+                or old_activation['boot_identity'] == boot):
+            raise ValueError('epoch_not_verified_prior_boot')
+        if (not isinstance(old_state, dict)
+                or set(old_state) != {'protocol', 'generation', 'boot_identity', 'last_end',
+                                     'in_flight', 'halted', 'sequence', 'pid'}
+                or old_state['protocol'] != protocol.PROTOCOL
+                or old_state['generation'] != old_activation['generation']
+                or old_state['boot_identity'] != old_activation['boot_identity']
+                or old_state['halted'] is not False or old_state['in_flight'] is not False
+                or type(old_state['sequence']) is not int or old_state['sequence'] < 0
+                or type(old_state['pid']) is not int or old_state['pid'] < 0
+                or (old_state['last_end'] is not None
+                    and (type(old_state['last_end']) not in (int, float)
+                         or not math.isfinite(old_state['last_end']) or old_state['last_end'] < 0))):
+            raise ValueError('epoch_prior_boot_not_clean')
+
+        next_activation = dict(old_activation, generation='operator-'+operation_id, boot_identity=boot)
+        if next_activation['generation'] == old_activation['generation']:
+            raise ValueError('epoch_generation_reused')
+        now = time.monotonic()
+        if not math.isfinite(now) or now < 0:
+            raise ValueError('epoch_current_clock_invalid')
+        binding = dict(contract=contract, reason='OPERATOR_ACKNOWLEDGED_CLEAN_PRIOR_BOOT',
+            old_state_sha256=expected_state_sha256, old_activation_sha256=expected_activation_sha256,
+            operator_message_sha256=operator_message_sha256, lock_identity=list(identity),
+            old_generation=old_state['generation'], old_sequence=old_state['sequence'],
+            new_activation=next_activation)
+
+        if existing:
+            intent = json.loads(_raw(journal/'intent.json'))
+            if any(intent.get(key) != value for key, value in binding.items()):
+                raise ValueError('epoch_intent_identity_changed')
+            next_state = intent['new_state']
+            if (type(next_state.get('pid')) is not int or next_state['pid'] <= 0
+                    or type(next_state.get('last_end')) not in (int, float)
+                    or not math.isfinite(next_state['last_end']) or not 0 <= next_state['last_end'] <= now
+                    or next_state != dict(old_state, generation=next_activation['generation'],
+                       boot_identity=boot, pid=next_state['pid'], last_end=next_state['last_end'])):
+                raise ValueError('epoch_intent_state_changed')
+        else:
+            # The old monotonic reference cannot be reused across a reboot.
+            # Retain its exact value in the archive; the current clock starts a
+            # fresh conservative spacing interval, NOT a new usage sequence.
+            next_state = dict(old_state, generation=next_activation['generation'],
+                              boot_identity=boot, pid=os.getpid(), last_end=now)
+            intent = dict(binding, new_state=next_state, created_at=time.time())
+            journal.mkdir(mode=0o700)
+            _seal(journal/'state.json', original_state)
+            _seal(journal/'activation.json', original_activation)
+            _seal(journal/'intent.json', encode(intent))
+
+        new_state, new_activation = encode(next_state), encode(next_activation)
+        if (state_raw, activation_raw) not in ((original_state, original_activation),
+                (new_state, original_activation), (new_state, new_activation)):
+            raise ValueError('epoch_interrupted_state_unknown')
+        if (journal/'complete.json').exists():
+            if (state_raw, activation_raw) != (new_state, new_activation):
+                raise ValueError('epoch_already_used_state_moved')
+            return json.loads(_raw(journal/'complete.json'))
+        check_lock()
+        require_quiet()
+        if protocol.boot_identity() != boot:
+            raise ValueError('epoch_boot_changed')
+        if (_raw(root/'state.json'), _raw(root/'activation.json')) != (state_raw, activation_raw):
+            raise ValueError('epoch_interrupted_state_unknown')
+        if _crash_at == 'before_state':
+            raise RuntimeError('epoch_injected_crash_before_state')
+        if state_raw != new_state:
+            protocol._atomic(root/'state.json', next_state)
+        if _crash_at == 'after_state':
+            raise RuntimeError('epoch_injected_crash_after_state')
+        if activation_raw != new_activation:
+            protocol._atomic(root/'activation.json', next_activation)
+        if _crash_at == 'after_activation':
+            raise RuntimeError('epoch_injected_crash_after_activation')
+        receipt = dict(binding, status='NEW_BOOT_EPOCH_COMMITTED',
+            old_boot_identity=old_activation['boot_identity'], new_boot_identity=boot,
+            old_last_end=old_state['last_end'], new_last_end=next_state['last_end'],
+            new_generation=next_activation['generation'], new_sequence=next_state['sequence'],
+            old_state_preserved=True, transport_policy_unchanged=True, HTTP=0)
+        _seal(journal/'complete.json', encode(receipt))
+        return receipt
+    finally:
+        os.close(fd)
