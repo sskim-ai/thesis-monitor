@@ -27,6 +27,12 @@ def apply():
     new, rows = plan["new_stage"], plan["rows"]
     assert git(ROOT) == plan["pins"]["regular"] and git(RESEARCH) == plan["pins"]["research"]
     reg = runpy.run_path(str(REGULATOR))
+    # The isolated launcher has its own regular adapter and the MCP's existing
+    # operator wrapper. Give the latter its actual pinned package namespace.
+    for name in tuple(sys.modules):
+        if name.split(".", 1)[0] in {"app", "scripts"}:
+            del sys.modules[name]
+    sys.path.insert(0, old["mcp_path"])
     original = runpy.run_path(str(checked(old["wrapper_after"])), init_globals={"CONSUMER_CHECKOUT":old["mcp_path"]})
     tunnel = original["tunnel"]
     base = read(checked(old["base_deploy"]))
