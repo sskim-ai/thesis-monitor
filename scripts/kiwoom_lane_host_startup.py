@@ -226,8 +226,8 @@ def owner_admission(path, pin):
                 _lock(policy["locks"][name], guard)
             _quiet(policy)
             _mcp_idle(policy)
-            for role, path in policy["ledgers"].items():
-                check_batch(_read_db(path, guard), manual=role == "manual")
+            for role, ledger_path in policy["ledgers"].items():
+                check_batch(_read_db(ledger_path, guard), manual=role == "manual")
             for top in policy["campaign_roots"]:
                 for journal in Path(top).rglob("campaign.jsonl"):
                     if journal.is_symlink():

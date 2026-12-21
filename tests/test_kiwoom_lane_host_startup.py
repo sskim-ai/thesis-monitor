@@ -73,6 +73,26 @@ class HostStartup(unittest.TestCase):
             admit.assert_not_called()
             self.assertEqual(hook.call_args.kwargs, {})
 
+    def test_owner_preserves_declaration_binding_while_checking_ledgers(self):
+        declaration = Path("local-scope.json")
+        policy = {
+            "locks": {name: name for name in ("worker", "stock", "pair")},
+            "ledgers": {"manual": "manual.sqlite", "daily": "daily.sqlite"},
+            "campaign_roots": [],
+            "operator_message_sha256": "operator",
+        }
+        with patch.multiple(startup, _lock=unittest.mock.DEFAULT,
+                            _admission_binding=unittest.mock.DEFAULT, _quiet=unittest.mock.DEFAULT,
+                            _mcp_idle=unittest.mock.DEFAULT, _read_db=unittest.mock.DEFAULT,
+                            check_batch=unittest.mock.DEFAULT) as intercepted, patch.object(
+                startup, "private_declaration", return_value=policy) as load:
+            with startup.owner_admission(declaration, "pin")(Path("lane"), {}) as admitted:
+                self.assertTrue(admitted["account_exclusive_confirmed"])
+                self.assertEqual(admitted["operator_message_sha256"], "operator")
+            load.assert_called_once_with(declaration, "pin")
+            self.assertEqual([call.args[0] for call in intercepted["_read_db"].call_args_list],
+                             ["manual.sqlite", "daily.sqlite"])
+
     def test_different_credentials_fail_without_exposing_values(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = {}
