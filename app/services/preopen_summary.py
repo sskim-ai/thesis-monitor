@@ -422,8 +422,9 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
         f'장전 신규 검토 {immediate}종목 · 조건부 {conditional}종목' if compare else
         '장전 신규 검토 미확인 · 개장 후 가격과 기존 진입 조건 대조',
     ]
-    from app.services.preopen_collection_report import opening_quote_scope_note
-    if quote_note := opening_quote_scope_note(sources['coverage']):
+    from app.services.preopen_collection_report import opening_quote_report_line
+    if quote_note := opening_quote_report_line(
+        sources['coverage'], (item.row.get('ticker') for item in stocks)):
         today.append(quote_note)
     if synthetic := sum(item.synthetic_price for item in stocks):
         today.append(f'장전 합성 시세 재생 {synthetic}종목 · 종가 비교 '

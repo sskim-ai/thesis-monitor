@@ -14,7 +14,7 @@ class HostStartup(unittest.TestCase):
     def test_clean_and_uncertain_campaign(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory) / "campaign.jsonl"
-            (p.parent / "terminal.json").write_text("{}")
+            (p.parent / "terminal.json").write_text('{"status":"RENDER_VERIFIED_NO_SEND"}')
             rows = [
                 ("PHYSICAL_INTENT", dict(attempt_id="1", provider="kiwoom")),
                 ("PHYSICAL_DISPATCH", dict(attempt_id="1")),
@@ -82,18 +82,21 @@ class HostStartup(unittest.TestCase):
         policy = {
             "locks": {name: name for name in ("worker", "stock", "pair")},
             "ledgers": {"manual": "manual.sqlite", "daily": "daily.sqlite"},
-            "campaign_roots": [],
+            "campaign_roots": ["regular", "research"],
             "operator_message_sha256": "operator",
         }
         with patch.multiple(startup, _lock=unittest.mock.DEFAULT,
                             _admission_binding=unittest.mock.DEFAULT, _quiet=unittest.mock.DEFAULT,
                             _mcp_idle=unittest.mock.DEFAULT, _read_db=unittest.mock.DEFAULT,
+                            _campaign_journals=unittest.mock.DEFAULT,
                             check_batch=unittest.mock.DEFAULT) as intercepted, patch.object(
                 startup, "private_declaration", return_value=policy) as load:
             with startup.owner_admission(declaration, "pin")(Path("lane"), {}) as admitted:
                 self.assertTrue(admitted["account_exclusive_confirmed"])
                 self.assertEqual(admitted["operator_message_sha256"], "operator")
             load.assert_called_once_with(declaration, "pin")
+            self.assertEqual([call.args[0] for call in intercepted["_campaign_journals"].call_args_list],
+                             ["regular", "research"])
             self.assertEqual([call.args[0] for call in intercepted["_read_db"].call_args_list],
                              ["manual.sqlite", "daily.sqlite"])
 

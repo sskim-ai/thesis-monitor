@@ -19,19 +19,19 @@ inside the context and calls `acknowledge_clean_boot_restart` exactly as the
 local operator does, on the original Lane flock. It will not reinterpret a
 partially committed epoch without its existing operator journal.
 
-The currently installed launchd starts the Stock OHLCV service at login,
-uses a PathState-triggered single Thesis Monitor Consumer, and starts
-scheduled collectors from their unchanged calendar definitions. The
-Consumer's readiness marker and host policy bind the engine, DB, lease and
-schedule, not off-host account exclusion. The Stock standing grant binds its
-slots and usage, not off-host account exclusion either. The local operator
-flow has a time-limited confirmation for current account use. A historical
-confirmation, a locally idle lock, or an environment variable alone cannot
-authorize future unattended recovery.
+The existing Stock OHLCV login service is the sole recovery owner. TM
+scheduled jobs, Stock Daily and the single Consumer check the Lane before
+proceeding. The manual service retains its own pre-send check. Only the
+operator's pinned declaration for this Mac, account and participant set can
+authorize automatic recovery. It cannot measure remote account activity.
+After any scope or policy change, revalidate the binding through the existing
+operator path. Do not reuse a historical one-time confirmation.
 
-Do not enable the hook in production until the current trusted owner can
-supply that existing admission (including account exclusion) at each boot.
-Do not make the latest recovery receipt or current confirmation a standing
-approval. The current-boot readback can be run without admission. The
-existing explicit operator recovery remains available for a clean prior boot
-in the meantime, before any affected normal slot is due.
+Keep the worker lock while verifying the queue. An unclaimed waiting
+request may remain queued. An active dispatch, existing run directory for
+a queued execution, unknown state or unresolved send blocks recovery. A
+current-boot NO_OP does not exercise that admission path. Check it separately
+without invoking the mutation. An incomplete automatic activation still
+requires review after another reboot. Keep existing operator recovery for
+exceptional cases. No new service, grant, calendar or automatic retry of
+a failed analysis is introduced.

@@ -447,8 +447,9 @@ def _market_section(document: dict) -> str:
     output.append('<div class="v2-grid macro-grid">'+''.join(_kpi(row) for row in fx if row.get('series')!='DTWEXBGS')+'</div>' if fx else _empty('환율 자료 미확보'))
     market_notes = _texts(market.get("notes"))
     if document.get('kind') == 'preopen':
-        from app.services.preopen_collection_report import opening_quote_scope_note
-        if quote_note := opening_quote_scope_note(document.get('opening_coverage') or []):
+        from app.services.preopen_collection_report import opening_quote_report_line
+        if quote_note := opening_quote_report_line(
+            document.get('opening_coverage') or [], (stock.get('ticker') for stock in _rows(document.get('stocks')))):
             market_notes.append(quote_note)
     if document.get("kind") == "preopen" and market.get("opening_capture_status") == "METADATA_NOT_INCLUDED":
         output.append('<div class="report-limit">장전 수치 구조화 자료 미포함 · 장전 원문 참조</div>')

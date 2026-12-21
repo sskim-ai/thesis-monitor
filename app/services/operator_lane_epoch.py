@@ -301,6 +301,74 @@ def acknowledge_clean_boot_restart(root, *, operation_id, expected_state_sha256,
         os.close(fd)
 
 
+def _check_startup_journal(root, operation_id, activation, state, identity):
+    """Check automatic recovery evidence while holding the existing Lane lock."""
+    import uuid
+
+    archive = root / "operator-epochs"
+    active_id = "boot-startup-" + uuid.UUID(activation["boot_identity"]).hex
+    automatic = activation["generation"].startswith("operator-boot-startup-")
+    current = operation_id == active_id
+    if automatic and activation["generation"] != "operator-" + active_id:
+        raise ValueError("epoch_startup_receipt_unverified")
+    if not os.path.lexists(archive):
+        if automatic:
+            raise ValueError("epoch_startup_incomplete_operator_review")
+        return
+    protocol._private(archive, True)
+    if not current:
+        # A crash before the first atomic replacement leaves the old activation
+        # intact. The next boot has another UUID and must not lose that intent.
+        for entry in archive.iterdir():
+            if not entry.name.startswith("boot-startup-") or entry.name == active_id:
+                continue
+            protocol._private(entry, True)
+            if not (entry / "complete.json").is_file():
+                raise ValueError("epoch_startup_incomplete_operator_review")
+    if not automatic:
+        if os.path.lexists(archive / operation_id):
+            raise ValueError("epoch_startup_incomplete_operator_review")
+        return
+
+    journal = archive / active_id
+    try:
+        protocol._private(journal, True)
+        receipt = json.loads(_raw(journal / "complete.json"))
+        intent = json.loads(_raw(journal / "intent.json"))
+        prior_state = _raw(journal / "state.json")
+        prior_activation = _raw(journal / "activation.json")
+    except FileNotFoundError as exc:
+        raise ValueError("epoch_startup_incomplete_operator_review") from exc
+    if not isinstance(receipt, dict) or not isinstance(intent, dict):
+        raise ValueError("epoch_startup_receipt_unverified")
+    old = json.loads(prior_state)
+    new = intent.get("new_state")
+    lock_id = receipt.get("lock_identity")
+    seq = receipt.get("new_sequence")
+    # Only the device number can change between boots. Host/volume and
+    # inode are independently tied to the operator's standing declaration.
+    if (not isinstance(old, dict) or not isinstance(new, dict)
+            or receipt.get("status") != "NEW_BOOT_EPOCH_COMMITTED"
+            or receipt.get("contract") != "operator-acknowledged-clean-boot-restart-v1"
+            or any(intent.get(k) != receipt.get(k) for k in (
+                "contract", "reason", "old_state_sha256", "old_activation_sha256",
+                "operator_message_sha256", "lock_identity", "old_generation", "old_sequence", "new_activation"))
+            or receipt.get("old_state_sha256") != _sha(prior_state)
+            or receipt.get("old_activation_sha256") != _sha(prior_activation)
+            or receipt.get("new_activation") != activation
+            or not isinstance(lock_id, list) or len(lock_id) != 2
+            or not all(type(part) is int for part in lock_id)
+            or lock_id[1] != identity[1] or (current and lock_id != list(identity))
+            or receipt.get("new_boot_identity") != activation["boot_identity"]
+            or receipt.get("new_generation") != activation["generation"]
+            or new.get("generation") != activation["generation"]
+            or new.get("boot_identity") != activation["boot_identity"]
+            or type(seq) is not int or seq < 0 or seq != old.get("sequence")
+            or seq != new.get("sequence") or seq != intent.get("old_sequence")
+            or type(state.get("sequence")) is not int or seq > state["sequence"]):
+        raise ValueError("epoch_startup_receipt_unverified")
+
+
 def _startup_epoch_observation(root):
     """Read both original files under the Lane flock without opening an HTTP slot."""
     import fcntl
@@ -334,17 +402,7 @@ def _startup_epoch_observation(root):
                 or state.get("boot_identity") != activation["boot_identity"]
                 or state.get("halted") is not False or state.get("in_flight") is not False):
             raise ValueError("epoch_startup_lane_not_clean")
-        journal = root / "operator-epochs" / operation_id
-        if os.path.lexists(journal):
-            protocol._private(journal, True)
-            try:
-                receipt = json.loads(_raw(journal / "complete.json"))
-            except FileNotFoundError as exc:
-                raise ValueError("epoch_startup_incomplete_operator_review") from exc
-            if (receipt.get("status") != "NEW_BOOT_EPOCH_COMMITTED"
-                    or receipt.get("new_activation") != activation
-                    or receipt.get("lock_identity") != list(identity)):
-                raise ValueError("epoch_startup_receipt_unverified")
+        _check_startup_journal(root, operation_id, activation, state, identity)
         current = activation["boot_identity"] == boot
         if current:
             # The prior equality check is deliberate: _state can STOP a

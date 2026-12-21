@@ -85,6 +85,8 @@ def _admission_binding(policy):
             or bind["lane_lock_inode"] != _identity(r / "lane.lock")
             or bind["account_fingerprint"] != _credentials(policy["credential_paths"])):
         raise ValueError("kiwoom_startup_owner_or_account_changed")
+    if set(policy["ledgers"]) != {"daily", "manual"} or set(bind["ledger_inodes"]) != set(policy["ledgers"]):
+        raise ValueError("kiwoom_startup_ledger_scope_incomplete")
     if any(_identity(policy["ledgers"][k]) != i for k, i in bind["ledger_inodes"].items()):
         raise ValueError("kiwoom_startup_ledger_replaced")
     for path, pin in policy["pins"].items():
@@ -117,6 +119,7 @@ def check_campaign(path, *, closed_research=frozenset()):
     if not raw.endswith(b"\n"):
         raise ValueError("kiwoom_startup_torn_campaign")
     prior, intent, dispatched, completed = None, set(), set(), set()
+    all_attempts, results = set(), set()
     for index, line in enumerate(raw.splitlines()):
         row = json.loads(line)
         seal = row.pop("sha256")
@@ -125,20 +128,53 @@ def check_campaign(path, *, closed_research=frozenset()):
         prior = seal
         value, stage = row["value"], row["event"]
         attempt = value.get("attempt_id")
-        if stage == "PHYSICAL_INTENT" and value.get("provider") == "kiwoom":
-            intent.add(attempt)
-        elif stage == "PHYSICAL_DISPATCH":
+        if stage not in {"PHYSICAL_INTENT", "PHYSICAL_DISPATCH", "PHYSICAL_RESULT"}:
+            continue
+        if not isinstance(attempt, str) or not attempt:
+            raise ValueError("kiwoom_startup_campaign_attempt_unverified")
+        if stage == "PHYSICAL_INTENT":
+            if attempt in all_attempts or not value.get("provider"):
+                raise ValueError("kiwoom_startup_campaign_attempt_unverified")
+            all_attempts.add(attempt)
+            if value["provider"] == "kiwoom":
+                intent.add(attempt)
+            continue
+        if attempt not in all_attempts or attempt in results:
+            raise ValueError("kiwoom_startup_campaign_attempt_unverified")
+        if stage == "PHYSICAL_DISPATCH":
+            if attempt in dispatched:
+                raise ValueError("kiwoom_startup_campaign_attempt_unverified")
             if attempt in intent:
                 dispatched.add(attempt)
-        elif stage == "PHYSICAL_RESULT" and attempt in intent:
-            if value.get("outcome") != "TRANSPORT_UNKNOWN" and type(value.get("status")) is int:
+        else:
+            results.add(attempt)
+            # A returned response or unknown transport without its dispatch
+            # cannot establish that this Kiwoom attempt was settled.
+            if attempt in intent and attempt not in dispatched:
+                raise ValueError("kiwoom_startup_campaign_attempt_unverified")
+            if attempt in dispatched:
+                if (value.get("outcome") != "HTTP_RESPONSE" or type(value.get("status")) is not int
+                        or not 100 <= value["status"] <= 599):
+                    raise ValueError("kiwoom_startup_campaign_send_unconfirmed")
                 completed.add(attempt)
-            elif attempt in dispatched:
-                raise ValueError("kiwoom_startup_campaign_send_unconfirmed")
     if dispatched - completed:
         raise ValueError("kiwoom_startup_campaign_send_unconfirmed")
-    if intent and not (path.parent / "terminal.json").is_file() and path.parent not in closed_research:
+    terminal = path.parent / "terminal.json"
+    if not intent:
+        return
+    if terminal.is_symlink() or (not terminal.is_file() and path.parent not in closed_research):
         raise ValueError("kiwoom_startup_campaign_terminal_unavailable")
+    if terminal.is_file():
+        result = local_json(terminal)
+        status = result.get("status") if isinstance(result, dict) else None
+        # Recognise the terminal writers, including failed runs. The presence
+        # of a terminal file alone cannot certify a future or in-flight state.
+        if not isinstance(status, str) or status not in {
+                "RENDER_VERIFIED_NO_SEND", "RENDER_VERIFIED_PARTIAL_NO_SEND",
+                "FAILED_NO_SEND", "STOPPED_NO_SEND", "QUALITY_STAGE_COMPLETE_NO_SEND",
+                "QUALITY_FULL_COMPLETE_NO_SEND", "QUALITY_FULL_PARTIAL_NO_SEND",
+                "QUALITY_TEST_FAILED_NO_SEND", "QUALITY_COMPARISON_REPORT_FAILED_NO_SEND"}:
+            raise ValueError("kiwoom_startup_campaign_terminal_unverified")
 
 
 def _lock(path, stack):
@@ -178,6 +214,23 @@ def _quiet(policy):
         raise ValueError("kiwoom_startup_worker_active")
 
 
+def _campaign_journals(top):
+    # pathlib.rglob can silently skip missing or unreadable subtrees.
+    root = Path(top)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("kiwoom_startup_campaign_root_unavailable")
+
+    def failed(error):
+        raise error
+
+    for current, directories, files in os.walk(root, onerror=failed, followlinks=False):
+        current = Path(current)
+        if any((current / name).is_symlink() for name in directories):
+            raise ValueError("kiwoom_startup_campaign_path_changed")
+        if "campaign.jsonl" in files:
+            yield current / "campaign.jsonl"
+
+
 def _mcp_idle(policy):
     values = policy["mcp"]
     source = Path(values["source"])
@@ -190,12 +243,19 @@ from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 from scripts.research_consumer_modules import bind
 bind(Path(sys.argv[1]))
-from scripts.research_job_worker import _active_dispatch,_queued_jobs,_needs_reconciliation
+from scripts.research_job_worker import (_active_dispatch, _queued_jobs, _needs_reconciliation,
+                                        _waiting_for_cutoff, REFERENCE)
 from app.services.research_jobs import ResearchJobs
 from app.services.research_schedule_priority import _calendar
 d=json.loads(sys.argv[4])
 policy=json.loads(Path(sys.argv[3]).read_bytes())
-j=ResearchJobs(Path(sys.argv[2]),policy=policy,**d)
+root=Path(sys.argv[2])
+# ResearchJobs normally creates missing directories. A startup probe must
+# never create an empty replacement for a missing queue or runs directory.
+for folder in (root, *(root/name for name in ("requests","states","runs","publications"))):
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("kiwoom_startup_research_root_unavailable")
+j=ResearchJobs(root,policy=policy,**d)
 def guard():
     now=datetime.now(timezone.utc)
     end=now+timedelta(minutes=15)
@@ -207,12 +267,46 @@ def guard():
     for row in j.policy["protected_windows"]:
         if datetime.fromisoformat(row["starts_at"])<end and datetime.fromisoformat(row["ends_at"])>now:
             raise ValueError("kiwoom_startup_reserved_window")
-    if _active_dispatch(j) or _queued_jobs(j):
+    if _active_dispatch(j):
         raise ValueError("kiwoom_startup_research_active")
+    # The worker lock is held by the parent. Only an unclaimed, verified
+    # queued job can wait through a reboot. Never mutate or approve it here.
+    pending = set()
+    for waiting, _, request_id, record, state in _queued_jobs(j):
+        if (waiting is not True or state.get("status") != "QUEUED"
+                or _needs_reconciliation(state) or record["selection"]["request_id"] != request_id):
+            raise ValueError("kiwoom_startup_research_active")
+        pending.add(request_id)
+        if _waiting_for_cutoff(record, state):
+            continue
+        run_id = (record.get("execution") or {}).get("run_id")
+        if (not isinstance(run_id, str) or not REFERENCE.fullmatch(run_id)
+                or run_id != state.get("research_reference")
+                or record["execution"].get("request_id") != request_id):
+            raise ValueError("kiwoom_startup_research_identity_unknown")
+        try:
+            (j.runs / run_id).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("kiwoom_startup_research_generation_claimed")
     closed = []
-    for p in j.states.glob("*.json"):
-        record = j.request_record(p.stem)
+    # A standing request may have initial_queue_state before a state file
+    # exists. Verify both indices rather than silently skipping one of them.
+    ids = {p.stem for folder in (root/"requests", root/"states")
+           for p in folder.iterdir() if p.name.endswith(".json")}
+    if not pending <= ids:
+        raise ValueError("kiwoom_startup_research_state_unverified")
+    for key in sorted(ids):
+        record = j.request_record(key)
+        if record["selection"]["request_id"] != key:
+            raise ValueError("kiwoom_startup_research_state_unverified")
         state = j.read_state(record)
+        if "monitoring_registration" not in record and (
+                state.get("status") not in {"READY", "FAILED", "QUEUED", "APPROVAL_REQUIRED",
+                                            "MISSING_SOURCE", "PLANNED", "UNSUPPORTED"}
+                or _needs_reconciliation(state)
+                or (state.get("status") == "QUEUED" and key not in pending)):
+            raise ValueError("kiwoom_startup_research_state_unverified")
         r = (record.get("execution") or {}).get("run_id")
         if (r and Path(r).name == r and r == state.get("research_reference")
                 and state.get("status") in {"READY", "FAILED"}
@@ -221,9 +315,17 @@ def guard():
     print(json.dumps(closed))
 guard()
 """
-    result = subprocess.run([values["python"], "-IB", "-c", cmd, str(source), values["job_root"],
-                             values["policy"], json.dumps(values["job_args"])], check=True, timeout=20,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        result = subprocess.run([values["python"], "-IB", "-c", cmd, str(source), values["job_root"],
+                                 values["policy"], json.dumps(values["job_args"])], timeout=20,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.TimeoutExpired:
+        raise ValueError("kiwoom_startup_research_guard_timeout") from None
+    if result.returncode:
+        # Do not export the child command, private paths or exception payload.
+        last = result.stderr.splitlines()[-1:] or [b""]
+        reason = re.fullmatch(rb"ValueError: (kiwoom_startup_[a-z_]{1,70})", last[0])
+        raise ValueError(reason[1].decode() if reason else "kiwoom_startup_research_guard_failed")
     return frozenset(Path(values["job_root"]) / "runs" / r / "common" for r in json.loads(result.stdout))
 
 
@@ -239,8 +341,10 @@ def owner_admission(path, pin):
             closed_research = _mcp_idle(policy)
             for role, ledger_path in policy["ledgers"].items():
                 check_batch(_read_db(ledger_path, guard), manual=role == "manual")
+            if not policy["campaign_roots"]:
+                raise ValueError("kiwoom_startup_campaign_root_unavailable")
             for top in policy["campaign_roots"]:
-                for journal in Path(top).rglob("campaign.jsonl"):
+                for journal in _campaign_journals(top):
                     if journal.is_symlink():
                         raise ValueError("kiwoom_startup_campaign_path_changed")
                     check_campaign(journal, closed_research=closed_research)
@@ -251,19 +355,22 @@ def owner_admission(path, pin):
 
 
 def start(role, path, pin):
-    if role == "owner":
-        return reconcile_clean_boot_on_operator_startup(
-            lane.DEFAULT_ROOT, existing_operator_admission=owner_admission(path, pin))
-    if role != "check":
+    if role not in {"check", "owner"}:
         raise ValueError("kiwoom_startup_unexpected_role")
-    # Followers never repair. Wait for the same startup owner within the
-    # original Lane lock wait budget, before creating a scheduled slot.
+    # A follower may briefly hold the observation lock at login. Retry only
+    # lock contention before any mutation, within the existing wait budget.
+    kwargs = {}
+    retry = {"epoch_live_lock_busy"}
+    if role == "owner":
+        kwargs["existing_operator_admission"] = owner_admission(path, pin)
+    else:
+        retry.add("epoch_startup_existing_admission_unavailable")
     end = time.monotonic() + 30
     while True:
         try:
-            return reconcile_clean_boot_on_operator_startup(lane.DEFAULT_ROOT)
+            return reconcile_clean_boot_on_operator_startup(lane.DEFAULT_ROOT, **kwargs)
         except ValueError as exc:
-            if str(exc) not in {"epoch_live_lock_busy", "epoch_startup_existing_admission_unavailable"}:
+            if str(exc) not in retry:
                 raise
             if time.monotonic() >= end:
                 raise

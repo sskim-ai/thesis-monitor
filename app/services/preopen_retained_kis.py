@@ -49,6 +49,12 @@ class KisOpeningQuote:
     raw_sha256: str
     evidence_class: str
 
+    def matches_coverage(self, row):
+        return (row.get('ticker') == self.ticker and row.get('tr_id') == _STOCK
+                and row.get('evidence_class') == self.evidence_class
+                and row.get('observed_at') == self.observed_at.isoformat()
+                and row.get('received_at') == self.received_at.isoformat())
+
     def comparison_input(self):
         return dict(security_id=self.security_id, market='us', currency='USD',
             source='kis 합성' if self.evidence_class == SYNTHETIC else 'kis', evidence_class=self.evidence_class,

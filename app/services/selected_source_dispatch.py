@@ -123,6 +123,8 @@ class SelectedSourceDispatcher(SealedDispatcher):
             parent, wire = self, kwargs['transport']
             logical = args[0] if args else kwargs['logical_id']
             descriptor = next(d for d in self.plan.descriptors if d.logical_request_id == logical)
+            if descriptor.provider == 'kiwoom' and not ledger.identity.get('runtime_cap'):
+                raise SourceSafetyStop('selected_kiwoom_runtime_cap_required')
             from app.services.campaign_runtime_cap import OPTIONAL_NEWS_429, OPTIONAL_NIGHT
             from app.services.selected_news_rate_limit import optional_scope
             optional = (optional_scope(self.plan, descriptor) if
@@ -242,9 +244,7 @@ async def _selected_kiwoom_wire(transport, request, *, native_pid=None, complete
 
     lane = kiwoom_global_lane.configured_lane()
     if lane is None:
-        if completed_close or native_pid is not None:
-            raise SourceSafetyStop('selected_original_kiwoom_lane_required')
-        return await transport.handle_async_request(request)
+        raise SourceSafetyStop('selected_original_kiwoom_lane_required')
     if native_pid is not None:
         # The trusted RPC child is waiting for this response inside its sync
         # slot. Verify that exact active owner rather than reacquiring its lock.

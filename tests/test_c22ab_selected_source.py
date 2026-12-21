@@ -75,8 +75,12 @@ def test_selected_default_off_and_public_receipts_do_not_admit(tmp_path):
         registration.local_seed({'status':'PASS'},stock=args['stock'],policy=None)
     with pytest.raises(ValueError):
         decode_stock_plan({'scope':'ALL22','stock_plan':args['stock'].model_dump(mode='json')})
-    with pytest.raises(ValueError,match='current_exact_plan'):
+    with pytest.raises(ValueError,match='one_campaign_ledger_required'):
         SelectedSourceDispatcher(enabled=True,plan=c['plan'],compiler_args=args,kis_plan=k,registration_owner={},policy=None,
+            config_identities={},credential_presence={},repository_root=tmp_path,root=tmp_path/'wire',
+            approved_plan_sha256=c['plan'].plan_sha256,approved_provider_caps=request_budget(c)['providers'],guard=lambda:None)
+    with pytest.raises(ValueError,match='current_exact_plan'):
+        SelectedSourceDispatcher(enabled=True,run_ledger=SimpleNamespace(identity={}),plan=c['plan'],compiler_args=args,kis_plan=k,registration_owner={},policy=None,
             config_identities={},credential_presence={},repository_root=tmp_path,root=tmp_path/'wire',
             approved_plan_sha256=c['plan'].plan_sha256,approved_provider_caps=request_budget(c)['providers'],guard=lambda:None)
     assert not (tmp_path/'wire').exists()

@@ -5,7 +5,31 @@ separate. A retained quote or a zero-attempt opening is not a successful fresh
 provider check.
 """
 
+from datetime import date, datetime
+
 CONTRACT = 'PREOPEN_COLLECTION_REPORT_V1'
+
+
+def opening_query_time(row):
+    """Keep only a quote query marker. Receipt arrival and retained reads do not count."""
+    stamp = row.get('queried_at')
+    capture = row.get('http_capture') or {}
+    if (row.get('topic') != 'quotes' or not isinstance(row.get('ticker'), str)
+            or not row['ticker'].strip() or not isinstance(stamp, str)
+            or row.get('status') in ('NOT_QUERIED', 'DISABLED', 'SAVED')
+            or row.get('reason') == 'RETAINED_TRADE'
+            or row.get('evidence_class') in ('SYNTHETIC_CONTRACT_FIXTURE', 'PROVIDER_RETAINED')
+            or (row.get('transport') != 'WEBSOCKET'
+                and (not isinstance(capture, dict) or capture.get('status') == 'NO_REQUEST'))):
+        return None
+    try:
+        if len(stamp) == 10:  # Historical coverage can have a calendar date only.
+            return stamp if date.fromisoformat(stamp).isoformat() == stamp else None
+        if len(stamp) > 40 or stamp[10:11] not in ('T', ' ') or datetime.fromisoformat(stamp).utcoffset() is None:
+            return None
+    except ValueError:
+        return None
+    return stamp
 
 
 def opening_quote_scope(coverage):
@@ -15,7 +39,7 @@ def opening_quote_scope(coverage):
                         and row.get('status') == 'NOT_QUERIED'
                         and row.get('reason') == 'ELIGIBLE_SOURCE_UNVERIFIED'
                         for row in rows)
-    queried = {row['ticker'] for row in rows if row.get('ticker') and row.get('queried_at')}
+    queried = {row['ticker'] for row in rows if opening_query_time(row)}
     if route_missing and not queried:
         return 'NOT_REQUESTED_UNVERIFIED_SOURCE'
     if queried:
@@ -27,6 +51,43 @@ def opening_quote_scope_note(coverage):
     if opening_quote_scope(coverage) == 'NOT_REQUESTED_UNVERIFIED_SOURCE':
         return '장전 주식 시세 자동 요청 미실행 · 적격 수집 경로 미연결 · 새 완료봉 수집 아님'
     return None
+
+
+def opening_quote_report_line(coverage, tickers):
+    """Count covered subjects once. Quote acceptance belongs to assess_stock."""
+    roster = {ticker for ticker in tickers if ticker}
+    rows = [row for row in coverage if row.get('topic') == 'quotes'
+            and (not row.get('ticker') or row['ticker'] in roster)]
+    note = opening_quote_scope_note(rows)
+    if note:
+        return note + (f' · 요청 0/{len(roster)}종목' if roster else '')
+    requested = {}
+    for row in rows:
+        if not opening_query_time(row):
+            continue
+        status, reason = row.get('status'), row.get('reason')
+        if status == 'OBSERVED':
+            outcome = 'observed'
+        elif status == 'NO_TRADE' or reason == 'NO_TRADE':
+            outcome = '무체결'
+        elif status == 'STALE' or reason in ('STALE', 'WRONG_SESSION', 'TRADE_OUTSIDE_OPENING_OR_STALE'):
+            outcome = '시각·세션 제한'
+        elif status in ('TIMEOUT', 'FAILED', 'ERROR', 'DENIED') or reason in ('TIMEOUT', 'PERMISSION_DENIED'):
+            outcome = '요청 오류'
+        else:
+            outcome = '결과 미확인'
+        requested.setdefault(row['ticker'], set()).add(outcome)
+    if not requested:
+        return None
+    parts = [f'장전 주식 시세 요청 {len(requested)}/{len(roster)}종목']
+    for label in ('무체결', '시각·세션 제한', '요청 오류', '결과 미확인'):
+        total = sum(items == {label} for items in requested.values())
+        if total:
+            parts.append(f'{label} {total}종목')
+    mixed = sum(len(items) > 1 for items in requested.values())
+    if mixed:
+        parts.append(f'복수 결과 {mixed}종목')
+    return ' · '.join(parts)
 
 
 def collection_report(market, result, *, network_requested, network_client_ready,

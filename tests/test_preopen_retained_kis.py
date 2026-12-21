@@ -144,6 +144,7 @@ def test_opening_job_connects_offline_pinned_receipts_to_frozen_output(tmp_path,
     pin, _ = example(tmp_path)
     base = base_fixture()
     base.query_rows = lambda: (STOCK,)
+    base.terminal = {}
     base.omitted = {}
     base.generation_id = base.source_generation_id = base.code_commit = base.completed_at = None
     base.subjects, base.messages_sha256 = ('EXAMPLE',), digest(base.messages)

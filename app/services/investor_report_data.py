@@ -559,6 +559,14 @@ def compare_previous_regular(document, previous, expected_previous):
             **({'same_day_observations':revisions} if revisions else {})} if compared else {'status':'UNAVAILABLE'}
 
 
+def _public_opening_coverage(item):
+    from app.services.preopen_collection_report import opening_query_time
+    row = {k: item[k] for k in ('ticker', 'topic', 'provider', 'status', 'reason') if k in item}
+    if stamp := opening_query_time(item):
+        row['queried_at'] = stamp
+    return row
+
+
 def build_report_document(messages, *, report_context=None):
     """Build a channel-neutral document without mutating accepted messages.
 
@@ -723,7 +731,7 @@ def build_report_document(messages, *, report_context=None):
         'original_messages': [{'message_id': m.get('message_id'), 'text': m.get('text', '')} for m in source_messages],
         'regular_original_messages': [{'message_id': m.get('message_id'), 'text': m.get('text', '')} for m in regular_messages
             if not context.get("monitoring_cohort_changed") or not _text(m.get("message_id")).startswith("SUMMARY_")],
-        'opening_coverage': [{key: item[key] for key in ('ticker', 'topic', 'provider', 'status', 'reason') if key in item}
+        'opening_coverage': [_public_opening_coverage(item)
             for item in _rows(_mapping(context.get('opening_sources')).get('coverage'))
             if isinstance(item, Mapping)],
         'base_status': context.get('base_status'),

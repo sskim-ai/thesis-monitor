@@ -161,7 +161,16 @@ def regular_financial_plan(tmp_path, market, expand, *, identities=None, auxilia
     with pytest.raises(SourceSafetyStop,match='not_unique_sealed_slot'):
         asyncio.run(wire.handle_async_request(outside))
     assert not wires and RuntimeCap(binding).state()['total'] == 0
-    response = asyncio.run(wire.handle_async_request(request))
+    from unittest.mock import patch
+    from tests.test_selected_kiwoom_physical_lane import Slots
+    slots = Slots()
+    with patch('app.services.kiwoom_global_lane.configured_lane', return_value=slots):
+        response = asyncio.run(wire.handle_async_request(request))
+    assert len(slots.entries) == 1 and not slots.entries[0]['stopped']
+    attempt, = cap.state()['attempts'].values()
+    assert attempt['kiwoom_lane']['sequence'] == slots.entries[0]['sequence']
+    assert attempt['kiwoom_lane']['route'] == 'DIRECT'
+
     assert response.status_code == 200 and dispatcher.results[descriptor.logical_request_id]['status'] == 'PASS'
     with pytest.raises(SourceSafetyStop,match='not_unique_sealed_slot'):
         asyncio.run(wire.handle_async_request(request))

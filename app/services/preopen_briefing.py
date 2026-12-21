@@ -275,6 +275,7 @@ def _quote_from_capture(sources, coverage, ticker):
         ref = row.get('ws_receipt') or {}
         if (row.get('topic') == 'quotes' and row.get('provider') == 'kis'
                 and row.get('transport') == 'WEBSOCKET' and row.get('status') == 'OBSERVED'
+                and quote.matches_coverage(row)
                 and row.get('security_id') == quote.security_id
                 and row.get('raw_sha256') == quote.raw_sha256
                 and isinstance(ref, dict) and ref.get('receipt_sha256') == quote.receipt_sha256
