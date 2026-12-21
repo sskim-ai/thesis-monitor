@@ -32,9 +32,13 @@ class HostStartup(unittest.TestCase):
 
             write(rows)
             startup.check_campaign(p)
+            (p.parent / "terminal.json").unlink()
+            with self.assertRaisesRegex(ValueError, "terminal_unavailable"):
+                startup.check_campaign(p)
+            startup.check_campaign(p, closed_research={p.parent})
             write(rows[:2])
             with self.assertRaisesRegex(ValueError, "send_unconfirmed"):
-                startup.check_campaign(p)
+                startup.check_campaign(p, closed_research={p.parent})
             write(rows[:2] + [("PHYSICAL_RESULT", dict(attempt_id="1", status=None, outcome="TRANSPORT_UNKNOWN"))])
             with self.assertRaisesRegex(ValueError, "send_unconfirmed"):
                 startup.check_campaign(p)

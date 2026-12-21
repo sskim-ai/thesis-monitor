@@ -112,7 +112,7 @@ def check_batch(db, *, manual):
             raise ValueError("kiwoom_startup_daily_send_unconfirmed")
 
 
-def check_campaign(path):
+def check_campaign(path, *, closed_research=frozenset()):
     raw = path.read_bytes()
     if not raw.endswith(b"\n"):
         raise ValueError("kiwoom_startup_torn_campaign")
@@ -137,7 +137,7 @@ def check_campaign(path):
                 raise ValueError("kiwoom_startup_campaign_send_unconfirmed")
     if dispatched - completed:
         raise ValueError("kiwoom_startup_campaign_send_unconfirmed")
-    if intent and not (path.parent / "terminal.json").is_file():
+    if intent and not (path.parent / "terminal.json").is_file() and path.parent not in closed_research:
         raise ValueError("kiwoom_startup_campaign_terminal_unavailable")
 
 
@@ -190,7 +190,7 @@ from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 from scripts.research_consumer_modules import bind
 bind(Path(sys.argv[1]))
-from scripts.research_job_worker import _active_dispatch,_queued_jobs
+from scripts.research_job_worker import _active_dispatch,_queued_jobs,_needs_reconciliation
 from app.services.research_jobs import ResearchJobs
 from app.services.research_schedule_priority import _calendar
 d=json.loads(sys.argv[4])
@@ -209,11 +209,22 @@ def guard():
             raise ValueError("kiwoom_startup_reserved_window")
     if _active_dispatch(j) or _queued_jobs(j):
         raise ValueError("kiwoom_startup_research_active")
+    closed = []
+    for p in j.states.glob("*.json"):
+        record = j.request_record(p.stem)
+        state = j.read_state(record)
+        r = (record.get("execution") or {}).get("run_id")
+        if (r and Path(r).name == r and r == state.get("research_reference")
+                and state.get("status") in {"READY", "FAILED"}
+                and state.get("NO_SEND") is True and not _needs_reconciliation(state)):
+            closed.append(r)
+    print(json.dumps(closed))
 guard()
 """
-    subprocess.run([values["python"], "-IB", "-c", cmd, str(source), values["job_root"],
-                    values["policy"], json.dumps(values["job_args"])], check=True, timeout=20,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = subprocess.run([values["python"], "-IB", "-c", cmd, str(source), values["job_root"],
+                             values["policy"], json.dumps(values["job_args"])], check=True, timeout=20,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return frozenset(Path(values["job_root"]) / "runs" / r / "common" for r in json.loads(result.stdout))
 
 
 def owner_admission(path, pin):
@@ -225,14 +236,14 @@ def owner_admission(path, pin):
             for name in ("worker", "stock", "pair"):
                 _lock(policy["locks"][name], guard)
             _quiet(policy)
-            _mcp_idle(policy)
+            closed_research = _mcp_idle(policy)
             for role, ledger_path in policy["ledgers"].items():
                 check_batch(_read_db(ledger_path, guard), manual=role == "manual")
             for top in policy["campaign_roots"]:
                 for journal in Path(top).rglob("campaign.jsonl"):
                     if journal.is_symlink():
                         raise ValueError("kiwoom_startup_campaign_path_changed")
-                    check_campaign(journal)
+                    check_campaign(journal, closed_research=closed_research)
             _admission_binding(policy)
             yield dict(explicit_approval=True, account_exclusive_confirmed=True, quiet_pids=[],
                        operator_message_sha256=policy["operator_message_sha256"])
