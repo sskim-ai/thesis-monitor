@@ -90,7 +90,12 @@ class SealedNativeBridge(httpx.AsyncBaseTransport):
                     request = httpx.Request(r['method'], r['url'], headers=r['headers'],
                         content=base64.b64decode(r['body_b64'], validate=True))
                     try:
-                        response = await self._bounded(lambda: self.transport.handle_async_request(request))
+                        if (self._test_worker is None and request.url.host == 'api.kiwoom.com'
+                                and self.transport.dispatcher.plan.contract == 'selected-original-source-request-plan-v1'):
+                            response = await self._bounded(lambda: self.transport.handle_async_request(
+                                request, native_kiwoom_pid=self.process.pid))
+                        else:
+                            response = await self._bounded(lambda: self.transport.handle_async_request(request))
                         await self._bounded(response.aread)
                         value = dict(status=response.status_code, headers=list(response.headers.multi_items()),
                                      body_b64=base64.b64encode(response.content).decode())

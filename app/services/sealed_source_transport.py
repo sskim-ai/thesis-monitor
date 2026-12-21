@@ -32,7 +32,7 @@ class SealedSourceTransport(httpx.AsyncBaseTransport):
         self.auth_request_hash = None
         self.auth_reuses = 0
 
-    async def handle_async_request(self, request):
+    async def handle_async_request(self, request, *, native_kiwoom_pid=None):
         run = self.dispatcher
         if run.halted:
             raise SourceSafetyStop('systemic_stop_latched')
@@ -74,6 +74,11 @@ class SealedSourceTransport(httpx.AsyncBaseTransport):
             raise SourceSafetyStop('native_request_not_unique_sealed_slot')
         d = matches[0]
         options = {}
+        if native_kiwoom_pid is not None:
+            if (run.plan.contract != 'selected-original-source-request-plan-v1' or d.provider != 'kiwoom'
+                    or type(native_kiwoom_pid) is not int or native_kiwoom_pid <= 0):
+                raise SourceSafetyStop('selected_native_kiwoom_origin_invalid')
+            options['native_kiwoom_pid'] = native_kiwoom_pid
         if (run.plan.contract == 'selected-original-source-request-plan-v1' and d.market == 'us'
                 and d.consumer_role == 'us_market:' + d.subject and d.endpoint_operation == 'usa06012'):
             origins = [r for p in run.plan.descriptors if p.page_ordinal == d.page_ordinal
