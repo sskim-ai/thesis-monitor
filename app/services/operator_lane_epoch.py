@@ -299,3 +299,96 @@ def acknowledge_clean_boot_restart(root, *, operation_id, expected_state_sha256,
         return receipt
     finally:
         os.close(fd)
+
+
+def _startup_epoch_observation(root):
+    """Read both original files under the Lane flock without opening an HTTP slot."""
+    import fcntl
+    import uuid
+
+    protocol._private(root, True)
+    lock = root / "lane.lock"
+    expected = protocol._private(lock)
+    identity = expected.st_dev, expected.st_ino
+    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("epoch_live_lock_busy") from exc
+        held, named = os.fstat(fd), protocol._private(lock)
+        if (held.st_dev, held.st_ino) != identity or (named.st_dev, named.st_ino) != identity:
+            raise ValueError("epoch_lock_changed")
+        state_raw, activation_raw = _raw(root / "state.json"), _raw(root / "activation.json")
+        state, activation = json.loads(state_raw), json.loads(activation_raw)
+        boot = protocol.boot_identity()
+        operation_id = "boot-startup-" + uuid.UUID(boot).hex
+        if (not isinstance(state, dict) or not isinstance(activation, dict)
+                or activation.get("protocol") != protocol.PROTOCOL
+                or activation.get("implementation_sha256") != _sha(Path(protocol.__file__).read_bytes())
+                or not isinstance(activation.get("generation"), str) or not activation["generation"]
+                or not activation.get("boot_identity")):
+            raise ValueError("epoch_startup_activation_unverified")
+        if (state.get("protocol") != protocol.PROTOCOL
+                or state.get("generation") != activation["generation"]
+                or state.get("boot_identity") != activation["boot_identity"]
+                or state.get("halted") is not False or state.get("in_flight") is not False):
+            raise ValueError("epoch_startup_lane_not_clean")
+        journal = root / "operator-epochs" / operation_id
+        if os.path.lexists(journal):
+            protocol._private(journal, True)
+            try:
+                receipt = json.loads(_raw(journal / "complete.json"))
+            except FileNotFoundError as exc:
+                raise ValueError("epoch_startup_incomplete_operator_review") from exc
+            if (receipt.get("status") != "NEW_BOOT_EPOCH_COMMITTED"
+                    or receipt.get("new_activation") != activation
+                    or receipt.get("lock_identity") != list(identity)):
+                raise ValueError("epoch_startup_receipt_unverified")
+        current = activation["boot_identity"] == boot
+        if current:
+            # The prior equality check is deliberate: _state can STOP a
+            # malformed boot binding; this start check must not repair one.
+            lane = protocol.GlobalKiwoomLane(root, boot=protocol.boot_identity)
+            if lane.activation != activation or lane.lock_identity != identity:
+                raise ValueError("epoch_startup_observation_changed")
+            lane._state()
+        return dict(current=current, boot_identity=boot, prior_boot=activation["boot_identity"],
+                    operation_id=operation_id, expected_activation_sha256=_sha(activation_raw),
+                    expected_state_sha256=_sha(state_raw), expected_lock_identity=identity)
+    finally:
+        os.close(fd)
+
+
+def reconcile_clean_boot_on_operator_startup(root, *, existing_operator_admission=None):
+    """Optional hook for the one trusted owner, before admitting collection.
+
+    The existing admission context must hold the host's dispatch/shared
+    fences, check the request/usage ledgers and corroborate account exclusion
+    for this boot. It returns the existing operator inputs, not a new policy
+    or approval format. No proof is inferred from local process absence.
+    """
+    root = Path(root).absolute()
+    observed = _startup_epoch_observation(root)
+    if observed["current"]:
+        return {"status": "CURRENT_BOOT_NO_OP", "HTTP": 0}
+    if existing_operator_admission is None:
+        raise ValueError("epoch_startup_existing_admission_unavailable")
+    with existing_operator_admission(root, dict(observed)) as approval:
+        checked = _startup_epoch_observation(root)
+        if checked["current"]:
+            return {"status": "CURRENT_BOOT_NO_OP", "HTTP": 0}
+        if checked != observed:
+            raise ValueError("epoch_startup_observation_changed")
+        if (not isinstance(approval, dict) or approval.get("explicit_approval") is not True
+                or approval.get("account_exclusive_confirmed") is not True):
+            raise ValueError("epoch_startup_existing_admission_unavailable")
+        return acknowledge_clean_boot_restart(
+            root, operation_id=checked["operation_id"],
+            expected_activation_sha256=checked["expected_activation_sha256"],
+            expected_state_sha256=checked["expected_state_sha256"],
+            expected_lock_identity=checked["expected_lock_identity"],
+            operator_message_sha256=approval["operator_message_sha256"],
+            account_exclusive_confirmed=approval["account_exclusive_confirmed"],
+            quiet_pids=approval["quiet_pids"], explicit_approval=approval["explicit_approval"],
+        )
