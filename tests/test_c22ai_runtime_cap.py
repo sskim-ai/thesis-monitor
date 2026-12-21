@@ -28,12 +28,12 @@ def no_network_or_database(monkeypatch):
     monkeypatch.setattr(sqlite3,'connect',deny)
 
 
-def ledger(tmp_path,maximum=300,providers=None):
+def ledger(tmp_path,maximum=300,providers=None,*,host='wire.test'):
     now=datetime.now(timezone.utc)
     approval=approvals.record_backend_approval(approvals.ApprovalDecision(
         event_id='C22AI_SYNTHETIC_NOT_USER_APPROVAL',approved=True,user_message_sha256=digest('TEST_ONLY'),
         effective_at=now-timedelta(seconds=1),expires_at=now+timedelta(hours=1),subjects=('TEST','123456')))
-    endpoint=dict(methods=['GET','POST'],host='wire.test',prefix='/',endpoint='SYNTHETIC_WIRE')
+    endpoint=dict(methods=['GET','POST'],host=host,prefix='/',endpoint='SYNTHETIC_WIRE')
     return SelectedRunLedger(path=tmp_path/'shared.jsonl',approval=approval,master_id='C22AI_SYNTHETIC',
         children={'us':dict(generation='TEST_US',subjects=['TEST']),
             'kr':dict(generation='TEST_KR',subjects=['123456'])},provider_caps=providers or {'kiwoom':400},
@@ -290,12 +290,13 @@ def test_native_source_glue_forwards_same_ledger_to_dispatcher_and_kis(tmp_path,
     (root/'production-frozen-source-plan.json').write_text('{}')
     (root/'acquisition-outcome.json').write_text('{"phases":{}}')
     observed=[]
-    fake_plan=SimpleNamespace(plan_sha256=digest('SYNTHETIC_PLAN'))
+    fake_plan=SimpleNamespace(plan_sha256=digest('SYNTHETIC_PLAN'),kis_night_rest=None,descriptors=())
     monkeypatch.setattr(selected_source_plan,'compile_selected_plan',lambda **k:{'plan':fake_plan})
     monkeypatch.setattr(selected_source_plan,'request_budget',lambda *a:{'providers':{'kiwoom':1}})
     class Dispatcher:
         def __init__(self,**kwargs):
             assert kwargs['run_ledger'] is journal
+            self.plan=fake_plan
             observed.append('original-selected-dispatcher-port')
     async def capture(**kwargs):
         assert isinstance(kwargs['dispatcher'],Dispatcher)

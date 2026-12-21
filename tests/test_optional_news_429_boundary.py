@@ -182,7 +182,11 @@ def test_mixed_actual_dispatch_ledger_cold_and_render(tmp_path, original, positi
 
 @pytest.mark.parametrize('kind', ['old_policy', 'mandatory', 'auth401', 'auth403', 'timeout',
     'sec429', 'finnhub429', 'kiwoom429', 'kiwoom_badjson', 'secret429', 'duplicate', 'forged_raw'])
-def test_stop_and_integrity_are_not_optional(tmp_path, original, kind):
+def test_stop_and_integrity_are_not_optional(tmp_path, original, kind, monkeypatch):
+    if kind in {"kiwoom429", "kiwoom_badjson"}:
+        from tests.test_selected_kiwoom_physical_lane import Slots
+        slots = Slots()
+        monkeypatch.setattr("app.services.kiwoom_global_lane.configured_lane", lambda: slots)
     frozen, base = original
     frozen = deepcopy(frozen)
     frozen['optional_news_429'] = OPTIONAL_NEWS_429
@@ -217,6 +221,8 @@ def test_stop_and_integrity_are_not_optional(tmp_path, original, kind):
         with pytest.raises((SourceSafetyStop, ValueError)):
             execute(run,d,httpx.MockTransport(respond))
         assert budget.state()['state']=='STOPPED_NO_SEND'
+        if kind in {"kiwoom429", "kiwoom_badjson"}:
+            assert len(slots.entries) == 1 and slots.entries[0]["stopped"]
         if kind not in {'secret429','duplicate','kiwoom_badjson'}:
             assert RuntimeCap(dict(path=str(budget.path),identity_sha256=digest(budget.identity))).state()['first_external_failure'] is not None
 

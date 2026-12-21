@@ -197,6 +197,22 @@ def apply_plan_http_event(state, event, value, identity):
         state['logical_slot'] = None
 
 
+def _check_kiwoom_slot(state, provider, proof):
+    if (provider != 'kiwoom' or not isinstance(proof, dict)
+            or set(proof) != {'route', 'generation', 'sequence', 'physical_entered_monotonic'}
+            or proof['route'] not in ('DIRECT', 'NATIVE_RPC')
+            or not isinstance(proof['generation'], str) or not proof['generation'].strip()
+            or type(proof['sequence']) is not int or proof['sequence'] < 1
+            or type(proof['physical_entered_monotonic']) not in (int, float)
+            or not 0 <= proof['physical_entered_monotonic'] < float('inf')):
+        raise ValueError('PHYSICAL_KIWOOM_LANE_RECEIPT_INVALID')
+    for attempt in state['attempts'].values():
+        prior = attempt.get('kiwoom_lane')
+        if (prior and prior['generation'] == proof['generation']
+                and prior['sequence'] == proof['sequence']):
+            raise ValueError('PHYSICAL_KIWOOM_LANE_RECEIPT_REUSED')
+
+
 def apply_runtime_event(state,event,value,identity):
     if event=='PHYSICAL_INTENT':
         caps=identity['runtime_cap']
@@ -239,14 +255,9 @@ def apply_runtime_event(state,event,value,identity):
             raise ValueError('PHYSICAL_DISPATCH_WITHOUT_NEW_INTENT')
         if 'kiwoom_lane' in value:
             proof = value['kiwoom_lane']
-            if (state['pending'][key]['provider'] != 'kiwoom'
-                    or set(proof) != {'route','generation','sequence','physical_entered_monotonic'}
-                    or proof['route'] not in {'DIRECT','NATIVE_RPC'}
-                    or not isinstance(proof['generation'], str) or not proof['generation']
-                    or type(proof['sequence']) is not int or proof['sequence'] < 1
-                    or type(proof['physical_entered_monotonic']) not in (int, float)
-                    or not 0 <= proof['physical_entered_monotonic'] < float('inf')):
-                raise ValueError('PHYSICAL_KIWOOM_LANE_RECEIPT_INVALID')
+            # Repeat under the append lock, including on cold replay. Historical
+            # dispatches without the optional proof remain readable.
+            _check_kiwoom_slot(state, state['pending'][key]['provider'], proof)
             state['attempts'][key]['kiwoom_lane'] = proof
         state['pending'][key]['transport_entered']=True
         state['attempts'][key]['transport_entered']=True
@@ -500,14 +511,19 @@ def reserve_request(cap,request,*,provider,market,subject,phase,owner,optional_n
         optional_regular_kis_night=optional_regular_kis_night)
 
 
-def provider_for_request(cap,request):
-    identity,_=cap._locked()
+def provider_for_request(cap,request,*,kiwoom_lane=None):
+    identity,state=cap._locked()
     matches={provider for provider,rules in identity['runtime_cap']['endpoints'].items()
         for rule in rules if request.method in rule['methods'] and request.url.host==rule['host']
         and request.url.path.startswith(rule['prefix'])}
     if len(matches)!=1:
         raise ValueError('PHYSICAL_ENDPOINT_PROVIDER_UNBOUND')
-    return matches.pop()
+    provider = matches.pop()
+    # Use the existing read before reservation. A known invalid slot must
+    # neither consume a physical attempt nor invent a transport failure.
+    if kiwoom_lane is not None:
+        _check_kiwoom_slot(state, provider, kiwoom_lane)
+    return provider
 
 
 class _TransportMixin:
@@ -533,7 +549,10 @@ class MeteredAsyncTransport(_TransportMixin,httpx.AsyncBaseTransport):
             self.context['optional_night'] = optional_night
 
     async def handle_async_request(self,request,*,kiwoom_lane=None):
-        provider=provider_for_request(self.cap,request)
+        provider=provider_for_request(self.cap,request,kiwoom_lane=kiwoom_lane)
+        if (provider == 'kiwoom' and self.context['owner'] == 'SelectedSourceDispatcher'
+                and kiwoom_lane is None):
+            raise ValueError('PHYSICAL_KIWOOM_LANE_RECEIPT_REQUIRED')
         key=reserve_request(self.cap,request,provider=provider,**self.context)
         try:
             if kiwoom_lane is None:

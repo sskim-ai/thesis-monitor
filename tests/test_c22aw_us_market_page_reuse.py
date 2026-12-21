@@ -16,7 +16,15 @@ from app.services.unified_snapshot_contract import digest
 from tests.test_c22ab_selected_source import compile_market
 
 
-def test_selected_market_reuses_exact_page_and_retains_original_receipt(tmp_path):
+def test_selected_market_reuses_exact_page_and_retains_original_receipt(tmp_path, monkeypatch):
+    from app.services import kiwoom_global_lane
+    from app.services.campaign_runtime_cap import RuntimeCap
+    from tests.test_c22ai_runtime_cap import ledger
+    from tests.test_selected_kiwoom_physical_lane import Slots
+
+    slots = Slots()
+    monkeypatch.setattr(kiwoom_global_lane, 'configured_lane', lambda: slots)
+
     async def scenario():
         # A market-listed synthetic request uses the existing compiler; no
         # actual registration, secrets, or financial transport are present.
@@ -25,8 +33,12 @@ def test_selected_market_reuses_exact_page_and_retains_original_receipt(tmp_path
         run = object.__new__(SelectedSourceDispatcher)
         intents = []
         run.plan, run._require_current = plan, lambda: None
-        run.run_ledger = SimpleNamespace(identity={}, before_http=lambda **kw: intents.append(kw['logical_id']),
-                                         result=lambda key, ok: None)
+        descriptor = next(d for d in plan.descriptors if d.provider == 'kiwoom')
+        host = httpx.URL(json.loads(descriptor.request_json)['url']).host
+        journal = ledger(tmp_path.resolve(), host=host)
+        run.run_ledger = SimpleNamespace(identity=journal.identity, worker_binding=journal.worker_binding,
+                                        before_http=lambda **kw: intents.append(kw['logical_id']),
+                                        result=lambda key, ok: None, stop=journal.stop)
         run.admission = {'synthetic': True}
         run._initialize(root=tmp_path/'dispatch', secrets=('PLAN_CREDENTIAL',))
         calls = []
@@ -58,6 +70,9 @@ def test_selected_market_reuses_exact_page_and_retains_original_receipt(tmp_path
         assert used.content == source.content
         assert calls.count('usa06012') == 1
         assert market not in intents and intents.count(stock) == 1
+        attempts = RuntimeCap(journal.worker_binding()).state()['attempts']
+        assert len(calls) == len(attempts) == len(slots.entries) == 4
+        assert [v['kiwoom_lane']['sequence'] for v in attempts.values()] == [1, 2, 3, 4]
         final = run.results[market]
         assert final['attempts'] == [] and final['reused_wire']['logical_id'] == stock
         assert final['reused_wire']['receipt_sha256'] == run.results[stock]['receipt_sha256']
