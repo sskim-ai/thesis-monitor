@@ -237,6 +237,17 @@ def apply_runtime_event(state,event,value,identity):
         key=value['attempt_id']
         if key not in state['pending'] or state['pending'][key].get('transport_entered'):
             raise ValueError('PHYSICAL_DISPATCH_WITHOUT_NEW_INTENT')
+        if 'kiwoom_lane' in value:
+            proof = value['kiwoom_lane']
+            if (state['pending'][key]['provider'] != 'kiwoom'
+                    or set(proof) != {'route','generation','sequence','physical_entered_monotonic'}
+                    or proof['route'] not in {'DIRECT','NATIVE_RPC'}
+                    or not isinstance(proof['generation'], str) or not proof['generation']
+                    or type(proof['sequence']) is not int or proof['sequence'] < 1
+                    or type(proof['physical_entered_monotonic']) not in (int, float)
+                    or not 0 <= proof['physical_entered_monotonic'] < float('inf')):
+                raise ValueError('PHYSICAL_KIWOOM_LANE_RECEIPT_INVALID')
+            state['attempts'][key]['kiwoom_lane'] = proof
         state['pending'][key]['transport_entered']=True
         state['attempts'][key]['transport_entered']=True
     elif event=='PHYSICAL_RESULT':
@@ -429,8 +440,9 @@ class RuntimeCap:
         if error:value['error_type']=type(error).__name__
         self._locked('PHYSICAL_RESULT',value)
 
-    def dispatched(self,key):
-        self._locked('PHYSICAL_DISPATCH',dict(attempt_id=key))
+    def dispatched(self,key,*,kiwoom_lane=None):
+        self._locked('PHYSICAL_DISPATCH',dict(attempt_id=key, **(
+            {'kiwoom_lane':kiwoom_lane} if kiwoom_lane is not None else {})))
 
 
 _SECRET=re.compile(r'key|secret|token|authorization|password|cookie',re.I)
@@ -520,11 +532,14 @@ class MeteredAsyncTransport(_TransportMixin,httpx.AsyncBaseTransport):
         if optional_night is not None:
             self.context['optional_night'] = optional_night
 
-    async def handle_async_request(self,request):
+    async def handle_async_request(self,request,*,kiwoom_lane=None):
         provider=provider_for_request(self.cap,request)
         key=reserve_request(self.cap,request,provider=provider,**self.context)
         try:
-            self.cap.dispatched(key)
+            if kiwoom_lane is None:
+                self.cap.dispatched(key)
+            else:
+                self.cap.dispatched(key,kiwoom_lane=kiwoom_lane)
             response=await self.inner.handle_async_request(request)
             await response.aread()
         except BaseException as exc:

@@ -118,6 +118,7 @@ class SelectedSourceDispatcher(SealedDispatcher):
 
     async def execute(self,*args,**kwargs):
         self._require_current()
+        native_kiwoom_pid = kwargs.pop('native_kiwoom_pid', None)
         ledger = getattr(self, 'run_ledger', None)
         if ledger is not None:
             parent, wire = self, kwargs['transport']
@@ -179,8 +180,10 @@ class SelectedSourceDispatcher(SealedDispatcher):
                                        {'optional_night':optional_night} if optional_night else
                                        {'subject':descriptor.subject} if optional_financial else
                                        {'subject':'000660'} if issuer_only else {}))
-                            if descriptor.endpoint_operation=='usa20590':
-                                response=await _completed_close_on_lane(metered,request)
+                            if descriptor.provider == 'kiwoom':
+                                response = await _selected_kiwoom_wire(metered, request, native_pid=native_kiwoom_pid,
+                                    completed_close=descriptor.endpoint_operation == 'usa20590',
+                                    retryable_response=descriptor.transient_retry_max > 0)
                             else:
                                 response=await metered.handle_async_request(request)
                         else:
@@ -252,6 +255,53 @@ class SelectedSourceDispatcher(SealedDispatcher):
             ledger.stop('MANDATORY_SOURCE_REJECTED')
             raise SourceSafetyStop('selected_mandatory_source_rejected')
         return final
+
+
+async def _selected_kiwoom_wire(transport, request, *, native_pid=None, completed_close=False,
+                                retryable_response=False):
+    from app.services import kiwoom_global_lane
+    from app.services.bounded_financial_acquisition import retryable
+    from contextlib import closing
+    import os
+    import time
+
+    lane = kiwoom_global_lane.configured_lane()
+    if lane is None:
+        if completed_close or native_pid is not None:
+            raise SourceSafetyStop('selected_original_kiwoom_lane_required')
+        return await transport.handle_async_request(request)
+    if native_pid is not None:
+        # The trusted RPC child is waiting for this response inside its sync
+        # slot. Verify that exact active owner rather than reacquiring its lock.
+        with closing(os.fdopen(lane._open(), 'rb')) as held:
+            if lane._try_lock(held.fileno()):
+                raise SourceSafetyStop('selected_native_kiwoom_lane_not_held')
+            bound = kiwoom_global_lane._read(lane.root / 'activation.json')
+            state = kiwoom_global_lane._read(lane.root / 'state.json')
+            if (bound != lane.activation or bound['boot_identity'] != lane.boot()
+                    or any(state.get(key) != bound[key] for key in ('boot_identity','generation','protocol'))
+                    or state.get('pid') != native_pid or state.get('in_flight') is not True
+                    or state.get('halted') is not False or type(state.get('sequence')) is not int):
+                raise SourceSafetyStop('selected_native_kiwoom_lane_owner_unverified')
+            proof = dict(route='NATIVE_RPC', generation=state['generation'], sequence=state['sequence'],
+                         physical_entered_monotonic=time.monotonic())
+        return await transport.handle_async_request(request, kiwoom_lane=proof)
+
+    async with lane.slot() as receipt:
+        proof = dict(route='DIRECT', generation=receipt['generation'], sequence=receipt['sequence'],
+                     physical_entered_monotonic=time.monotonic())
+        response = await transport.handle_async_request(request, kiwoom_lane=proof)
+        response.request = request
+        if response.status_code == 200:
+            kiwoom_global_lane.validate_envelope(response)
+        elif completed_close:
+            kiwoom_global_lane.validate_envelope(response)
+        elif response.status_code in {401, 403, 429} or not (
+                retryable_response and retryable(status=response.status_code)):
+            # Preserve the exact HTTP failure for the sealed attempt ledger.
+            # Only an existing bounded retry can use a new physical slot.
+            receipt['stopped'] = True
+        return response
 
 
 async def _completed_close_on_lane(transport, request):
