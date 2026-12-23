@@ -1,6 +1,6 @@
 """Opt-in fresh-controller event provenance; no acquisition or persistence."""
 import base64
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import json
 from typing import Literal
 
@@ -45,6 +45,15 @@ class FreshEventCarrier(ContractModel):
         elif self.source is not None or self.persisted is None or self.rate_limit is not None:
             raise ValueError('persisted_event_exact_source_required')
         return self
+
+
+def _event_in_current_window(row, *, cutoff, lookback_days):
+    # replay_news has already bound this date to the original provider event.
+    # Keep its calendar-date basis; published_at is a UTC instant, not that date.
+    published = datetime.fromisoformat(row['published_at'])
+    earliest = cutoff.date() - timedelta(days=lookback_days)
+    return (published.utcoffset() is not None and published <= cutoff
+            and earliest <= date.fromisoformat(row['date']) <= cutoff.date())
 
 
 def replay_carrier(carrier, *, plan, ticker, security, policy):
@@ -117,9 +126,8 @@ def replay_carrier(carrier, *, plan, ticker, security, policy):
     binding = replay_news(source, security=security, business_cutoff=window.business_availability_cutoff,
         policy=policy, source_query_cutoff=query_cutoff)
     selected = [r for r in binding['selected'] if r['status'] == 'PASS']
-    earliest = window.source_query_cutoff.date() - timedelta(days=source.read.lookback_days)
-    if any(not earliest <= datetime.fromisoformat(r['published_at']).date() <= window.source_query_cutoff.date()
-           for r in selected):
+    if any(not _event_in_current_window(r, cutoff=window.source_query_cutoff,
+                                        lookback_days=source.read.lookback_days) for r in selected):
         raise ValueError('event_carrier_current_eligibility_window')
     facts = [canonical_event_fact(row) for row in binding['evidence']]
     if any(f is None for f in facts) or len({f['fact_id'] for f in facts}) != len(facts):
