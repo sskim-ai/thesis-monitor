@@ -1,8 +1,10 @@
 """Observe direct or installed-wrapper Consumer bindings; grant no authority."""
 from hashlib import sha256
+import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 
 
 def _require(ok, reason):
@@ -68,11 +70,29 @@ def verify_consumer_binding(command, *, expected, source, python, wrapper, pin, 
     _require(pin(definition_path) == definition['sha256'], 'consumer_wrapper_definition_changed')
     argv = spec.get('ProgramArguments')
     _require(isinstance(argv, list) and len(argv) >= 5 and all(isinstance(v, str) for v in argv)
-             and argv[:2] == [str(python), '-B'] and argv[3] == 'consumer'
              and spec.get('WorkingDirectory') == str(source)
              and definition_path.name == str(spec.get('Label')) + '.plist',
              'consumer_wrapper_definition_mismatch')
-    # Match the full installed wrapper invocation, not just a script basename.
+    # The installed Kiwoom check is a follower, not the Lane recovery owner.
+    # Its execv replaces the prefix with the real Consumer argv. Observe the
+    # exact pinned prefix and declaration without importing or executing it.
+    guard = None
+    if argv[3] == 'check':
+        _require(len(argv) >= 12 and Path(argv[0]).is_absolute() and '..' not in Path(argv[0]).parts
+                 and argv[1] == '-B' and argv[6] == '--'
+                 and re.fullmatch(r'[0-9a-f]{64}', argv[5]) is not None,
+                 'consumer_wrapper_guard_prefix_mismatch')
+        guard = plain_path(argv[2])
+        _require(guard.name == 'kiwoom_lane_host_startup.py', 'consumer_wrapper_guard_prefix_mismatch')
+        declaration = plain_path(argv[4])
+        info = declaration.stat()
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                 and not info.st_mode & 0o077 and info.st_nlink == 1
+                 and pin(declaration) == argv[5], 'consumer_wrapper_guard_declaration_changed')
+        argv = argv[7:]
+    _require(len(argv) >= 5 and argv[:2] == [str(python), '-B'] and argv[3] == 'consumer',
+             'consumer_wrapper_definition_mismatch')
+    # Match the full installed Consumer tail, not just a script basename.
     _require(_same_wrapper_command(command, argv), 'consumer_wrapper_live_command_mismatch')
     _require(argv.count('--serve') == 1 and all(argv.count(k) == 1 and
              argv.index(k) + 1 < len(argv) and argv[argv.index(k) + 1] == str(v)
@@ -85,4 +105,6 @@ def verify_consumer_binding(command, *, expected, source, python, wrapper, pin, 
         _require(path not in paths and pin(path) == item['sha256'], 'consumer_wrapper_mapping_changed')
         paths.add(path)
     _require(plain_path(argv[2]) in paths, 'consumer_wrapper_entry_not_bound')
+    if guard is not None:
+        _require(guard in paths, 'consumer_wrapper_guard_not_bound')
     return wrapper
