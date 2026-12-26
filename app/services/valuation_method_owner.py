@@ -812,6 +812,20 @@ def accept_selection(selection, model_input):
         for key in ('following_eps', 'denominator_review'):
             if key in review:
                 result['economic_review_context'][key] = deepcopy(review[key])
+        # Fresh BUSINESS_CORE inputs opt into presentation-only arithmetic.
+        # Prior sealed results do not acquire a new field on readback.
+        if result['candidate'] is None:
+            from app.services.valuation_price_implications import VERSION, price_implications
+            if bundle['inputs'].get('price_implication_review') == VERSION:
+                eligible = {ref for method in bundle['inputs']['methods']
+                            if method.get('state') == 'PROPOSAL_REVIEW_REQUIRED'
+                            for ref in method['denominator_refs']}
+                rows = price_implications(bundle['inputs']['subject'],
+                    [d.model_dump(mode='json') for d in typed['denominators']],
+                    eligible, review['quote_diagnostics'])
+                if rows:
+                    result['economic_review_context']['price_implications'] = dict(
+                        version=VERSION, price_target_authority=False, rows=rows)
     return result
 
 
@@ -972,6 +986,9 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
         basis_lines.append(f'하단·기준·상단 배수를 각각 고정할 때 가치평가용 종가와 같아지는 '
                            f'{metric} 변화율(위 분모 대비) {change}. 실적 전망이나 매매 기준은 아닙니다.')
     if candidate is None:
+        if not compact:
+            from app.services.valuation_price_implications import implication_lines
+            basis_lines.extend(implication_lines(value))
         if not value.get('method_review_audit'):
             return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
         lines = ['독립 가치 시나리오 미선택 · ' + value['selection']['rationale']]
@@ -1089,7 +1106,8 @@ def numeric_registry(value):
             registered=True, input_kind='KIS_HOUSE_RESEARCH_NOT_CONSENSUS',
             period=nxt['period'], observed_on=nxt['estdate'], owner_receipt_sha256=value['owner_receipt_sha256']))
     if candidate is None:
-        return context_keys
+        from app.services.valuation_price_implications import implication_registry
+        return context_keys + implication_registry(value)
     result = context_keys + [dict(key=candidate['candidate_id'] + ':calculation.prices.' + boundary,
         value=amount, unit=candidate['subject']['currency'], value_kind='DERIVED', registered=True,
         input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION', formula=candidate['calculation']['formula'],
