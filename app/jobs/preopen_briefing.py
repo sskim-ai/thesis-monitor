@@ -119,8 +119,10 @@ async def run_preopen(
         if failed:
             telegram.update({k: failed[k] for k in ('failed_part', 'http_status', 'transport_outcome', 'error_type')})
             telegram['normal_messages_sent'] = None
-        if live.get('duplicate') or not (live['status'] == 'COMPLETE' or failed):
+        if live.get('duplicate'):
             email = dict(status='NOT_ATTEMPTED')
+        elif live['status'] != 'COMPLETE' and not failed:
+            email = dict(status='NOT_ENABLED_OR_NO_SEND')
         elif clock() >= window.delivery_end:
             email = dict(status='OPENING_DELIVERY_WINDOW_CLOSED')
         else:
