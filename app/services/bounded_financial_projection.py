@@ -16,7 +16,7 @@ from pydantic import TypeAdapter
 from app.models.financial import FinancialSnapshot
 from app.services.financial_freshness_service import evaluate_financial_freshness_records
 from app.services.opendart_financial_recovery_service import (
-    Filing, FIELD_SPECS, select_field_occurrence,
+    Filing, FIELD_SPECS, select_basis_occurrence, select_field_occurrence,
 )
 from app.services.kr_financial_lineage_service import opendart_field_lineage, opendart_lineage_records
 from app.services.kr_financial_lineage_service import _bounds
@@ -48,6 +48,32 @@ _ORIGINAL_PROJECT_REPLAYS = {}
 # Existing occurrence selection, lineage and quality owners remain unchanged.
 REPORTED_FIELD_SPECS = {**FIELD_SPECS, 'revenue': replace(FIELD_SPECS['revenue'],
     account_ids=(*FIELD_SPECS['revenue'].account_ids, 'ifrs-full_insurancerevenue'))}
+
+
+def _reported_field_occurrence(rows_by_basis, metric):
+    selection = select_field_occurrence(rows_by_basis, REPORTED_FIELD_SPECS[metric])
+    if (metric != 'revenue' or selection.status != 'selected'
+            or str(selection.row.get('account_id') or '').lower() != 'ifrs-full_insurancerevenue'):
+        return selection
+    # Insurance-contract revenue is not group-wide revenue where the same
+    # income statement independently presents net interest and net fee income.
+    # Preserve the existing standalone insurance extension, but do not use
+    # one business line as the denominator of whole-group operating profit.
+    rows = rows_by_basis.get(selection.basis, [])
+    statement = str(selection.row.get('sj_div') or '').upper()
+    total_spec = FIELD_SPECS['revenue']
+    distinct = ('ifrs-full_interestrevenueexpense', 'ifrs-full_feeandcommissionincomeexpense')
+    if not all(select_basis_occurrence(rows,
+            replace(total_spec, account_ids=(concept,), account_aliases=(),
+                    statement_types=(statement,)), basis=selection.basis).status != 'missing'
+            for concept in distinct):
+        return selection
+    total = select_basis_occurrence(rows, total_spec, basis=selection.basis)
+    if total.status != 'missing':
+        return total
+    # No separate-company or synthetic sum substitute for consolidated revenue.
+    return replace(selection, status='missing', row=None,
+                   reason='mixed_financial_statement_insurance_revenue_not_total')
 
 
 def financial_reporting_age_date(*, market, cutoff):
@@ -305,6 +331,329 @@ def _dart_cash_flow_context(plan, acquisition, directory, receipts, *, availabil
     return reconcile(xml, rows, filing=filing, plan=plan, cfs_source=cfs_source, xml_source=xml_source)
 
 
+# Optional balance-sheet evidence only. Keep the exact US-GAAP account roles
+# separate; no inferred net debt, debt subtotal, cash flow, or valuation input.
+SEC_ADDITIONAL_BALANCE_CONCEPTS = {
+    'DividendsPayableCurrent': 'dividends_payable_current',
+    'LongTermDebtCurrent': 'long_term_debt_current',
+    'LongTermDebtNoncurrent': 'long_term_debt_noncurrent',
+    'AccountsPayableCurrent': 'accounts_payable_current',
+    'InventoryNet': 'inventory',
+    'AssetsCurrent': 'current_assets',
+    'LiabilitiesCurrent': 'current_liabilities',
+    'OperatingLeaseLiabilityCurrent': 'operating_lease_liability_current',
+    'OperatingLeaseLiabilityNoncurrent': 'operating_lease_liability_noncurrent',
+}
+# The previous balance date is not inferred from a quarter/year offset.
+# Require the same filing's unique Assets and Liabilities earlier point.
+_SEC_BALANCE_EXISTING = {
+    'Assets': 'assets',
+    'Liabilities': 'liabilities',
+    'StockholdersEquity': 'stockholders_equity',
+    'CashAndCashEquivalentsAtCarryingValue': 'cash_and_cash_equivalents',
+    'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest': 'equity',
+    'MinorityInterest': 'noncontrolling_interest',
+    'LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities': 'debt_including_current',
+}
+_SEC_BALANCE_ALL = {**_SEC_BALANCE_EXISTING, **SEC_ADDITIONAL_BALANCE_CONCEPTS}
+_SEC_BALANCE_SIGNED = frozenset(('stockholders_equity', 'equity', 'noncontrolling_interest'))
+SEC_BALANCE_SCOPE = 'SAME_FILING_EARLIER_BALANCE_CONTEXT_ONLY'
+SEC_BALANCE_CURRENT_SCOPE = 'EXACT_CURRENT_BALANCE_CONTEXT_ONLY'
+
+
+def _balance_occurrence_valid(item, filing, metric, unit):
+    value = item.get('val')
+    try:
+        date_value = date.fromisoformat(item['end'])
+        return (unit == 'USD' and item.get('start') is None
+            and filing['form'] in ('10-Q', '10-K') and bool(filing['accessionNumber'])
+            and item.get('accn') == filing['accessionNumber']
+            and item.get('form') == filing['form']
+            and item.get('filed') == filing['filingDate']
+            and isinstance(item.get('fy'), int) and not isinstance(item.get('fy'), bool)
+            and item.get('fp') in ('Q1', 'Q2', 'Q3', 'FY')
+            and (filing['form'] == '10-K') == (item['fp'] == 'FY')
+            and date_value <= date.fromisoformat(filing['reportDate']) <= date.fromisoformat(filing['filingDate'])
+            and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            and (metric in _SEC_BALANCE_SIGNED or value >= 0)
+            and not any(item.get(k) for k in ('dimensions', 'segment', 'scenario', 'share_class')))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _balance_pair_period(current, earlier):
+    """Literal point-in-time columns. Neither a duration nor a year-over-year claim."""
+    try:
+        c, p = date.fromisoformat(current['end']), date.fromisoformat(earlier['end'])
+        return (0 < (c - p).days <= 371
+            and all(current[k] == earlier[k] for k in ('accn', 'form', 'filed', 'fy', 'fp')))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _balance_row_valid(row, concept, metric, filing):
+    try:
+        item = row['exact_source_occurrence']
+        return (_balance_occurrence_valid(item, filing, metric, row['unit'])
+            and row['metric'] == metric and row['semantic'] == 'us-gaap:' + concept
+            and row['source_document_id'] == item['accn'] and row['source_document_type'] == item['form']
+            and row['filing_date'] == item['filed'] and row['fiscal_year'] == item['fy'] and row['fiscal_period'] == item['fp']
+            and row['period_start'] == row['period_end'] == item['end']
+            and row['period_role'] == 'point_in_time' and row['period_kind'] == 'instant'
+            and row['source_provider'] == 'sec_edgar'
+            and row['statement_basis'] == 'sec_companyfacts_entity_wide'
+            and row['currency'] == 'USD' and row['unit'] == 'USD'
+            and row['unit_scale'] == 1 and not isinstance(row['unit_scale'], bool)
+            and row['value'] == item['val'] and not isinstance(row['value'], bool)
+            and isinstance(row['raw_artifact_sha256'], str) and len(row['raw_artifact_sha256']) == 64
+            and isinstance(row['occurrence_id'], str)
+            and row['occurrence_id'].startswith(f'facts.us-gaap.{concept}.units.USD[')
+            and row['occurrence_id'].endswith(']')
+            and row['occurrence_id'][len(f'facts.us-gaap.{concept}.units.USD['):-1].isdigit()
+            and row['formal_state'] == 'FORMAL' and row['accounting_standard'] == 'US-GAAP'
+            and row['context_eligible'] is True and not row['quality_errors']
+            and row['direction_eligible'] is False and row['source_use'] == 'ABSOLUTE_CONTEXT_ELIGIBLE'
+            and row['normalized_hash'] == digest({k: v for k, v in row.items() if k != 'normalized_hash'}))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _sec_balance_context(plan, filing, payload, raw_sha, *, existing_fields,
+                         projection_fields, projection_sha256):
+    """Append exact instant context without modifying any previously owned row.
+
+    Supplemental current metrics are field-local. Earlier balances require
+    a unique shared same-filing Assets/Liabilities anchor; never select the
+    nearest date or reinterpret a balance movement as a cash flow.
+    """
+    if (plan.get('provider') != 'sec_edgar' or plan.get('market') != 'us'
+            or filing.get('form') not in ('10-Q', '10-K')):
+        return [], []
+    if str(payload.get('cik', '')).lstrip('0') != plan['issuer'].lstrip('0'):
+        raise ValueError('issuer_mismatch')
+    if not filing.get('reportDate') or not filing.get('filingDate') or not filing['reportDate'] <= filing['filingDate'] <= plan['cutoff'][:10]:
+        return [], [dict(metric='all', reason='SEC_BALANCE_FILING_SCOPE_UNVERIFIED')]
+    groups = {}
+    additions, denied, current_rows, current_items = [], [], {}, {}
+    current_end = filing['reportDate']
+    for concept, metric in _SEC_BALANCE_ALL.items():
+        by_date = {}
+        for unit, items in payload.get('facts', {}).get('us-gaap', {}).get(concept, {}).get('units', {}).items():
+            for n, item in enumerate(items):
+                if item.get('accn') == filing['accessionNumber']:
+                    by_date.setdefault(item.get('end'), []).append((unit, n, item))
+        groups[concept] = by_date
+        candidates = by_date.get(current_end, [])
+        if len(candidates) != 1 or not _balance_occurrence_valid(candidates[0][2], filing, metric, candidates[0][0]):
+            if concept in SEC_ADDITIONAL_BALANCE_CONCEPTS and candidates:
+                denied.append(dict(metric=metric, reason='SEC_BALANCE_CURRENT_OCCURRENCE_UNRESOLVED', period=[current_end, current_end]))
+            continue
+        unit, ordinal, item = candidates[0]
+        same_point = lambda row: (row.get('metric') == metric
+            and row.get('source_document_id') == filing['accessionNumber']
+            and row.get('period_end') == current_end and row.get('period_start') == current_end)
+        if any(same_point(row) for row in projection_fields):
+            continue
+        originals = [row for row in existing_fields if same_point(row)]
+        if originals:
+            if (len(originals) != 1 or not _balance_row_valid(originals[0], concept, metric, filing)
+                    or originals[0]['current_prior_role'] != 'current'
+                    or originals[0]['raw_artifact_sha256'] != raw_sha
+                    or originals[0]['exact_source_occurrence'] != item
+                    or originals[0]['canonical_security_id'] != plan['security']['canonical_security_id']
+                    or originals[0]['canonical_company_id'] != plan['security']['canonical_company_id']
+                    or originals[0]['ticker'] != plan['ticker'] or originals[0]['provider_issuer_id'] != plan['issuer']):
+                denied.append(dict(metric=metric, reason='SEC_BALANCE_EXISTING_CURRENT_CONFLICT', period=[current_end, current_end]))
+                continue
+            row = originals[0]
+        elif concept in SEC_ADDITIONAL_BALANCE_CONCEPTS:
+            if not isinstance(projection_sha256, str) or len(projection_sha256) != 64:
+                continue
+            current_proof = dict(scope=SEC_BALANCE_CURRENT_SCOPE,
+                financial_plan_sha256=digest(plan), original_projection_sha256=projection_sha256,
+                valuation_denominator_eligible=False, direction_eligible=False)
+            row = _balance_record(plan, concept, metric, raw_sha, ordinal, item, 'current',
+                                  current_proof=current_proof)
+            if not row['context_eligible']:
+                continue
+            additions.append(row)
+        else:
+            continue
+        current_rows[concept], current_items[concept] = row, item
+    anchors = ('Assets', 'Liabilities')
+    if any(c not in current_rows for c in anchors):
+        return additions, denied
+    if any(current_items[anchors[0]].get(k) != current_items[anchors[1]].get(k)
+            for k in ('accn', 'form', 'filed', 'fy', 'fp')):
+        return additions, denied
+    anchor_dates = []
+    for concept in anchors:
+        earlier = [(end, rows) for end, rows in groups[concept].items() if end != current_end]
+        if len(earlier) != 1 or len(earlier[0][1]) != 1:
+            return additions, denied
+        end, candidates = earlier[0]
+        unit, ordinal, item = candidates[0]
+        if (not _balance_occurrence_valid(item, filing, _SEC_BALANCE_ALL[concept], unit)
+                or not _balance_pair_period(current_items[concept], item)):
+            return additions, denied
+        anchor_dates.append(end)
+    if anchor_dates[0] != anchor_dates[1] or not isinstance(projection_sha256, str) or len(projection_sha256) != 64:
+        return additions, denied
+    # The anchor date is supported by both accounts; other accounts must have
+    # their own exact same-filing observation at that date.
+    earlier_end = anchor_dates[0]
+    if any(r.get('metric') in {_SEC_BALANCE_ALL[c] for c in anchors}
+            and r.get('source_document_id') == filing['accessionNumber']
+            and (r.get('period_start'), r.get('period_end')) == (earlier_end, earlier_end)
+            for r in (*projection_fields, *existing_fields)):
+        return additions, denied
+    anchor_refs = {c: current_rows[c]['normalized_hash'] for c in anchors}
+    for concept, row in current_rows.items():
+        metric = row['metric']
+        candidates = groups[concept].get(earlier_end, [])
+        if len(candidates) != 1:
+            if candidates:
+                denied.append(dict(metric=metric, reason='SEC_BALANCE_EARLIER_OCCURRENCE_AMBIGUOUS', period=[earlier_end, earlier_end]))
+            continue
+        unit, ordinal, item = candidates[0]
+        if (not _balance_occurrence_valid(item, filing, metric, unit)
+                or not _balance_pair_period(current_items[concept], item)
+                or any(current_items[concept].get(k) != current_items[anchors[0]].get(k)
+                       for k in ('accn', 'form', 'filed', 'fy', 'fp'))):
+            denied.append(dict(metric=metric, reason='SEC_BALANCE_EARLIER_OCCURRENCE_UNRESOLVED', period=[earlier_end, earlier_end]))
+            continue
+        if any(r.get('metric') == metric and r.get('source_document_id') == filing['accessionNumber']
+                and (r.get('period_start'), r.get('period_end')) == (earlier_end, earlier_end)
+                for r in (*projection_fields, *existing_fields)):
+            continue
+        proof = dict(scope=SEC_BALANCE_SCOPE, current_ref=row['normalized_hash'],
+            financial_plan_sha256=digest(plan), original_projection_sha256=projection_sha256,
+            comparison=dict(current_as_of=current_end, earlier_as_of=earlier_end,
+                            anchor_current_refs=anchor_refs),
+            valuation_denominator_eligible=False, direction_eligible=False)
+        prior = _balance_record(plan, concept, metric, raw_sha, ordinal, item, 'comparative', proof=proof)
+        if prior['context_eligible']:
+            additions.append(prior)
+    return additions, denied
+
+
+def _balance_record(plan, concept, metric, raw_sha, ordinal, item, role, *, proof=None, current_proof=None):
+    lineage = dict(source_document_id=item['accn'], source_document_type=item['form'],
+        filing_date=item['filed'], occurrence_id=f'facts.us-gaap.{concept}.units.USD[{ordinal}]',
+        semantic='us-gaap:' + concept, period_start=item['end'], period_end=item['end'],
+        period_role='point_in_time', period_kind='instant', statement_basis='sec_companyfacts_entity_wide',
+        currency='USD', unit='USD', unit_scale=1, exact_source_occurrence=deepcopy(item),
+        fiscal_year=item['fy'], fiscal_period=item['fp'], consolidation_explicitly_proven=False,
+        accounting_standard='US-GAAP', valuation_denominator_eligible=False,
+        valuation_or_recurring_profit_eligible=False)
+    if proof is not None:
+        lineage['reported_balance_comparison'] = deepcopy(proof)
+    if current_proof is not None:
+        lineage['reported_balance_current'] = deepcopy(current_proof)
+    return field_record(plan, metric=metric, value=item['val'], lineage=lineage,
+        quality=[], raw_sha=raw_sha, role=role, allow_instant=True)
+
+
+def verified_sec_balance_currents(view, stock):
+    """Only new current balance rows with the existing selected Source binding."""
+    owner, projection = view.get('selected_financial_owner') or {}, view.get('projection') or {}
+    if (not projection or owner.get('owner_type') != 'direct_sec' or owner.get('bridge_receipt')
+            or owner.get('monitored_security') != view.get('ticker')
+            or owner.get('selected_projection_sha256') != digest(projection)):
+        return []
+    rows = stock.get('reported_absolute_context_fields', ())
+    result = []
+    for row in rows:
+        try:
+            proof = row['reported_balance_current']
+            concept = row['semantic'].removeprefix('us-gaap:')
+            filing = dict(accessionNumber=row['source_document_id'], form=row['source_document_type'],
+                          filingDate=row['filing_date'], reportDate=row['period_end'])
+            if (not isinstance(proof, dict) or proof['scope'] != SEC_BALANCE_CURRENT_SCOPE
+                    or proof['financial_plan_sha256'] != projection.get('plan_sha256')
+                    or proof['original_projection_sha256'] != digest(projection)
+                    or proof['valuation_denominator_eligible'] is not False or proof['direction_eligible'] is not False
+                    or row['ticker'] != view['ticker'] or row['provider_issuer_id'] != owner['issuer_identity']
+                    or row['canonical_security_id'] != (view.get('valuation_view') or {}).get('security_id')
+                    or SEC_ADDITIONAL_BALANCE_CONCEPTS.get(concept) != row['metric']
+                    or row['semantic'] != 'us-gaap:' + concept or row['current_prior_role'] != 'current'
+                    or row.get('valuation_denominator_eligible') is not False
+                    or row.get('valuation_or_recurring_profit_eligible') is not False
+                    or not _balance_row_valid(row, concept, row['metric'], filing)):
+                continue
+            result.append(row)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return [row for row in result if len([r for r in rows if r.get('metric') == row['metric']
+        and r.get('source_document_id') == row['source_document_id']
+        and (r.get('period_start'), r.get('period_end')) == (row['period_start'], row['period_end'])]) == 1]
+
+
+def verified_sec_balance_comparatives(view, stock):
+    """Read only bound balance context; never issue a direction or valuation right."""
+    owner, projection = view.get('selected_financial_owner') or {}, view.get('projection') or {}
+    if (not projection or owner.get('owner_type') != 'direct_sec' or owner.get('bridge_receipt')
+            or owner.get('monitored_security') != view.get('ticker')
+            or owner.get('selected_projection_sha256') != digest(projection)):
+        return []
+    rows = stock.get('reported_absolute_context_fields', ())
+    by_ref = {}
+    for row in rows:
+        by_ref.setdefault(row.get('normalized_hash'), []).append(row)
+    result = []
+    new_current_refs = {r['normalized_hash'] for r in verified_sec_balance_currents(view, stock)}
+    for row in rows:
+        proof = row.get('reported_balance_comparison')
+        if not isinstance(proof, dict):
+            continue
+        try:
+            if (len(by_ref[proof['current_ref']]) != 1 or len(by_ref[row['normalized_hash']]) != 1
+                    or len([r for r in rows if r.get('metric') == row['metric']
+                        and r.get('source_document_id') == row['source_document_id']
+                        and (r.get('period_start'), r.get('period_end')) == (row['period_start'], row['period_end'])]) != 1):
+                continue
+            current = by_ref[proof['current_ref']][0]
+            concept = row['semantic'].removeprefix('us-gaap:')
+            filing = dict(accessionNumber=row['source_document_id'], form=row['source_document_type'],
+                          filingDate=row['filing_date'], reportDate=current['period_end'])
+            same = ('ticker', 'canonical_company_id', 'canonical_security_id', 'provider_issuer_id',
+                    'source_provider', 'metric', 'semantic', 'currency', 'unit', 'unit_scale',
+                    'statement_basis', 'source_document_id', 'source_document_type', 'filing_date',
+                    'raw_artifact_sha256', 'period_role', 'period_kind')
+            comparison = proof['comparison']
+            if (proof['scope'] != SEC_BALANCE_SCOPE
+                    or proof['financial_plan_sha256'] != projection.get('plan_sha256')
+                    or proof['original_projection_sha256'] != digest(projection)
+                    or proof['valuation_denominator_eligible'] is not False or proof['direction_eligible'] is not False
+                    or any(row.get(k) != current.get(k) for k in same)
+                    or row['ticker'] != view['ticker'] or row['provider_issuer_id'] != owner['issuer_identity']
+                    or row['canonical_security_id'] != (view.get('valuation_view') or {}).get('security_id')
+                    or _SEC_BALANCE_ALL.get(concept) != row['metric'] or row['semantic'] != 'us-gaap:' + concept
+                    or (concept in SEC_ADDITIONAL_BALANCE_CONCEPTS and current['normalized_hash'] not in new_current_refs)
+                    or current['current_prior_role'] != 'current' or row['current_prior_role'] != 'comparative'
+                    or row.get('valuation_denominator_eligible') is not False
+                    or row.get('valuation_or_recurring_profit_eligible') is not False
+                    or comparison['current_as_of'] != current['period_end'] or comparison['earlier_as_of'] != row['period_end']
+                    or set(comparison['anchor_current_refs']) != {'Assets', 'Liabilities'}
+                    or not _balance_row_valid(current, concept, row['metric'], filing)
+                    or not _balance_row_valid(row, concept, row['metric'], filing)
+                    or not _balance_pair_period(current['exact_source_occurrence'], row['exact_source_occurrence'])):
+                continue
+            result.append(row)
+        except (KeyError, TypeError, ValueError):
+            continue
+    # A missing/tampered anchor cannot qualify the other earlier balance rows.
+    # Anchors themselves must be uniquely emitted and validated above.
+    return [row for row in result if all(
+        len([anchor for anchor in result if anchor['metric'] == _SEC_BALANCE_ALL[c]
+            and anchor['reported_balance_comparison']['current_ref'] == ref
+            and anchor['reported_balance_comparison']['comparison'] == row['reported_balance_comparison']['comparison']
+            and all(anchor.get(k) == row.get(k) for k in ('ticker', 'canonical_company_id',
+                'canonical_security_id', 'provider_issuer_id', 'source_document_id',
+                'raw_artifact_sha256', 'fiscal_year', 'fiscal_period', 'filing_date'))]) == 1
+        for c, ref in row['reported_balance_comparison']['comparison']['anchor_current_refs'].items())]
+
+
 def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_analysis_fields=False,
                         original_projection_sha256=None, projection_fields=()):
     fields, denied = [], []
@@ -389,6 +738,11 @@ def _sec_context_fields(plan, filing, raw, extended_sec_fields, *, business_anal
             projection_sha256=original_projection_sha256)
         fields.extend(duration_fields)
         denied.extend(duration_denied)
+        balance_fields, balance_denied = _sec_balance_context(plan, filing, payload, raw_sha,
+            existing_fields=fields, projection_fields=projection_fields,
+            projection_sha256=original_projection_sha256)
+        fields.extend(balance_fields)
+        denied.extend(balance_denied)
     return fields, denied
 
 
@@ -984,7 +1338,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 raw_hashes[info["basis"]] = sha256_bytes(raw)
             fields, values, lineages = {}, {}, []
             for metric in METRICS:
-                selection = select_field_occurrence(rows_by_basis, REPORTED_FIELD_SPECS[metric])
+                selection = _reported_field_occurrence(rows_by_basis, metric)
                 if selection.status != 'selected' or selection.row is None:
                     denied.append({"field": metric, "filing": filing.receipt_no,
                         "reason": selection.reason or "FIELD_ABSENT"})

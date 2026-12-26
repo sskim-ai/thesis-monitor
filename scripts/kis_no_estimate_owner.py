@@ -1,8 +1,8 @@
 """Offline request-bound KIS availability sidecar; never a valuation or stance owner.
 
-The empty-shape contract describes one observed wire shape, not all possible
-KIS empty responses. New shapes require review. Existing valuation bytes stay
-with their original producers; this module has no production caller.
+The empty-shape contracts describe two independently observed wire shapes,
+not all possible KIS empty responses. New shapes require review. Existing
+valuation bytes stay with their original producers.
 """
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -19,6 +19,7 @@ from scripts.kis_fy1_semantic_owner import SemanticGap
 CONTRACT = "KISResearchEstimateAvailabilityAssessmentV1"
 DECISION = "kis-request-bound-estimate-availability-v1"
 SHAPE = "KISResearchEstimateObservedNormalEmptyShapeV1"
+METADATA_ONLY_SHAPE = "KISResearchEstimateObservedIdentityMetadataOnlyShapeV1"
 PLAN = "kr8-fresh-kis-source-integration-v1"
 PATH = "/uapi/domestic-stock/v1/quotations/estimate-perform"
 TR_ID = "HHKST668300C0"
@@ -54,8 +55,13 @@ class AvailabilityAssessment(BaseModel):
     response_tr_id: str | None = None
     provider_rt_cd: str | None = None
     provider_msg_cd: str | None = None
-    observed_payload_shape_contract: Literal["KISResearchEstimateObservedNormalEmptyShapeV1"] = SHAPE
-    output1_shape_disposition: Literal["UNOBSERVED", "OBSERVED_EMPTY", "OTHER"] = "UNOBSERVED"
+    observed_payload_shape_contract: Literal[
+        "KISResearchEstimateObservedNormalEmptyShapeV1",
+        "KISResearchEstimateObservedIdentityMetadataOnlyShapeV1",
+    ] = SHAPE
+    output1_shape_disposition: Literal[
+        "UNOBSERVED", "OBSERVED_EMPTY", "OBSERVED_IDENTITY_METADATA_ONLY", "OTHER",
+    ] = "UNOBSERVED"
     output2_shape_disposition: Literal["UNOBSERVED", "OBSERVED_EMPTY", "OTHER"] = "UNOBSERVED"
     output3_shape_disposition: Literal["UNOBSERVED", "OBSERVED_EMPTY", "OTHER"] = "UNOBSERVED"
     output4_shape_disposition: Literal["UNOBSERVED", "OBSERVED_EMPTY", "OTHER"] = "UNOBSERVED"
@@ -178,6 +184,26 @@ def _valid_rejection(eps, payload, code, raw_hash, end):
         return True
 
 
+def _identity_metadata_only_empty(payload, code, end):
+    """Observed success shape: exact returned code and metadata, no estimate rows.
+
+    This is not a positive security proof or an estimate date/period/value proof.
+    Other empty-like, partial or malformed shapes still require review.
+    """
+    header = payload["output1"]
+    if (set(header) != set(EMPTY_OUTPUT1) or any(type(v) is not str for v in header.values())
+            or header["sht_cd"] != "A" + code
+            or not all(header[k].strip() for k in ("item_kor_nm", "name1", "rcmd_name"))
+            or header["capital"] != "0.0" or header["forn_item_lmtrt"] != "0.00"
+            or not all(payload[name] == [] for name in ("output2", "output3", "output4"))
+            or not re.fullmatch(r"[0-9]{8}", header["estdate"])):
+        return False
+    try:
+        return datetime.strptime(header["estdate"], "%Y%m%d").date() <= aware(end).astimezone(ZoneInfo("Asia/Seoul")).date()
+    except ValueError:
+        return False
+
+
 def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None, unusable_eps=None):
     """Replay exact frozen inputs. Missing binding raises; malformed payload stays a gap."""
     if plan.get('contract')=='selected-original-kis-source-v1':
@@ -259,6 +285,18 @@ def assess(*, code, generation, plan, raw, receipt, request, positive_eps=None, 
             field_effective_time_disposition="NOT_AVAILABLE_BECAUSE_FIELD_ABSENT",
             request_binding_state="REQUEST_BOUND_NEGATIVE_AVAILABILITY_OBSERVATION",
             provider_returned_security_identity_state="UNAVAILABLE_NO_RETURNED_ESTIMATE_IDENTITY",
+            owner_complete=True, blocks_metric_value_use=True)
+    if _identity_metadata_only_empty(payload, code, end):
+        if positive_eps is not None or unusable_eps is not None:
+            raise SemanticGap("AVAILABILITY_CONTRADICTORY_POSITIVE_OWNER")
+        return _result({**base,
+            "observed_payload_shape_contract": METADATA_ONLY_SHAPE,
+            "output1_shape_disposition": "OBSERVED_IDENTITY_METADATA_ONLY"},
+            "NO_RESEARCH_ESTIMATE_AT_RETRIEVAL", "OBSERVED_SUCCESS_IDENTITY_METADATA_ONLY_EMPTY_ARRAYS",
+            field_eligibility="INELIGIBLE_NO_RESEARCH_ESTIMATE", normal_empty_confirmed=True,
+            field_effective_time_disposition="NOT_AVAILABLE_BECAUSE_FIELD_ABSENT",
+            request_binding_state="REQUEST_BOUND_NEGATIVE_AVAILABILITY_OBSERVATION",
+            provider_returned_security_identity_state="RETURNED_CODE_MATCH_ONLY",
             owner_complete=True, blocks_metric_value_use=True)
     if unusable_eps is not None:
         if positive_eps is not None or not isinstance(unusable_eps, dict):

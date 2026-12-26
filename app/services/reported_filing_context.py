@@ -36,6 +36,72 @@ _TOPICS = {
     'cash_payment': r'\b(?:unpaid|installments?|instalments?|payment (?:schedule|terms)|paid .{0,30}fine)\b',
 }
 _TOPIC_WORDS = {k: re.compile(v, re.I) for k, v in _TOPICS.items()}
+# Material, issuer-neutral valuation context from the selected filing. Keep
+# these as qualitative source passages (never interpreted numeric facts).
+# The secondary coverage pass is deliberately separate from the established
+# operating-topic pass and shares its existing byte budget.
+_MATERIAL_TOPIC_WORDS = {key: re.compile(pattern, re.I) for key, pattern in {
+    'material_dividend': r'\b(?:special|extraordinary|one[- ]time|non[- ]recurring) (?:cash )?(?:dividends?|distributions?)\b',
+    'refund_or_rebate': r'\b(?:tariff|customs|dut(?:y|ies)|import duty) refunds?\b',
+    'discrete_tax': r'\b(?:discrete|one[- ]time|non[- ]recurring) tax (?:benefits?|charges?|expenses?|effects?|items?)\b',
+    'nonoperating_income_outlook': r'\b(?:interest (?:income|expense)|non[- ]operating income|other income)\b',
+    'customer_renewal': r'\brenewal rates?\b',
+    'working_capital_timing': r'\b(?:working capital|inventor(?:y|ies)|accounts? (?:payable|receivable)|receivables?|other operating assets and liabilities)\b',
+    'financing_maturity': r'\b(?:bank credit facilit(?:y|ies)|credit facilit(?:y|ies)|revolving credit|short[- ]term borrowings?|long[- ]term debt|senior notes?|debt maturit(?:y|ies)|debt obligations?)\b',
+}.items()}
+_MATERIAL_COVERAGE_TOPICS = tuple(_MATERIAL_TOPIC_WORDS)
+_QUANTITATIVE = re.compile(r'(?:[$€£]\s*\d|\d(?:[.,]\d+)?\s*%|\b\d[\d,.]*\s+(?:million|billion|basis points?))', re.I)
+_DIVIDEND_ACTION = re.compile(r'\b(?:declar(?:e[ds]?|ation)|paid|payment|record date|distribution date)\b', re.I)
+_REFUND_EFFECT = re.compile(r'\b(?:received|collected|recorded|recognized|refund(?:s)? net of|invest(?:ed|ment)|reduction to|impact)\b', re.I)
+_WORKING_CAPITAL_CAUSE = re.compile(r'\b(?:timing|payment terms?|turnover|early payments?|changes? in (?:other )?(?:operating assets|receivables?|inventor(?:y|ies)|accounts? payable)|primarily due to)\b', re.I)
+_FINANCING_DETAIL = re.compile(r'\b(?:matur(?:e[sd]?|ing|ity|ities)|due|expir(?:e[sd]?|ation)|borrowing capacity|borrowings? outstanding|commitments?|interest rate|coupon|net of unamortized)\b', re.I)
+
+
+def _material_topics(text):
+    """Keep precise reported/counterfactual distinctions; numeric bytes are prose only."""
+    quantified = bool(_QUANTITATIVE.search(text))
+    matches = []
+    for key, pattern in _MATERIAL_TOPIC_WORDS.items():
+        if not pattern.search(text):
+            continue
+        qualified = {
+            'material_dividend': quantified and _DIVIDEND_ACTION.search(text),
+            'refund_or_rebate': quantified and _REFUND_EFFECT.search(text),
+            'discrete_tax': quantified,
+            'nonoperating_income_outlook': quantified and _PLAN.search(text),
+            'customer_renewal': (re.search(r'\d(?:[.,]\d+)?\s*%', text) and re.search(
+                r'\b(?:memberships?|members?|subscribers?|subscriptions?|customers?|policyholders?|contracts?)\b', text, re.I)),
+            'working_capital_timing': _WORKING_CAPITAL_CAUSE.search(text),
+            'financing_maturity': (quantified or re.search(r'\bno .{0,30}borrowings? outstanding\b', text, re.I)) and _FINANCING_DETAIL.search(text),
+        }[key]
+        if qualified:
+            matches.append(key)
+    return matches
+
+
+# An additional topic may need its immediately adjacent antecedent or qualifier.
+# Limit the join to explicit references inside the same source paragraph and
+# never paraphrase, aggregate or append unrelated financial measures.
+def _material_passage_tail(previous, sentence):
+    return (re.match(r'^A portion of these refunds\b', sentence, re.I)
+            and 'refund_or_rebate' in _material_topics(previous) or
+            re.match(r'^Because (?:this|the) (?:payment|distribution)\b', sentence, re.I)
+            and 'material_dividend' in _material_topics(previous)
+            and 'nonoperating_income_outlook' in _material_topics(sentence) or
+            re.search(r'\b(?:under|from) these (?:credit )?facilities\b', sentence, re.I)
+            and re.search(r'\bborrowing capacity\b', sentence, re.I)
+            and _QUANTITATIVE.search(sentence)
+            and _MATERIAL_TOPIC_WORDS['financing_maturity'].search(previous) or
+            _MATERIAL_TOPIC_WORDS['customer_renewal'].search(sentence)
+            and re.search(r'\d(?:[.,]\d+)?\s*%', sentence)
+            and re.search(r'\b(?:memberships?|members?|subscribers?|subscriptions?|customers?|policyholders?|contracts?)\b', previous, re.I) or
+            'discrete_tax' in _material_topics(previous)
+            and re.match(r'^The effective tax rate\b', sentence, re.I) and _QUANTITATIVE.search(sentence) or
+            'refund_or_rebate' in _material_topics(sentence)
+            and re.search(r'\b(?:exclud\w*|adjust\w*)\b', sentence, re.I)
+            and re.match(r'^Gross margin percentage (?:increased|decreased)\b', previous, re.I))
+
+
 _EXPLANATION = re.compile(r'\b(?:driven by|due (?:primarily )?to|attributable to|resulted from|reflect(?:ed|ing)|as a result of)\b', re.I)
 _CHANGE = re.compile(r'\b(?:increas\w*|decreas\w*|grew|declin\w*|rose|fell|expand\w*|improv\w*|deliver\w*|completed|achieved|executed|entered into|commenced|began|generated|accounted for)\b', re.I)
 _REPORTED = re.compile(r'\b(?:was|were|recognized|accrued|recorded|paid|unpaid|received approval|became aware|resulted in|impacted|affected|remained)\b', re.I)
@@ -115,6 +181,7 @@ _TABLE_LABELS = (
     ('primary_revenue', re.compile(r'^reserve income$', re.I)),
     ('revenue_total', re.compile(r'^total (?:net )?(?:revenue|revenues|sales)\b', re.I)),
     ('loss_recognition', re.compile(r'^(?:certain )?administrative fines?\b|\bfire losses$', re.I)),
+    ('financing_maturity', re.compile(r'^\s*\d+(?:\.\d+)?\s*%\s+(?:senior |subordinated |secured |unsecured )?(?:notes?|bonds?)\s+(?:due|maturing)\b', re.I)),
 )
 
 
@@ -185,17 +252,31 @@ class _FilingDocument(InlineDocument):
                 passages[-1] += ' ' + sentence
             else:
                 passages.append(sentence)
-        for sentence in passages:
+        material_passages = [previous + ' ' + sentence
+                             for previous, sentence in zip(passages, passages[1:])
+                             if len(previous) + len(sentence) + 1 <= _MAX_PASSAGE_CHARS
+                             and _material_passage_tail(previous, sentence)]
+        for sentence in passages + material_passages:
             if (not 35 <= len(sentence) <= _MAX_PASSAGE_CHARS or not sentence.endswith(('.', '!'))
                     or '\ufffd' in sentence or not sentence[0].isupper() or _SKIP.search(sentence)
                     or _ACCOUNTING_BOILERPLATE.search(sentence) or _FORM_INSTRUCTION.search(sentence)
                     or re.search(r'\b(?:[A-Z]\.){2,}$|\b(?:Inc|Corp|Ltd)\.$', sentence)):
                 continue
             topics = [key for key, regex in _TOPIC_WORDS.items() if regex.search(sentence)]
-            if not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence) or _REPORTED.search(sentence)
-                    or set(topics) & {'acquisition_timing', 'consolidation_scope', 'capital_allocation'}):
+            material = _material_topics(sentence)
+            if ('working_capital_timing' in material and 'cash' not in topics and re.search(
+                    r'\bnet cash (?:provided by|used in) operating activities\b', sentence, re.I)):
+                topics.append('cash')
+            if 'customer_renewal' in material and 'customers' not in topics:
+                topics.append('customers')
+            if not material and (not topics or not (_CHANGE.search(sentence) or _EXPLANATION.search(sentence) or _REPORTED.search(sentence)
+                    or set(topics) & {'acquisition_timing', 'consolidation_scope', 'capital_allocation'})):
                 continue
-            outlook = bool(_PLAN.search(sentence) or _FUTURE_ALLOCATION.search(sentence))
+            # In material tax context an employee 401(k) plan is not a
+            # forecast. Change only the tense probe, not the retained quote.
+            tense = (re.sub(r'\b401\(k\)\s+plans?\b', '', sentence, flags=re.I)
+                     if 'discrete_tax' in material else sentence)
+            outlook = bool(_PLAN.search(tense) or _FUTURE_ALLOCATION.search(sentence))
             if _PRO_FORMA.search(sentence) and set(topics) & {'acquisition_timing', 'consolidation_scope'}:
                 kind = 'MANAGEMENT_OUTLOOK_OR_ESTIMATE'
             elif outlook:
@@ -221,15 +302,26 @@ class _FilingDocument(InlineDocument):
             score += 4 * bool(set(topics) & {'asset_remeasurement', 'primary_revenue',
                                             'incident_definition', 'cash_payment'})
             score += 3 * bool('loss_recognition' in topics and re.search(r'\b(?:quarter|months ended)\b', sentence, re.I))
-            self.excerpts.setdefault(sentence, (score, topics, kind, self.ordinal))
+            # Label new context without boosting its score in the established
+            # operating-topic ranking (material topics have their own pass).
+            self.excerpts.setdefault(sentence, (score, topics + material, kind, self.ordinal))
 
     def _finish_table(self, table):
         rows = [row for row in table['rows'] if any(cell.strip() for cell in row['cells'])]
         headers = []
+        # A coupon/maturity row can also describe an investment holding. A
+        # nearby but stale liability heading must not grant a debt label.
+        preceding = table['preceding']
+        unit_heading = re.compile(r'^\s*\(?(?:amounts? )?in (?:USD |U\.S\. dollars |US dollars )?(?:thousands|millions)\)?[.:]?$', re.I)
+        adjacent = preceding[-2:] if preceding and unit_heading.fullmatch(preceding[-1]) else preceding[-1:]
+        debt_context = [value for value in adjacent if len(value) < 260 and re.search(
+            r'\b(?:carrying value|principal amount|outstanding balance)\b.{0,120}\b(?:long[- ]term debt|debt obligations?|borrowings?|notes? payable)\b', value, re.I)]
         for row in rows:
             cells = [' '.join(cell.split()) for cell in row['cells'] if cell.strip()]
             label = cells[0] if cells else ''
             topics = [key for key, pattern in _TABLE_LABELS if pattern.search(label)]
+            if 'financing_maturity' in topics and not debt_context:
+                topics.remove('financing_maturity')
             has_values = any(re.search(r'\d', cell) for cell in cells[1:])
             if not headers or (not topics and any(re.search(r'\b(?:months? ended|December|September|March|June|thousands|millions)\b|^20\d{2}$', cell, re.I) for cell in cells)):
                 # Headers may also put a unit and the period on the same row.
@@ -247,6 +339,8 @@ class _FilingDocument(InlineDocument):
                 re.search(r'\b(?:in (?:USD |U\.S\. dollars |US dollars )?(?:thousands|millions)|statements? of (?:operations|income)|non.GAAP|reconciliation)\b', value, re.I)
                 or (len(value) < 100 and re.fullmatch(r'[A-Za-z][A-Za-z /,()&:–-]+', value)
                     and not re.search(r'table of contents', value, re.I)))]
+            if 'financing_maturity' in topics:
+                prelude = [value for value in adjacent if value in debt_context or unit_heading.fullmatch(value)]
             for block in table['preceding']:
                 for sentence in _sentences(block):
                     if (len(sentence) < 700 and sentence not in prelude
@@ -636,25 +730,102 @@ def select_observations(texts, fields):
                             key=lambda r: coverage_rank(r, topic), reverse=True)
         take(r for r in candidates if r[2].get('excerpt_format') != 'TABLE_CONTEXT')
         take(r for r in candidates if r[2].get('excerpt_format') == 'TABLE_CONTEXT')
+    def material_rank(item, topic):
+        score, _, row = item
+        text = row['excerpt']
+        preferred = {
+            'material_dividend': r'\b(?:paid|payable|payment)\b',
+            'refund_or_rebate': r'\b(?:received|collected)\b.{0,80}\brefunds?\b.{0,180}\b(?:recorded|recognized)\b',
+            'discrete_tax': r'\beffective tax rate\b.{0,140}\b(?:discrete|one[- ]time|non[- ]recurring) tax\b',
+            'nonoperating_income_outlook': r'\b(?:expect\w*|anticipat\w*|forecast\w*)\b.{0,80}\binterest (?:income|expense)\b',
+            'customer_renewal': r'\brenewal rates?\b.{0,80}\b\d+(?:[.,]\d+)?\s*%',
+            'working_capital_timing': r'\bnet cash (?:provided by|used in) operating activities\b',
+            'financing_maturity': r'\bborrowing capacity\b|\b(?:outstanding|unused|available) borrowings?\b',
+        }[topic]
+        score += 12 * bool(re.search(preferred, text, re.I))
+        if topic == 'material_dividend':
+            score += 12 * bool(re.search(r'\b(?:aggregate|total)\b', text, re.I))
+            score += 8 * bool(re.search(r'\brecord\b', text, re.I))
+            # Keep reported cash distributions distinct from earnings outlook,
+            # award adjustments, and tax consequences of the payment.
+            score -= 20 * (row['classification'] == 'MANAGEMENT_OUTLOOK_OR_ESTIMATE')
+            score -= 12 * bool(re.search(r'\b(?:discrete tax|RSUs?|adjustments)\b', text, re.I))
+        elif topic == 'refund_or_rebate':
+            score += 8 * bool(re.search(r'\b(?:merchandise|production|operating) costs?\b', text, re.I))
+            score += 8 * bool(re.search(r'\bA portion of these refunds\b', text, re.I))
+            score += 4 * bool(re.match(r'^Gross margin percentage (?:increased|decreased)\b', text, re.I))
+        elif topic == 'discrete_tax':
+            score += 12 * (len(re.findall(r'\beffective tax rate\b', text, re.I)) > 1)
+        elif topic == 'customer_renewal':
+            score += 12 * bool(re.search(r'\b(?:membership|subscription|customer) fee revenue\b', text, re.I))
+        elif topic == 'financing_maturity':
+            score += 15 * bool(re.search(r'\bborrowing capacity\b', text, re.I))
+        elif topic == 'nonoperating_income_outlook':
+            score += 10 * bool(re.search(r'\bBecause (?:this|the) (?:payment|distribution)\b', text, re.I))
+        return row['report_end'], score
+
+    def take_material_best(candidates, topic):
+        # Prefer the highest-quality quote, but an identical or already
+        # contained quote needs no second slot.
+        for item in sorted(candidates, key=lambda row: material_rank(row, topic), reverse=True):
+            row = item[2]
+            key = (row['source_document_id'], ' '.join(row['excerpt'].split()))
+            if key in used or (row.get('excerpt_format') != 'TABLE_CONTEXT' and any(
+                    existing['source_document_id'] == row['source_document_id']
+                    and existing.get('excerpt_format') != 'TABLE_CONTEXT'
+                    and key[1] in ' '.join(existing['excerpt'].split()) for existing in chosen)):
+                return True
+            if take([item]):
+                return True
+        return False
+
+    for topic in _MATERIAL_COVERAGE_TOPICS:
+        candidates = [r for r in ranked if topic in r[1]]
+        take_material_best((r for r in candidates if r[2].get('excerpt_format') != 'TABLE_CONTEXT'), topic)
+        if topic == 'refund_or_rebate':
+            # Keep the issuer's already-reported margin reconciliation, when
+            # present, alongside the gross receipt/reinvestment explanation.
+            # Do not synthesize a refund-adjusted income statement.
+            take_material_best((r for r in candidates if r[2].get('excerpt_format') != 'TABLE_CONTEXT'
+                and re.search(r'\b(?:exclud\w*|adjust\w*)\b', r[2]['excerpt'], re.I)
+                and re.search(r'\b(?:gross margin|operating margin|operating income)\b', r[2]['excerpt'], re.I)), topic)
+        # A financing narrative and up to two liability-table rows address
+        # different context needs. Do not let a long notes schedule displace
+        # the established operating drivers during general ranking.
+        table_candidates = [r for r in candidates if r[2].get('excerpt_format') == 'TABLE_CONTEXT']
+        if topic == 'financing_maturity':
+            for item in sorted(table_candidates, key=lambda row: material_rank(row, topic), reverse=True)[:2]:
+                take([item])
+        else:
+            take_material_best(table_candidates, topic)
     for item in ranked:
-        take([item])
+        if set(item[1]).intersection(_COVERAGE_TOPICS):
+            take([item])
+    coverage_topics = (_COVERAGE_TOPICS + _MATERIAL_COVERAGE_TOPICS
+                       if any(set(topics).intersection(_MATERIAL_COVERAGE_TOPICS) for _, topics, _ in texts)
+                       else _COVERAGE_TOPICS)
     if chosen:
         candidate_topics = set().union(*(set(topics) for _, topics, _ in texts)) if texts else set()
         selected_topics = set().union(*(set(row.get('evidence_topics', ())) for row in chosen))
         chosen[0]['coverage'] = dict(selection_version='FILING_EVIDENCE_COVERAGE_V2',
             candidate_count=len(texts), selected_count=len(chosen), byte_budget=_MAX_EXCERPT_BYTES,
             present_topics=sorted(candidate_topics), selected_topics=sorted(selected_topics),
-            unavailable_topics=[topic for topic in _COVERAGE_TOPICS if topic not in candidate_topics],
-            omitted_topics=[topic for topic in _COVERAGE_TOPICS if topic in candidate_topics and topic not in selected_topics],
+            unavailable_topics=[topic for topic in coverage_topics if topic not in candidate_topics],
+            omitted_topics=[topic for topic in coverage_topics if topic in candidate_topics and topic not in selected_topics],
             status='CONTEXT_ONLY_NOT_A_COMPLETENESS_OR_DECISION_GRANT')
-        # Keep the envelope budget honest even if future topic names grow.
-        while sum(size(row) for row in chosen) > _MAX_EXCERPT_BYTES and len(chosen) > 1:
+        # Recompute after each removal since omitted diagnostics also affect
+        # the serialized byte total.
+        while True:
+            chosen[0]['coverage']['selected_count'] = len(chosen)
+            selected_topics = set().union(*(set(row.get('evidence_topics', ())) for row in chosen))
+            chosen[0]['coverage']['selected_topics'] = sorted(selected_topics)
+            chosen[0]['coverage']['omitted_topics'] = [topic for topic in coverage_topics
+                if topic in candidate_topics and topic not in selected_topics]
+            if sum(size(row) for row in chosen) <= _MAX_EXCERPT_BYTES:
+                break
             chosen.pop()
-        chosen[0]['coverage']['selected_count'] = len(chosen)
-        selected_topics = set().union(*(set(row.get('evidence_topics', ())) for row in chosen))
-        chosen[0]['coverage']['selected_topics'] = sorted(selected_topics)
-        chosen[0]['coverage']['omitted_topics'] = [topic for topic in _COVERAGE_TOPICS
-            if topic in candidate_topics and topic not in selected_topics]
+            if not chosen:
+                break
     # Round-robin across metric and dimension families, so large segment catalogs
     # cannot crowd out product revenue or operating income.
     families = defaultdict(list)
