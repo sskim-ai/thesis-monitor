@@ -168,7 +168,22 @@ def _remember_cover_fact(row, field, value):
     row[field] = value
 
 
-def _issuer_cover_contexts(html, cik):
+# The exchange axis is a different dimension from the stock-class axis.
+# Only supported, exact exchange members and display names may qualify the
+# additional two-axis route. Do not use the legacy NYSETX/substring aliases
+# to merge a different listing into the requested exchange.
+_LISTING_EXCHANGE_MEMBERS = {"XNYS": "NYSE", "XNAS": "NASDAQ"}
+_LISTING_EXCHANGE_NAMES = {
+    "nyse": "NYSE", "xnys": "NYSE", "new york stock exchange": "NYSE",
+    "nasdaq": "NASDAQ", "xnas": "NASDAQ",
+    "nasdaq stock market": "NASDAQ", "the nasdaq stock market": "NASDAQ",
+    "nasdaq stock market llc": "NASDAQ", "the nasdaq stock market llc": "NASDAQ",
+    "nasdaq global select market": "NASDAQ", "nasdaq global market": "NASDAQ",
+    "nasdaq capital market": "NASDAQ",
+}
+
+
+def _issuer_cover_contexts(html, cik, expected_exchange=None):
     """Bind DEI facts to the requested issuer and its unambiguous stock-class contexts."""
     xbrl = "{http://www.xbrl.org/2003/instance}"
     dim = "{http://xbrl.org/2006/xbrldi}"
@@ -197,6 +212,7 @@ def _issuer_cover_contexts(html, cik):
 
     gaap = r"https?://fasb.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?"
     dei = r"https?://xbrl.sec.gov/dei/\d{4}(?:-\d{2}-\d{2})?"
+    exch = r"https?://xbrl.sec.gov/exch/\d{4}(?:-\d{2}-\d{2})?"
     allowed = {}
     seen = set()
     for ctx in nodes:
@@ -215,19 +231,39 @@ def _issuer_cover_contexts(html, cik):
                 or len(entity) != 1 + len(segments) or len(segments) > 1):
             continue
         if not segments:
-            allowed[key] = ("issuer", True, None)
+            allowed[key] = ("issuer", True, None, None)
             continue
         segment = segments[0]
-        if len(segment) != 1 or segment[0].tag != dim + "explicitMember" or len(segment[0]):
+        if len(segment) not in (1, 2) or any(
+                item.tag != dim + "explicitMember" or len(item) for item in segment):
             continue
-        axis_uri, axis = qname(segment[0].get("dimension"))
-        member_uri, member = qname(segment[0].text)
+        listing_exchange = None
+        stock_member = segment[0]
+        if len(segment) == 2:
+            # Multi-listing selection is only authorized by an exact requested
+            # exchange. Other callers retain the original single-axis path.
+            if expected_exchange not in _LISTING_EXCHANGE_MEMBERS.values():
+                continue
+            exchange_axes = [item for item in segment
+                if qname(item.get("dimension"))[1] == "EntityListingsExchangeAxis"
+                and re.fullmatch(dei, qname(item.get("dimension"))[0])]
+            if len(exchange_axes) != 1:
+                continue
+            exchange_axis = exchange_axes[0]
+            listing_uri, listing_member = qname(exchange_axis.text)
+            listing_exchange = (_LISTING_EXCHANGE_MEMBERS.get(listing_member)
+                                if re.fullmatch(exch, listing_uri) else None)
+            if listing_exchange != expected_exchange:
+                continue
+            stock_member = next(item for item in segment if item is not exchange_axis)
+        axis_uri, axis = qname(stock_member.get("dimension"))
+        member_uri, member = qname(stock_member.text)
         common = bool(re.fullmatch(gaap, member_uri) and re.fullmatch(
             r"Common(?:Stock|Class[A-Z0-9]+)Member", member))
         if (not re.fullmatch(gaap, axis_uri) or not member_uri or
                 (axis != "StatementClassOfStockAxis" and not (axis == "StatementEquityComponentsAxis" and common))):
             continue
-        allowed[key] = ("stock_class", common, (member_uri, member))
+        allowed[key] = ("stock_class", common, (member_uri, member), listing_exchange)
     facts = {}
     for tag in root.iter(inline + "nonNumeric"):
         key = tag.get("contextRef")
@@ -239,9 +275,10 @@ def _issuer_cover_contexts(html, cik):
                                                      "EntityIncorporationStateCountryCode", "DocumentType"}:
                 raise ValueError("official_cover_continued_identity_unqualified")
             continue
-        context_kind, common, stock_class = allowed[key]
+        context_kind, common, stock_class, listing_exchange = allowed[key]
         row = facts.setdefault(key, {"_context_kind": context_kind, "_direct_common_context": common,
-                                     "_stock_class_context": stock_class})
+                                     "_stock_class_context": stock_class,
+                                     "_listing_exchange_context": listing_exchange})
         # Plain DEI security titles can be split inside a word by XHTML
         # presentation markup. XML already supplies the decoded characters
         # (including text and tails); a tag boundary is not a space. Limit the
@@ -256,6 +293,11 @@ def _issuer_cover_contexts(html, cik):
                                for child in tag.iter()))
         value = (" ".join("".join(tag.itertext()).split()) if plain_title
                  else _clean_text(" ".join(tag.itertext())))
+        if listing_exchange and field == "SecurityExchangeName":
+            if _LISTING_EXCHANGE_NAMES.get(" ".join(value.casefold().split())) != listing_exchange:
+                row["_conflicting_listing"] = "true"
+        if listing_exchange and field == "TradingSymbol":
+            row.setdefault("_listing_symbols", set()).add(value.upper())
         _remember_cover_fact(row, field, value)
     if not any(r.get("_context_kind") == "issuer" and r.get("EntityCentralIndexKey") == cik
                and r.get("EntityRegistrantName") for r in facts.values()):
@@ -342,17 +384,20 @@ def parse_sec_cover_page_identity(
     filing_date: str,
     cik: str | None = None,
     source_form: str | None = None,
+    expected_exchange: str | None = None,
 ) -> OfficialSecurityIdentityEvidence:
     return _parse_sec_cover_page_identity(html, ticker=ticker, source_url=source_url,
-        filing_accession=filing_accession, filing_date=filing_date, cik=cik, source_form=source_form)
+        filing_accession=filing_accession, filing_date=filing_date, cik=cik, source_form=source_form,
+        expected_exchange=expected_exchange)
 
 
 def _parse_sec_cover_page_identity(
     html: str, *, ticker: str, source_url: str, filing_accession: str,
     filing_date: str, cik: str | None, source_form: str | None,
-    annual_ads_footnote: bool = False,
+    annual_ads_footnote: bool = False, expected_exchange: str | None = None,
 ) -> OfficialSecurityIdentityEvidence:
-    contexts = _issuer_cover_contexts(html, cik) if source_form is not None and cik else None
+    contexts = (_issuer_cover_contexts(html, cik, expected_exchange)
+                if source_form is not None and cik else None)
     structured = contexts is not None
     if contexts is None:
         contexts = _inline_xbrl_facts(html)
@@ -368,6 +413,10 @@ def _parse_sec_cover_page_identity(
         if len(fact_values("EntityRegistrantName")) != 1 or "!conflicting_cover_fact" in fact_values("EntityRegistrantName"):
             raise ValueError("official_cover_issuer_not_unique")
         date.fromisoformat(filing_date)
+    if structured and any(row.get("_listing_exchange_context")
+            and ticker.upper() in row.get("_listing_symbols", ())
+            and row.get("_conflicting_listing") for row in contexts.values()):
+        raise ValueError("official_cover_listing_exchange_or_fact_conflict")
     matches = [
         fields
         for fields in contexts.values()
@@ -378,6 +427,7 @@ def _parse_sec_cover_page_identity(
     # Record this before identical listing tuples are deduplicated; a clean
     # duplicate context must not erase another context's contradictory facts.
     conflicting_listing = any(fields.get("_conflicting_listing") for fields in matches)
+    compound_matches = [fields for fields in matches if fields.get("_listing_exchange_context")]
     unique_matches = {
         (
             fields["Security12bTitle"],
@@ -439,6 +489,19 @@ def _parse_sec_cover_page_identity(
                 and security_type in {"common_stock", "ordinary_shares"}
                 and (not unique_matches or conflicting_listing)):
             raise ValueError("official_direct_listing_context_unproven")
+    if compound_matches:
+        # Widen only the direct common-stock listing route. Company debt,
+        # preferred shares, and depositary/foreign-ordinary wrappers retain
+        # their existing independently qualified routes.
+        for row in compound_matches:
+            member = row["_stock_class_context"][1]
+            member_class = re.fullmatch(r"CommonClass([A-Z0-9]+)Member", member)
+            expected_class = f"Class {member_class[1]}" if member_class else None
+            if (security_type != "common_stock" or not row.get("_direct_common_context")
+                    or not (is_direct_common_stock_title(row["Security12bTitle"])
+                            or is_direct_common_shares_title(row["Security12bTitle"]))
+                    or share_class != expected_class):
+                raise ValueError("official_cover_compound_stock_class_unqualified")
     issuer_name = next(
         (
             item.get("EntityRegistrantName", "")
@@ -455,7 +518,8 @@ def _parse_sec_cover_page_identity(
         security_title=title,
         security_type=security_type,
         issuer_type=issuer_type,
-        exchange=_exchange_code(fields["SecurityExchangeName"]),
+        exchange=(compound_matches[0]["_listing_exchange_context"] if compound_matches
+                  else _exchange_code(fields["SecurityExchangeName"])),
         source_url=source_url,
         source_form=source_form or "SEC cover page",
         filing_accession=filing_accession,

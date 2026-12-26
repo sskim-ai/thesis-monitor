@@ -99,7 +99,8 @@ def official_identity(scope, profile):
                     ZoneInfo('America/New_York')).date()):
             raise ValueError('exact_research_original_sec_cover_scope')
         row = parse_sec_cover_page_identity(raw.decode(), ticker=scope.ticker, source_url=url,
-            filing_accession=accession, filing_date=filing['filingDate'], cik=cik, source_form=filing['form'])
+            filing_accession=accession, filing_date=filing['filingDate'], cik=cik, source_form=filing['form'],
+            expected_exchange=scope.exchange)
         if (str(row.cik).zfill(10), row.exchange, row.security_type, row.share_class) != (
                 cik, security.exchange, security.security_type, security.share_class):
             raise ValueError('exact_research_original_sec_cover_mismatch')
@@ -338,7 +339,8 @@ def _us_discovery(scope, route, user_agent):
 
     def parse(raw, captured):
         cover = parse_sec_cover_page_identity(raw.decode(), ticker=scope.ticker, source_url=url,
-            filing_accession=accession, filing_date=file_date, cik=cik, source_form=form)
+            filing_accession=accession, filing_date=file_date, cik=cik, source_form=form,
+            expected_exchange=scope.exchange)
         if (str(cover.cik).zfill(10), cover.exchange) != (cik, scope.exchange):
             raise ValueError('exact_research_sec_official_security_scope_mismatch')
         return SecurityMaster(ticker=scope.ticker, exchange=cover.exchange, country='US', cik=cik,
@@ -473,6 +475,7 @@ async def discover_identity(scope, policy, *, approval, directory, settings, inn
     try:
         security = parse(raw, captured)
     except (KeyError, TypeError, ValueError) as error:
+        _record_source_validation_failure(directory, error)
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_OFFICIAL_IDENTITY_UNQUALIFIED', attempts) from error
     official = dict(provider='opendart' if scope.market == 'kr' else 'sec_official_identity',
         received_at=captured.isoformat(), identity_sha256=digest(security.model_dump(mode='json')),
@@ -639,6 +642,7 @@ async def prepare_exact_research(*, transport, policy, directory, settings, coll
             security, official = await discover_identity(scope, source_policy, approval=approval,
                 directory=directory, settings=settings)
         except (KeyError, TypeError, ValueError, OSError) as error:
+            _record_source_validation_failure(directory, error)
             raise ExactResearchSourceRefusal('EXACT_RESEARCH_OFFICIAL_IDENTITY_UNQUALIFIED') from error
         now = datetime.now(timezone.utc)
         if now < scope.analysis_as_of:
