@@ -392,7 +392,24 @@ def main(argv):
         _admission_binding(template)
         durable_json(Path(argv[3]), template, exclusive=True)
         return
-    receipt = start(command, path, pin)
+    try:
+        receipt = start(command, path, pin)
+    except Exception as exc:
+        # Keep the existing exit and retry semantics. A wrapper can fail before
+        # any scheduled analysis directory exists. Never log argv or raw errors.
+        try:
+            from datetime import datetime, timezone
+            reason = str(exc) if isinstance(exc, (ValueError, lane.GlobalLaneStop)) else ''
+            code = reason if re.fullmatch(r'(?:epoch|kiwoom_startup|global_lane)_[a-z_]{1,80}', reason) else 'startup_error'
+            record = dict(event='KIWOOM_STARTUP_DENIED', at=datetime.now(timezone.utc).isoformat(),
+                          pid=os.getpid(), role=command if command in ('owner', 'check') else 'invalid',
+                          code=code)
+            if code == 'epoch_startup_lane_not_clean' and hasattr(exc, 'lane_flags'):
+                record['lane_flags'] = exc.lane_flags
+            print(json.dumps(record, sort_keys=True), file=sys.stderr, flush=True)
+        except Exception:
+            pass  # An unavailable diagnostic sink cannot authorize a launch.
+        raise
     print(json.dumps(dict(status=receipt["status"], HTTP=0)), flush=True)
     if argv[3:]:
         if argv[3] != "--" or not Path(argv[4]).is_absolute():

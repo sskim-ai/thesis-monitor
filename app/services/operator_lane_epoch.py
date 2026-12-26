@@ -401,7 +401,16 @@ def _startup_epoch_observation(root):
                 or state.get("generation") != activation["generation"]
                 or state.get("boot_identity") != activation["boot_identity"]
                 or state.get("halted") is not False or state.get("in_flight") is not False):
-            raise ValueError("epoch_startup_lane_not_clean")
+            error = ValueError("epoch_startup_lane_not_clean")
+            # Capture only flags from this observation while the original flock
+            # is held. Do not read the state again after another owner can enter.
+            error.lane_flags = dict(
+                protocol_mismatch=state.get("protocol") != protocol.PROTOCOL,
+                generation_mismatch=state.get("generation") != activation["generation"],
+                boot_binding_mismatch=state.get("boot_identity") != activation["boot_identity"],
+                halted=state.get("halted") if type(state.get("halted")) is bool else None,
+                in_flight=state.get("in_flight") if type(state.get("in_flight")) is bool else None)
+            raise error
         _check_startup_journal(root, operation_id, activation, state, identity)
         current = activation["boot_identity"] == boot
         if current:
