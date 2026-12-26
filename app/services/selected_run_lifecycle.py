@@ -89,6 +89,10 @@ def _quality_prefix_accounting(state, identity, market, stage):
     if (len(completed) != len(set(completed))
             or set(completed) != required - omitted - semantic - malformed - skipped):
         raise ValueError('quality_comparison_stage_prefix_incomplete')
+    cap = identity.get('quality_first_attempt_cap')
+    if cap is not None and (state['model_total'] != cap or len(completed) != cap
+            or recovery or omitted or semantic or malformed or skipped):
+        raise ValueError('quality_comparison_bounded_prefix_not_fully_accepted')
     return dict(through_stage=stage, required_slots=sorted(required), accepted_slots=sorted(completed),
         timeout_slots=sorted(omitted), semantic_slots=sorted(semantic), format_slots=sorted(malformed),
         dependency_skipped_slots=sorted(skipped), partition_slots=sorted(state['subject_partitions']),
@@ -103,7 +107,7 @@ class SelectedRunLedger:
                  timeout_retry_market='us', plan_http_market=None, core_timeout_retry_mode=None,
                  exact_research_owner=None, retained_origin=None, quality_origin=None,
                  quality_selected_subjects=None, quality_through_stage=None, analysis_topology=LEGACY,
-                 execution_profile=None, quality_resume=None):
+                 execution_profile=None, quality_resume=None, quality_first_attempt_cap=None):
         model_stages(analysis_topology)
         decision = registration._approval(approval)
         from app.services.unified_stock_acquisition import UNIVERSE
@@ -173,6 +177,12 @@ class SelectedRunLedger:
             raise ValueError('quality_comparison_origin_required_for_subject_subset')
         elif quality_through_stage is not None:
             raise ValueError('quality_comparison_origin_required_for_stage_prefix')
+        if quality_first_attempt_cap is not None:
+            if (not self.identity.get('quality_source') or quality_through_stage is None
+                    or quality_resume is not None or type(quality_first_attempt_cap) is not int
+                    or not 0 < quality_first_attempt_cap <= max_models):
+                raise ValueError('quality_comparison_bounded_stage_required')
+            self.identity['quality_first_attempt_cap'] = quality_first_attempt_cap
         if quality_resume is not None:
             from app.services.quality_comparison_resume import ResumeOrigin, prefix_stages
             if (type(quality_resume) is not ResumeOrigin or not self.identity.get('quality_source')
@@ -394,6 +404,11 @@ class SelectedRunLedger:
             order = model_stages(self.identity.get('analysis_topology', LEGACY))
             if v.get('stage') not in order[:order.index(through) + 1]:
                 raise ValueError('quality_comparison_later_stage_call_not_authorized')
+            cap = self.identity.get('quality_first_attempt_cap')
+            if cap is not None and (s['model_total'] >= cap
+                    or (v.get('attempt') or {}).get('ordinal') != 1
+                    or v.get('slot') not in s['models'].get(v.get('market'), {}).get('slot_ids', ())):
+                raise ValueError('quality_comparison_first_attempt_cap_or_retry_forbidden')
         if through is not None and event in ('RENDER', 'RENDER_MARKET'):
             raise ValueError('quality_comparison_stage_prefix_is_not_render_completion')
         if self.identity.get('retained_source') and (
@@ -670,6 +685,12 @@ class SelectedRunLedger:
                         or v['slots'] != retry['base_slots'] or not all_stage_retry(retry) and self.identity['max_models'] > maximum
                         or v['slot_stages'] != retry['slot_stages'] or set(v['slot_ids']) != set(retry['slot_stages'])):
                     raise ValueError('selected_model_per_ticker_plan_scope')
+            cap = self.identity.get('quality_first_attempt_cap')
+            if cap is not None:
+                order = model_stages(self.identity.get('analysis_topology', LEGACY))
+                prefix = order[:order.index(self.identity['quality_through_stage']) + 1]
+                if sum(stage in prefix for stage in v.get('slot_stages', {}).values()) != cap:
+                    raise ValueError('quality_comparison_first_attempt_count_mismatch')
             s['models'][m] = v
             if (sum(r['slots'] for r in s['models'].values()) + self.identity.get('onboarding', {}).get('max_models', 0)
                     + (0 if self.identity.get('b2_retry_policy') else self.identity.get('timeout_retry_cap', 0))

@@ -66,7 +66,7 @@ def _origin(tmp_path, source, *, security_ids=None, cutoff='2026-12-09T00:00:00+
 
 
 def _accounting(tmp_path, *, market='us', subjects=('AAA',), through=None,
-                original_subjects=None, selected=None, execution='QUALITY_EXECUTION'):
+                original_subjects=None, selected=None, execution='QUALITY_EXECUTION', first_attempt_cap=None):
     original_subjects = subjects if original_subjects is None else original_subjects
     source = dict(stocks=dict.fromkeys(original_subjects), prepared={}, markets={market:{}},
         source_generation_id='ORIGINAL_SOURCE')
@@ -84,7 +84,7 @@ def _accounting(tmp_path, *, market='us', subjects=('AAA',), through=None,
         runtime_cap={'endpoints':{'synthetic-accounting-only':[]}}, wallclock_seconds_max=3600,
         timeout_retry_market=market, b2_retry_policy=ALL_MODEL_STAGE_TWO_RETRY_V2,
         core_timeout_retry_mode=CORE_SINGLETON_RETRY_V2, quality_origin=origin,
-        quality_selected_subjects=selected, quality_through_stage=through)
+        quality_selected_subjects=selected, quality_through_stage=through, quality_first_attempt_cap=first_attempt_cap)
     selection = {key:deepcopy(ledger.identity['quality_source'][key]) for key in (
         'original_subjects', 'selected_subjects', 'excluded_subjects', 'selection_explicit')}
     selection.update(original_source_sha256=digest(source), source_projection_sha256=digest('projection'))

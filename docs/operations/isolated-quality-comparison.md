@@ -19,6 +19,27 @@ VALIDATE, RENDER or DELIVER. There is no automatic resume of an interrupted or
 finished trial. Use the saved outputs to decide whether another trial is useful.
 The code does not offer a B2-only mode that rewrites old CORE/A/B lineage.
 
+On a current integrated schedule the default is MARKET → BUSINESS_CORE →
+INVESTMENT_DECISION, with the same model binding, runtime profile and common
+engine as regular analysis. A regular LIVE_REPORT_SEND configuration is read
+only; trial Settings always set dry-run and disable live delivery. The actual
+regular topology is required for ordinary comparisons; explicitly selected
+experimental model/profile comparisons remain separately identified.
+
+For a bounded preserved-Source comparison, use
+`--mode STAGE --through-stage BUSINESS_CORE --first-attempt-cap 3`
+with the intended three subjects. The common plan must contain exactly three
+first-attempt slots in that prefix (one MARKET, two BUSINESS_CORE for the
+approved cohort). The existing campaign ledger checks the cap and rejects
+retries, singleton recovery and later stages before dispatch. A confirmed
+timeout is recorded and ends that comparison; the common transport enforces
+the bounded QC prompt ceiling of 512 KiB. No partial prefix is a bounded
+success. These restrictions apply only to the explicitly bounded comparison,
+not to scheduled analysis or ordinary research. No model override or resume
+is allowed for a bounded comparison. Use the actual preserved originals,
+review the intended request/schema against the baseline, and retain actual
+wire evidence; the flag does not certify input comparability by itself.
+
 ## Preserved input and new execution identity
 
 The original collection generation, assessment date, completed session, cutoff,
@@ -93,9 +114,9 @@ boundary minus the existing 30-second cleanup margin. Admission requires an
 initial model/cleanup/finalization window, not the maximum duration of every
 possible retry. Every invocation remains bounded by the common campaign timer.
 
-The official model policy remains `SOL_61_HIGH_EXECUTION_V2`,
-`gpt-6.1-sol/high`, 300 seconds, at most two confirmed-timeout retries and zero
-CLI internal retries. Model pacing uses the **existing host-wide**
+The default model policy is the installed regular execution profile and
+its existing binding. Ordinary trials preserve that profile’s runtime policy;
+a bounded comparison uses no timeout retries. CLI internal retries remain zero. Model pacing uses the **existing host-wide**
 `private-model-runtime/model-call-pacing` even though new artifacts live under
 the separate test directory. An isolated output parent must not create its own
 independent pacing history.

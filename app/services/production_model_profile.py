@@ -362,6 +362,11 @@ class SolHighCallBudget(FourPanelSolHighCallBudgetV1):
         except Exception:
             self.stop()
             raise
+        if self.run_ledger.identity.get('quality_first_attempt_cap') is not None:
+            # The real timeout receipt is already recorded; do not enter the
+            # regular retry or singleton recovery path for a bounded comparison.
+            self.stop()
+            raise ValueError('quality_comparison_confirmed_timeout_no_retry')
         if self.split_core and is_business(self.bound[slot_id]['stage']):
             # The recovered subject consumes its own single physical invocation.
             # Exhaustion and the parent completion record are closed together afterwards.

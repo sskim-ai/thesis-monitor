@@ -36,9 +36,11 @@ def parser():
                          help='Existing operator readback of the installed wrapper queue binding')
     prepare.add_argument('--mode',choices=('FULL','STAGE'),default='FULL')
     prepare.add_argument('--analysis-topology', choices=('CANONICAL_PRODUCTION','INTEGRATED_ANALYSIS_V1'),
-                         default='CANONICAL_PRODUCTION')
+                         help='Omit to use the installed regular analysis topology')
     prepare.add_argument('--through-stage',choices=(*run.MODEL_STAGES,'BUSINESS_CORE','INVESTMENT_DECISION'))
     prepare.add_argument('--subjects',nargs='+',dest='selected_subjects')
+    prepare.add_argument('--first-attempt-cap',type=int,
+                         help='Exact approved STAGE prefix count, no retries or core recovery')
     prepare.add_argument('--resume-from', help='Original failed, locally closed integrated QC run root; new ID required')
     prepare.add_argument('--restart-stage', choices=('BUSINESS_CORE','INVESTMENT_DECISION'))
     prepare.add_argument('--execution-profile', choices=('SOL_62_HIGH_EXECUTION_V1',),
