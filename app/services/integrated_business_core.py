@@ -225,6 +225,8 @@ def build_request_parts(session, spec):
         context['classification_input'] = classification_input(session, ticker,
             include_reported_per_share=context.get('economic_context', {}).get(
                 'reported_per_share_context_version') == pre.REPORTED_PER_SHARE_CONTEXT)
+        from app.services.model_input_projection import FILING_OVERLAY_MARKER, FILING_OVERLAY_VERSION
+        context[FILING_OVERLAY_MARKER] = FILING_OVERLAY_VERSION
         contexts[ticker] = regular[ticker] = context
         classifications[ticker] = classification_row_schema(context['classification_input'])
         from app.services.integrated_investment_decision import prepare_business_valuation

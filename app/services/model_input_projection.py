@@ -185,6 +185,93 @@ def _valuation_subject_repeats(row, removed):
                 _remove(record, ('subject',), location, removed, 'EXACT_COPY_OF_VALUATION_CATALOG_SUBJECT')
 
 
+# Opt in only at the fresh shared BUSINESS_CORE builder. Retained subject
+# contexts without this marker must replay the original wire byte-for-byte.
+FILING_OVERLAY_MARKER = 'business_core_filing_projection_version'
+FILING_OVERLAY_VERSION = 'SAME_REF_OBSERVATION_OVERLAY_V1'
+_FILING_LINK = 'same_economic_observation_ref'
+_FILING_ADDITIONS = 'classification_observation_additions'
+_FILING_GUIDE = 'filing_context_reference_guide'
+_FILING_GUIDANCE = (
+    'Each filing_context_only row with same_economic_observation_ref refers to the unique '
+    'economic_context.observations row with that ref_id in this same ticker. Its full '
+    'classification observation is that row’s observation plus classification_observation_additions '
+    '(if present). All other filing rows remain inline. Use only the listed classification rows '
+    'and their existing permissions; this representation does not grant new evidence uses.'
+)
+
+
+def _unique_observation_rows(rows):
+    if not isinstance(rows, list) or not rows:
+        return None
+    result = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            return None
+        ref = item.get('ref_id')
+        if not isinstance(ref, str) or not ref or ref in result:
+            return None
+        result[ref] = item
+    return result
+
+
+def _filing_observation_overlay(row, path, removed):
+    if row.get(FILING_OVERLAY_MARKER) != FILING_OVERLAY_VERSION:
+        return
+    economic = row.get('economic_context')
+    classification = row.get('classification_input')
+    if not isinstance(economic, dict) or not isinstance(classification, dict):
+        return
+    if _FILING_GUIDE in classification:
+        return
+    filing = classification.get('filing_context_only')
+    index = _unique_observation_rows(economic.get('observations'))
+    if index is None or _unique_observation_rows(filing) is None:
+        return
+    # Reserved fields cannot be confused with ordinary source fields.
+    if any(_FILING_LINK in item or _FILING_ADDITIONS in item for item in filing):
+        return
+    projected = deepcopy(filing)
+    changed = []
+    for i, item in enumerate(filing):
+        source = index.get(item['ref_id'])
+        if source is None or any(not isinstance(source.get(key), str) or not source[key]
+                                 or not isinstance(item.get(key), str)
+                                 or encoded(source[key]) != encoded(item[key])
+                                 for key in ('kind', 'as_of')):
+            continue
+        base = source.get('observation')
+        complete = item.get('observation')
+        if not isinstance(base, dict) or not base or not isinstance(complete, dict):
+            continue
+        # Compare canonical bytes, not Python equality (e.g. True == 1).
+        if any(key not in complete or encoded(value) != encoded(complete[key])
+               for key, value in base.items()):
+            continue
+        additions = {key: value for key, value in complete.items() if key not in base}
+        replacement = projected[i]
+        del replacement['observation']
+        replacement[_FILING_LINK] = item['ref_id']
+        if additions:
+            replacement[_FILING_ADDITIONS] = additions
+        if len(encoded(replacement)) >= len(encoded(item)):
+            projected[i] = item
+            continue
+        changed.append(i)
+    if not changed:
+        return
+    candidate = dict(classification, filing_context_only=projected)
+    candidate[_FILING_GUIDE] = _FILING_GUIDANCE
+    if len(encoded(candidate)) >= len(encoded(classification)):
+        return
+    row['classification_input'] = candidate
+    for i in changed:
+        location = _pointer(_pointer(_pointer(path, 'classification_input'),
+                                     'filing_context_only'), i)
+        removed[_pointer(location, 'observation')] = (
+            'EXACT_SAME_SUBJECT_ECONOMIC_OBSERVATION_WITH_CLASSIFICATION_ADDITIONS')
+
+
 def _reference_ids(root):
     refs = set()
     def walk(node, role=''):
@@ -230,8 +317,9 @@ def project_context(stage, context):
                 _core_row(row, path, removed)
             elif stage == 'BUSINESS_CORE':
                 _core_row(row, path, removed, combined=True)
-                # Keep all non-authority analytical content byte-for-byte,
-                # including classification, filing observations and assumptions.
+                # Fresh requests may represent exact shared observations once;
+                # all other non-authority analytical content stays unchanged.
+                _filing_observation_overlay(row, path, removed)
                 authority = row.get('authority')
                 if isinstance(authority, dict):
                     _remove_audit_hashes(authority, _pointer(path, 'authority'), removed)
