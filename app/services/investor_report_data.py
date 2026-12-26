@@ -463,7 +463,10 @@ def _stock_prices(row):
 
 
 def _stock_limitations(row, prices):
+    from app.services.price_coverage_display import denied_bar_note
     limits = []
+    if note := denied_bar_note(prices):
+        limits.append(note)
     if row.get('status') not in (None, 'COMPLETE'):
         limits.append('제한 분석 · ' + str(row.get('status')))
     if row.get('financial_limitation'):

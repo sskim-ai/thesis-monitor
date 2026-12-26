@@ -17,15 +17,48 @@ _NATIVE_QUALITY_FIELDS = (
 )
 
 
+_PRICE_ISSUES = {
+    'HIGH_LT_CLOSE': '종가가 고가보다 높음', 'LOW_GT_CLOSE': '종가가 저가보다 낮음',
+    'HIGH_LT_OPEN': '시가가 고가보다 높음', 'LOW_GT_OPEN': '시가가 저가보다 낮음',
+    'LOW_GT_HIGH': '저가가 고가보다 높음', 'NONPOSITIVE_PRICE': '0 이하 가격',
+    'NONFINITE_VALUE': '유효하지 않은 수치', 'MISSING_OHLC_FIELD': '가격 필드 누락',
+}
+
+
+def denied_bar_note(prices):
+    owner = prices.get('chart_reference') or {}
+    if (prices.get('current') is not None or prices.get('rr') is not None
+            or _chart_reference_state(owner) != 'DENIED_TARGET_ROW_INTEGRITY'):
+        return None
+    codes = owner.get('integrity_violations')
+    reason = next((_PRICE_ISSUES[c] for c in codes if isinstance(c, str) and c in _PRICE_ISSUES),
+                  None) if isinstance(codes, list) else None
+    return '완료 일봉 검증 실패' + (' (' + reason + ')' if reason else '') + ' · 현재가격·RR 미산출'
+
+
 def chart_reference_projection(source, *, include_kr=False):
     stocks = (source.get('packet') or {}).get('stocks') or []
     if len(stocks) != 1:
         return None
     owner = stocks[0].get('technical_chart_state') or {}
     if owner.get('contract') == 'chart-target-availability-v1':
-        return deepcopy({key: owner[key] for key in (
+        reference = {key: owner[key] for key in (
             'contract', 'state', 'target_session', 'reason', 'receipt_sha256',
-        ) if key in owner})
+        ) if key in owner}
+        integrity = owner.get('integrity')
+        if (owner.get('state') == 'DENIED_TARGET_ROW_INTEGRITY' and owner.get('target_session')
+                and source.get('ticker') and source['ticker'] == stocks[0].get('ticker')
+                and isinstance(integrity, dict) and integrity.get('contract') == 'ohlcv-provider-integrity-v1'
+                and integrity.get('valid') is False and integrity.get('bar_count') == 1
+                and isinstance(integrity.get('issues'), list)):
+            # Pass through only the existing inspection codes. Never copy the invalid prices.
+            codes = sorted({issue['violation'] for issue in integrity['issues']
+                if isinstance(issue, dict) and issue.get('bar_date') == owner['target_session']
+                and issue.get('timeframe') == 'daily' and isinstance(issue.get('violation'), str)
+                and issue['violation'] in _PRICE_ISSUES})
+            if codes:
+                reference['integrity_violations'] = codes
+        return deepcopy(reference)
     if not include_kr or source.get('market') != 'kr':
         return None
     price_owner = source.get('completed_session_current_price') or {}

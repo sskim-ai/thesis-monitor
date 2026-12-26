@@ -518,6 +518,15 @@ def render_telegram_brief(document):
         lines.append('위 판단은 기준 정규 분석 재사용 · 실제 장전 적용은 아래 확인 조건 참조')
     blocks.append('\n'.join(lines))
     blocks.append(_opening_actions(document) if preopen else _decision_changes(document))
+    if not preopen:
+        from app.services.price_coverage_display import denied_bar_note
+        denied = defaultdict(list)
+        for stock in stocks:
+            if note := denied_bar_note(stock.get('prices') or {}):
+                denied[note].append(stock)
+        for note, rows in denied.items():
+            more = f' 외 {len(rows)-3}종목' if len(rows) > 3 else ''
+            blocks.append(_names(rows[:3]) + more + ' · ' + note)
     incomplete=[s for s in stocks if s.get('status') not in (None,'COMPLETE')]
     for stock in incomplete:
         reason = next((t for t in stock.get('limitations', ()) if t.startswith('재무자료 최신성 제한')), None)
