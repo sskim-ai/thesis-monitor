@@ -528,6 +528,9 @@ class OfficialProductionModelTransport:
             raise ValueError("production_model_input_secret_detected")
         if self.execution_profile:
             prompt_limit = sol_prompt_limit_bytes(frozen_market)
+            ledger = getattr(self.call_budget, 'run_ledger', None)
+            if getattr(ledger, 'identity', {}).get('quality_first_attempt_cap') is not None:
+                prompt_limit = min(prompt_limit, 512 * 1024)
             if len(prompt) > prompt_limit:
                 raise ModelPromptSizeExceeded(prompt=prompt, schema=schema, limit=prompt_limit,
                     market=self.cycle[0], stage=stage, slot_scope=slot_scope)

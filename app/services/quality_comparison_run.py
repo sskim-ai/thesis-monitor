@@ -259,21 +259,58 @@ finally:
     return observed
 
 
-def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, configuration_path, regular_configuration, output_root,
+def _regular_qc_topology(config, requested=None, *, experimental=False):
+    """Use the installed regular topology, not the historical CLI default."""
+    from app.jobs.unified_market_snapshot import _local_analysis_topology
+    from app.services.analysis_topology import model_stages
+    current = _local_analysis_topology(config)
+    chosen = current if requested is None else requested
+    model_stages(chosen)
+    _require(chosen == current or experimental, 'regular_analysis_topology_mismatch')
+    return chosen
+
+
+def _validate_first_attempt_scope(cfg):
+    value = cfg.get('first_attempt_cap')
+    if value is not None:
+        _require(type(value) is int and value > 0 and cfg['mode'] == 'STAGE'
+                 and cfg['through_stage'] is not None and not cfg.get('quality_resume')
+                 and not cfg.get('execution_override'), 'bounded_regular_stage_only')
+    return value
+
+
+def _first_attempt_prefix(cfg, plan):
+    from app.services.analysis_topology import model_stages
+    cap = _validate_first_attempt_scope(cfg)
+    if cap is None:
+        return None
+    order = model_stages(plan.topology)
+    prefix = order[:order.index(cfg['through_stage']) + 1]
+    stages = [slot.stage for slot in plan.slots if slot.stage in prefix]
+    _require(len(stages) == cap, 'approved_first_attempt_count_mismatch')
+    return stages
+
+
+def prepare_live(*, analysis_topology=None, manifest_path, configuration_path, regular_configuration, output_root,
                  test_id, not_before, deadline, mode='FULL', through_stage=None, selected_subjects=None,
                  mcp_source, mcp_python, policy, consumer_pid, job_root, base_catalog,
                  consumer_wrapper_observation=None, execution_profile=None,
-                 model_binding=None, model_binding_sha256=None, resume_from=None, restart_stage=None):
+                 model_binding=None, model_binding_sha256=None, resume_from=None, restart_stage=None, first_attempt_cap=None):
     """Prepare a concrete opt-in local plan. This never executes a model."""
     from app.jobs.unified_market_snapshot import read_local_configuration
     from app.services.analysis_topology import model_stages, INTEGRATED
-    stages = model_stages(analysis_topology)
     manifest_path = _path(manifest_path)
     manifest = _json(manifest_path)
     _require(manifest.get('contract') == CONTRACT and manifest.get('model_dispatch_authority') is False,
              'verified_inspection_required')
     market = manifest['origin']['market']
     config = read_local_configuration(regular_configuration, market)
+    analysis_topology = _regular_qc_topology(config, analysis_topology,
+        experimental=execution_profile is not None and first_attempt_cap is None)
+    stages = model_stages(analysis_topology)
+    _validate_first_attempt_scope(dict(first_attempt_cap=first_attempt_cap, mode=mode,
+        through_stage=through_stage, quality_resume=resume_from is not None or restart_stage is not None,
+        execution_override=any(v is not None for v in (execution_profile, model_binding, model_binding_sha256))))
     override = None
     if any(v is not None for v in (execution_profile, model_binding, model_binding_sha256)):
         from app.services.analysis_execution_policy import runtime_policy_for_profile
@@ -320,10 +357,13 @@ def prepare_live(*, analysis_topology='CANONICAL_PRODUCTION', manifest_path, con
         document['execution_override'] = override
     if resume is not None:
         document['quality_resume'] = resume
+    if first_attempt_cap is not None:
+        document['first_attempt_cap'] = first_attempt_cap
     durable_json(path, document, exclusive=True)
     return dict(status='PREPARED_NOT_EXECUTED', configuration=str(path),
         configuration_sha256=_pin(path), mode=mode, through_stage=through_stage,
         candidate=candidate, model_calls=0, financial_calls=0, NO_SEND=True,
+        analysis_topology=analysis_topology, first_attempt_cap=first_attempt_cap,
         **({'resume_from':resume['parent_run_id'], 'restart_stage':resume['restart_stage'],
             'retained_first_attempts':resume['retained_count'], 'new_first_attempts':resume['new_first_attempts']} if resume else {}))
 
@@ -341,6 +381,9 @@ def _read_live(configuration, expected_configuration_sha256):
         keys.add('analysis_topology')
     if 'execution_override' in cfg:
         keys.add('execution_override')
+    if 'first_attempt_cap' in cfg:
+        keys.add('first_attempt_cap')
+        _require(cfg['first_attempt_cap'] is not None, 'bounded_regular_stage_only')
     if 'quality_resume' in cfg:
         keys.add('quality_resume')
         _require(cfg['mode']=='FULL' and cfg.get('analysis_topology')==INTEGRATED, 'resume_full_integrated_only')
@@ -356,7 +399,14 @@ def _read_live(configuration, expected_configuration_sha256):
     _require(_git_identity() == cfg['candidate'], 'candidate_code_pin_changed')
     manifest = _json(cfg['manifest'])
     config = read_local_configuration(cfg['regular_configuration'], manifest['origin']['market'])
-    _require(config.enabled and config.mode == 'LIVE_NO_SEND' and config.all_stage_timeout_retry
+    _validate_first_attempt_scope(cfg)
+    _regular_qc_topology(config, cfg.get('analysis_topology', 'CANONICAL_PRODUCTION'),
+        experimental=bool(cfg.get('execution_override')) and cfg.get('first_attempt_cap') is None)
+    # This is read-only provenance. The isolated adapter still never receives a
+    # delivery port; its Settings force dry-run and disable live delivery.
+    regular_mode = (config.mode == 'LIVE_NO_SEND' or (config.mode == 'LIVE_REPORT_SEND'
+                    and config.analysis_topology == INTEGRATED and config.one_shot is None))
+    _require(config.enabled and regular_mode and config.all_stage_timeout_retry
              and config.model_execution_policy == 'ALL_MODEL_STAGE_TWO_RETRY_V2'
              and config.core_timeout_retry_mode == 'SPLIT_SINGLETON_V2', 'current_local_model_policy_required')
     _execution_choice(cfg, config)
@@ -442,6 +492,7 @@ def _prepared_source(cfg, config, origin, deadline, configuration_sha256):
                 execution_generation=execution,selected_subjects=cfg['selected_subjects'],enabled=True)
             plan = compile_model_plan(cohort,topology=cfg.get('analysis_topology','CANONICAL_PRODUCTION'),batch_local_dependencies=True,
                 core_timeout_retry_mode=config.core_timeout_retry_mode,execution_profile=profile.contract)
+            _first_attempt_prefix(cfg, plan)
             yield source, owner, cohort, plan, approval
     finally:
         if owner is not None:
@@ -459,6 +510,9 @@ def _source_preflight(cfg, config, origin, deadline, configuration_sha256):
             source_generation=cohort.source_generation, execution_generation=cohort.run_id,
             model_plan_sha256=plan.sha256, first_attempt_slots=len(plan.slots),
             old_authority_reused=False, model_calls=0, financial_calls=0)
+        if cfg.get('first_attempt_cap') is not None:
+            result.update(first_attempt_cap=cfg['first_attempt_cap'], first_attempt_stages=_first_attempt_prefix(cfg, plan),
+                          analysis_topology=plan.topology, execution_profile=plan.execution_profile)
     return result
 
 
@@ -614,7 +668,8 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 runtime_cap=dict(endpoints=json.loads(config.endpoint_rules.read()),market_subjects={'us':[],'kr':[]},
                                  stop_on_first_external_failure=True),quality_origin=origin,
                 quality_selected_subjects=cfg['selected_subjects'],quality_through_stage=cfg['through_stage'],
-                analysis_topology=plan.topology, quality_resume=resume, execution_profile=profile)
+                analysis_topology=plan.topology, quality_resume=resume, execution_profile=profile,
+                quality_first_attempt_cap=cfg.get('first_attempt_cap'))
             ledger.admit_quality_source(child)
             ledger.bind_model_plan(child)
             runtime = output/'model-runtime'
@@ -645,6 +700,9 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
                 new_financial_calls=0,operating_database_connections=0,old_model_acceptances_inherited=0,
                 original_model_plan_sha256=row['proof']['original_plan_sha256'],
                 execution_profile=plan.execution_profile,candidate=cfg['candidate'],NO_SEND=True)
+            if cfg.get('first_attempt_cap') is not None:
+                plan_receipt.update(approved_first_attempt_cap=cfg['first_attempt_cap'],
+                    first_attempt_stages=_first_attempt_prefix(cfg, plan), retry_allowed=False)
             if resume is not None:
                 plan_receipt['quality_resume'] = resume.proof
                 plan_receipt['planned_retained_model_acceptances'] = resume.proof['retained_count']
@@ -662,6 +720,8 @@ async def _execute_prepared(cfg, config, origin, binding, spacing_root, deadline
             _require(_git_identity() == cfg['candidate'], 'candidate_code_changed_during_execution')
             state = ledger.state()
             _require(state['http_total'] == state['db_connection_attempts'] == 0, 'model_only_boundary_violated')
+            if cfg.get('first_attempt_cap') is not None and result['status'] == 'QUALITY_STAGE_COMPLETE_NO_SEND':
+                _require(state['model_total'] == cfg['first_attempt_cap'], 'bounded_comparison_incomplete')
     except BaseException as observed_error:
         error = observed_error
         if ledger is not None:
