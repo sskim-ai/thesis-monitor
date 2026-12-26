@@ -204,6 +204,52 @@ class SecCompoundIdentityTests(unittest.TestCase):
             parse(split+title+fact('title','SecurityExchangeName','NYSETX')
                   +fact('title','SecurityExchangeName','NYSE'))
 
+    def test_exact_nyse_display_name_with_article_across_context_shapes(self):
+        # SEC covers may use the complete exchange name including the
+        # definite article. This is a label, not a second venue or alias
+        # inferred from a substring. Keep preferred/debt separate.
+        for dims in ([(GAAP,'us-gaap:CommonStockMember')], [], axes()):
+            h = cover([ctx('common',dims),
+                       ctx('preferred',[(GAAP,'fake:PreferredMember')])],
+                      [row('common',title='Common stock',
+                           exchange='The New York Stock Exchange'),
+                       row('preferred',symbol='TEST PR D',
+                           title='Depositary Shares representing Preferred Stock',
+                           exchange='The New York Stock Exchange')])
+            with self.subTest(dims=dims):
+                result=parse(h)
+                self.assertEqual((result.ticker,result.exchange,result.security_type,result.issuer_type),
+                                 ('TEST','NYSE','common_stock','domestic_us'))
+                with self.assertRaises(ValueError):
+                    parse(h,ticker='TEST PR D')
+
+    def test_nyse_article_with_nonmatching_venue_is_still_refused(self):
+        for dims in ([(GAAP,'us-gaap:CommonStockMember')], [], axes()):
+            for label in ('The New York Stock Exchange Texas',
+                          'The New York Stock Exchange Arca',
+                          'NYSE Arca, Inc.', 'NYSETX'):
+                h = cover([ctx('s',dims)],[row('s',exchange=label)])
+                with self.subTest(dims=dims,label=label),self.assertRaisesRegex(
+                        ValueError,'official_cover_listing_exchange_or_fact_conflict'):
+                    parse(h)
+            h = cover([ctx('s',dims)], [row('s',exchange='The New York Stock Exchange'),
+                                      fact('s','SecurityExchangeName','NASDAQ')])
+            with self.assertRaisesRegex(ValueError,'official_cover_listing_exchange_or_fact_conflict'):
+                parse(h)
+
+    def test_exact_nyse_name_in_legacy_complete_row_and_split_title(self):
+        issuer=''.join(fact('issuer',k,v) for k,v in (
+            ('EntityCentralIndexKey',CIK),('EntityRegistrantName','Example Inc.'),
+            ('EntityIncorporationStateCountryCode','New York'),('DocumentType','10-Q')))
+        self.assertEqual(parse(issuer+row('s',exchange='The New York Stock Exchange')).exchange,'NYSE')
+        split=issuer+fact('symbol','TradingSymbol','TEST')+fact(
+            'symbol','SecurityExchangeName','The New York Stock Exchange')
+        title=fact('title','Security12bTitle','Common stock')
+        self.assertEqual(parse(split+title+fact(
+            'title','SecurityExchangeName','The New York Stock Exchange')).exchange,'NYSE')
+        with self.assertRaises(ValueError):
+            parse(split+title+fact('title','SecurityExchangeName','NYSE Arca, Inc.'))
+
     def test_namespace_host_matches_literal_dots(self):
         h=cover([ctx('s',axes())],[row('s')])
         for domain,lookalike in (('xbrl.sec.gov/exch','xbrlXsecYgov/exch'),

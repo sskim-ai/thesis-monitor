@@ -68,6 +68,10 @@ def prerequisite_scope(assessment, *, evidence_inputs, old_eps, old_fper):
     requirements = REQUIRED if empty else {
         **REQUIRED, "SECURITY_IDENTITY": "REQUEST_AND_RETURNED_CODE_BINDING_ONLY",
         "VALUATION_SOURCE_QUALITY": "OBSERVED_REJECTED_ESTIMATE_FIELD_ELIGIBILITY_ONLY"}
+    if empty and assessment["provider_returned_security_identity_state"] == "RETURNED_CODE_MATCH_ONLY":
+        requirements = {**requirements,
+            "SECURITY_IDENTITY": "REQUEST_AND_RETURNED_CODE_BINDING_ONLY_NO_POSITIVE_SECURITY_SNAPSHOT",
+            "VALUATION_SOURCE_QUALITY": "OBSERVED_IDENTITY_METADATA_ONLY_EMPTY_ESTIMATE_FIELD_ELIGIBILITY_ONLY"}
     rows = []
     for category in CATEGORIES:
         required = category in requirements

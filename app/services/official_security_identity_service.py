@@ -187,6 +187,7 @@ def _remember_cover_fact(row, field, value, expected_exchange=None):
 _LISTING_EXCHANGE_MEMBERS = {"XNYS": "NYSE", "XNAS": "NASDAQ"}
 _LISTING_EXCHANGE_NAMES = {
     "nyse": "NYSE", "xnys": "NYSE", "new york stock exchange": "NYSE",
+    "the new york stock exchange": "NYSE",
     "nasdaq": "NASDAQ", "xnas": "NASDAQ",
     "nasdaq stock market": "NASDAQ", "the nasdaq stock market": "NASDAQ",
     "nasdaq stock market llc": "NASDAQ", "the nasdaq stock market llc": "NASDAQ",

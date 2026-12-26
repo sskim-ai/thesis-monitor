@@ -4,6 +4,7 @@ No new facts, evidence identities, methods, price inputs or direction authority.
 The source owner still decides availability and the response schema is unchanged.
 """
 from collections import defaultdict
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import json
@@ -34,6 +35,9 @@ _METRICS = {
     'ppe_capex_cash_outflow', 'intangible_cash_acquisition', 'assets', 'liabilities',
     'cash_and_cash_equivalents', 'debt_including_current', 'equity',
     'stockholders_equity',
+    # Exact optional SEC context; never synthesize net/total borrowing or cash.
+    'dividends_payable_current', 'long_term_debt_current', 'long_term_debt_noncurrent',
+    'current_assets', 'current_liabilities', 'interest_expense',
 }
 _PERIODS = {
     'single_quarter': 'quarter', 'SINGLE_QUARTER': 'quarter',
@@ -321,6 +325,128 @@ def _following_eps(visible):
                 observed_on=following['estdate'], scope='NOT_INDEPENDENT_ESTIMATE')
 
 
+# Preserve the original ratio groups before adding any optional P2 supplement.
+# The separate liability categories must not be added together or reclassified as
+# interest-bearing debt. These are literal scale comparisons, not valuation.
+_SUPPLEMENTAL_RATIOS = (
+    ('dividends_payable_to_total_liabilities_pct', 'dividends_payable_current', 'liabilities', 'instant'),
+    ('current_long_term_debt_to_assets_pct', 'long_term_debt_current', 'assets', 'instant'),
+    ('noncurrent_long_term_debt_to_assets_pct', 'long_term_debt_noncurrent', 'assets', 'instant'),
+    ('current_assets_to_current_liabilities_pct', 'current_assets', 'current_liabilities', 'instant'),
+    ('reported_interest_expense_to_operating_income_pct', 'interest_expense', 'operating_income', 'quarter'),
+    ('reported_interest_expense_to_operating_income_pct', 'interest_expense', 'operating_income', 'YTD'),
+)
+
+
+def _balance_prior_links(descriptions, records):
+    """Use only the explicit admitted same-filing earlier-balance links.
+
+    The upstream owner has already validated exact original occurrences.
+    Recheck the visible ref/metric/scope and both endpoints before deriving
+    an earlier ratio. Never calendar-match, infer a fiscal-year-end or growth.
+    """
+    originals = defaultdict(list)
+    for description in descriptions:
+        row = description.get('observation')
+        if isinstance(row, dict) and isinstance(row.get('ref_id'), str):
+            originals[row['ref_id']].append(description)
+    links = defaultdict(lambda: defaultdict(set))
+    for description in descriptions:
+        row = description.get('observation')
+        if not isinstance(row, dict):
+            continue
+        obs = row.get('observation')
+        if not isinstance(obs, dict):
+            continue
+        proof = obs.get('reported_balance_comparison')
+        if (row.get('kind') != 'REPORTED_ABSOLUTE_CONTEXT_ONLY' or not isinstance(proof, dict)
+                or proof.get('scope') != 'SAME_FILING_EARLIER_BALANCE_CONTEXT_ONLY'
+                or proof.get('valuation_denominator_eligible') is not False
+                or proof.get('direction_eligible') is not False
+                or not isinstance(proof.get('comparison'), dict)):
+            continue
+        key = proof.get('current_ref')
+        if not isinstance(key, str):
+            continue
+        owners = originals.get(key, [])
+        if len(owners) != 1:
+            continue
+        curr, prev = list(_records(owners)), list(_records([description]))
+        if len(curr) != 1 or len(prev) != 1:
+            continue
+        scope, cm, cv, cr = curr[0]
+        prior, pm, pv, pr = prev[0]
+        comparison = proof['comparison']
+        if (scope[:4] != prior[:4] or scope[2:4] != ('sec_companyfacts_entity_wide', 'instant')
+                or scope[-1] != 'current' or prior[-1] != 'prior' or cm != pm
+                or not prior[5] < scope[5] or scope[5] != comparison.get('current_as_of')
+                or prior[5] != comparison.get('earlier_as_of')
+                or records.get(scope, {}).get(cm) != (cv, cr)
+                or records.get(prior, {}).get(pm) != (pv, pr)):
+            continue
+        links[scope][prior].add(cm)
+    # Conflicting independently visible earlier columns cannot be combined.
+    return {scope: (prior, metrics) for scope, choices in links.items()
+            if len(choices) == 1 for prior, metrics in choices.items()}
+
+
+def _extend_supplemental_ratios(output, records, selected, descriptions):
+    links = _balance_prior_links(descriptions, records)
+    for role, scope in selected.items():
+        current = records[scope]
+        prior_scope, linked = links.get(scope, (None, set()))
+        prior = records.get(prior_scope, {})
+        index = next(i for i, g in enumerate(output['groups']) if g['period_role'] == role)
+        additions = [r for r in _SUPPLEMENTAL_RATIOS if r[3] == role]
+        if role == 'instant' and prior_scope is not None:
+            # Existing current metrics can gain a *separate literal* earlier
+            # comparison. Never substitute or remove any existing ratio.
+            additions += [(name, a, b, role) for name, a, b, roles in _RATIOS
+                          if role in roles and a in linked and b in linked]
+        for name, a, b, _ in additions:
+            if a not in current or b not in current:
+                continue
+            av, ar = current[a]
+            bv, br = current[b]
+            c = _pct(av, bv) if av >= 0 else None
+            if c is None:
+                continue
+            original = output['groups'][index]
+            existing = original['ratios'].get(name)
+            if existing is not None and existing != [c]:
+                continue
+            p = None
+            if a in linked and b in linked and a in prior and b in prior:
+                pav, par = prior[a]
+                pbv, pbr = prior[b]
+                p = _pct(pav, pbv) if pav >= 0 else None
+            # Try complete current/earlier pair first, then current-only.
+            # Cap is unchanged; do not evict prior P2 groups or refs for room.
+            for with_prior in ([True, False] if p is not None else [False]):
+                if existing is not None and not with_prior:
+                    break
+                group = deepcopy(original)
+                group['ratios'][name] = [c, p] if with_prior else [c]
+                refs = {a: [ar], b: [br]}
+                if with_prior:
+                    if group.get('prior_period') not in (None, list(prior_scope[4:6])):
+                        continue
+                    group['prior_period'] = list(prior_scope[4:6])
+                    refs[a].append(par)
+                    refs[b].append(pbr)
+                if any(group['operand_refs'].get(metric, owned)[:len(owned)] != owned
+                       and owned[:len(group['operand_refs'].get(metric, []))] != group['operand_refs'].get(metric, [])
+                       for metric, owned in refs.items()):
+                    continue
+                for metric, owned in refs.items():
+                    if len(owned) > len(group['operand_refs'].get(metric, [])):
+                        group['operand_refs'][metric] = owned
+                output['groups'][index] = group
+                if _bytes(output) <= MAX_BYTES:
+                    break
+                output['groups'][index] = original
+
+
 def build_basis_review(descriptions, visible):
     """Bounded context-only arithmetic, deterministically ordered, no new refs."""
     records = _records_by_scope(descriptions)
@@ -385,6 +511,7 @@ def build_basis_review(descriptions, visible):
             output['groups'] = groups
             continue
         selected[role] = scope
+    _extend_supplemental_ratios(output, records, selected, descriptions)
     if not output['groups'] and 'following_eps_context' not in output:
         return None
     return output

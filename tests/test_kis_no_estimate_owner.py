@@ -289,3 +289,98 @@ def test_coverage_cannot_cross_generation():
     prior = sealed(prior)
     with pytest.raises(SemanticGap, match="IDENTITY_GAP"):
         s.apply_to_coverage(prior, assessment, scope, **args)
+
+
+def metadata_only_inputs(code="123456"):
+    """Synthetic, observed metadata-only wire shape; no issuer or analyst data."""
+    i = inputs(code)
+    payload(i, lambda p: p["output1"].update(sht_cd="A"+code,
+        item_kor_nm="Synthetic company", name1="Synthetic analyst", name2="",
+        estdate="20260930", rcmd_name="Synthetic recommendation"))
+    return i
+
+
+@pytest.mark.parametrize("code", ["123456", "987654"])
+def test_metadata_only_empty_estimate_is_metric_scoped_without_positive_identity(code):
+    i = metadata_only_inputs(code)
+    before = deepcopy(i)
+    assessment = o.assess(**i)
+    o.validate_assessment(assessment, **i)
+    assert i == before
+    assert assessment["observed_payload_shape_contract"] == o.METADATA_ONLY_SHAPE
+    assert assessment["output1_shape_disposition"] == "OBSERVED_IDENTITY_METADATA_ONLY"
+    assert assessment["provider_returned_security_identity_state"] == "RETURNED_CODE_MATCH_ONLY"
+    assert assessment["field_decision"] == "NO_RESEARCH_ESTIMATE_AT_RETRIEVAL"
+    assert assessment["owner_complete"] and assessment["normal_empty_confirmed"]
+    assert assessment["field_eligibility"] == "INELIGIBLE_NO_RESEARCH_ESTIMATE"
+    assert all(assessment[k] is None for k in ("value", "estimate_effective_time", "estimate_period", "unit"))
+    assert assessment["observation_time"] == i["receipt"]["ended_at"]
+    args = scope_inputs(i)
+    scope = s.prerequisite_scope(assessment, **args)
+    assert all(not c["positive_estimate_identity_granted"] for c in scope["categories"])
+    from scripts import newbuyer_coverage_cells as cells
+    from scripts.kis_eps_wire_calibration import digest
+    view = {"ticker": code, "run_id": i["generation"], "security_id": "synthetic-"+code,
+            "currency": "KRW", "security_sha256": digest(i["plan"]["securities"][code])}
+    owned = dict(security_code=code, current_fper=args["old_fper"], eps=args["old_eps"], price=None, action=None)
+    target_cells = [cells.kis_cell(req, code, "synthetic-fper", {"valuation_view": view}, owned, "f"*64)
+                    for req in cells.requirements("CURRENT_FY1_FPER", "DERIVED_KIS")]
+    assert sum(c["coverage_disposition"] == "UNRESOLVED" for c in target_cells) == 9
+    # An unrelated business-global decision must survive unchanged.
+    unrelated = dict(category="BUSINESS_SOURCE_QUALITY", metric="SELECTED_REPORTED_BUSINESS",
+                     metric_ref="synthetic-business", coverage_disposition="PROVEN_APPLICABLE", owner_state="QUALIFIED")
+    prior = prior_coverage(i)
+    prior.pop("receipt_sha256")
+    prior["categories"] = target_cells + [unrelated]
+    previous = sealed(prior)
+    row, changes = s.apply_to_coverage(previous, assessment, scope, **args)
+    assert len(changes) == 9 and row["coverage_complete"]
+    assert row["categories"][-1] == unrelated
+    assert row["qualified_relevant_valuation_refs"] == previous["qualified_relevant_valuation_refs"]
+    assert {c["metric_ref"] for c in row["categories"] if c["owner_state"] == "DENIED"} == {"synthetic-fper"}
+    assert not assessment["blocks_newbuyer_global_resolution"] and not assessment["blocks_other_valuation_metrics"]
+    assert row["current_newbuyer_blocker_refs"] is None and row["global_valuation_blocker_refs"] is None
+
+
+@pytest.mark.parametrize("change,expected", [
+    (lambda p: p["output1"].update(sht_cd="A654321"), "IDENTITY_MISMATCH"),
+    (lambda p: p["output1"].update(name1=""), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(item_kor_nm=""), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(estdate="20261002"), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(estdate="20260231"), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(name2=None), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(capital="1.0"), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(forn_item_lmtrt="1.00"), "SEMANTIC_GAP"),
+    (lambda p: p["output1"].update(unreviewed="x"), "SEMANTIC_GAP"),
+    (lambda p: p.update(output2=[{"unknown": "x"}]), "SEMANTIC_GAP"),
+    (lambda p: p.update(output3=[{"data1": "1"}]), "SEMANTIC_GAP"),
+    (lambda p: p.update(output4=[{"dt": "2026.12E"}]), "SEMANTIC_GAP"),
+    (lambda p: p.update(output3=None), "SEMANTIC_GAP"),
+    (lambda p: p.update(rt_cd="1"), "SOURCE_FAILURE"),
+    (lambda p: p.update(msg_cd="OTHER_SUCCESS"), "SEMANTIC_GAP"),
+])
+def test_metadata_only_near_misses_fail_closed(change, expected):
+    i = metadata_only_inputs()
+    payload(i, change)
+    result = o.assess(**i)
+    assert result["field_decision"] == expected
+    assert not result["owner_complete"] and not result["normal_empty_confirmed"]
+    with pytest.raises(SemanticGap):
+        s.prerequisite_scope(result, **scope_inputs(i))
+
+
+@pytest.mark.parametrize("field,value", [("tr_cont", "M"), ("tr_id", "OTHER"), ("content-type", "text/html")])
+def test_metadata_only_bad_envelope_is_not_negative_availability(field, value):
+    i = metadata_only_inputs()
+    i["receipt"]["response_headers"][field] = value
+    assert not o.assess(**i)["owner_complete"]
+
+
+def test_metadata_only_contradictory_owner_or_unbound_response_fail_closed():
+    i = metadata_only_inputs()
+    for key in ("positive_eps", "unusable_eps"):
+        with pytest.raises(SemanticGap, match="CONTRADICTORY_POSITIVE_OWNER"):
+            o.assess(**i, **{key: {}})
+    i["receipt"]["raw_sha256"] = "f"*64
+    with pytest.raises(SemanticGap, match="SOURCE_BINDING_GAP"):
+        o.assess(**i)

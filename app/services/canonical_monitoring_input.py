@@ -413,9 +413,24 @@ def _pass_a_sec_context(view, stock, owner, parents, filings, exclusions):
     per_share_refs = {row['normalized_hash'] for row in verified_per_share_fields(view, stock)}
     from app.services.reported_earnings_context import verified_sec_duration_comparatives
     duration_refs = {row['normalized_hash'] for row in verified_sec_duration_comparatives(view, stock)}
+    from app.services.bounded_financial_projection import (verified_sec_balance_currents,
+                                                          verified_sec_balance_comparatives)
+    balance_current_refs = {row['normalized_hash'] for row in verified_sec_balance_currents(view, stock)}
+    balance_prior_refs = {row['normalized_hash'] for row in verified_sec_balance_comparatives(view, stock)}
 
     def admit_absolute(row):
         ref = row['normalized_hash']
+        if row.get('reported_balance_current') or row.get('reported_balance_comparison'):
+            prior = row.get('reported_balance_comparison')
+            current_end = prior['comparison']['current_as_of'] if ref in balance_prior_refs and prior else row.get('period_end')
+            key = (row.get('source_document_id'), current_end, row.get('currency'), row.get('statement_basis'))
+            if ref not in balance_current_refs | balance_prior_refs or key not in bindings:
+                exclusions[ref] = 'SEC_BALANCE_OWN_CONTEXT_UNBOUND'
+            elif not _pass_a_filing_dates(row, row.get('period_end'), window):
+                exclusions[ref] = 'SEC_CONTEXT_CUTOFF_OR_PERIOD_UNVERIFIED'
+            else:
+                return True
+            return False
         if row.get('reported_duration_comparison'):
             if ref not in duration_refs:
                 exclusions[ref] = 'SEC_DURATION_OWN_CONTEXT_UNBOUND'
@@ -685,9 +700,20 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
         'debt_including_current','interest_bearing_debt_total','inventory',
         'ppe_capex_cash_outflow','ocf_less_ppe_capex','basic_eps','diluted_eps','diluted_shares',
         'weighted_average_basic_shares','weighted_average_diluted_shares','dividends','share_repurchases','roe','roic'}
+    additional_duration_metrics, additional_balance_metrics = set(), set()
+    additional_duration_current_refs, balance_currents, balance_priors = set(), {}, {}
     if owner.get('owner_type') == 'direct_sec':
-        from app.services.reported_earnings_context import SEC_EARNINGS_CONCEPTS
-        context_metrics.update(SEC_EARNINGS_CONCEPTS.values())
+        from app.services.reported_earnings_context import (SEC_EARNINGS_CONCEPTS, SEC_ADDITIONAL_DURATION_CONCEPTS,
+            verified_sec_additional_duration_current_refs)
+        from app.services.bounded_financial_projection import (SEC_ADDITIONAL_BALANCE_CONCEPTS,
+            verified_sec_balance_currents, verified_sec_balance_comparatives)
+        additional_duration_metrics = set(SEC_ADDITIONAL_DURATION_CONCEPTS.values())
+        additional_balance_metrics = set(SEC_ADDITIONAL_BALANCE_CONCEPTS.values()) - context_metrics
+        context_metrics.update(SEC_EARNINGS_CONCEPTS.values(), additional_duration_metrics,
+                               additional_balance_metrics)
+        additional_duration_current_refs = verified_sec_additional_duration_current_refs(view, stock)
+        balance_currents = {row['normalized_hash']: row for row in verified_sec_balance_currents(view, stock)}
+        balance_priors = {row['normalized_hash']: row for row in verified_sec_balance_comparatives(view, stock)}
     verified_per_share = {row['normalized_hash']: row for row in verified_per_share_fields(view, stock)}
     verified_duration = {row['normalized_hash']: row for row in verified_sec_duration_comparatives(view, stock)}
     fields = [row for row in (*projection.get('fields', ()), *stock.get('reported_absolute_context_fields', ()))
@@ -697,6 +723,14 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
               and row.get('source_use') == 'ABSOLUTE_CONTEXT_ELIGIBLE'
               and (not row.get('per_share_context') or row.get('normalized_hash') in verified_per_share)
               and (not row.get('reported_duration_comparison') or row.get('normalized_hash') in verified_duration)
+              and (row.get('metric') not in additional_duration_metrics
+                   or row.get('normalized_hash') in additional_duration_current_refs
+                   or row.get('normalized_hash') in verified_duration)
+              and (not row.get('reported_balance_current') or row.get('normalized_hash') in balance_currents)
+              and (not row.get('reported_balance_comparison') or row.get('normalized_hash') in balance_priors)
+              and (row.get('metric') not in additional_balance_metrics
+                   or row.get('normalized_hash') in balance_currents
+                   or row.get('normalized_hash') in balance_priors)
               and row.get('metric') in context_metrics - compared_metrics - set(reconciled_metrics)
               and number(row.get('value')) is not None and row.get('normalized_hash')
               and (admits is None or admits(row))]
@@ -728,6 +762,8 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
                     and row['per_share_context']['receipt_sha256'] in own_pairs)
     selected.update(ref for ref, row in verified_duration.items()
                     if ref in by_ref and row['reported_duration_comparison']['current_ref'] in selected)
+    selected.update(ref for ref, row in balance_priors.items()
+                    if ref in by_ref and row['reported_balance_comparison']['current_ref'] in selected)
     for ref in sorted(selected):
         row = by_ref[ref]
         if ref != digest({k:v for k,v in row.items() if k != 'normalized_hash'}):
@@ -746,6 +782,13 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
                 ('contract','receipt_sha256','comparison_status','comparison','share_class_basis','split_adjustment_basis')}
         if row.get('reported_duration_comparison'):
             observation['reported_duration_comparison'] = deepcopy(row['reported_duration_comparison'])
+        if ref in balance_currents:
+            observation['reported_balance_current'] = {'scope': row['reported_balance_current']['scope']}
+        if ref in balance_priors:
+            proof = row['reported_balance_comparison']
+            observation['reported_balance_comparison'] = dict(scope=proof['scope'], current_ref=proof['current_ref'],
+                comparison={k: proof['comparison'][k] for k in ('current_as_of', 'earlier_as_of')},
+                valuation_denominator_eligible=False, direction_eligible=False)
         result.append((row, dict(ref_id=ref, as_of=row.get('period_end'),
             kind='REPORTED_ABSOLUTE_CONTEXT_ONLY',
             observation=observation)))
@@ -973,6 +1016,15 @@ def economic_context(view, context, classification, *, original_rows=None,
                 'actual execution. A list title alone does not establish an amount, timetable, or completed '
                 'retirement, dividend or deleveraging. A first-page search is not an exhaustive absence finding.')
         scope['filing_scope'] = ' '.join(guidance)
+    if any(row.get('observation', {}).get('reported_balance_current')
+           or row.get('observation', {}).get('reported_balance_comparison') for row in observed):
+        scope['balance_context_scope'] = (
+            'Balance observations use literal same-filing point-in-time columns. Earlier balances are not '
+            'year-over-year earnings or cash-flow changes. Distinguish dividend payables, current and '
+            'noncurrent long-term debt, trade payables and operating leases; liabilities are not all borrowing. '
+            'Do not sum overlapping debt categories or treat a declared dividend as a cash payment. '
+            'Keep current book values, subsequent payment timing and recurring earnings separate; no '
+            'security valuation denominator, price or independent directional authority is created.')
     if verified_cash_flow_refs:
         scope['filing_scope'] = (scope.get('filing_scope', '') + ' Reconciled cash-flow observations cover the '
             'reported consolidated period. Compare only the linked fiscal periods. Cash paid for PPE is a '
