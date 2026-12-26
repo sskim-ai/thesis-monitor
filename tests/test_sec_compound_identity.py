@@ -150,6 +150,74 @@ class SecCompoundIdentityTests(unittest.TestCase):
         h=cover([ctx('a',axes()),ctx('b',axes())],[row('a'),row('b')])
         self.assertEqual(parse(h).ticker,'TEST')
 
+    def test_strict_exchange_applies_to_single_and_issuer_contexts(self):
+        for dims in ([(GAAP,'us-gaap:CommonStockMember')], []):
+            for label in ('NYSETX', 'New York Stock Exchange Texas', 'NASDAQ'):
+                h = cover([ctx('s',dims)],[row('s',exchange=label)])
+                with self.subTest(dims=dims,label=label), self.assertRaisesRegex(
+                        ValueError,'official_cover_listing_exchange_or_fact_conflict'):
+                    parse(h)
+            self.assertEqual(parse(cover([ctx('s',dims)],[row('s')])).exchange,'NYSE')
+
+    def test_legacy_unscoped_exchange_alias_preserved(self):
+        for dims in ([(GAAP,'us-gaap:CommonStockMember')], []):
+            h=cover([ctx('s',dims)],[row('s',exchange='NYSETX')])
+            self.assertEqual(parse(h,exchange=None).exchange,'NYSE')
+
+    def test_single_and_issuer_context_conflicts_not_erased(self):
+        for dims in ([(GAAP,'us-gaap:CommonStockMember')], []):
+            for rows in ([row('s'),fact('s','SecurityExchangeName','NYSETX')],
+                         [fact('s','SecurityExchangeName','NYSETX'),row('s')],
+                         [row('s'),fact('s','TradingSymbol','OTHER'),row('valid')]):
+                h=cover([ctx('s',dims),ctx('valid',dims)],rows)
+                with self.subTest(dims=dims,rows=rows), self.assertRaisesRegex(
+                        ValueError,'official_cover_listing_exchange_or_fact_conflict'):
+                    parse(h)
+
+    def test_filtered_other_listing_is_not_single_axis_authority(self):
+        h=cover([ctx('s',[(GAAP,'us-gaap:CommonStockMember')]),ctx('other',axes('exch:XCHI'))],
+                [row('s',exchange='NYSETX'),row('other',exchange='NYSETX')])
+        with self.assertRaisesRegex(ValueError,'official_cover_listing_exchange_or_fact_conflict'):
+            parse(h)
+
+    def test_nasdaq_already_reported_display_names_preserved(self):
+        for dims in ([(GAAP,'us-gaap:CommonStockMember')],[],axes('exch:XNAS')):
+            for label in ('The Nasdaq Global Select Market','The Nasdaq Stock Market LLC',
+                          'NASDAQ Global Select Market','Nasdaq Stock Market LLC'):
+                h=cover([ctx('s',dims)],[row('s',exchange=label)])
+                self.assertEqual(parse(h,exchange='NASDAQ').exchange,'NASDAQ')
+
+    def test_scoped_fallback_exchange_conflict(self):
+        issuer=''.join(fact('issuer',k,v) for k,v in (
+            ('EntityCentralIndexKey',CIK),('EntityRegistrantName','Example Inc.'),
+            ('EntityIncorporationStateCountryCode','New York'),('DocumentType','10-Q')))
+        self.assertEqual(parse(issuer+row('s')).exchange,'NYSE')
+        with self.assertRaisesRegex(ValueError,'official_cover_listing_exchange_or_fact_conflict'):
+            parse(issuer+row('s',exchange='NYSETX')+row('s'))
+        # A legacy title-only fallback may join only matching explicit labels.
+        split=issuer+fact('symbol','TradingSymbol','TEST')+fact('symbol','SecurityExchangeName','NYSE')
+        title=fact('title','Security12bTitle','Common stock')
+        self.assertEqual(parse(split+title+fact('title','SecurityExchangeName','New York Stock Exchange')).exchange,'NYSE')
+        with self.assertRaises(ValueError):
+            parse(split+title+fact('title','SecurityExchangeName','NYSETX'))
+        with self.assertRaises(ValueError):
+            parse(split+title+fact('title','SecurityExchangeName','NYSETX')
+                  +fact('title','SecurityExchangeName','NYSE'))
+
+    def test_namespace_host_matches_literal_dots(self):
+        h=cover([ctx('s',axes())],[row('s')])
+        for domain,lookalike in (('xbrl.sec.gov/exch','xbrlXsecYgov/exch'),
+                                 ('xbrl.sec.gov/dei','xbrlXsecYgov/dei'),
+                                 ('fasb.org/','fasbXorg/')):
+            with self.subTest(domain=domain),self.assertRaises(ValueError):
+                parse(h.replace(domain,lookalike))
+
+    def test_other_legacy_exact_venue_is_not_expanded(self):
+        h=cover([ctx('s',[(GAAP,'us-gaap:CommonStockMember')])],[row('s',exchange='AMEX')])
+        self.assertEqual(parse(h,exchange='AMEX').exchange,'AMEX')
+        with self.assertRaises(ValueError):
+            parse(h)
+
 
 if __name__ == '__main__':
     unittest.main()

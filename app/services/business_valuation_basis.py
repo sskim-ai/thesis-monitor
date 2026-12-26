@@ -79,7 +79,7 @@ def _pct(a, b):
     return _rounded(a / b * 100) if b > 0 else None
 
 
-def _records(descriptions):
+def _records(descriptions, *, include_invalid_comparison_operands=False):
     """Use only the original full rows carried by the existing alias owner."""
     for description in descriptions:
         row = description.get('observation')
@@ -124,8 +124,11 @@ def _records(descriptions):
         for position, start, end, raw in entries:
             value = _decimal(raw)
             a, b = _day(start), _day(end)
-            if (position not in ('current', 'prior') or value is None or a is None or b is None
+            if (position not in ('current', 'prior') or a is None or b is None
                     or a > b or (role == 'instant') != (a == b)):
+                continue
+            if value is None and not (include_invalid_comparison_operands
+                                      and kind == 'REPORTED_COMPARISON'):
                 continue
             # A duration's canonical dates are literal; no annualization.
             yield ((doc, currency, basis, role, start, end, position),
@@ -165,7 +168,10 @@ def _sec_reported_priors(descriptions, records):
         row = description.get('observation')
         if not isinstance(row, dict) or row.get('kind') != 'REPORTED_COMPARISON':
             continue
-        items = list(_records([description]))
+        # Keep a declared, date-qualified comparison visible even when one
+        # numeric operand is missing. _records_by_scope never accepts that
+        # operand; the join below must treat the incomplete pair as a conflict.
+        items = list(_records([description], include_invalid_comparison_operands=True))
         current = [item for item in items if item[0][-1] == 'current'
                    and item[0][2] == 'sec_companyfacts_entity_wide']
         if len(current) != 1:
@@ -176,7 +182,7 @@ def _sec_reported_priors(descriptions, records):
             conflicts.add(scope)
             continue
         previous, pm, pv, pr = prior[0]
-        if (scope[:4] != previous[:4] or metric != pm or ref != pr
+        if (value is None or pv is None or scope[:4] != previous[:4] or metric != pm or ref != pr
                 or records.get(scope, {}).get(metric) != (value, ref)
                 or records.get(previous, {}).get(metric) != (pv, pr)):
             conflicts.add(scope)

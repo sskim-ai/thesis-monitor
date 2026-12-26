@@ -138,7 +138,7 @@ def _exchange_code(value: str) -> str:
     return value.strip()
 
 
-def _inline_xbrl_facts(html: str) -> dict[str, dict[str, str]]:
+def _inline_xbrl_facts(html: str, expected_exchange=None) -> dict[str, dict[str, str]]:
     contexts: dict[str, dict[str, str]] = {}
     pattern = re.compile(
         r"<ix:nonNumeric\b(?P<attrs>[^>]*)>(?P<value>.*?)</ix:nonNumeric>",
@@ -153,13 +153,24 @@ def _inline_xbrl_facts(html: str) -> dict[str, dict[str, str]]:
         field = name_match.group(1).split(":")[-1]
         row = contexts.setdefault(context_match.group(1), {})
         value = _clean_text(match.group("value"))
-        _remember_cover_fact(row, field, value)
+        _remember_cover_fact(row, field, value, expected_exchange)
     return contexts
 
 
-def _remember_cover_fact(row, field, value):
+def _remember_cover_fact(row, field, value, expected_exchange=None):
+    if expected_exchange is not None:
+        # Track each reported listing before overwrite/deduplication, including
+        # legacy single-axis and issuer rows without an exchange dimension.
+        if field == "SecurityExchangeName" and _scoped_exchange_code(value, expected_exchange) != expected_exchange:
+            row["_conflicting_listing"] = "true"
+        if field == "TradingSymbol":
+            row.setdefault("_listing_symbols", set()).add(value.upper())
     if field in _LISTING_FIELDS and field in row:
-        normalize = _exchange_code if field == "SecurityExchangeName" else str.casefold
+        if field == "SecurityExchangeName":
+            normalize = (_exchange_code if expected_exchange is None
+                         else lambda v: _scoped_exchange_code(v, expected_exchange))
+        else:
+            normalize = str.casefold
         if normalize(row[field]) != normalize(value):
             row["_conflicting_listing"] = "true"
     if field in {"EntityCentralIndexKey", "DocumentType", "EntityRegistrantName",
@@ -169,8 +180,9 @@ def _remember_cover_fact(row, field, value):
 
 
 # The exchange axis is a different dimension from the stock-class axis.
-# Only supported, exact exchange members and display names may qualify the
-# additional two-axis route. Do not use the legacy NYSETX/substring aliases
+# Only supported, exact exchange members qualify the additional two-axis
+# route; exact requested-exchange routes also require explicit display names.
+# Do not use legacy NYSETX/substring aliases
 # to merge a different listing into the requested exchange.
 _LISTING_EXCHANGE_MEMBERS = {"XNYS": "NYSE", "XNAS": "NASDAQ"}
 _LISTING_EXCHANGE_NAMES = {
@@ -179,8 +191,19 @@ _LISTING_EXCHANGE_NAMES = {
     "nasdaq stock market": "NASDAQ", "the nasdaq stock market": "NASDAQ",
     "nasdaq stock market llc": "NASDAQ", "the nasdaq stock market llc": "NASDAQ",
     "nasdaq global select market": "NASDAQ", "nasdaq global market": "NASDAQ",
-    "nasdaq capital market": "NASDAQ",
+    "nasdaq capital market": "NASDAQ", "the nasdaq global select market": "NASDAQ",
 }
+
+
+def _scoped_exchange_code(value, expected_exchange):
+    label = " ".join(value.casefold().split())
+    if label in _LISTING_EXCHANGE_NAMES:
+        return _LISTING_EXCHANGE_NAMES[label]
+    # Retain exact labels for other already-eligible exchanges; do not add
+    # venue aliases or qualify their compound exchange dimensions here.
+    if expected_exchange not in _LISTING_EXCHANGE_MEMBERS.values() and value.strip() == expected_exchange:
+        return expected_exchange
+    return None
 
 
 def _issuer_cover_contexts(html, cik, expected_exchange=None):
@@ -210,9 +233,9 @@ def _issuer_cover_contexts(html, cik, expected_exchange=None):
         prefix, _, local = (value or "").partition(":")
         return ns.get(prefix, ""), local
 
-    gaap = r"https?://fasb.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?"
-    dei = r"https?://xbrl.sec.gov/dei/\d{4}(?:-\d{2}-\d{2})?"
-    exch = r"https?://xbrl.sec.gov/exch/\d{4}(?:-\d{2}-\d{2})?"
+    gaap = r"https?://fasb\.org/us-gaap/\d{4}(?:-\d{2}-\d{2})?"
+    dei = r"https?://xbrl\.sec\.gov/dei/\d{4}(?:-\d{2}-\d{2})?"
+    exch = r"https?://xbrl\.sec\.gov/exch/\d{4}(?:-\d{2}-\d{2})?"
     allowed = {}
     seen = set()
     for ctx in nodes:
@@ -293,12 +316,7 @@ def _issuer_cover_contexts(html, cik, expected_exchange=None):
                                for child in tag.iter()))
         value = (" ".join("".join(tag.itertext()).split()) if plain_title
                  else _clean_text(" ".join(tag.itertext())))
-        if listing_exchange and field == "SecurityExchangeName":
-            if _LISTING_EXCHANGE_NAMES.get(" ".join(value.casefold().split())) != listing_exchange:
-                row["_conflicting_listing"] = "true"
-        if listing_exchange and field == "TradingSymbol":
-            row.setdefault("_listing_symbols", set()).add(value.upper())
-        _remember_cover_fact(row, field, value)
+        _remember_cover_fact(row, field, value, expected_exchange)
     if not any(r.get("_context_kind") == "issuer" and r.get("EntityCentralIndexKey") == cik
                and r.get("EntityRegistrantName") for r in facts.values()):
         raise ValueError("official_cover_cik_mismatch")
@@ -400,7 +418,7 @@ def _parse_sec_cover_page_identity(
                 if source_form is not None and cik else None)
     structured = contexts is not None
     if contexts is None:
-        contexts = _inline_xbrl_facts(html)
+        contexts = _inline_xbrl_facts(html, expected_exchange)
 
     def fact_values(key: str) -> set[str]:
         return {row[key] for row in contexts.values() if row.get(key)}
@@ -413,8 +431,7 @@ def _parse_sec_cover_page_identity(
         if len(fact_values("EntityRegistrantName")) != 1 or "!conflicting_cover_fact" in fact_values("EntityRegistrantName"):
             raise ValueError("official_cover_issuer_not_unique")
         date.fromisoformat(filing_date)
-    if structured and any(row.get("_listing_exchange_context")
-            and ticker.upper() in row.get("_listing_symbols", ())
+    if expected_exchange is not None and any(ticker.upper() in row.get("_listing_symbols", ())
             and row.get("_conflicting_listing") for row in contexts.values()):
         raise ValueError("official_cover_listing_exchange_or_fact_conflict")
     matches = [
@@ -438,6 +455,10 @@ def _parse_sec_cover_page_identity(
     }
     matches = list(unique_matches.values())
     if not matches and not structured:
+        # Keep the legacy fallback, but use exact exchange labels in a
+        # scoped request. A lossy normalized alias cannot supply a title.
+        exchange_code = (_exchange_code if expected_exchange is None
+                         else lambda v: _scoped_exchange_code(v, expected_exchange))
         symbol_rows = [
             fields
             for fields in contexts.values()
@@ -445,7 +466,7 @@ def _parse_sec_cover_page_identity(
             and fields.get("SecurityExchangeName")
         ]
         exchanges = {
-            _exchange_code(fields["SecurityExchangeName"])
+            exchange_code(fields["SecurityExchangeName"])
             for fields in symbol_rows
         }
         title_rows = [
@@ -453,9 +474,11 @@ def _parse_sec_cover_page_identity(
             for fields in contexts.values()
             if fields.get("Security12bTitle")
             and not fields.get("TradingSymbol")
-            and _exchange_code(fields.get("SecurityExchangeName", "")) in exchanges
+            and exchange_code(fields.get("SecurityExchangeName", "")) in exchanges
+            and (expected_exchange is None or not fields.get("_conflicting_listing"))
         ]
-        if len(exchanges) == 1 and len(title_rows) == 1:
+        if (len(exchanges) == 1 and len(title_rows) == 1
+                and (expected_exchange is None or exchanges == {expected_exchange})):
             matches = [
                 {
                     **title_rows[0],
@@ -518,7 +541,7 @@ def _parse_sec_cover_page_identity(
         security_title=title,
         security_type=security_type,
         issuer_type=issuer_type,
-        exchange=(compound_matches[0]["_listing_exchange_context"] if compound_matches
+        exchange=(expected_exchange if expected_exchange is not None
                   else _exchange_code(fields["SecurityExchangeName"])),
         source_url=source_url,
         source_form=source_form or "SEC cover page",
