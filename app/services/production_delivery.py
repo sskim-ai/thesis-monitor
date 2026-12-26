@@ -50,6 +50,34 @@ def report_delivery_plan(*, bundle_root, receipt, canonical_messages, generation
     return items
 
 
+class ReportTelegramFailure(RuntimeError):
+    """Only raised inside the live transport, after the physical intent exists."""
+    def __init__(self, item, exc):
+        super().__init__('report_telegram_transport_failure')
+        code = getattr(exc, 'http_status', None)
+        code = code if type(code) is int and 100 <= code <= 599 else None
+        rejected = (code is not None and 400 <= code < 500 and getattr(exc, 'rejected', False) is True)
+        self.detail = dict(status='REPORT_DELIVERY_FAILED_NO_AUTOMATIC_RETRY',
+            normal_messages_sent=None, error_type=type(exc).__name__,
+            failed_part=item['message_id'], http_status=code,
+            transport_outcome='REJECTED' if rejected else 'UNCERTAIN')
+
+
+def record_channel_status(directory, telegram, gmail):
+    """Optional operational summary. Per-channel journals remain authoritative."""
+    import logging
+    try:
+        record = dict(analysis='COMPLETE',
+            telegram={k: telegram[k] for k in ('status', 'failed_part', 'http_status',
+                'transport_outcome', 'completed_parts', 'uncertain_parts', 'error_type') if k in telegram},
+            gmail={k: gmail[k] for k in ('status', 'error_type') if k in gmail})
+        durable_json(directory/'report-delivery-status.json', record, exclusive=True)
+    except FileExistsError:
+        pass
+    except (OSError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning('report_channel_status_unavailable %s', type(exc).__name__)
+
+
 class ProductionDelivery:
     def __init__(self, *, root: Path, fingerprint: str, dry_run: bool, live_authorized: bool, notifier):
         if not fingerprint or not dry_run and not live_authorized:
@@ -69,7 +97,7 @@ class ProductionDelivery:
             items=[dict(m, content_sha256=digest(m['text'])) for m in messages], send=send)
 
     async def deliver_report(self, *, run_id, generation_id, bundle_root, receipt, canonical_messages,
-                             single_brief=False):
+                             single_brief=False, capture_transport_failure=False):
         """Use the existing journal for brief parts plus one HTML document.
 
         No caller's send authorization or NO_SEND policy is changed. Each
@@ -88,15 +116,25 @@ class ProductionDelivery:
                 raise ValueError('production_delivery_not_authorized')
             notifier.settings = notifier.settings.model_copy(update={'telegram_retry_attempts': 1})
         async def send(item):
-            if item['kind'] == 'text':
-                result = await notifier.send_chunk(item['text'])
-            else:
+            if item['kind'] == 'document':
                 body = plain_path(Path(bundle_root) / item['filename']).read_bytes()
                 if hashlib.sha256(body).hexdigest() != item['content_sha256']:
                     raise ValueError('report_delivery_document_changed')
-                result = await notifier.send_document(filename=item['filename'], body=body,
-                                                       mime_type=item['mime_type'])
-            return result.message_id
+            # Scope the exception boundary to the actual transport. Never use a
+            # journal, seal, configuration or authorization failure to enter mail.
+            try:
+                if item['kind'] == 'text':
+                    result = await notifier.send_chunk(item['text'])
+                else:
+                    result = await notifier.send_document(filename=item['filename'], body=body,
+                                                          mime_type=item['mime_type'])
+                if capture_transport_failure and (type(result.message_id) is not int or result.message_id <= 0):
+                    raise RuntimeError('telegram_receipt_missing')
+                return result.message_id
+            except Exception as exc:
+                if not capture_transport_failure:
+                    raise
+                raise ReportTelegramFailure(item, exc) from None
         result = await self._deliver_items(run_id=run_id, generation_id=generation_id,
                                            items=items, send=send, report=True)
         return dict(result, presentation='investor-report-v1', logical_count=len(canonical_messages),

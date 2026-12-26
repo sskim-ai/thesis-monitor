@@ -2760,7 +2760,16 @@ def _macro_report(briefing: MacroBriefing) -> tuple[str, dict[str, object]]:
 
 
 class TelegramDeliveryError(RuntimeError):
-    pass
+    def __init__(self, message, *, http_status=None, rejected=False):
+        super().__init__(message)
+        self.http_status = http_status
+        self.rejected = rejected
+
+
+def _telegram_rejected(response, payload):
+    # A missing response or a gateway failure never proves non-delivery.
+    return (400 <= response.status_code < 500 and isinstance(payload, dict)
+            and payload.get('ok') is False and payload.get('error_code') == response.status_code)
 
 
 @dataclass(frozen=True)
@@ -2811,7 +2820,8 @@ class TelegramNotifier:
 
             if response.status_code == 429 or response.status_code >= 500:
                 parameters = payload.get("parameters", {}) if isinstance(payload, dict) else {}
-                if isinstance(parameters, dict) and parameters.get("retry_after") is not None:
+                if (attempt + 1 < attempts and isinstance(parameters, dict)
+                        and parameters.get("retry_after") is not None):
                     retry_after = min(60.0, float(parameters["retry_after"]))
                 if attempt + 1 < attempts:
                     await asyncio.sleep(retry_after)
@@ -2829,7 +2839,8 @@ class TelegramNotifier:
                 )
                 raise TelegramDeliveryError(
                     f"Telegram sendMessage failed with HTTP {response.status_code}: "
-                    f"{description[:200]}"
+                    f"{description[:200]}", http_status=response.status_code,
+                    rejected=_telegram_rejected(response, payload),
                 )
             result = payload.get("result")
             message_id = result.get("message_id") if isinstance(result, dict) else None
@@ -2871,7 +2882,8 @@ class TelegramNotifier:
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             raise TelegramDeliveryError(f'Telegram document failure: {type(exc).__name__}') from None
         if response.status_code >= 400 or not isinstance(payload, dict) or not payload.get('ok'):
-            raise TelegramDeliveryError(f'Telegram sendDocument failed with HTTP {response.status_code}')
+            raise TelegramDeliveryError(f'Telegram sendDocument failed with HTTP {response.status_code}',
+                http_status=response.status_code, rejected=_telegram_rejected(response, payload))
         result = payload.get('result')
         message_id = result.get('message_id') if isinstance(result, dict) else None
         return TelegramChunkResult(message_id=message_id if type(message_id) is int else None)

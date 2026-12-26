@@ -818,14 +818,22 @@ async def _deliver_completed_local_report(directory, *, market, session, notifie
             raise ValueError('regular_report_live_intent_or_destination_mismatch')
     delivery = ProductionDelivery(root=plain_path(directory / 'report-delivery'), fingerprint=fingerprint,
         dry_run=dry_run, live_authorized=not dry_run, notifier=notifier)
-    result = await delivery.deliver_report(run_id=generation, generation_id=generation,
-        bundle_root=cycle / 'render' / 'investor-report', receipt=receipt, canonical_messages=messages,
-        single_brief=not dry_run)
+    from app.services.production_delivery import ReportTelegramFailure, record_channel_status
+    try:
+        result = await delivery.deliver_report(run_id=generation, generation_id=generation,
+            bundle_root=cycle / 'render' / 'investor-report', receipt=receipt, canonical_messages=messages,
+            single_brief=not dry_run, capture_transport_failure=not dry_run)
+    except ReportTelegramFailure as exc:
+        if dry_run:
+            raise
+        result = dict(telegram_failure=exc.detail)
     if not dry_run:
         from app.services.gmail_report_delivery import optional_gmail_report
         result['gmail_delivery'] = await optional_gmail_report(root=directory/'gmail-delivery',
             run_id=generation, generation_id=generation, bundle_root=cycle/'render'/'investor-report',
             receipt=receipt, canonical_messages=messages, settings=notifier.settings, live_report=True)
+        record_channel_status(directory, result.get('telegram_failure') or dict(status='COMPLETE'),
+                              result['gmail_delivery'])
     return result
 
 
@@ -995,6 +1003,10 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                 if live_report:
                     return dict(result, report_delivery=failure)
             else:
+                if live_report and 'telegram_failure' in delivery:
+                    failure = delivery['telegram_failure']
+                    durable_json(directory/'report-delivery-failure.json', failure, exclusive=True)
+                    return dict(result, report_delivery=failure, gmail_delivery=delivery['gmail_delivery'])
                 if live_report:
                     return dict(result, report_delivery=dict(status='COMPLETE', normal_messages_sent=True,
                                                             physical_count=delivery['physical_count']),

@@ -233,19 +233,27 @@ async def deliver_preopen(
             {**part, "generation_id": key}
             for message in rendered for part in message["telegram_parts"]
         ]
-        failure_type = None
+        from app.services.production_delivery import ReportTelegramFailure
+        failure_type = transport_failure = None
         try:
             if report_items is not None:
                 await delivery.deliver_report(run_id=key, generation_id=key,
                     bundle_root=Path(root) / metadata['investor_report_directory'],
-                    receipt=metadata['investor_report'], canonical_messages=rendered, single_brief=not dry_run)
+                    receipt=metadata['investor_report'], canonical_messages=rendered, single_brief=not dry_run,
+                    capture_transport_failure=not dry_run)
             else:
                 await delivery.deliver(run_id=key, generation_id=key, messages=physical)
+        except ReportTelegramFailure as exc:
+            failure_type = exc.detail['error_type']
+            transport_failure = exc.detail
         except Exception as exc:
             failure_type = type(exc).__name__
-        return _delivery_status(
+        state = _delivery_status(
             path, scope, key, dry_run=dry_run, duplicate=False, failure_type=failure_type,
         )
+        if transport_failure:
+            state['telegram_failure'] = transport_failure
+        return state
 
 
 @contextmanager

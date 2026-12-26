@@ -111,14 +111,25 @@ async def run_preopen(
             durable_json(opening / 'report-delivery-failure.json', failure, exclusive=True)
             return dict(result, report_delivery=failure)
         from app.services.gmail_report_delivery import optional_gmail_report
-        email = await optional_gmail_report(root=opening/'gmail-delivery',
-            run_id=manifest['session_sha256'], generation_id=manifest['session_sha256'],
-            bundle_root=opening/'investor-report', receipt=manifest['metadata']['investor_report'],
-            canonical_messages=manifest['messages'], settings=notifier.settings,
-            live_report=live['status']=='COMPLETE')
-        return dict(result, gmail_delivery=email, report_delivery={k: live[k] for k in (
+        from app.services.production_delivery import record_channel_status
+        telegram = {k: live[k] for k in (
             'status', 'normal_messages_sent', 'physical_count', 'completed_parts', 'uncertain_parts', 'manifest_path',
-        ) if k in live})
+        ) if k in live}
+        failed = live.get('telegram_failure')
+        if failed:
+            telegram.update({k: failed[k] for k in ('failed_part', 'http_status', 'transport_outcome', 'error_type')})
+            telegram['normal_messages_sent'] = None
+        if live.get('duplicate') or not (live['status'] == 'COMPLETE' or failed):
+            email = dict(status='NOT_ATTEMPTED')
+        elif clock() >= window.delivery_end:
+            email = dict(status='OPENING_DELIVERY_WINDOW_CLOSED')
+        else:
+            email = await optional_gmail_report(root=opening/'gmail-delivery',
+                run_id=manifest['session_sha256'], generation_id=manifest['session_sha256'],
+                bundle_root=opening/'investor-report', receipt=manifest['metadata']['investor_report'],
+                canonical_messages=manifest['messages'], settings=notifier.settings, live_report=True)
+        record_channel_status(opening, telegram, email)
+        return dict(result, gmail_delivery=email, report_delivery=telegram)
 
 
 def _supplement_runtime(config, settings, plan, clock):
