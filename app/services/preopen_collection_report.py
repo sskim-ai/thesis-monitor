@@ -20,7 +20,9 @@ def opening_query_time(row):
             or row.get('reason') == 'RETAINED_TRADE'
             or row.get('evidence_class') in ('SYNTHETIC_CONTRACT_FIXTURE', 'PROVIDER_RETAINED')
             or (row.get('transport') != 'WEBSOCKET'
-                and (not isinstance(capture, dict) or capture.get('status') == 'NO_REQUEST'))):
+                and (not isinstance(capture, dict) or capture.get('status') == 'NO_REQUEST'))
+            or (row.get('transport') == 'REST'
+                and (capture.get('status') != 'ATTEMPTED' or not capture.get('attempts')))):
         return None
     try:
         if len(stamp) == 10:  # Historical coverage can have a calendar date only.
@@ -44,12 +46,26 @@ def opening_quote_scope(coverage):
         return 'NOT_REQUESTED_UNVERIFIED_SOURCE'
     if queried:
         return 'REQUESTED'
+    # An interrupted collector is not equivalent to a proven zero-request scope.
+    if any(row.get('reason') == 'OPENING_REST_COLLECTOR_UNCONFIRMED' for row in rows):
+        return 'NOT_ESTABLISHED'
+    if any(row.get('transport') == 'REST' and row.get('status') in
+           {'NOT_QUERIED', 'DISABLED', 'UNAVAILABLE', 'TIMEOUT'}
+           and isinstance(row.get('http_capture'), dict)
+           and row['http_capture'].get('status') == 'NO_REQUEST' for row in rows):
+        return 'NOT_REQUESTED'
     return 'NOT_ESTABLISHED'
 
 
 def opening_quote_scope_note(coverage):
-    if opening_quote_scope(coverage) == 'NOT_REQUESTED_UNVERIFIED_SOURCE':
+    scope = opening_quote_scope(coverage)
+    if scope == 'NOT_REQUESTED_UNVERIFIED_SOURCE':
         return '장전 주식 시세 자동 요청 미실행 · 적격 수집 경로 미연결 · 새 완료봉 수집 아님'
+    if scope == 'NOT_REQUESTED':
+        return '장전 주식 시세 자동 요청 미실행 · 조회 조건·잔여 시간 또는 계정 검증 제한 · 새 완료봉 수집 아님'
+    if scope == 'NOT_ESTABLISHED' and any(row.get('reason') == 'OPENING_REST_COLLECTOR_UNCONFIRMED'
+                                             for row in coverage):
+        return '장전 주식 시세 조회 결과 미확인 · 수집 상태 미확정'
     return None
 
 
@@ -60,7 +76,8 @@ def opening_quote_report_line(coverage, tickers):
             and (not row.get('ticker') or row['ticker'] in roster)]
     note = opening_quote_scope_note(rows)
     if note:
-        return note + (f' · 요청 0/{len(roster)}종목' if roster else '')
+        return note + (f' · 요청 0/{len(roster)}종목' if roster and
+                       opening_quote_scope(rows) != 'NOT_ESTABLISHED' else '')
     requested = {}
     for row in rows:
         if not opening_query_time(row):
@@ -80,6 +97,9 @@ def opening_quote_report_line(coverage, tickers):
     if not requested:
         return None
     parts = [f'장전 주식 시세 요청 {len(requested)}/{len(roster)}종목']
+    observed = sum(items == {'observed'} for items in requested.values())
+    if observed and any(row.get('transport') == 'REST' for row in rows):
+        parts.append(f'실체결 응답 {observed}종목')
     for label in ('무체결', '시각·세션 제한', '요청 오류', '결과 미확인'):
         total = sum(items == {label} for items in requested.values())
         if total:
@@ -87,6 +107,8 @@ def opening_quote_report_line(coverage, tickers):
     mixed = sum(len(items) > 1 for items in requested.values())
     if mixed:
         parts.append(f'복수 결과 {mixed}종목')
+    if any(row.get('reason') == 'OPENING_REST_COLLECTOR_UNCONFIRMED' for row in rows):
+        parts.append('나머지 요청 상태 미확정')
     return ' · '.join(parts)
 
 
@@ -102,7 +124,8 @@ def collection_report(market, result, *, network_requested, network_client_ready
     logical = dict(result.get('requests', {}))
     capture_complete = capture_configured or not network_requested or (
         not network_client_ready and not logical)
-    captured = len(attempts) + night_attempts if capture_complete else None
+    unconfirmed = result.get('_opening_quote_attempts_unconfirmed') is True
+    captured = len(attempts) + night_attempts if capture_complete and not unconfirmed else None
     reasons = []
     if not network_requested:
         reasons.append('NETWORK_NOT_REQUESTED')
@@ -132,7 +155,8 @@ def collection_report(market, result, *, network_requested, network_client_ready
         opening_quote_collection_status=opening_quote_scope(coverage),
         logical_read_attempts=logical,
         captured_http_attempts=captured,
-        http_count_status='CAPTURED' if capture_complete else 'CAPTURE_NOT_CONFIGURED',
+        http_count_status=('OPENING_QUOTE_OUTCOME_UNCONFIRMED' if unconfirmed else
+                           'CAPTURED' if capture_complete else 'CAPTURE_NOT_CONFIGURED'),
         saved_coverage_count=sum(row.get('status') == 'SAVED' for row in coverage),
         queried_coverage_count=sum(bool(row.get('queried_at')) for row in coverage),
         unchecked_coverage_count=sum(row.get('status') in {

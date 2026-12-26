@@ -616,10 +616,59 @@ def _stored_market(run_roots, market, session, as_of):
             and (observed <= session or row.get('observation_scope') in COMPLETED_NIGHT_SCOPES)}
 
 
+async def _collect_opening_quotes(result, rows, *, market, opening_session, cutoff,
+                                  settings, capture, remaining, clock, transport,
+                                  network_allowed, active_roster_confirmed):
+    """Run optional stock-trade reads last, inside the caller-owned shared lease."""
+    def skip(reason):
+        result['coverage'].append(dict(topic='quotes', provider='kis', transport='REST',
+            status='NOT_QUERIED', reason=reason, http_capture=dict(status='NO_REQUEST', attempts=[])))
+
+    mode = getattr(settings, f'kis_opening_rest_{market}_mode', 'off')
+    if mode == 'off':
+        # Preserve the P1 baseline marker and zero-call behavior until verified.
+        result['coverage'].append(dict(topic='quotes', provider='premarket', status='NOT_QUERIED',
+            reason='ELIGIBLE_SOURCE_UNVERIFIED', http_capture=dict(status='NO_REQUEST', attempts=[])))
+        return
+    if mode not in {'probe', 'verified'}:
+        return skip('OPENING_REST_MODE_UNVERIFIED')
+    if not network_allowed or capture is None:
+        return skip('OPENING_NETWORK_OR_CAPTURE_UNAVAILABLE')
+    if not active_roster_confirmed:
+        return skip('OPENING_ACTIVE_ROSTER_UNCONFIRMED')
+    if remaining() <= 0:
+        return skip('OPENING_COLLECTION_DEADLINE_REACHED')
+    if not rows:
+        return skip('LOOKUP_ROSTER_EMPTY')
+
+    try:
+        # Import only on the opt-in path; an unavailable optional adapter cannot
+        # disable existing news, market or filing coverage.
+        from app.services.preopen_kis_rest import collect_kis_rest_opening
+        enabled = await collect_kis_rest_opening(result, rows, market=market,
+            opening_session=opening_session, cutoff=cutoff, settings=settings,
+            capture=capture, remaining=remaining, clock=clock, transport=transport,
+            probe=mode == 'probe')
+        if not enabled:
+            skip('OPENING_REST_NOT_DISPATCHED')
+    except Exception:
+        # Optional adapter only. Do not retry or discard already completed
+        # mandatory collectors, and do not echo transport/credential exceptions.
+        # Seal pending attempts if possible; if accounting failed, mark unknown.
+        try:
+            refs, summary = capture.finish('OPENING_REST_UNCONFIRMED')
+        except Exception:
+            refs, summary = [], dict(status='UNCONFIRMED', attempts=[])
+        result['coverage'].append(dict(topic='quotes', provider='kis', transport='REST',
+            status='UNAVAILABLE', reason='OPENING_REST_COLLECTOR_UNCONFIRMED',
+            http_capture=summary, **({'http_receipts': refs} if refs else {})))
+        result['_opening_quote_attempts_unconfirmed'] = True
+
+
 async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_roots,
                                   settings=None, base_cutoff=None, enable_network=False,
                                   clock=lambda: datetime.now(timezone.utc), transport=None,
-                                  capture_directory=None, prior_news_coverage=()):
+                                  capture_directory=None, prior_news_coverage=(), active_roster_confirmed=False):
     """Collect a small supplement; each network attempt is optional and deadline-bounded."""
     started = clock()
     network_requested = bool(enable_network)
@@ -1007,9 +1056,13 @@ async def collect_preopen_sources(market, *, opening_session, rows, cutoff, run_
                     record['news_schedule'] = dict(deferred_openings=skipped,
                         last_checked_at=_iso(checked) if checked != _NO_NEWS_HISTORY else None,
                         last_attempted_at=_iso(attempted) if attempted != _NO_NEWS_HISTORY else None)
-    # There is no authorized live stock-trade adapter in this collector.
-    # Distinguish an undispatched scope from a failed or empty provider response.
-    cover('quotes', 'premarket', 'NOT_QUERIED', reason='ELIGIBLE_SOURCE_UNVERIFIED')
+        # No independent lock, token issuance, daemon or widened deadline.
+        # This is optional and cannot displace existing market/news/filings.
+        await _collect_opening_quotes(result, rows, market=market,
+            opening_session=opening_session, cutoff=cutoff, settings=settings,
+            capture=capture, remaining=remaining, clock=clock, transport=transport,
+            network_allowed=bool(enable_network and network_client_ready),
+            active_roster_confirmed=active_roster_confirmed)
     cover('market', 'futures', 'UNAVAILABLE', reason='ELIGIBLE_LIVE_SOURCE_UNVERIFIED')
     result['collection_report'] = collection_report(market, result,
         network_requested=network_requested, network_client_ready=network_client_ready,

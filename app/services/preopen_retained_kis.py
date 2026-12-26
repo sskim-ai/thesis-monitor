@@ -49,17 +49,32 @@ class KisOpeningQuote:
     raw_sha256: str
     evidence_class: str
 
+    # Defaults preserve retained US WebSocket fixtures. The live REST adapter
+    # supplies its own market, currency, route and positively proven price basis.
+    market: str = 'us'
+    currency: str = 'USD'
+    transport: str = 'WEBSOCKET'
+    tr_id: str = _STOCK
+    observation_only: bool = True
+    share_basis_comparable: bool = True
+    max_age_seconds: int = _MAX_FRESH_SECONDS
+    adjustment_basis: str = 'unadjusted'
+
     def matches_coverage(self, row):
-        return (row.get('ticker') == self.ticker and row.get('tr_id') == _STOCK
+        return (row.get('ticker') == self.ticker and row.get('tr_id') == self.tr_id
+                and row.get('transport') == self.transport
+                and (self.transport == 'WEBSOCKET' or
+                     (row.get('market') == self.market and row.get('currency') == self.currency))
                 and row.get('evidence_class') == self.evidence_class
                 and row.get('observed_at') == self.observed_at.isoformat()
                 and row.get('received_at') == self.received_at.isoformat())
 
     def comparison_input(self):
-        return dict(security_id=self.security_id, market='us', currency='USD',
+        return dict(security_id=self.security_id, market=self.market, currency=self.currency,
             source='kis 합성' if self.evidence_class == SYNTHETIC else 'kis', evidence_class=self.evidence_class,
-            value=self.value, market_session='pre_market', share_basis_comparable=True,
-            adjustment_basis='unadjusted', observation_only=True, max_age_seconds=_MAX_FRESH_SECONDS,
+            value=self.value, market_session='pre_market', share_basis_comparable=self.share_basis_comparable,
+            adjustment_basis=self.adjustment_basis, observation_only=(self.observation_only or self.evidence_class != 'PROVIDER_LIVE'),
+            max_age_seconds=min(self.max_age_seconds, _MAX_FRESH_SECONDS),
             latency_seconds=(self.received_at - self.observed_at).total_seconds(),
             observation_timestamp=self.observed_at.isoformat(), retrieved_at=self.received_at.isoformat())
 
@@ -236,10 +251,12 @@ def attach_retained_kis_opening(sources, rows, retained, capture_directory, *, s
         try:
             receipt, mapping, fields, received, copies = _capture(retained.directory, pin, start, cutoff)
             tr_id = receipt['tr_id']
-            if tr_id in seen:
-                raise ValueError('DUPLICATE_TRADE_SCOPE')
-            seen.add(tr_id)
             stock = tr_id == _STOCK
+            # Stock feeds reuse one TR ID across the entire roster. Deduplicate
+            # by subscription key, not by TR ID; invalid receipts cannot reserve a key.
+            scope = (tr_id, receipt['tr_key'] if stock else None)
+            if scope in seen:
+                raise ValueError('DUPLICATE_TRADE_SCOPE')
             value, observed = _stock(fields, mapping, rows, session) if stock else _future(fields, mapping, session)
             if not start <= observed <= received <= cutoff <= observed + timedelta(seconds=_MAX_FRESH_SECONDS):
                 raise ValueError('TRADE_OUTSIDE_OPENING_OR_STALE')
@@ -252,6 +269,7 @@ def attach_retained_kis_opening(sources, rows, retained, capture_directory, *, s
         except (OSError, ValueError):
             coverage['reason'] = 'RETAINED_TRADE_WRITE_FAILED'
             continue
+        seen.add(scope)
         reference = dict(receipt_sha256=pin, receipt_path=f'source/receipt-{pin}.json')
         sources.setdefault('source_receipts', []).append(reference)
         coverage.update(topic='quotes' if stock else 'market', status='OBSERVED', reason='RETAINED_TRADE',
@@ -261,9 +279,13 @@ def attach_retained_kis_opening(sources, rows, retained, capture_directory, *, s
         if stock:
             ticker = mapping['ticker']
             coverage.update(ticker=ticker, security_id=mapping['security_id'])
-            sources.setdefault('quotes', {})[ticker] = KisOpeningQuote(
-                ticker, mapping['security_id'], value, observed, received, pin, receipt['raw_sha256'],
-                receipt['evidence_class'])
+            quotes = sources.setdefault('quotes', {})
+            # Retained evidence must never replace a newly captured live quote.
+            prior = quotes.get(ticker)
+            if not isinstance(prior, KisOpeningQuote) or prior.evidence_class != 'PROVIDER_LIVE':
+                quotes[ticker] = KisOpeningQuote(
+                    ticker, mapping['security_id'], value, observed, received, pin, receipt['raw_sha256'],
+                    receipt['evidence_class'])
         else:
             contract = mapping['contract_code']
             coverage['contract_code'] = contract

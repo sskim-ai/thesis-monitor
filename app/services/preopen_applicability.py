@@ -84,7 +84,7 @@ def _quote_observation(quote, opening_session, cutoff):
     if (observed is None or retrieved is None or cutoff is None or clock is None
             or not isinstance(source, str) or not source.strip()
             or quote.get('market_session') != 'pre_market' or not observed <= retrieved <= cutoff
-            or maximum_age is None or maximum_age <= 0 or latency is None or latency < 0
+            or maximum_age is None or maximum_age <= 0 or maximum_age > 60 or latency is None or latency < 0
             or max(latency, number((cutoff - observed).total_seconds())) > maximum_age
             or value is None or value <= 0):
         return None
@@ -92,7 +92,8 @@ def _quote_observation(quote, opening_session, cutoff):
     local = observed.astimezone(zone)
     regular_open = exchange_session_open(calendar, opening_session)
     if (local.date() != opening_session or cutoff.astimezone(zone).date() != opening_session
-            or local.time() < earliest or regular_open is None or cutoff >= regular_open):
+            or local.time() < earliest or regular_open is None or cutoff >= regular_open
+            or (quote.get('market') == 'kr' and local.time() >= time(8, 50))):
         return None
     latency = max(latency, number((retrieved - observed).total_seconds()))
     return value, observed, source, latency
@@ -133,7 +134,8 @@ def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote
     price, observed, source, latency = observation
     values = dict(value=price, currency=base['currency'], observed_at=observed, source=source,
                   latency_seconds=latency)
-    if quote.get('observation_only') is True or quote['adjustment_basis'] != adjustment or close is None or close <= 0:
+    if (quote.get('observation_only') is True or quote.get('evidence_class') in {'SYNTHETIC_CONTRACT_FIXTURE', 'PROVIDER_RETAINED'}
+            or quote['adjustment_basis'] != adjustment or close is None or close <= 0):
         return PriceComparison('OBSERVATION_ONLY', **values)
 
     preference, conditional = _preference(base, price)

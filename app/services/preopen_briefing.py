@@ -267,19 +267,49 @@ def _price_line(price, zone, zone_label):
 
 
 def _quote_from_capture(sources, coverage, ticker):
-    """Accept the typed output of the retained raw trade adapter."""
+    """Accept only a typed observation bound to retained original receipt evidence."""
     quote = sources.get('quotes', {}).get(ticker)
     if not isinstance(quote, KisOpeningQuote) or quote.ticker != ticker:
         return None
     for row in coverage:
-        ref = row.get('ws_receipt') or {}
-        if (row.get('topic') == 'quotes' and row.get('provider') == 'kis'
-                and row.get('transport') == 'WEBSOCKET' and row.get('status') == 'OBSERVED'
-                and quote.matches_coverage(row)
-                and row.get('security_id') == quote.security_id
-                and row.get('raw_sha256') == quote.raw_sha256
-                and isinstance(ref, dict) and ref.get('receipt_sha256') == quote.receipt_sha256
-                and ref in sources.get('source_receipts', ())):
+        if (row.get('topic') != 'quotes' or row.get('provider') != 'kis'
+                or row.get('status') != 'OBSERVED' or not quote.matches_coverage(row)
+                or row.get('security_id') != quote.security_id
+                or row.get('raw_sha256') != quote.raw_sha256):
+            continue
+        if quote.transport == 'WEBSOCKET':
+            ref = row.get('ws_receipt') or {}
+            if (isinstance(ref, dict) and ref.get('receipt_sha256') == quote.receipt_sha256
+                    and ref in sources.get('source_receipts', ())):
+                return quote.comparison_input()
+            continue
+        if (quote.transport != 'REST' or quote.evidence_class not in {'PROVIDER_LIVE', SYNTHETIC}
+                or not all(isinstance(pin, str) and len(pin) == 64 and
+                           set(pin) <= set('0123456789abcdef')
+                           for pin in (quote.raw_sha256, quote.receipt_sha256))):
+            continue
+        # A logical query or parsed value without the corresponding retained
+        # HTTP body and receipt cannot establish a trade. Bind the typed output
+        # back to the exact successful attempt, including distinct raw/receipt pins.
+        refs = row.get('http_receipts') or ()
+        capture = row.get('http_capture') or {}
+        if not isinstance(refs, (tuple, list)) or not isinstance(capture, dict):
+            continue
+        matched_refs = [ref for ref in refs if isinstance(ref, dict)
+                        and ref.get('receipt_sha256') == quote.receipt_sha256
+                        and ref.get('receipt_path') == 'source/receipt-' + quote.receipt_sha256 + '.json'
+                        and ref in sources.get('source_receipts', ())]
+        if len(matched_refs) != 1 or capture.get('status') != 'ATTEMPTED':
+            continue
+        attempts = [attempt for attempt in capture.get('attempts', ()) if isinstance(attempt, dict)
+                    and attempt.get('http_status') == 200 and attempt.get('receipt_status') == 'RETAINED'
+                    and attempt.get('body_status') == 'RETAINED'
+                    and attempt.get('receipt_sha256') == quote.receipt_sha256
+                    and attempt.get('receipt_path') == matched_refs[0].get('receipt_path')
+                    and attempt.get('raw_sha256') == quote.raw_sha256
+                    and attempt.get('received_at') == quote.received_at.isoformat()
+                    and attempt.get('body_path') == 'source/body-' + quote.raw_sha256 + '.bin']
+        if len(attempts) == 1:
             return quote.comparison_input()
     return None
 

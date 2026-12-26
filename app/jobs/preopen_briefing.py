@@ -276,7 +276,8 @@ async def _prepare_opening(opening, market, window, run_roots, delivery_scope, *
                     prior_news = read_prior_news_coverage(**delivery_scope, before=clock())
                     source_execution['network_collector_started'] = True
                     sources = await collect_preopen_sources(market, **source_scope, enable_network=True,
-                        capture_directory=opening / 'source', prior_news_coverage=prior_news)
+                        capture_directory=opening / 'source', prior_news_coverage=prior_news,
+                        active_roster_confirmed=membership_status == 'CURRENT_OPERATING_ROSTER')
                 except KisNightCustodyError as exc:
                     return _stop_for_kis_custody(opening, exc)
                 except TimeoutError:
