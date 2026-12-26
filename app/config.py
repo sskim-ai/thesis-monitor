@@ -82,6 +82,11 @@ class Settings(BaseSettings):
     kis_kr_night_rest_enabled: bool = False
     kis_kr_night_cache_dir: str | None = None
     kis_shared_token_cache_dir: str | None = None
+    # Off until this account and market's live premarket response contract is qualified.
+    kis_opening_rest_kr_mode: Literal["off", "probe", "verified"] = "off"
+    kis_opening_rest_us_mode: Literal["off", "probe", "verified"] = "off"
+    kis_opening_rest_kr_market_label: str | None = None
+    kis_opening_rest_us_pre_market_code: str | None = None
     onboarding_reconciler_enabled: bool = True
     onboarding_retry_base_minutes: int = 30
     onboarding_retry_max_minutes: int = 720

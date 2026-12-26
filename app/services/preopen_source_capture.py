@@ -14,6 +14,7 @@ _PUBLIC_PARAMS = {
     'query', 'q', 'display', 'sort', 'start',
     'series_id', 'file_type', 'sort_order', 'limit', 'observation_end', 'corp_code', 'bgn_de', 'end_de',
     'page_no', 'page_count', 'last_reprt_at', 'pblntf_ty', 'hl', 'gl', 'ceid', 'basDd',
+    'FID_COND_MRKT_DIV_CODE', 'FID_INPUT_ISCD', 'FID_INPUT_HOUR_1', 'EXCD', 'TDAY', 'SYMB',
 }
 _SETTING_SECRETS = (
     'ecos_api_key', 'fred_api_key', 'opendart_api_key', 'naver_client_id', 'naver_client_secret',
@@ -32,6 +33,14 @@ class OpeningSourceCapture:
         self.active = {}
         self.receipts = []
         self.hooks = {'request': [self.request], 'response': [self.response]}
+
+    def protect_secrets(self, *values):
+        # KIS credentials are SecretStrs and the shared token is known only at dispatch.
+        # Apply the same retention filter to these values; never record headers.
+        self.secrets = tuple(set(self.secrets) | {
+            variant for value in values if isinstance(value, str) and value
+            for variant in (value, quote(value, safe=''), quote_plus(value))
+        })
 
     async def request(self, request):
         url = request.url
