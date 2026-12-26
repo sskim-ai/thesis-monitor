@@ -205,6 +205,7 @@ def prepare_business_valuation(session, ticker):
         assumption_stage='BUSINESS_CORE', source_business_evidence_version=SOURCE_EVIDENCE_VERSION)
     if methods.multi_source(inputs):
         inputs['multiple_stress_review'] = True
+        inputs['price_implication_review'] = 'CURRENT_PRICE_IMPLICATIONS_V1'
         inputs['eps_factor_version'] = methods.EPS_FACTOR_VERSION
         from app.services.economic_review_context import trailing_eps_period
         if any(trailing_eps_period(row) for row in inputs['denominators']):
@@ -223,6 +224,10 @@ def prepare_business_valuation(session, ticker):
         if 'denominator_review' in inputs:
             visible['denominator_review'] = methods.denominator_review(
                 inputs, inputs['denominators'], business_only=True)
+        from app.services.business_valuation_basis import PROMPT as basis_prompt, build_basis_review
+        if review := build_basis_review(descriptions, visible):
+            visible['basis_review'] = review
+        prompt += '\n' + basis_prompt
         prompt += '\n' + methods.MULTI_SOURCE_PROMPT + '''
 Use denominator_review to compare eligible sources. Filing limits apply only to
 that filing method. A provider TTM is distinct from verified filing EPS. When
