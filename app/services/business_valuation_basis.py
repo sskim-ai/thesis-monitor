@@ -157,6 +157,50 @@ def _prior_key(current):
         return None
 
 
+def _sec_reported_priors(descriptions, records):
+    """Exact SEC owner comparison pairs, not inferred fiscal-date offsets."""
+    priors = defaultdict(set)
+    conflicts = set()
+    for description in descriptions:
+        row = description.get('observation')
+        if not isinstance(row, dict) or row.get('kind') != 'REPORTED_COMPARISON':
+            continue
+        items = list(_records([description]))
+        current = [item for item in items if item[0][-1] == 'current'
+                   and item[0][2] == 'sec_companyfacts_entity_wide']
+        if len(current) != 1:
+            continue
+        scope, metric, value, ref = current[0]
+        prior = [item for item in items if item[0][-1] == 'prior']
+        if len(prior) != 1:
+            conflicts.add(scope)
+            continue
+        previous, pm, pv, pr = prior[0]
+        if (scope[:4] != previous[:4] or metric != pm or ref != pr
+                or records.get(scope, {}).get(metric) != (value, ref)
+                or records.get(previous, {}).get(metric) != (pv, pr)):
+            conflicts.add(scope)
+            continue
+        priors[scope].add(previous)
+    # A conflicting or incomplete owner pair cannot be rescued by another
+    # metric's dates or by nearest-calendar matching.
+    conflicts.update(scope for scope, choices in priors.items() if len(choices) != 1)
+    return {scope: next(iter(choices)) for scope, choices in priors.items()
+            if scope not in conflicts}, conflicts
+
+
+def _equal_week_fiscal_pair(scope, previous):
+    # Restrict the extension to an already owner-linked duration whose
+    # endpoints are shifted by exactly 52 or 53 weeks. No new period pairing,
+    # annualization, leap-day normalization or unequal-duration inference.
+    if (scope[:4] != previous[:4] or scope[3] not in ('quarter', 'YTD')
+            or scope[-1] != 'current' or previous[-1] != 'prior'):
+        return False
+    a, b, pa, pb = map(_day, (*scope[4:6], *previous[4:6]))
+    return (None not in (a, b, pa, pb) and pa <= pb < a <= b
+            and (a - pa).days == (b - pb).days in (364, 371))
+
+
 # A ratio name explicitly states the arithmetic, e.g. finance costs are
 # not necessarily interest expense; PPE payments are not all capex or FCF.
 _RATIOS = (
@@ -182,8 +226,8 @@ def _group(current, prior, scope, prior_scope, existing_growth):
     doc, currency, basis, role, start, end, _ = scope
     result = dict(document=doc, currency=currency, statement_basis=basis, period_role=role,
                   period=[start, end], ratios={}, operand_refs={})
-    # Prior period is included only for exact calendar-matched same filing
-    # durations, not balance snapshots, differing fiscal-week counts or YTD/Q.
+    # Prior period is same-filing and same role, either the original
+    # calendar match or an explicit owner-linked equal-week fiscal duration.
     if prior:
         result['prior_period'] = list(prior_scope[4:6])
     for name, a, b, roles in _RATIOS:
@@ -274,6 +318,7 @@ def _following_eps(visible):
 def build_basis_review(descriptions, visible):
     """Bounded context-only arithmetic, deterministically ordered, no new refs."""
     records = _records_by_scope(descriptions)
+    reported_priors, conflicting_priors = _sec_reported_priors(descriptions, records)
     existing_growth = {}
     for d in descriptions:
         row = d.get('observation')
@@ -292,12 +337,17 @@ def build_basis_review(descriptions, visible):
     order = {'quarter': 0, 'YTD': 1, 'instant': 2}
     ranked = sorted((s for s in records if s[-1] == 'current'),
                     key=lambda s: (order[s[3]], -_day(s[5]).toordinal(), s))
-    seen = set()
+    selected = {}
     for scope in ranked:
         role = scope[3]
-        if role in seen:
+        if role in selected:
             continue
         previous = _prior_key(scope)
+        # Where a SEC owner explicitly linked a different comparative period,
+        # don't substitute the old calendar key. Start from current-only.
+        if (scope in conflicting_priors or
+                scope in reported_priors and reported_priors[scope] != previous):
+            previous = None
         group = _group(records[scope], records.get(previous, {}), scope, previous, existing_growth)
         if not group:
             continue
@@ -307,7 +357,28 @@ def build_basis_review(descriptions, visible):
         if _bytes(output) > MAX_BYTES:
             output['groups'].pop()
             continue
-        seen.add(role)
+        selected[role] = scope
+
+    # First preserve the baseline groups within the same byte budget. Enrich
+    # a group with verified fiscal comparisons only if the complete updated
+    # block still fits, rather than displacing a current balance/cash group.
+    for scope in ranked:
+        role = scope[3]
+        previous = reported_priors.get(scope)
+        if (previous is None or previous == _prior_key(scope)
+                or not _equal_week_fiscal_pair(scope, previous)
+                or role in selected and selected[role] != scope):
+            continue
+        group = _group(records[scope], records[previous], scope, previous, existing_growth)
+        if not group:
+            continue
+        groups = output['groups']
+        output['groups'] = sorted([g for g in groups if g['period_role'] != role] + [group],
+                                  key=lambda g: order[g['period_role']])
+        if _bytes(output) > MAX_BYTES:
+            output['groups'] = groups
+            continue
+        selected[role] = scope
     if not output['groups'] and 'following_eps_context' not in output:
         return None
     return output
