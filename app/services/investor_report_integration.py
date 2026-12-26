@@ -187,6 +187,9 @@ def opening_report_context(market, window, base, sources, generated_at, effectiv
         **({"current_monitoring_subjects":list(current_monitoring_subjects),
             "monitoring_cohort_changed":bool(unbased) or set(current_monitoring_subjects) != set(base.subjects)}
            if current_monitoring_subjects is not None else {}),
+        expected_base_session=window.base_session.isoformat(),
+        identity_only=(getattr(base, 'lookup_source', None) or {}).get('kind') == 'CURRENT_REGISTRATION_IDENTITY_ONLY',
+        prior_collector_unknown=(sources.get('collection_report') or {}).get('prior_collector_outcome') == 'UNCONFIRMED',
         opening_sources={'coverage': deepcopy(sources.get('coverage', []))})
 
 

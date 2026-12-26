@@ -379,7 +379,7 @@ def _record_local_failure(directory, exc, *, config, session, generation=None, b
             trace = trace.tb_next
         allowed_codes = {
             'production_registered_selected_plan_required', 'production_source_seal_changed',
-            'production_source_systemic_stop',
+            'production_source_systemic_stop', 'event_carrier_current_eligibility_window',
             'production_kis_token_expired',
             'selected_whole_original_stock_incomplete', 'selected_registration_frozen_receipt_drift',
             'selected_original_coverage_required_cells_incomplete', 'selected_forward_coverage_context_drift',
@@ -983,8 +983,19 @@ async def run_local_scheduled(configuration, market, *, now=None, one_shot_tag=N
                     **(dict(registered_subjects=registered_subjects) if registered_subjects is not None else {}))
         except BaseException as exc:
             _record_local_failure(directory, exc, config=config, session=session.isoformat())
-            durable_json(directory/'terminal.json', dict(status='STOPPED_NO_SEND',
-                error_type=type(exc).__name__, normal_messages_sent=False), exclusive=True)
+            failure = dict(status='STOPPED_NO_SEND', error_type=type(exc).__name__, normal_messages_sent=False)
+            if one_shot_tag is None and isinstance(exc, Exception):
+                # The optional identity reference cannot turn a failed run into a
+                # completed Source, issue a decision, or replace the original error.
+                try:
+                    from app.services.preopen_backfill import failed_identity_reference
+                    reference = failed_identity_reference(directory, market, session, head)
+                    if reference:
+                        failure.update(opening_identity=reference, failure_notifications_sent=False,
+                                       completed_at=datetime.now(timezone.utc).isoformat())
+                except Exception as diagnostic:
+                    failure['opening_identity_unavailable'] = type(diagnostic).__name__
+            durable_json(directory/'terminal.json', failure, exclusive=True)
             finished.callback(publish_view)
             raise
         durable_json(directory/'terminal.json', result, exclusive=True)

@@ -401,6 +401,8 @@ def _market_section(document: dict) -> str:
     kind = document.get('kind')
     country = document.get('market')
     opening = kind == 'preopen'
+    from app.services.preopen_collection_report import opening_reference_only
+    reference_only = opening_reference_only(document)
     sectors, unmatched_sectors, _ = sector_presentation(market, country) if kind != 'research' else (_rows(market.get('sectors')), [], False)
     fx = _rows(market.get('fx'))
     output = [
@@ -415,12 +417,12 @@ def _market_section(document: dict) -> str:
         output.append(index_cards('us','미국 완료장 ETF'))
         output.append('<div class="v2-section-title">국내 야간선물 <small>선택된 완료 야간 세션</small></div>')
         output.append(_night_futures(opening_night_rows(document)))
-        output.append(index_cards('kr','한국 직전 완료장'))
+        output.append(index_cards('kr','한국 보존 지수' if reference_only else '한국 직전 완료장'))
     elif opening and country == 'us':
         output.append('<div class="v2-section-title">미국 장전 선물 <small>적격 계약·관측 시점</small></div>')
         rows = us_opening_futures(document)
         output.append('<div class="v2-grid two">'+''.join(_kpi(row, observation_timestamp=True) for row in rows)+'</div>' if rows else _empty('적격 미국 장전 선물 미확보'))
-        output.append(index_cards('us','미국 직전 완료장 ETF'))
+        output.append(index_cards('us','미국 보존 ETF' if reference_only else '미국 직전 완료장 ETF'))
     else:
         rows = market_index_rows(market, country) or _rows(market.get('indices'))
         output.append('<div class="v2-grid indexes">'+''.join(_kpi(row) for row in rows)+'</div>' if rows else _empty('주요 지수 자료 미확보'))
@@ -513,10 +515,14 @@ def _decision_section(document: dict) -> str:
     holder = [stock for stock in stocks if _axis(stock, "holder") in {"REVIEW", "REDUCE", "SELL"}]
     econ_line = ' · '.join(f'{key} {economic_counts[key]}' for key in ("ATTRACTIVE", "WAIT", "AVOID"))
     if document.get('kind') == 'preopen':
+        from app.services.preopen_collection_report import report_event_note, opening_reference_only
+        note = report_event_note(document)
         changes = document.get('opening_changes')
         lines = _texts(changes) if isinstance(changes,list) else (['보존 장전 원문 인용', *_texts(document.get('retained_opening_changes'))] if document.get('retained_opening_changes') else ['구조화 자료 미포함 · 장전 원문 참조'])
         opening_actions = [f"{_stock_name(stock)} · {_text(_mapping(stock.get('opening_assessment')).get('action'))}" for stock in stocks if _text(_mapping(stock.get('opening_assessment')).get('action'))]
-        extra = '<div class="card"><h3>오늘의 투자 대응</h3>'+''.join(f'<p>{_e(line)}</p>' for line in opening_actions or (['보존 장전 원문 인용', *_texts(document.get('retained_opening_actions'))] if document.get('retained_opening_actions') else ['장전 확인 자료 미포함 · 기존 정규 판단 참조']))+'<details><summary>공시·뉴스 확인 사항</summary>'+''.join(f'<p>{_e(line)}</p>' for line in lines or ['표시할 확인 사항 없음 · 조회 범위 별도 참조'])+'</details></div>'
+        alert = '직전 정규 분석 미확보 · 과거 판단 참고용' if opening_reference_only(document) else ''
+        notices = ''.join(f'<p class="report-limit">{_e(item)}</p>' for item in (alert, note) if item)
+        extra = '<div class="card"><h3>오늘의 투자 대응</h3>'+notices+''.join(f'<p>{_e(line)}</p>' for line in opening_actions or (['보존 장전 원문 인용', *_texts(document.get('retained_opening_actions'))] if document.get('retained_opening_actions') else ['장전 확인 자료 미포함 · 기존 정규 판단 참조']))+'<details><summary>공시·뉴스 확인 사항</summary>'+''.join(f'<p>{_e(line)}</p>' for line in lines or [note or '표시할 확인 사항 없음 · 조회 범위 별도 참조'])+'</details></div>'
     else:
         change = _mapping(document.get('decision_changes'))
         if document.get('kind')=='regular' and change.get('status')=='COMPARED':

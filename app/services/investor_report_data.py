@@ -744,6 +744,9 @@ def build_report_document(messages, *, report_context=None):
                        if kind == 'preopen' else '수락된 분석 결과와 원본 관측값'),
     }
     if kind == 'preopen':
+        for key in ('expected_base_session', 'identity_only', 'prior_collector_unknown'):
+            if context.get(key):
+                result[key] = context[key]
         result['opening_capture_present'] = bool(stocks) and all(
             isinstance(stock.get('opening_assessment'), Mapping) for stock in stocks) and not missing_subjects
         summary_message = next((m for m in source_messages if _text(m.get('message_id')).startswith('SUMMARY_')), {})

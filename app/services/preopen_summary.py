@@ -443,6 +443,14 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
     changes_fallback = ('중요 신규 변경 확인 기록 없음 · 확인 범위는 아래 참조'
                         if any(row.get('topic') in {'filings', 'news'} for row in sources['coverage'])
                         else '장전 공시·뉴스 추가 관측 미확보')
+    from app.services.preopen_collection_report import opening_event_note
+    note = opening_event_note(sources['coverage'], total,
+        prior_unknown=(sources.get('collection_report') or {}).get('prior_collector_outcome') == 'UNCONFIRMED',
+        identity_only=(getattr(base, 'lookup_source', None) or {}).get('kind') == 'CURRENT_REGISTRATION_IDENTITY_ONLY')
+    if note:
+        changes_fallback = note
+        if changes:
+            today.append(note)
     sections = (
         ('시장 환경', market_environment_lines(market, window, base, sources,
                                            as_of=min(window.collection_end, generated_at),

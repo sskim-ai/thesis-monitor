@@ -413,7 +413,11 @@ def _opening_actions(document):
     changes = document.get('opening_changes')
     if isinstance(changes,list):
         lines.append('[공시·뉴스 확인 사항]')
-        lines.extend(changes[:3] or ['표시할 확인 사항 없음 · 조회 범위는 HTML 참조'])
+        from app.services.preopen_collection_report import report_event_note
+        note = report_event_note(document)
+        if note:
+            lines.append(note)
+        lines.extend(changes[:3] or ([] if note else ['표시할 확인 사항 없음 · 조회 범위는 HTML 참조']))
         if len(changes)>3:
             lines.append(f'외 {len(changes)-3}건 · HTML 확인')
     else:
@@ -467,13 +471,17 @@ def render_telegram_brief(document):
     blocks = ['THESIS MONITOR | '+country+(' 장전' if preopen else ' 정규')+'\n'+
               (f"개장일 {_date(document.get('opening_session'))} · 정규 판단 기준 {completed}" if preopen else
                f"{completed} 완료장 · {_plain(data.get('regime_label')) or '시장 판단 자료 부족'}")]
+    from app.services.preopen_collection_report import opening_reference_only
+    reference = opening_reference_only(document)
+    if reference:
+        blocks[0] += '\n직전 정규 분석 미확보 · 과거 판단 참고용'
     if preopen and market=='kr':
         blocks.extend([_market_block(data,'us','[미국 완료장 ETF]',dated=True), _night_block(document),
-                       _market_block(data,'kr','[한국 직전 완료장]',dated=True)])
+                       _market_block(data,'kr','[한국 보존 지수]' if reference else '[한국 직전 완료장]',dated=True)])
     elif preopen:
         futures = us_opening_futures(document)
         blocks.append('\n'.join(['[미국 장전 선물]', *([_metric_line(r)+' · '+_plain(r.get('observation_timestamp') or r.get('observed_date')) for r in futures] or ['적격 미국 장전 선물 미확보'])]))
-        blocks.append(_market_block(data,'us','[미국 직전 완료장 ETF]',dated=True))
+        blocks.append(_market_block(data,'us','[미국 보존 ETF]' if reference else '[미국 직전 완료장 ETF]',dated=True))
     else:
         blocks.append(_market_block(data,market,'[주요 지수]' if market=='kr' else '[주요 지수 대용 ETF]',dated=False))
     if not preopen and (observed := _market_evidence(data, market, completed)):

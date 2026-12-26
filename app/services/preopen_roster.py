@@ -103,6 +103,8 @@ def current_membership_rows(base, current_subjects, *, unbased=()):
     """
     lookups = base.query_rows()
     if current_subjects is None:
+        if (getattr(base, 'lookup_source', None) or {}).get('kind') == 'CURRENT_REGISTRATION_IDENTITY_ONLY':
+            return (), ()
         return lookups, lookups
     active = tuple(current_subjects)
     if len(active) != len(set(active)):

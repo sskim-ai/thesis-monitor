@@ -200,6 +200,84 @@ def select_backfill(root, market, session, expected_directory, *, as_of=None):
     return {}, tuple(diagnostics)
 
 
+def failed_identity_reference(directory, market, session, code_commit):
+    """Pin only the existing scheduled registration and collection seal on a Source failure."""
+    from app.services.unified_run_artifacts import sha256_bytes
+    run = f'local-{market}-{session}'
+    diag = load_json(plain_path(directory / 'failure-diagnostic.json'))
+    if (directory.name != f'{market}-{session}' or diag.get('stage') != 'SOURCE_POST_COLLECTION'
+            or diag.get('NO_SEND') is not True or diag.get('recorded_before_owner_cleanup') is not True
+            or diag.get('market') != market or diag.get('target_session') != str(session)
+            or diag.get('source_generation') != run + '-source' or diag.get('code_commit') != code_commit
+            or diag.get('source_custody') or (directory / 'STOP').exists()):
+        return None
+    return dict(registration_sha256=sha256_bytes(plain_path(directory/'registration-eligibility.json').read_bytes()),
+                seal_sha256=sha256_bytes(plain_path(directory/'source-seal.json').read_bytes()))
+
+
+def _failed_identity_lookup(directory, market, session, intent, result, as_of):
+    """No Consumer snapshot exists. Use only separately verified registered identities.
+
+    No price, prior publication check, Source approval or financial observation
+    can be recovered here. The opening still requires current ACTIVE membership.
+    """
+    from app.services.unified_run_artifacts import sha256_bytes
+    import json
+    run = f'local-{market}-{session}'
+    generation = run + '-source'
+    reference = failed_identity_reference(directory, market, session, intent['code_commit'])
+    if (not reference or result.get('opening_identity') != reference
+            or result['status'] != 'STOPPED_NO_SEND' or 'child_binding' in result or 'preopen_roster' in result
+            or intent.get('max_http_basis') != 'PENDING_FROZEN_SOURCE_PLAN'
+            or (directory/'results'/'unified-snapshot-runs'/(run+'-consumer')).exists()):
+        raise ValueError('preopen_failed_identity_scope_gap')
+    finished = _timestamp(result['completed_at'])
+    _available_at(dict(completed_at=finished), as_of)
+    seal = load_json(plain_path(directory/'source-seal.json'))
+    name = 'production-frozen-source-plan.json'
+    body = plain_path(directory/'source'/name).read_bytes()
+    if (seal.get('contract') != 'production-source-collection-seal-v1'
+            or seal['receipt_sha256'] != digest({k:v for k,v in seal.items() if k != 'receipt_sha256'})
+            or seal['generation_id'] != generation or seal['slot_dispositions']['status'] != 'PASS'
+            or seal['slot_dispositions']['generation_id'] != generation
+            or seal['model_calls_before_seal'] != 0 or seal['value_qualification_claimed'] is not False
+            or seal['files'][name] != dict(bytes=len(body), sha256=sha256_bytes(body))):
+        raise ValueError('preopen_failed_identity_seal_gap')
+    frozen = json.loads(body)
+    plan = frozen['plan']
+    cutoff = _timestamp(frozen['frozen_at'])
+    subjects = tuple(plan['subjects'])
+    if (seal['source_plan_sha256'] != digest(frozen) or not subjects or len(set(subjects)) != len(subjects)
+            or frozen['master_id'] != run or frozen['selected_market'] != market
+            or frozen['sessions'] != {market: str(session)} or frozen['generation_id'] != generation
+            or plan['market'] != market or plan['generation_id'] != generation
+            or plan['code_sha'] != intent['code_commit'] or _timestamp(plan['frozen_at']) != cutoff
+            or cutoff > finished or frozen['financial_use_granted'] is not False):
+        raise ValueError('preopen_failed_identity_plan_gap')
+    audit = _registration(directory, intent, market, subjects, cutoff)
+    if _timestamp(audit['captured_at']) != cutoff or len(audit['subjects']) != len(subjects):
+        raise ValueError('preopen_failed_identity_capture_gap')
+    pins = {row['ticker']:row['original_record_hashes']['securitymaster'] for row in audit['subjects']}
+    reads = {read['subject']:read for read in frozen['news_reads']}
+    if set(reads) != set(subjects) or len(reads) != len(frozen['news_reads']):
+        raise ValueError('preopen_failed_identity_subject_gap')
+    rows = []
+    for ticker in subjects:
+        read = reads[ticker]
+        security = read['security']
+        if (read['run_id'] != generation or read['market'] != market
+                or read['provider'] != {'kr':'naver_news','us':'google_news_rss'}[market]
+                or digest(security) != pins[ticker]):
+            raise ValueError('preopen_failed_identity_security_drift')
+        row = _lookup(ticker, dict(security=security))
+        if 'preopen' not in row:
+            raise ValueError('preopen_failed_identity_missing')
+        rows.append(row)
+    return tuple(rows), dict(kind='CURRENT_REGISTRATION_IDENTITY_ONLY', market=market,
+        session=str(session), source_generation=generation, registration_sha256=reference['registration_sha256'],
+        decision_authority=False, source_accepted=False), ()
+
+
 def failed_source_lookup(directory, market, session, *, as_of=None):
     """Lookup-only recovery from the failed *current* scheduled Source snapshot."""
     if not (directory / 'terminal.json').exists():
@@ -213,6 +291,8 @@ def failed_source_lookup(directory, market, session, *, as_of=None):
         if ('one_shot_tag' in intent or result.get('normal_messages_sent') is not False
                 or result.get('failure_notifications_sent') is not False):
             raise ValueError('preopen_failed_lookup_regular_scope_gap')
+        if 'opening_identity' in result:
+            return _failed_identity_lookup(directory, market, session, intent, result, as_of)
         binding = result['child_binding']
         subjects = _subjects(binding, market)
         run = f'local-{market}-{session.isoformat()}'

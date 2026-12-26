@@ -139,3 +139,34 @@ def collection_report(market, result, *, network_requested, network_client_ready
             'DISABLED', 'NOT_QUERIED', 'UNAVAILABLE', 'TIMEOUT', 'LOCK_BUSY'} for row in coverage),
         zero_http_reasons=list(dict.fromkeys(reasons)) if captured == 0 else [],
     )
+
+
+def opening_event_note(coverage, total, *, prior_unknown=False, identity_only=False):
+    """Describe what is known, without treating absent markers as zero requests."""
+    if prior_unknown:
+        return '공시·뉴스 조회 결과 미확인 · 수집 중단 후 보존 자료 사용'
+    rows = [r for r in coverage if r.get('topic') in ('filings', 'news')]
+    if (rows and {r['topic'] for r in rows} == {'filings', 'news'}
+            and all(r.get('status') == 'NOT_QUERIED' and r.get('reason') == 'LOOKUP_ROSTER_EMPTY'
+                    and not r.get('ticker') for r in rows)):
+        scope = f' 0/{total}종목' if total else ''
+        return f'공시·뉴스 미조회{scope} · 조회 대상 확인 불가, 신규 여부 미확인'
+    if identity_only:
+        return '종목 식별정보만 복구 · 직전 조회 기준이 없어 공시·뉴스 신규 여부 미확인'
+    return None
+
+
+def opening_reference_only(document):
+    if document.get('kind') != 'preopen' or not document.get('completed'):
+        return False
+    if document.get('expected_base_session'):
+        return document['expected_base_session'] != document['completed']
+    # Retained documents may predate the explicit expected-session field.
+    states = [(s.get('opening_assessment') or {}).get('base_is_current')
+              for s in document.get('stocks') or [] if s.get('status') != 'NO_BASE_ANALYSIS']
+    return bool(states) and all(state is False for state in states)
+
+
+def report_event_note(document):
+    return opening_event_note(document.get('opening_coverage') or [], len(document.get('stocks') or []),
+        prior_unknown=document.get('prior_collector_unknown') is True, identity_only=document.get('identity_only') is True)
