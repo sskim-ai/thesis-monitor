@@ -145,7 +145,7 @@ def test_preopen_report_is_saved_once_with_existing_freeze_and_duplicate_readbac
     regular = [_market()]
     now = datetime(2026, 12, 13, 22, 40, tzinfo=timezone.utc)
     base = SimpleNamespace(generation_id='accepted-run', session=date(2026, 12, 11), status='COMPLETE')
-    window = SimpleNamespace(opening_session=opening_session, collection_end=now)
+    window = SimpleNamespace(opening_session=opening_session, collection_end=now, base_session=base.session)
     sources = {'market': [], 'events': {}, 'coverage': []}
     context = opening_report_context(market, window, base, sources, now, SimpleNamespace(messages=regular))
     assert context['regular_messages'] == regular and context['completed'] == '2026-12-11'

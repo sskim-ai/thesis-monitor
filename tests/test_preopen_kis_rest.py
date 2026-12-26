@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from pydantic import SecretStr
@@ -246,6 +246,58 @@ class RestOpeningTests(unittest.IsolatedAsyncioTestCase):
             dict(stck_cntg_hour='083459', stck_pbpr='107000', cnqn='2', stck_bsop_date='20261221')]))
         self.reason(result, 'UNAVAILABLE', 'KIS_TRADE_CONTRACT_UNVERIFIED')
 
+    async def test_previous_day_kr_metadata_not_a_current_trade(self):
+        payload = self.kr()
+        payload['output1']['stck_bsop_date'] = '20261221'
+        _, result = await self.collect(payload=payload)
+        self.reason(result, 'UNAVAILABLE', 'KIS_TRADE_CONTRACT_UNVERIFIED')
+        self.assert_captured(result['coverage'][0])
+
+    async def test_no_trade_requires_noncontradictory_kr_metadata(self):
+        for field, value in (('stck_shrn_iscd', '000660'), ('stck_bsop_date', '20261221'),
+                             ('kymd', '20261221')):
+            with self.subTest(field=field):
+                payload = self.kr([])
+                payload['output1'][field] = value
+                _, result = await self.collect(payload=payload)
+                self.reason(result, 'UNAVAILABLE', 'KIS_TRADE_CONTRACT_UNVERIFIED')
+                self.assert_captured(result['coverage'][0])
+        payload = self.kr([])
+        payload['output1'].update(stck_bsop_date='20261222', stck_shrn_iscd='005930')
+        _, result = await self.collect(payload=payload)
+        self.reason(result, 'NO_TRADE', 'NO_TRADE')
+        self.assert_captured(result['coverage'][0])
+
+    async def test_kr_explicit_envelope_and_trade_venue_conflicts(self):
+        for payload in (self.kr(stck_shrn_iscd='000660'),
+                        self.kr([dict(stck_cntg_hour='083450', stck_pbpr='107000',
+                                      cnqn='3', rprs_mrkt_kor_name='KOSPI')])):
+            with self.subTest(payload=payload):
+                _, result = await self.collect(payload=payload)
+                self.reason(result, 'UNAVAILABLE', 'KIS_TRADE_CONTRACT_UNVERIFIED')
+                self.assert_captured(result['coverage'][0])
+
+    async def test_us_explicit_metadata_conflicts_with_or_without_rows(self):
+        self.market = 'us'
+        self.now = datetime(2026, 12, 22, 4, 35, tzinfo=NEW_YORK)
+        self.assertTrue(shared_store(self.settings).remember(self.token, self.credentials,
+                        {'expires_in': 7200}, self.now))
+        for trades in ([], None):
+            for field, value in (('symb', 'OTHER'), ('excd', 'NYS'), ('xymd', '20261221'),
+                                 ('kymd', '20261221')):
+                with self.subTest(trades=trades, field=field):
+                    _, result = await self.collect(payload=self.us(trades, output2={field: value}))
+                    self.reason(result, 'UNAVAILABLE', 'KIS_TRADE_CONTRACT_UNVERIFIED')
+                    self.assert_captured(result['coverage'][0])
+        _, result = await self.collect(payload=self.us([], symb='OTHER'))
+        self.reason(result, 'UNAVAILABLE', 'KIS_TRADE_CONTRACT_UNVERIFIED')
+        _, result = await self.collect(payload=self.us([], output2={
+            'symb':'MU', 'excd':'NAS', 'xymd':'20261222', 'kymd':'20261222'}))
+        self.reason(result, 'NO_TRADE', 'NO_TRADE')
+        _, result = await self.collect(payload=self.us(output2={
+            'symb':'MU', 'excd':'NAS', 'xymd':'20261222', 'kymd':'20261222'}))
+        self.assertIsNotNone(result['quotes'].get('MU'))
+
     async def test_future_trade_rejected(self):
         _, result = await self.collect(payload=self.kr([
             dict(stck_cntg_hour='083501', stck_pbpr='107000', cnqn='2')]))
@@ -304,6 +356,82 @@ class RestOpeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['coverage'][1]['reason'], 'KIS_SHARED_TOKEN_UNAVAILABLE')
         self.assertEqual(shared_store(self.settings).valid(self.credentials, self.now), self.token)
 
+    async def test_rejection_headers_stop_even_when_body_read_fails(self):
+        class ReadFailure(httpx.AsyncByteStream):
+            def __init__(self, error):
+                self.error = error
+
+            async def __aiter__(self):
+                yield b'{'
+                raise self.error('synthetic body read failure')
+
+        for status, reason in ((429, 'RATE_LIMITED'), (403, 'KIS_PERMISSION_DENIED'),
+                               (401, 'KIS_SHARED_TOKEN_UNAVAILABLE')):
+            for error_class, first_status in ((httpx.ReadTimeout, 'TIMEOUT'), (httpx.ReadError, 'FAILED')):
+                with self.subTest(status=status, error_class=error_class):
+                    before = len(self.calls)
+                    def handler(req):
+                        if len(self.calls) > before + 1:
+                            return httpx.Response(200, json=self.kr())
+                        return httpx.Response(status, stream=ReadFailure(error_class))
+                    _, result = await self.collect(rows=[self.stock(), self.stock('000660')], handler=handler)
+                    self.assertEqual(len(self.calls) - before, 1)
+                    self.assertEqual(result['requests'], {'kis': 1})
+                    self.assertFalse(result['quotes'])
+                    first, second = result['coverage']
+                    self.assertEqual(first['status'], first_status)
+                    attempt, = first['http_capture']['attempts']
+                    self.assertEqual(attempt['http_status'], status)
+                    self.assertEqual(attempt['body_status'], 'HEADERS_ONLY')
+                    self.assertEqual(attempt['receipt_status'], 'RETAINED')
+                    self.assertIn('headers_received_at', attempt)
+                    self.assertNotIn('raw_sha256', attempt)
+                    self.assertEqual(second['status'], 'NOT_QUERIED')
+                    self.assertEqual(second['reason'], reason)
+                    self.assertEqual(second['http_capture']['attempts'], [])
+                    self.assertFalse(list(self.source.glob('body-*')))
+                    self.assertEqual(shared_store(self.settings).valid(self.credentials, self.now), self.token)
+
+    async def test_401_rejection_invalidation_branch_with_mocked_client(self):
+        # An isolated error-only fixture forces the non-synthetic control
+        # branch but injects MockTransport into AsyncClient. The fixture cannot
+        # return a trade or contact any provider.
+        class ReadFailure(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'{'
+                raise httpx.ReadTimeout('synthetic body read failure')
+
+        store = shared_store(self.settings)
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self.assertTrue(store.remember(self.token, self.credentials,
+                            {'expires_in': 7200}, self.now))
+                client = httpx.AsyncClient
+                def handler(req):
+                    self.calls.append(req)
+                    if interrupted:
+                        return httpx.Response(401, stream=ReadFailure())
+                    return httpx.Response(401, json={'rt_cd':'1'})
+                def mocked_client(**kwargs):
+                    self.assertIsNone(kwargs['transport'])
+                    return client(**dict(kwargs, transport=httpx.MockTransport(handler)))
+                result = dict(coverage=[], requests={}, source_receipts=self.capture.receipts)
+                before = len(self.calls)
+                with patch.object(rest, 'shared_store', return_value=store), \
+                        patch.object(store, 'invalidate', wraps=store.invalidate) as invalidate, \
+                        patch.object(httpx, 'AsyncClient', side_effect=mocked_client):
+                    self.assertTrue(await rest.collect_kis_rest_opening(
+                        result, [self.stock(), self.stock('000660')], market='kr',
+                        opening_session=self.now.date(), cutoff=self.now + timedelta(seconds=90),
+                        settings=self.settings, capture=self.capture,
+                        remaining=lambda: self.remaining, clock=lambda: self.now))
+                    invalidate.assert_called_once_with(self.credentials, self.token)
+                self.assertEqual(len(self.calls)-before, 1)
+                self.assertEqual(result['requests'], {'kis': 1})
+                self.assertFalse(result['quotes'])
+                self.assertEqual(result['coverage'][1]['reason'], 'KIS_SHARED_TOKEN_UNAVAILABLE')
+                self.assertIsNone(store.valid(self.credentials, self.now))
+
     async def test_timeout_preserves_attempt(self):
         def fail(req):
             raise httpx.ReadTimeout('test timeout', request=req)
@@ -329,6 +457,74 @@ class RestOpeningTests(unittest.IsolatedAsyncioTestCase):
         self.capture.finish = tamper
         _, result = await self.collect()
         self.reason(result, 'FAILED', 'KIS_CAPTURE_UNAVAILABLE')
+
+
+    async def collect_after_night(self, *, proof, mode='verified', night_enabled=True,
+                                  market='kr'):
+        from app.services.preopen_sources import _collect_opening_quotes
+        self.settings.kis_kr_night_rest_enabled = night_enabled
+        setattr(self.settings, f'kis_opening_rest_{market}_mode', mode)
+        result = dict(coverage=[], requests={'kis_night_rest': proof.get('physical_http', 0)},
+                      night_futures=proof)
+        # Test the common execution path, without even entering the REST
+        # adapter on stopped/off cases. No token/network operations permitted.
+        adapter = AsyncMock(return_value=True)
+        with patch.object(rest, 'collect_kis_rest_opening', adapter):
+            await _collect_opening_quotes(
+                result, [self.stock('005930' if market == 'kr' else 'MU', market=market)],
+                market=market, opening_session=self.now.date(),
+                cutoff=self.now + timedelta(seconds=90), settings=self.settings,
+                capture=self.capture, remaining=lambda: self.remaining,
+                clock=lambda: self.now, transport=httpx.MockTransport(
+                    lambda req: self.fail('unexpected network dispatch')),
+                network_allowed=True, active_roster_confirmed=True)
+        self.assertIs(result['night_futures'], proof)
+        self.assertEqual(result['requests'], {'kis_night_rest': proof.get('physical_http', 0)})
+        return result, adapter
+
+    async def test_current_night_provider_stop_skips_stock_rest(self):
+        from app.services.kis_night_collection import NOT_DISPATCHED_PROVIDER_STOP
+        proofs = [
+            dict(attempts=[dict(http_status=code)], coverage={}, physical_http=1)
+            for code in (401, 403, 429)
+        ] + [
+            dict(attempts=[dict(http_status=200, status='KIS_NIGHT_TOKEN_EXPIRED')],
+                 coverage={}, physical_http=1),
+            dict(attempts=[], coverage={'auth': NOT_DISPATCHED_PROVIDER_STOP},
+                 physical_http=0),
+        ]
+        for mode in ('probe', 'verified'):
+            for proof in proofs:
+                with self.subTest(mode=mode, proof=proof):
+                    result, adapter = await self.collect_after_night(proof=proof, mode=mode)
+                    adapter.assert_not_awaited()
+                    self.reason(result, 'NOT_QUERIED', 'KIS_NIGHT_PROVIDER_STOP')
+                    self.assertEqual(result['coverage'][0]['http_capture'],
+                                     dict(status='NO_REQUEST', attempts=[]))
+
+    async def test_current_night_provider_stop_preserves_off_marker(self):
+        result, adapter = await self.collect_after_night(
+            mode='off', proof=dict(attempts=[dict(http_status=429)], coverage={}, physical_http=1))
+        adapter.assert_not_awaited()
+        self.reason(result, 'NOT_QUERIED', 'ELIGIBLE_SOURCE_UNVERIFIED')
+        self.assertEqual(result['coverage'][0]['provider'], 'premarket')
+
+    async def test_night_reused_and_unrelated_proofs_do_not_stop_stock_rest(self):
+        for proof, market, night_enabled in (
+            (dict(attempts=[], coverage={'KOSPI200:D': 'REUSED_ORIGINAL'}, physical_http=0),
+             'kr', True),
+            (dict(attempts=[dict(http_status=200)], coverage={}, physical_http=1),
+             'kr', True),
+            (dict(attempts=[dict(http_status=429)], coverage={}, physical_http=1),
+             'us', True),
+            (dict(attempts=[dict(http_status=429)], coverage={}, physical_http=1),
+             'kr', False),
+        ):
+            with self.subTest(proof=proof, market=market, night_enabled=night_enabled):
+                result, adapter = await self.collect_after_night(
+                    proof=proof, market=market, night_enabled=night_enabled)
+                adapter.assert_awaited_once()
+                self.assertEqual(result['coverage'], [])
 
 
 if __name__ == '__main__':

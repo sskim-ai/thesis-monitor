@@ -14,7 +14,7 @@ def test_preopen_projection_copies_existing_assessment_once_and_keeps_current_ro
         adjustment_basis='adjusted', share_basis_comparable=True, value=101,
         observation_timestamp='2026-12-07T08:30:00-05:00' if confirmed else '2026-12-08T08:30:00-05:00',
         retrieved_at='2026-12-07T08:30:30-05:00', market_session='pre_market',
-        latency_seconds=30, max_age_seconds=180, source='accepted-test-quote')
+        latency_seconds=30, max_age_seconds=60, source='accepted-test-quote')
     monkeypatch.setattr(preopen_briefing, '_quote_from_capture', lambda *_: quote)
     seen, actual = {}, preopen_compact.assess_stock
     def capture(row, **kwargs):

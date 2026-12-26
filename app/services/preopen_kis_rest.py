@@ -144,6 +144,24 @@ def _retained_body(capture, summary, references):
     return body, receipt
 
 
+def _check_explicit_security(item, security, market):
+    # When fields are omitted, use the reviewed exact-symbol request binding.
+    for field in ('stck_shrn_iscd', 'symb', 'SYMB'):
+        if field in item and item[field] != security['ticker']:
+            raise ValueError('KIS_SECURITY_MISMATCH')
+    for field in ('excd', 'EXCD'):
+        if market == 'us' and field in item and item[field] != _EXCHANGES[security['exchange']]:
+            raise ValueError('KIS_SECURITY_MISMATCH')
+
+
+def _check_explicit_trade_date(item, date_kst, session, market):
+    for key in ('stck_bsop_date', 'kymd'):
+        if key in item and item[key] != date_kst.strftime('%Y%m%d'):
+            raise ValueError('KIS_TRADE_DATE_MISMATCH')
+    if market == 'us' and 'xymd' in item and item['xymd'] != session.strftime('%Y%m%d'):
+        raise ValueError('KIS_TRADE_DATE_MISMATCH')
+
+
 def _select_trade(payload, *, market, marker, session, security, checked, received):
     # Official examples: KR current-day time history; US TDAY=1 current-day history.
     # Neither route's row clock is a free-standing dated trade. Verified account
@@ -158,30 +176,34 @@ def _select_trade(payload, *, market, marker, session, security, checked, receiv
             raise ValueError('KIS_VENUE_UNVERIFIED')
         clock_key, price_key, qty_key = 'stck_cntg_hour', 'stck_pbpr', 'cnqn'
     else:
-        meta, trades = {}, payload.get('output1')
+        # The US trade list is output1. Check optional response metadata only
+        # for the same explicitly supported fields, without inferring a clock
+        # or an execution price from other objects.
+        meta, trades = payload.get('output2'), payload.get('output1')
+        if not isinstance(meta, dict):
+            meta = {}
         clock_key, price_key, qty_key = 'khms', 'last', 'evol'
     if not isinstance(trades, list):
         raise ValueError('KIS_TRADE_SHAPE_UNVERIFIED')
-    if not trades:
-        return None
     # Both APIs quote times in KST; current premarket is within one KST date.
     # Do NOT infer date across midnight or outside the verified opening.
     date_kst = checked.astimezone(SEOUL).date()
     if received.astimezone(SEOUL).date() != date_kst:
         raise ValueError('KIS_TRADE_DATE_AMBIGUOUS')
+    # Envelope and metadata contradictions apply to the entire response,
+    # including an empty list. An unqualified response is not 'NO_TRADE'.
+    for item in (payload, meta):
+        _check_explicit_security(item, security, market)
+        _check_explicit_trade_date(item, date_kst, session, market)
+    if not trades:
+        return None
     parsed = []
     for trade in trades:
         if not isinstance(trade, dict):
             raise ValueError('KIS_TRADE_SHAPE_UNVERIFIED')
-        # Some account responses include identifiers; an explicit mismatch is
-        # never ignored. When omitted, use the reviewed exact-symbol request binding.
-        for item in (meta, trade):
-            for field in ('stck_shrn_iscd', 'symb', 'SYMB'):
-                if field in item and item[field] != security['ticker']:
-                    raise ValueError('KIS_SECURITY_MISMATCH')
-            for field in ('excd', 'EXCD'):
-                if market == 'us' and field in item and item[field] != _EXCHANGES[security['exchange']]:
-                    raise ValueError('KIS_SECURITY_MISMATCH')
+        _check_explicit_security(trade, security, market)
+        if market == 'kr' and 'rprs_mrkt_kor_name' in trade and trade['rprs_mrkt_kor_name'] != marker:
+            raise ValueError('KIS_VENUE_UNVERIFIED')
         if market == 'us' and trade.get('mtyp') != marker:
             continue
         clock = trade.get(clock_key)
@@ -193,11 +215,7 @@ def _select_trade(payload, *, market, marker, session, security, checked, receiv
         if observed > received:
             raise ValueError('KIS_FUTURE_TRADE')
         # If date fields are present, never ignore a contradiction.
-        for key in ('stck_bsop_date', 'kymd'):
-            if key in trade and trade[key] != date_kst.strftime('%Y%m%d'):
-                raise ValueError('KIS_TRADE_DATE_MISMATCH')
-        if market == 'us' and 'xymd' in trade and trade['xymd'] != session.strftime('%Y%m%d'):
-            raise ValueError('KIS_TRADE_DATE_MISMATCH')
+        _check_explicit_trade_date(trade, date_kst, session, market)
         value = _positive_number(trade.get(price_key))
         _positive_number(trade.get(qty_key))
         parsed.append((observed, value))
@@ -341,8 +359,23 @@ async def collect_kis_rest_opening(result, rows, *, market, opening_session, cut
                 details['queried_at'] = summary['attempts'][0]['requested_at']
             if refs:
                 details['http_receipts'] = refs
-            # Stop all subsequent reads on any HTTP throttle / provider busy.
-            if status == 429:
+            # The response hook records HTTP headers before reading the body.
+            # A timeout/read error in the hook can prevent stream() from
+            # returning a response, leaving the in-scope status unset. Use the
+            # captured status to stop subsequent reads even without a body.
+            # This grants no quote authority to an incomplete capture.
+            if status is None and len(summary['attempts']) == 1:
+                rejected_status = summary['attempts'][0].get('http_status')
+                if rejected_status in (401, 403, 429):
+                    status = rejected_status
+            if status == 401:
+                if transport is None:
+                    try:
+                        store.invalidate(credentials, token)
+                    except (OSError, ValueError):
+                        pass
+                stop_reason = 'KIS_SHARED_TOKEN_UNAVAILABLE'
+            elif status == 429:
                 stop_reason = 'RATE_LIMITED'
             elif status == 403:
                 stop_reason = 'KIS_PERMISSION_DENIED'
@@ -352,18 +385,11 @@ async def collect_kis_rest_opening(result, rows, *, market, opening_session, cut
             try:
                 body, receipt = _retained_body(capture, summary, refs)
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                if status == 401:
-                    if transport is None:
-                        try:
-                            store.invalidate(credentials, token)
-                        except (OSError, ValueError):
-                            pass
-                    stop_reason = 'KIS_SHARED_TOKEN_UNAVAILABLE'
                 cover(row, 'FAILED', outcome if status is None else 'KIS_CAPTURE_UNAVAILABLE', **details)
                 continue
             details.update(received_at=receipt['received_at'], raw_sha256=receipt['raw_sha256'])
             if expired_response(status, body):
-                if transport is None:
+                if status != 401 and transport is None:
                     try:
                         store.invalidate(credentials, token)
                     except (OSError, ValueError):

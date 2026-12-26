@@ -2,11 +2,13 @@
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
+import re
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from app.services.market_session import exchange_session_open
+from app.services.market_session import exchange_session_open, preceding_exchange_session_date
 from app.services.new_buyer_base_contract import number
+from app.services.preopen_regular_close import RegularCloseReference
 
 
 _OPENING_CLOCKS = {
@@ -39,6 +41,8 @@ class PriceComparison:
     in_rr2: bool = False
     preference_relation: str = 'UNCONFIRMED'
     preference_conditional: bool = False
+    raw_close_reference: RegularCloseReference | None = None
+    comparison_as_of: datetime | None = None
 
     @property
     def confirmed(self) -> bool:
@@ -110,7 +114,7 @@ def _preference(base, price):
     return relation, economics.get('status') == 'CONDITIONAL'
 
 
-def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote=None):
+def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote=None, raw_reference=None):
     """Compare one qualified observation with the accepted close/structure.
 
     The adapter supplies the observation and original capture times, adjustment
@@ -134,8 +138,25 @@ def compare_price(summary_row, *, opening_session: date, cutoff: datetime, quote
     price, observed, source, latency = observation
     values = dict(value=price, currency=base['currency'], observed_at=observed, source=source,
                   latency_seconds=latency)
-    if (quote.get('observation_only') is True or quote.get('evidence_class') in {'SYNTHETIC_CONTRACT_FIXTURE', 'PROVIDER_RETAINED'}
-            or quote['adjustment_basis'] != adjustment or close is None or close <= 0):
+    if (quote.get('observation_only') is True or quote.get('evidence_class') in {'SYNTHETIC_CONTRACT_FIXTURE', 'PROVIDER_RETAINED'}):
+        return PriceComparison('OBSERVATION_ONLY', **values)
+    if quote['adjustment_basis'] != adjustment or close is None or close <= 0:
+        # Independent raw-close distance does not make any adjusted technical
+        # level, RR, or economic boundary eligible. Even equal numeric closes
+        # do not establish an adjustment conversion.
+        if (isinstance(raw_reference, RegularCloseReference)
+                and base.get('market') == 'us' and base.get('price_basis') == 'adjusted_close'
+                and quote['adjustment_basis'] == 'unadjusted'
+                and quote.get('evidence_class') == 'PROVIDER_LIVE'
+                and raw_reference.ticker == summary_row.get('ticker')
+                and raw_reference.security_id == base['security_id']
+                and raw_reference.currency == base['currency']
+                and raw_reference.session.isoformat() == base.get('close_session')
+                and raw_reference.session == preceding_exchange_session_date('XNYS', opening_session)
+                and raw_reference.value > 0):
+            return PriceComparison('RAW_CLOSE_ONLY', **values,
+                close_change_pct=(price - raw_reference.value) / raw_reference.value * 100,
+                raw_close_reference=raw_reference, comparison_as_of=_instant(cutoff))
         return PriceComparison('OBSERVATION_ONLY', **values)
 
     preference, conditional = _preference(base, price)
@@ -186,6 +207,7 @@ _PRICE_STATES = {
     'OBSERVATION_UNVERIFIED': '장전 시세 관측 시각·지연 미확인',
     'BASIS_UNVERIFIED': '장전 시세의 동일 종목·가격 기준 비교 미확인',
     'OBSERVATION_ONLY': '장전 가격 관측 · 기준 종가 비교 보류',
+    'RAW_CLOSE_ONLY': '장전 가격 관측 · 무조정 정규 종가 비교 · 조정 차트·RR 적용 미확인',
     'STOP_REACHED': '장전 가격이 기존 무효화선 이하',
     'STRUCTURE_REVIEW': '기존 지지 구조 재검토 상태',
     'TARGET_REACHED': '장전 가격이 기존 목표 저항 도달·상회',
@@ -213,6 +235,8 @@ def _entry_application(row, base, price):
         return '기존 기술 약화의 개선 신호 확인 대기', 'NOT_APPLICABLE'
     if base.get('confidence_veto'):
         return '기존 판단을 제한한 근거 확인', 'UNCONFIRMED'
+    if price.raw_close_reference is not None:
+        return '무조정 종가 차이 참고 · 개장 후 기존 가격·구조 조건 확인', 'UNCONFIRMED'
     if price.close_change_pct is None:
         return '개장 후 기존 가격·구조 조건 확인', 'UNCONFIRMED'
     if price.reference_rr is not None and not price.rr_at_least_two:
@@ -267,8 +291,17 @@ def primary_context_label(event):
     return '공시 본문 수신 · 표시 가능한 사업 문장 미확보 · 영향 미평가'
 
 
+def _raw_comparison_caution(events):
+    # Existing collection does not certify absence of corporate actions. A
+    # specific possible share-unit change is reason to withhold even the raw
+    # difference until reviewed; do not infer a split ratio from text.
+    return any(re.search(r'\b(?:stock split|share split|reverse split|share consolidation|share subdivision|split ratio)\b|(?:액면|주식)\s*(?:분할|병합)',
+                     str(event.get('title') or ''), flags=re.I)
+        for event in events)
+
+
 def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events=(),
-                 coverage='UNKNOWN', quote=None, prior_reference=False):
+                 coverage='UNKNOWN', quote=None, prior_reference=False, raw_reference=None):
     """Add an applicability explanation while leaving the accepted row untouched."""
     if summary_row.get('status') != 'COMPLETE':
         return Applicability('본 분석 미완료·제한', '분석 자료 확보 후 판단',
@@ -277,7 +310,8 @@ def assess_stock(summary_row, *, opening_session: date, cutoff: datetime, events
         return Applicability('이전 기준일 참고', '이번 개장일 적용 여부 확인 필요',
                              PriceComparison('UNAVAILABLE'))
 
-    price = compare_price(summary_row, opening_session=opening_session, cutoff=cutoff, quote=quote)
+    price = compare_price(summary_row, opening_session=opening_session, cutoff=cutoff, quote=quote,
+        raw_reference=raw_reference if raw_reference is not None and not _raw_comparison_caution(events) else None)
     price_state = _PRICE_STATES[price.status]
     base = summary_row.get('preopen') or {}
     official_reviews = [event for event in events if timely_material_filing(event, cutoff)]

@@ -255,7 +255,12 @@ def _price_line(price, zone, zone_label):
     observed = price.observed_at.astimezone(zone)
     fields = [f'장전 {price.value:f} {price.currency} ({observed:%H:%M:%S} {zone_label} · {price.source}'
               f' · 지연 {price.latency_seconds:f}초)']
-    if price.close_change_pct is not None:
+    if price.raw_close_reference is not None:
+        reference = price.raw_close_reference
+        fields.append(f'{reference.session} 무조정 정규 종가 {reference.value:f} {price.currency} 대비 '
+                      f'{price.close_change_pct:+.2f}% (권리변동 미반영 · 조정 차트 비교 보류)')
+        fields.append(f'비교 기준 {price.comparison_as_of.astimezone(zone):%H:%M:%S} {zone_label}')
+    elif price.close_change_pct is not None:
         fields.append(f'기준 종가 대비 {price.close_change_pct:+.2f}%')
     if price.rr_label is not None:
         scenario = '선택 지지 시나리오' if price.scenario == 'SUPPORT' else '기준가 시나리오'
@@ -612,6 +617,10 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
     summary_stocks = []
     new_review_lines = []
     cutoff = min(window.collection_end, generated_at)
+    from app.services.preopen_regular_close import regular_close_references
+    quotes = {row['ticker']: _quote_from_capture(sources, by_ticker[row['ticker']], row['ticker'])
+              for row in rows}
+    raw_refs = regular_close_references(base, window=window, rows=rows, quotes=quotes, cutoff=cutoff)
     for row in rows:
         ticker = row['ticker']
         if row['status'] == 'LEGACY':
@@ -623,12 +632,12 @@ def render_briefing(market, window, base, sources, generated_at, *, effective=No
             not confirmed_material_event(event, cutoff), not timely_material_filing(event, cutoff),
             not event.get('official'), not event.get('material'),
         ))
-        quote = _quote_from_capture(sources, by_ticker[ticker], ticker)
+        quote = quotes[ticker]
         result = assess_stock(
             row, opening_session=window.opening_session,
             cutoff=cutoff, events=events,
             coverage=_stock_coverage(by_ticker[ticker]),
-            quote=quote, prior_reference=not base.is_current,
+            quote=quote, prior_reference=not base.is_current, raw_reference=raw_refs.get(ticker),
         )
         observed_prices += result.price.confirmed
         synthetic = result.price.confirmed and bool(quote and quote.get('evidence_class') == SYNTHETIC)

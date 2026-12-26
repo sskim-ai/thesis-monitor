@@ -169,7 +169,8 @@ def test_guard_failure_cannot_call_executor(tmp_path,monkeypatch,blocked):
 def test_live_runner_receives_shared_pacing_not_output_parent(tmp_path,monkeypatch):
     cfg,config,base,sequence=_guard_fixture(tmp_path,monkeypatch)
     seen=[]
-    async def execute(*args):
+    async def execute(*args, resume=None):
+        assert resume is None  # initial run, not a resumed invocation
         seen.append(args)
         assert sequence[-1]=='actual queue'
         return dict(status='SYNTHETIC_ONLY')

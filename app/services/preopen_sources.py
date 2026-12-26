@@ -645,6 +645,19 @@ async def _collect_opening_quotes(result, rows, *, market, opening_session, cuto
         # Import only on the opt-in path; an unavailable optional adapter cannot
         # disable existing news, market or filing coverage.
         from app.services.preopen_kis_rest import collect_kis_rest_opening
+        if market == 'kr' and getattr(settings, 'kis_kr_night_rest_enabled', False):
+            # opening_night() creates this proof in the same collection and
+            # uses the same KIS account. Reused originals have no new attempts.
+            # Never bypass a current provider stop with a later optional read.
+            from app.services.kis_night_collection import (
+                NOT_DISPATCHED_PROVIDER_STOP, PROVIDER_STOP_STATUSES,
+            )
+            proof = result.get('night_futures') or {}
+            if (any(attempt.get('http_status') in PROVIDER_STOP_STATUSES
+                    or attempt.get('status') == 'KIS_NIGHT_TOKEN_EXPIRED'
+                    for attempt in proof.get('attempts', ()))
+                    or NOT_DISPATCHED_PROVIDER_STOP in proof.get('coverage', {}).values()):
+                return skip('KIS_NIGHT_PROVIDER_STOP')
         enabled = await collect_kis_rest_opening(result, rows, market=market,
             opening_session=opening_session, cutoff=cutoff, settings=settings,
             capture=capture, remaining=remaining, clock=clock, transport=transport,

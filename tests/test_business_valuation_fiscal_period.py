@@ -86,6 +86,17 @@ class FiscalPeriodTests(unittest.TestCase):
         self.assertNotIn('prior_period',g)
         self.assertNotIn('operating_income_to_revenue_pct',g.get('ratios',{}))
 
+    def test_missing_current_operand_does_not_allow_other_owner_to_rescue_pair(self):
+        # The declared SEC comparison still has exact scope/date metadata.
+        # Its invalid current value cannot be supplied by the absolute row;
+        # nor can another metric's good comparison rescue the period join.
+        rows=[comp('revenue',None,80),absolute('revenue',100),
+              comp('operating_income',40,20)]
+        g=group(rows)
+        self.assertNotIn('prior_period',g)
+        self.assertEqual(g['ratios']['operating_income_to_revenue_pct'],[40.])
+        self.assertEqual(g,group(list(reversed(rows))))
+
     def test_link_requires_same_source_and_currency(self):
         for kwargs in ({'doc':'other'},{'currency':'TWD'},{'basis':'consolidated'},
                        {'role':'year_to_date_cumulative'}):

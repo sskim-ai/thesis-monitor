@@ -310,6 +310,10 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
     for record in sources['coverage']:
         if record.get('ticker'):
             by_ticker[record['ticker']].append(record)
+    from app.services.preopen_regular_close import regular_close_references
+    quotes = {row['ticker']: _quote_from_capture(sources, by_ticker[row['ticker']], row['ticker'])
+              for row in rows}
+    raw_refs = regular_close_references(base, window=window, rows=rows, quotes=quotes, cutoff=cutoff)
     summary_stocks, stock_sections, detailed_events = [], {}, {}
     report_openings, report_rows = {}, {}
     selected_status = getattr(base, 'selected_status', None) or (base.status if base.is_current else None)
@@ -328,10 +332,10 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
         # Retain every event here, including all official material candidates.
         # Telegram partitioning, not truncation, enforces its transport limit.
         detailed_events[ticker] = events
-        quote = _quote_from_capture(sources, by_ticker[ticker], ticker)
+        quote = quotes[ticker]
         result = assess_stock(row, opening_session=window.opening_session, cutoff=cutoff, events=events,
                               coverage=_stock_coverage(by_ticker[ticker]), quote=quote,
-                              prior_reference=not base.is_current)
+                              prior_reference=not base.is_current, raw_reference=raw_refs.get(ticker))
         synthetic = bool(result.price.confirmed and quote and quote.get('evidence_class') == SYNTHETIC)
         price_line = _price_line(result.price, zone, clock_name) if result.price.confirmed else None
         if modern:
@@ -348,6 +352,10 @@ def render_compact_briefing(market, window, base, sources, generated_at, *, effe
                 base_is_current=base.is_current, base_session=base.session.isoformat() if base.session else None,
                 opening_session=window.opening_session.isoformat(),
             )
+            if observed.raw_close_reference is not None:
+                report_openings[ticker]['comparison_reference'] = {
+                    **observed.raw_close_reference.report(),
+                    'comparison_as_of': observed.comparison_as_of.isoformat()}
             report_rows[ticker] = deepcopy(row)
         supplement = _supplement_line(supplements[ticker], base, zone, clock_name) if ticker in supplements else None
         accepted = _accepted_sections(row, originals.get(ticker), modern=modern)

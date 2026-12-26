@@ -865,7 +865,11 @@ def _opening_card(stock: dict) -> str:
     if observation.get("confirmed") is True and _decimal(observation.get("value")) is not None:
         rows.append(f'<div class="v2-kpi"><span class="v2-label">확인된 장전 가격</span><b>{_e(_money(observation["value"], observation.get("currency")))}</b>')
         if observation.get("close_change_pct") is not None:
-            rows.append('<span class="v2-label">기준 종가 대비</span>' + _delta({"change_pct": observation["close_change_pct"]}))
+            raw_only = _mapping(observation.get("comparison_reference")).get("scope") == "RAW_PRICE_DIFFERENCE_ONLY"
+            label = '무조정 정규 종가 대비' if raw_only else '기준 종가 대비'
+            rows.append('<span class="v2-label">' + label + '</span>' + _delta({"change_pct": observation["close_change_pct"]}))
+            if raw_only:
+                rows.append('<div class="v2-mini-note">권리변동 미반영 · 조정 차트·RR 비교 보류</div>')
         if observation.get("rr_label"):
             rows.append(f'<div class="v2-mini-note">장전 참고 RR {_e(observation["rr_label"])}</div>')
         rows.append('</div>')

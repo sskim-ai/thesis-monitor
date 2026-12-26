@@ -355,6 +355,12 @@ def _opening_actions(document):
               and not (s.get('opening_observation') or {}).get('synthetic_price')]
     lines = ['[오늘의 투자 대응]', f'장전 실제 가격 확인 {len(actual)}/{len(stocks)}종목'
              if document.get('opening_capture_present') else '장전 가격 확인 구조화 자료 미포함']
+    raw_only = sum((s['opening_observation'].get('comparison_reference') or {}).get('scope')
+                   == 'RAW_PRICE_DIFFERENCE_ONLY' for s in actual)
+    if raw_only:
+        chart_compare = sum(s['opening_observation'].get('close_change_pct') is not None
+                            for s in actual) - raw_only
+        lines.append(f'무조정 종가 비교 {raw_only}종목 · 차트 기준 비교 {chart_compare}종목')
     from app.services.preopen_collection_report import opening_quote_report_line
     if quote_note := opening_quote_report_line(
         document.get('opening_coverage') or [], (stock.get('ticker') for stock in stocks)):

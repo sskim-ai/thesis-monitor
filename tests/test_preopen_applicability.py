@@ -33,9 +33,9 @@ def row():
 def quote():
     return dict(market='us', security_id='us:security', currency='USD',
                 adjustment_basis='unadjusted', share_basis_comparable=True,
-                value=100, observation_timestamp='2026-11-30T08:53:00-05:00',
-                retrieved_at='2026-11-30T08:53:30-05:00',
-                market_session='pre_market', latency_seconds=30, max_age_seconds=180,
+                value=100, observation_timestamp='2026-11-30T08:54:00-05:00',
+                retrieved_at='2026-11-30T08:54:30-05:00',
+                market_session='pre_market', latency_seconds=30, max_age_seconds=60,
                 source='test provider')
 
 
@@ -65,14 +65,15 @@ def test_confirm_existing_conditions_without_changing_the_accepted_row(row, quot
     ('observation_timestamp', '2026-11-30T08:54:00', 'OBSERVATION_UNVERIFIED'),
     ('observation_timestamp', '2026-11-30T08:56:00-05:00', 'OBSERVATION_UNVERIFIED'),
     ('observation_timestamp', '2026-11-27T18:00:00-05:00', 'OBSERVATION_UNVERIFIED'),
-    ('observation_timestamp', '2026-11-30T08:51:59-05:00', 'OBSERVATION_UNVERIFIED'),
+    ('observation_timestamp', '2026-11-30T08:53:59-05:00', 'OBSERVATION_UNVERIFIED'),
     ('retrieved_at', None, 'OBSERVATION_UNVERIFIED'),
     ('retrieved_at', '2026-11-30T08:54:00', 'OBSERVATION_UNVERIFIED'),
     ('retrieved_at', '2026-11-30T08:52:55-05:00', 'OBSERVATION_UNVERIFIED'),
     ('retrieved_at', '2026-11-30T08:55:01-05:00', 'OBSERVATION_UNVERIFIED'),
     ('market_session', 'regular_close', 'OBSERVATION_UNVERIFIED'),
     ('source', '', 'OBSERVATION_UNVERIFIED'),
-    ('latency_seconds', 181, 'OBSERVATION_UNVERIFIED'),
+    ('latency_seconds', 61, 'OBSERVATION_UNVERIFIED'),
+    ('max_age_seconds', 180, 'OBSERVATION_UNVERIFIED'),
     ('latency_seconds', None, 'OBSERVATION_UNVERIFIED'),
     ('adjustment_basis', 'unknown', 'BASIS_UNVERIFIED'),
     ('share_basis_comparable', False, 'BASIS_UNVERIFIED'),
@@ -103,7 +104,7 @@ def test_claimed_premarket_does_not_override_observation_session(row, quote, mar
 
 
 def test_reported_latency_cannot_hide_original_capture_delay(row, quote):
-    quote.update(latency_seconds=1, retrieved_at='2026-11-30T08:54:00-05:00')
+    quote.update(latency_seconds=1, retrieved_at='2026-11-30T08:55:00-05:00')
     checked = compare(row, quote)
     assert checked.confirmed and checked.latency_seconds == 60
 

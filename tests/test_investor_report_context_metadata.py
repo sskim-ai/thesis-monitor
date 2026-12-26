@@ -70,7 +70,7 @@ def test_preopen_context_excludes_raw_quote_capture_and_reuses_financial_values(
     attach_stock_report_context([regular], context)
     now = datetime(2026, 12, 14, 13, tzinfo=timezone.utc)
     base = SimpleNamespace(generation_id='old-regular', session=date(2026, 12, 11), status='COMPLETE')
-    window = SimpleNamespace(opening_session=date(2026, 12, 14), collection_end=now)
+    window = SimpleNamespace(opening_session=date(2026, 12, 14), collection_end=now, base_session=base.session)
     class CaptureMustNotBeCopied:
         def __deepcopy__(self, memo):
             raise AssertionError('raw quote capture is not report data')

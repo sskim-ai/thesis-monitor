@@ -415,11 +415,15 @@ def render_opening_summary(market, window, base, sources, generated_at, *,
     statuses = [item.applicability for item in stocks if item.applicability and not item.synthetic_price]
     prices = sum(result.price.confirmed for result in statuses)
     compare = sum(result.price.close_change_pct is not None for result in statuses)
+    raw_only = sum(result.price.raw_close_reference is not None for result in statuses)
+    chart_compare = compare - raw_only
     immediate = sum(result.review == 'CONFIRMED' for result in statuses)
     conditional = sum(result.review == 'CONFIRMED_CONDITIONAL' for result in statuses)
     today = [
-        f'장전 실제 가격 {prices}종목 · 종가 비교 {compare}종목' if prices else '장전 실제 가격 미확보',
-        f'장전 신규 검토 {immediate}종목 · 조건부 {conditional}종목' if compare else
+        (f'장전 실제 가격 {prices}종목 · 무조정 종가 비교 {raw_only}종목 · 차트 기준 비교 {chart_compare}종목'
+         if raw_only else f'장전 실제 가격 {prices}종목 · 종가 비교 {compare}종목')
+        if prices else '장전 실제 가격 미확보',
+        f'장전 신규 검토 {immediate}종목 · 조건부 {conditional}종목' if chart_compare else
         '장전 신규 검토 미확인 · 개장 후 가격과 기존 진입 조건 대조',
     ]
     from app.services.preopen_collection_report import opening_quote_report_line

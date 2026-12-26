@@ -30,7 +30,8 @@ def test_core_projection_keeps_full_authority_and_binds_actual_prompt(tmp_path):
     spec = {'market': 'us', 'batch': 1, 'subjects': [subject]}
     session = SimpleNamespace(market='us', gen='test', source_gen='test-source', requests=tmp_path,
         batch_topology=lambda: [spec], decision_batch_topology=lambda: [spec], compact_model_input=True,
-        _active_local_read=lambda: None, _manual_source_owner=None, _verify_native_source=lambda: None)
+        _active_local_read=lambda: None, _manual_source_owner=None, _verify_native_source=lambda: None,
+        _core_recovery_specs={})
     schema = obj({'status': string()})
     request = ProductionMonitoringSession.capture(session, 'core', spec, source, schema, 'Judge')
     session.captured = {'CORE': [deepcopy(request)]}
@@ -42,14 +43,17 @@ def test_core_projection_keeps_full_authority_and_binds_actual_prompt(tmp_path):
         {'ref_id': 'REF_BUSINESS', 'allowed_uses': ['CONTEXT', 'OVERALL_DIRECTION'],
          'denial_reasons': ['RECURRENCE_UNPROVEN']}]
     folder = Path(request['directory'])
-    assert verify_model_input_files(folder, request, schema) == source
+    from app.services.decision_comparison_guidance import MARKER, VERSION
+    captured = deepcopy(source)
+    captured[subject][MARKER] = VERSION
+    assert verify_model_input_files(folder, request, schema) == captured
     receipt = json.loads((folder/'wire-projection.json').read_text())
     assert digest(receipt) == request['wire_projection_sha256']
     assert receipt['omitted_refs'] == ['REF_ENTRY']
     assert set(receipt['retained_refs']) >= {'REF_BUSINESS', 'REF_CASH'}
     # A backend-only edit still invalidates the sealed request, although the wire view did not change.
-    source[subject]['authority']['authority_records'][0]['source_metadata_sha256'] = '9' * 64
-    (folder/'subject-context.json').write_text(json.dumps(source))
+    captured[subject]['authority']['authority_records'][0]['source_metadata_sha256'] = '9' * 64
+    (folder/'subject-context.json').write_text(json.dumps(captured))
     with pytest.raises(ValueError, match='wire_projection_drift'):
         ProductionMonitoringSession.verify_model_build(session, 'CORE', request)
 
