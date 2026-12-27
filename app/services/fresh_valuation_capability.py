@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.providers.filings import FINANCIAL_ACCOUNT_IDS
 from app.services.sec_financial_snapshot_service import _CONCEPTS, _IFRS_CONCEPTS
-from app.services.bounded_financial_projection import CONTRACT, METRICS
+from app.services.bounded_financial_projection import CONTRACT, PROJECTED_BUSINESS_METRICS
 from app.services.unified_snapshot_contract import digest
 
 
@@ -22,7 +22,8 @@ def denominator_scope(projection, *, security, issuer_bridge=None, source_inputs
     registry['sec_us_gaap']['basic_eps'] = ['EarningsPerShareBasic']
     registry['sec_ifrs']['basic_eps'] = ['BasicEarningsLossPerShare']
     fields = projection.get('fields', [])
-    if any(f.get('contract') != CONTRACT or f.get('metric') not in METRICS for f in fields):
+    # Business comparisons are context; only the exact raw registry can supply a denominator.
+    if any(f.get('contract') != CONTRACT or f.get('metric') not in PROJECTED_BUSINESS_METRICS for f in fields):
         raise ValueError('valuation_business_projection_scope_changed_requires_denominator_owner')
     if issuer_bridge:
         reason = 'ISSUER_BRIDGE_HAS_NO_SECURITY_VALUATION_AUTHORITY'

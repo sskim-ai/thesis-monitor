@@ -36,6 +36,7 @@ from app.services.sec_fpi_financial_purpose import classify_document, select_eco
 from app.services.bounded_fpi_followup import verify_followup
 
 METRICS = ("revenue", "operating_income", "net_income")
+PROJECTED_BUSINESS_METRICS = (*METRICS, "bank_net_revenue")
 CONTRACT = "bounded-official-financial-projection-v1"
 DART_BUSINESS_BALANCE_CONCEPTS = {
     'cash_and_cash_equivalents': 'ifrs-full_cashandcashequivalents',
@@ -1286,7 +1287,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 snapshots.append(row)
                 witnesses[row.id] = {"raw_sha": sha256_bytes(raw), "filing": filing,
                     "fields": {r["field"]: r for r in json.loads(row.raw_financial_fields)
-                               if r.get("field") in (*METRICS, 'bank_net_revenue')}}
+                               if r.get("field") in PROJECTED_BUSINESS_METRICS}}
         # Preserve foreign statement occurrences, but do not disguise them as
         # Company Facts. Their separate existing owner must qualify each cell.
         foreign, foreign_rows, purpose_documents = [], [], []
@@ -1542,7 +1543,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
         if row.provider == 'opendart':
             dart_quality = current_dart_quality.get(row.id) or build_reported_observation_quality(
                 formal=row, preliminary=None, ticker=plan['ticker'], cutoff=created.date())
-        for metric in (*METRICS, 'bank_net_revenue'):
+        for metric in PROJECTED_BUSINESS_METRICS:
             source = witness['fields'].get(metric)
             if not source:
                 continue
@@ -1587,7 +1588,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
             records.append(field_record(plan, metric=metric, value=amount, lineage=lineage,
                 quality=errors, raw_sha=raw_sha, role=role))
     comparisons = []
-    for metric in (*METRICS, 'bank_net_revenue'):
+    for metric in PROJECTED_BUSINESS_METRICS:
         candidates = [r for r in records if r['metric'] == metric]
         if not candidates:
             continue

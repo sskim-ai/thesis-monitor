@@ -35,6 +35,18 @@ def test_new_denominator_field_cannot_gain_authority_without_exact_owner():
             'metric': 'diluted_eps', 'value': 2}]}, security={'ticker': 'SYNTHETIC'})
 
 
+def test_reported_bank_net_revenue_is_context_not_a_valuation_denominator():
+    security = {'ticker': 'SYNTHETIC'}
+    projection = {'fields': [{'contract': 'bounded-official-financial-projection-v1',
+        'metric': 'bank_net_revenue', 'value': 50, 'normalized_hash': 'c' * 64}]}
+    scope = denominator_scope(projection, security=security)
+    assert scope['projected_metrics'] == ['bank_net_revenue']
+    assert not scope['source_authority_expanded']
+    assert all(r['status'] == 'UNAVAILABLE' and not r['owned_denominator_refs']
+               for r in scope['metrics'].values())
+    assert all('bank_net_revenue' not in metrics for metrics in scope['registry'].values())
+
+
 @pytest.mark.parametrize('provider,exact', [('sec_edgar', True), ('opendart', True), ('opendart', False)])
 def test_raw_exact_denominator_does_not_infer_security_share_basis(tmp_path, provider, exact):
     security = {'ticker': 'SYNTHETIC', 'canonical_security_id': 'synthetic-share'}
