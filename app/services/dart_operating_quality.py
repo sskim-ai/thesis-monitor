@@ -18,7 +18,7 @@ IS_CONCEPTS = {
 REVENUE = ('ifrs-full_revenue', 'ifrs-full_revenuefromcontractswithcustomers')
 
 
-def income_pairs(plan, filing, rows, concepts, *, cumulative=False):
+def income_pairs(plan, filing, rows, concepts, *, cumulative=False, exact_aliases=None):
     """Return exact, matched pairs for the selected calendar-fiscal CFS filing."""
     period = re.search(r'\((\d{4})[./-](\d{1,2})\)', filing['report_name'].replace(' ', ''))
     month = {'11013': 3, '11012': 6, '11014': 9, '11011': 12}.get(filing['report_code'])
@@ -38,7 +38,7 @@ def income_pairs(plan, filing, rows, concepts, *, cumulative=False):
     for metric, ids in concepts.items():
         found = []
         for role, column in zip(('current', 'prior'), columns):
-            spec = FieldSpec(metric, ids, (), ('IS','CIS'), source_column=column)
+            spec = FieldSpec(metric, ids, (exact_aliases or {}).get(metric, ()), ('IS','CIS'), source_column=column)
             sel = select_basis_occurrence(eligible, spec, basis='CFS')
             if sel.status != 'selected':
                 break

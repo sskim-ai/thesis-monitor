@@ -110,6 +110,7 @@ def attach_stock_report_context(messages, report_context):
     scope and invokes this before the existing canonical validation digest.
     """
     from app.services.investor_report_data import project_financial_pairs, project_valuation_rows
+    from app.services.investor_report_material import project_material_financials
 
     contexts = report_context.get('financial_contexts', {})
     for message in messages:
@@ -131,6 +132,12 @@ def attach_stock_report_context(messages, report_context):
         reasons['valuation_lines'] = [deepcopy(item) for item in detail.get('sections', ())
             if isinstance(item, Mapping) and item.get('section') == 'valuation']
         if 'report_financial_pairs' not in message:
+            # This branch identifies a fresh render. Keep older stored messages
+            # (including their absence of material metadata) byte-stable.
+            if row.get('status') == 'COMPLETE' and 'report_material_financials' not in message:
+                material = project_material_financials(financial.get('core_input'), ticker)
+                if material:
+                    message['report_material_financials'] = material
             message['report_financial_pairs'] = (project_financial_pairs(
                 financial.get('core_input'), view) if row.get('status') == 'COMPLETE' else [])
         if 'report_valuation' not in message:

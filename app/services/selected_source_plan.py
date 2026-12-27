@@ -163,7 +163,8 @@ def build_stock_plan(*,market,identities,at,generation,code_sha,counts,native=No
 
 def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False,
                      auxiliary_security=None,auxiliary_identity_sha256=None,transient_retry_max=None,
-                     consumer_policy=None, dart_business_report=False, sec_ttm_by_subject=None, sec_ttm_auto=False, dart_capital_disclosures=False):
+                     consumer_policy=None, dart_business_report=False, sec_ttm_by_subject=None, sec_ttm_auto=False, dart_capital_disclosures=False,
+                     sec_archive_auto=False):
     if (type(stock) is not SelectedStockPlan or set(identities)!=set(stock.subjects)
             or type(transient_retry_max) is not int or transient_retry_max!=0):
         raise ValueError('selected_explicit_no_retry_scope_required')
@@ -172,6 +173,9 @@ def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False
             or (sec_ttm_by_subject or sec_ttm_auto) and stock.market != 'us'
             or type(sec_ttm_auto) is not bool or sec_ttm_auto and sec_ttm_by_subject):
         raise ValueError('selected_ttm_subject_scope_mismatch')
+    if type(sec_archive_auto) is not bool or sec_archive_auto and (stock.market != 'us' or not exact_financial_owner):
+        raise ValueError('selected_sec_archive_scope_mismatch')
+    from app.services.bounded_financial_acquisition import SEC_ARCHIVE_MAX
     # Direct financial ownership is generic. An issuer bridge is not guessed
     # from a ticker/CIK and cannot transfer per-share or price authority.
     financial={t:make_plan(s,market=stock.market,cutoff=stock.frozen_at,run_id=stock.run_id,
@@ -179,6 +183,8 @@ def acquisition_plan(stock,identities,*,kr_max_pages,exact_financial_owner=False
         dart_business_report=dart_business_report, dart_capital_disclosures=dart_capital_disclosures,
         recent_interim=True, sec_ttm_accessions=sec_ttm_by_subject.get(t, ()),
         sec_ttm_slot_cap=3 if sec_ttm_auto and s.get('security_type') in {'common_stock','ordinary_shares'}
+        and (s.get('issuer_type') == 'domestic_us' or is_foreign_us_reporting_direct_share(s)) else 0,
+        sec_archive_slot_cap=SEC_ARCHIVE_MAX if sec_archive_auto and s.get('security_type') in {'common_stock','ordinary_shares'}
         and (s.get('issuer_type') == 'domestic_us' or is_foreign_us_reporting_direct_share(s)) else 0)
         for t,s in identities.items()}
     auxiliary = {}

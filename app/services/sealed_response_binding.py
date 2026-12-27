@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 
 from app.services.bounded_financial_acquisition import (
     dart_selection, exhibit_selection, sec_base, sec_selection, sec_ttm_selection,
+    SEC_ARCHIVE_MAX, sec_archive_files, sec_archive_url, sec_discovery_with_archives,
 )
 from app.services.dart_report_artifact import eligible_report_filing
 from app.services.unified_run_artifacts import sha256_bytes
@@ -22,9 +23,9 @@ class SlotNotSelected(ValueError):
 
 
 class ResponseBinding(ContractModel):
-    kind: Literal['KIWOOM_CONTINUATION', 'KIWOOM_US_EXCHANGE', 'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT', 'SEC_TTM_PRIMARY',
+    kind: Literal['KIWOOM_CONTINUATION', 'KIWOOM_US_EXCHANGE', 'SEC_PRIMARY', 'SEC_INDEX', 'SEC_EXHIBIT', 'SEC_TTM_PRIMARY', 'SEC_ARCHIVE',
                   'DART_NEXT_PAGE', 'DART_STATEMENT', 'DART_REPORT', 'DART_CAPITAL_REPORT']
-    parents: tuple[str, ...] = Field(min_length=1, max_length=3)
+    parents: tuple[str, ...] = Field(min_length=1, max_length=2+SEC_ARCHIVE_MAX)
     policy_json: str
     policy_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     selection_ordinal: int = Field(default=1, ge=1, le=4)
@@ -40,6 +41,8 @@ class ResponseBinding(ContractModel):
             raise ValueError('binding_parent_duplicate')
         expected = 3 if self.kind in {'SEC_EXHIBIT', 'KIWOOM_US_EXCHANGE'} else 2 if self.kind in {
             'DART_STATEMENT', 'DART_REPORT', 'SEC_TTM_PRIMARY'} else 1
+        if self.kind in {'SEC_PRIMARY', 'SEC_TTM_PRIMARY'}:
+            expected += policy.get('sec_archive_slot_cap', 0)
         if len(self.parents) != expected:
             raise ValueError('binding_parent_count')
         if (self.kind == 'DART_STATEMENT') != (self.basis is not None):
@@ -67,7 +70,8 @@ class ResponseBinding(ContractModel):
                 maximum_retries_per_request=policy.get('maximum_retries_per_request', 2),
                 sec_ttm_accessions=policy.get('sec_ttm_accessions', ()),
                 sec_ttm_slot_cap=policy.get('sec_ttm_slot_cap', 0),
-                dart_capital_disclosures=policy.get('dart_capital_disclosures', False))
+                dart_capital_disclosures=policy.get('dart_capital_disclosures', False),
+                sec_archive_slot_cap=policy.get('sec_archive_slot_cap', 0))
             if rebuilt != policy:
                 raise ValueError('binding_not_existing_financial_policy')
             market = 'us' if self.kind.startswith('SEC_') else 'kr'
@@ -77,7 +81,8 @@ class ResponseBinding(ContractModel):
                 raise ValueError('binding_requires_current_dart_report_plan')
             if self.kind == 'DART_CAPITAL_REPORT' and not policy.get('dart_capital_disclosures'):
                 raise ValueError('binding_requires_capital_disclosure_plan')
-            budget = (policy['named_caps']['DART_MAX_CAPITAL_REPORT_DOCUMENTS'] if self.kind == 'DART_CAPITAL_REPORT'
+            budget = (policy.get('sec_archive_slot_cap', 0) if self.kind == 'SEC_ARCHIVE'
+                      else policy['named_caps']['DART_MAX_CAPITAL_REPORT_DOCUMENTS'] if self.kind == 'DART_CAPITAL_REPORT'
                       else ttm_slot_cap(policy) if self.kind == 'SEC_TTM_PRIMARY'
                       else policy['limits']['current'] + policy['limits']['prior'])
             if self.selection_ordinal > budget:
@@ -184,17 +189,37 @@ def resolve_response_binding(template, binding, parents):
         if sources[0]['status'] != 'PASS':
             raise ValueError('binding_parent_not_successful')
         discovery = json.loads(sources[0]['raw'])
+        cap = policy.get('sec_archive_slot_cap', 0)
+        if binding.kind == 'SEC_ARCHIVE':
+            files = sec_archive_files(discovery, policy)
+            if binding.selection_ordinal > len(files):
+                raise SlotNotSelected('NO_SELECTED_SEC_ARCHIVE')
+            selected = files[binding.selection_ordinal-1]
+            request['url'] = sec_archive_url(selected)
+            return encoded(request).decode(), selected
+        if cap:
+            files = sec_archive_files(discovery, policy)
+            archives = []
+            for ordinal, source in enumerate(sources[1:1+cap]):
+                if ordinal >= len(files):
+                    if source['status'] != 'NOT_SELECTED':
+                        raise ValueError('binding_sec_archive_unselected_parent')
+                    continue
+                if source['status'] != 'PASS' or source['request']['url'] != sec_archive_url(files[ordinal]):
+                    raise ValueError('binding_sec_archive_parent_incomplete')
+                archives.append((source['request']['url'], json.loads(source['raw'])))
+            discovery = sec_discovery_with_archives(discovery, policy, archives)
         filings = sec_selection(discovery, policy)
         if binding.kind == 'SEC_TTM_PRIMARY':
-            facts = sources[1]
-            if facts['request']['url'] != f'https://data.sec.gov/api/xbrl/companyfacts/CIK{policy["issuer"]}.json':
-                raise ValueError('binding_ttm_companyfacts_parent')
+            facts = sources[1+cap]
             if facts['status'] != 'PASS':
                 raise SlotNotSelected('NO_TTM_COMPANYFACTS_PARENT')
+            if facts['request']['url'] != f'https://data.sec.gov/api/xbrl/companyfacts/CIK{policy["issuer"]}.json':
+                raise ValueError('binding_ttm_companyfacts_parent')
             filings = sec_ttm_selection(discovery, json.loads(facts['raw']), policy, filings)
         if binding.selection_ordinal > len(filings):
             raise SlotNotSelected('NO_SELECTED_FILING')
-        if any(s['status'] != 'PASS' for s in sources):
+        if any(s['status'] != 'PASS' for s in (sources[:1]+sources[1+cap:])):
             raise ValueError('binding_parent_not_successful')
         selected = filings[binding.selection_ordinal - 1]
         base = sec_base(policy, selected)

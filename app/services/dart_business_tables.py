@@ -279,7 +279,7 @@ def _contracts(rows, section, scope, prior, end):
 
 
 def project_table(rows, section, scope, prior, notes, start, end, term, owner_heading, *,
-                  table_owner="", qualifiers=()):
+                  table_owner="", qualifiers=(), financial_owner=""):
     texts, numbers = _contracts(rows, section, scope, prior, end)
     n = _header_rows(rows)
     if not 0 < n < len(rows):
@@ -299,6 +299,9 @@ def project_table(rows, section, scope, prior, notes, start, end, term, owner_he
                                              table_owner, raw_unit, notes, start, end))
         numbers.extend(_regulatory_capital_ratio(rows[n:], headers, section, scope,
             table_owner, prior, raw_unit, qualifiers, start, end, term))
+        from app.services.dart_bank_kpi_tables import bank_kpis
+        numbers.extend(bank_kpis(rows[n:], headers, section, scope,
+            financial_owner, prior, raw_unit, qualifiers, start, end))
     if scope == "business_section":
         basis = " ".join([*prior, *headers[:2], *notes])
         separate = re.search(r"별도(재무제표)?\s*기준|지배회사의 내용", basis)

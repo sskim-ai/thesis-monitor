@@ -8,7 +8,7 @@ import httpx
 
 from app.services.bounded_financial_acquisition import AcquisitionDenied, BoundedReader, SystemicStop
 from app.services.dart_report_artifact import document_error_status, extract_dart_xml
-from app.services.bounded_financial_acquisition import sec_base, sec_document_identity, sec_selection
+from app.services.bounded_financial_acquisition import sec_base, sec_document_identity
 from app.services.sealed_fresh_dispatch import consume_bound_result, decode_request_plan, wire_identity
 from app.services.sealed_opendart_contract import opendart_headers
 from app.services.sealed_response_binding import SlotNotSelected
@@ -146,6 +146,16 @@ class SealedFinancialReader(BoundedReader):
         if (not slots or any(d.response_binding and json.loads(d.response_binding.policy_json) != plan for d in slots)):
             raise ValueError('sealed_financial_policy_mismatch')
 
+    def freeze_sec_archive_files(self, discovery):
+        files = super().freeze_sec_archive_files(discovery)
+        for slot in self.dispatcher.plan.descriptors:
+            rule = slot.response_binding
+            if (slot.subject == self.plan['ticker'] and rule and rule.kind == 'SEC_ARCHIVE'
+                    and slot.logical_request_id not in self.dispatcher.used
+                    and rule.selection_ordinal > len(files)):
+                self.dispatcher.skip_unselected(slot.logical_request_id)
+        return files
+
     async def read(self, stage, url, params=None, *, filing=None):
         params = dict(params or {})
         self._scope(stage, url, params)
@@ -173,13 +183,9 @@ class SealedFinancialReader(BoundedReader):
                     continue
                 # Do not resolve a sibling accession's attachment selector while
                 # looking up a reserved primary slot. Its denial is still audited.
-                if ttm:
-                    selected_filings = [r for r in self.filings if r['role'] == 'ttm_operand']
-                else:
-                    parent = next(d for d in self.dispatcher.plan.descriptors
-                                  if d.logical_request_id == descriptor.response_binding.parents[0])
-                    payload = json.loads((self.dispatcher.root / parent.raw_path).read_bytes())
-                    selected_filings = sec_selection(payload, self.plan)
+                # Reader-selected ordinal is a lookup hint only. The dispatcher
+                # independently replays the original discovery and archive parents.
+                selected_filings = [r for r in self.filings if (r['role'] == 'ttm_operand') == ttm]
                 ordinal = descriptor.response_binding.selection_ordinal
                 if ordinal > len(selected_filings) or selected_filings[ordinal-1] != filing:
                     continue

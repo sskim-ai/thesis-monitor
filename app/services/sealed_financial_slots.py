@@ -35,6 +35,12 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
                                policy_sha256=digest(p), **kw)
     if p['market'] == 'us':
         discovery = add('discovery', 'discovery', f'https://data.sec.gov/submissions/CIK{p["issuer"]}.json')
+        parents = [discovery]
+        for ordinal in range(1, p.get('sec_archive_slot_cap', 0) + 1):
+            parents.append(add(f'archive{ordinal}', 'sec_archive_discovery',
+                f'https://data.sec.gov/submissions/CIK{p["issuer"]}-submissions-000.json',
+                rule=binding('SEC_ARCHIVE', (discovery,), selection_ordinal=ordinal), mandatory=False))
+        discovery_parents = tuple(parents)
         facts = add('companyfacts', 'companyfacts', f'https://data.sec.gov/api/xbrl/companyfacts/CIK{p["issuer"]}.json')
         base = f'https://www.sec.gov/Archives/edgar/data/{int(p["issuer"])}/000000000000000000/'
         for ordinal in range(1, p['limits']['current'] + p['limits']['prior'] + 1):
@@ -42,7 +48,7 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
                 index = add(f'filing{ordinal}:index', 'index', base + 'index.json',
                     rule=binding('SEC_INDEX', (discovery,), selection_ordinal=ordinal))
             primary = add(f'filing{ordinal}:primary', 'document', base + 'primary.htm',
-                rule=binding('SEC_PRIMARY', (discovery,), selection_ordinal=ordinal))
+                rule=binding('SEC_PRIMARY', discovery_parents, selection_ordinal=ordinal))
             for exhibit in range(1, p['limits']['linked_exhibits'] + 1):
                 add(f'filing{ordinal}:exhibit{exhibit}', 'document', base + f'exhibit{exhibit}.htm',
                     rule=binding('SEC_EXHIBIT', (discovery, index, primary),
@@ -50,7 +56,7 @@ def financial_slots(policy, *, owner, owner_sha256, config_sha256):
         from app.services.bounded_financial_acquisition import ttm_slot_cap
         for ordinal in range(1, ttm_slot_cap(p) + 1):
             add(f'ttm{ordinal}:primary', 'document', base + 'primary.htm',
-                rule=binding('SEC_TTM_PRIMARY', (discovery, facts), selection_ordinal=ordinal), mandatory=False)
+                rule=binding('SEC_TTM_PRIMARY', (*discovery_parents, facts), selection_ordinal=ordinal), mandatory=False)
     else:
         parents = []
         for page in range(1, p['limits']['discovery'] + 1):

@@ -78,6 +78,68 @@ def _names(stocks, limit=5):
     return (' / '.join(values[:limit]) + (f' 외 {len(values)-limit}종목' if len(values) > limit else '')) or '없음'
 
 
+def _material_financial_block(stocks):
+    """A bounded brief extract; the full preserved rows remain in HTML/JSON."""
+    wanted_groups = (
+        ("cash_dividends_declared", "cash_dividends_paid", "dividends_payable_current"),
+        ("net_interest_income", "net_fee_commission_income", "credit_loss_impairment_expense"),
+    )
+    budget = 480
+    heading = '[주요 공시 수치 | 별도 판단 없음]'
+    lines = []
+    omitted = 0
+    for stock in stocks:
+        if stock.get('status') != 'COMPLETE':
+            continue
+        rows = defaultdict(list)
+        for r in stock.get("material_financials", []):
+            if r.get("scope") == "REPORTED_CONTEXT_NOT_NEW_VALUATION_OR_DECISION":
+                rows[r.get("metric")].append(r)
+        selected = []
+        for group in wanted_groups:
+            for first in rows[group[0]]:
+                period = (first.get("current") or {}).get("period") or {}
+                if not period.get("start") or not period.get("end"):
+                    continue
+                matches = [first]
+                for metric in group[1:]:
+                    candidates = [r for r in rows[metric]
+                        if r.get("source_document_id") == first.get("source_document_id")
+                        and ((r.get("current") or {}).get("period") or {}).get("end") == period["end"]
+                        and (metric == "dividends_payable_current"
+                             or ((r.get("current") or {}).get("period") or {}).get("start") == period["start"])]
+                    if len(candidates) != 1:
+                        break
+                    matches.append(candidates[0])
+                if len(matches) == len(group):
+                    selected = matches
+                    break
+            if selected:
+                break
+        if not selected:
+            continue
+        parts = []
+        for row in selected:
+            value = row.get('current') or {}
+            amount = value.get('display_value')
+            if not _number(amount) or not value.get('label'):
+                break
+            parts.append(f"{row['label']} {amount:,.2f}{value['display_unit']} ({value['label']})")
+        if len(parts) != len(selected):
+            continue
+        name = _plain(stock.get('ticker') if not str(stock.get('ticker')).isdigit()
+                      else stock.get('name') or stock.get('ticker'))[:40]
+        line = name + ' · ' + ' / '.join(parts)
+        # Reserve a small explicit omission count. Bound by UTF-16 units.
+        if len('\n'.join([heading, *lines, line]).encode('utf-16-le')) // 2 + 32 > budget:
+            omitted += 1
+            continue
+        lines.append(line)
+    if omitted:
+        lines.append(f'외 {omitted}종목 · 상세 HTML 참조')
+    return '\n'.join([heading, *lines]) if lines else ''
+
+
 def _legacy_brief(document):
     """No new recommendation, ranking, price, or prose inference is introduced."""
     market = document['market']
@@ -188,6 +250,8 @@ def _legacy_brief(document):
     if kind == 'preopen':
         decisions.append('위 판단은 기준 정규 분석 재사용 · 장전 변경·실제 가격은 HTML 확인')
     blocks.append('\n'.join(decisions))
+    if kind != 'preopen' and (material := _material_financial_block(stocks)):
+        blocks.append(material)
     incomplete = [s for s in stocks if s.get('status') not in (None, 'COMPLETE')]
     footer = ([f'대상 {len(stocks)}종목', f'완료 {len(stocks)-len(incomplete)} · 제한/미완료 {len(incomplete)}']
               if incomplete else [f'분석 {len(stocks)}종목'])
@@ -523,6 +587,8 @@ def render_telegram_brief(document):
     if preopen:
         lines.append('위 판단은 기준 정규 분석 재사용 · 실제 장전 적용은 아래 확인 조건 참조')
     blocks.append('\n'.join(lines))
+    if not preopen and (material := _material_financial_block(stocks)):
+        blocks.append(material)
     blocks.append(_opening_actions(document) if preopen else _decision_changes(document))
     if not preopen:
         from app.services.price_coverage_display import denied_bar_note

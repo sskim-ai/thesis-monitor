@@ -123,7 +123,10 @@ into the business assessment and valuation review."""
 # Supplemental exact US-GAAP concepts. These preserve the amount/sign of the
 # original tag, not a reconstruction of its cash-flow presentation, nor a
 # recurring-profit estimate. Declared distributions and paid dividends differ.
+from app.services.dart_financial_sector import SEC_CONCEPTS, SEC_VERSION
+
 SEC_ADDITIONAL_DURATION_CONCEPTS = {
+    **SEC_CONCEPTS,
     'IncreaseDecreaseInInventories': 'cashflow_inventory_increase_decrease',
     'IncreaseDecreaseInAccountsPayable': 'cashflow_accounts_payable_increase_decrease',
     'IncreaseDecreaseInOtherOperatingCapitalNet': 'cashflow_other_operating_assets_liabilities_net_increase_decrease',
@@ -259,6 +262,7 @@ def _additional_duration_occurrence_matches(row, item, concept):
         # fields even if a generic reported period could otherwise be inferred.
         start, end, filed = (date.fromisoformat(item[key]) for key in ('start', 'end', 'filed'))
         return (start < end <= filed and row['metric'] == SEC_ADDITIONAL_DURATION_CONCEPTS[concept]
+            and (concept not in SEC_CONCEPTS or row.get('selection_version') == SEC_VERSION)
             and row['semantic'] == 'us-gaap:' + concept
             and row['source_document_id'] == item['accn'] and bool(item['accn'])
             and row['source_document_type'] == item['form']
@@ -299,6 +303,18 @@ def sec_duration_context(plan, filing, payload, raw_sha, *, field_builder,
     if str(payload.get('cik', '')).lstrip('0') != plan['issuer'].lstrip('0'):
         raise ValueError('issuer_mismatch')
     additions, denied = [], []
+    # Exact current net interest and noninterest income together identify a
+    # supported financial reporting model. Do not select generic interest
+    # expense/provision alone, and do not infer a report from ticker/industry.
+    sector_periods = []
+    for concept in ('InterestIncomeExpenseNet', 'NoninterestIncome'):
+        candidates = {}
+        for item in payload.get('facts', {}).get('us-gaap', {}).get(concept, {}).get('units', {}).get('USD', ()):
+            if item.get('accn') == filing['accessionNumber'] and item.get('end') == filing['reportDate']:
+                candidates.setdefault((item.get('start'), item.get('end')), []).append(item)
+        sector_periods.append({period for period, group in candidates.items()
+                               if len(group) == 1 and not _duration_errors(group[0], filing, 'USD')})
+    financial_periods = set.intersection(*sector_periods)
     for concept, metric in SEC_DURATION_CONCEPTS.items():
         groups = {}
         for unit, items in payload.get('facts', {}).get('us-gaap', {}).get(concept, {}).get('units', {}).items():
@@ -306,7 +322,8 @@ def sec_duration_context(plan, filing, payload, raw_sha, *, field_builder,
                 if item.get('accn') == filing['accessionNumber']:
                     groups.setdefault((item.get('start'), item.get('end'), unit), []).append((ordinal, item))
         for (start, end, unit), candidates in groups.items():
-            if end != filing['reportDate']:
+            if (end != filing['reportDate'] or concept in SEC_CONCEPTS
+                    and (unit != 'USD' or (start, end) not in financial_periods)):
                 continue
             same_period = lambda row: (row.get('metric') == metric
                 and row.get('source_document_id') == filing['accessionNumber']
@@ -342,6 +359,8 @@ def sec_duration_context(plan, filing, payload, raw_sha, *, field_builder,
                     exact_source_occurrence=deepcopy(source), fiscal_year=source['fy'], fiscal_period=source['fp'],
                     consolidation_explicitly_proven=False, accounting_standard='US-GAAP',
                     valuation_denominator_eligible=False, valuation_or_recurring_profit_eligible=False)
+                if concept in SEC_CONCEPTS:
+                    lineage['selection_version'] = SEC_VERSION
                 if comparison is not None:
                     lineage['reported_duration_comparison'] = comparison
                 return field_builder(plan, metric=metric, value=source['val'], lineage=lineage,
@@ -544,7 +563,9 @@ def dart_observations(plan, filing, rows, raw_sha):
                               quality=[], raw_sha=raw_sha, role=item['role'])
         if record['context_eligible']:
             records.append(record)
-    return _registered_observations(records, 'reported_operating', 'REPORTED_OPERATING_CONTEXT_ONLY')
+    from app.services.dart_financial_sector import statement_observations
+    return _registered_observations(records, 'reported_operating', 'REPORTED_OPERATING_CONTEXT_ONLY') + statement_observations(
+        plan, filing, rows, raw_sha)
 
 
 def _sec_observed_metrics(economic):
@@ -573,6 +594,10 @@ def with_earnings_reference_index(economic):
         metrics_by_group.update(SEC_ADDITIONAL_DURATION_COMPONENTS)
     if sec_metrics.intersection(_SEC_BALANCE_TRIGGER_METRICS):
         metrics_by_group.update(SEC_BALANCE_COMPONENTS)
+    from app.services.dart_financial_sector import COMPONENTS as finance_components, has_financial_sector_context
+    financial = has_financial_sector_context(result.get('observations', ()))
+    if financial:
+        metrics_by_group.update(finance_components)
     components = {name: [] for name in metrics_by_group}
     explanations = []
     for row in result.get('observations', ()):
@@ -580,7 +605,8 @@ def with_earnings_reference_index(economic):
         ref = row.get('ref_id')
         if not isinstance(observation, dict) or not isinstance(ref, str):
             continue
-        if row.get('kind') in _NUMERIC_KINDS:
+        if (row.get('kind') in _NUMERIC_KINDS or financial
+                and row.get('kind') == 'DART_BUSINESS_METRIC_CONTEXT_ONLY'):
             for name, metrics in metrics_by_group.items():
                 if observation.get('metric') in metrics and ref not in components[name]:
                     components[name].append(ref)

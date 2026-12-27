@@ -37,7 +37,7 @@ ID = r'^[A-Za-z0-9_.:-]+$'
 def read_route(provider, method, path):
     routes = {
         'kiwoom': r'(?:/api/(?:us/(?:chart|stkinfo|mrkcond)|dostk/(?:chart|sect|mrkcond|stkinfo))|/oauth2/token)',
-        'sec_edgar': r'/(?:submissions/CIK\d{10}\.json|api/xbrl/companyfacts/CIK\d{10}\.json|Archives/edgar/data/\d+/\d{18}/[A-Za-z0-9_.-]+)',
+        'sec_edgar': r'/(?:submissions/CIK\d{10}(?:-submissions-\d{3,})?\.json|api/xbrl/companyfacts/CIK\d{10}\.json|Archives/edgar/data/\d+/\d{18}/[A-Za-z0-9_.-]+)',
         'opendart': r'/api/(?:(?:list|fnlttSinglAcntAll)\.json|document\.xml)',
         'fred': r'/fred/series/observations', 'eia': r'/v2/seriesid/[A-Z0-9.]+',
         'ecos': (r'/api/(?:KeyStatisticList/(?:\[REDACTED\]|%5BREDACTED%5D)/json/kr/1/100|'
@@ -106,6 +106,13 @@ class FreshRequestDescriptor(ContractModel):
             raise ValueError('undeclared_provider_or_route')
         if not read_route(self.provider, value['method'], url.path):
             raise ValueError('nonreadonly_or_undeclared_operation')
+        if self.provider == 'sec_edgar' and '-submissions-' in url.path:
+            if (url.netloc != 'data.sec.gov' or url.query or self.market != 'us'
+                    or self.mandatory or self.transient_retry_max
+                    or self.endpoint_operation != 'sec_archive_discovery' or not self.response_binding
+                    or self.response_binding.kind != 'SEC_ARCHIVE'
+                    or url.path != '/submissions/CIK' + json.loads(self.response_binding.policy_json)['issuer'] + '-submissions-000.json'):
+                raise ValueError('sec_archive_requires_response_owned_optional_slot')
         if url.path == '/api/document.xml':
             if (self.endpoint_operation != 'dart_report' or self.market != 'kr' or self.mandatory
                     or self.transient_retry_max or not self.response_binding or self.response_binding.kind not in {'DART_REPORT','DART_CAPITAL_REPORT'}
@@ -206,6 +213,14 @@ class RequestPlan(ContractModel):
                                 if d.provider == 'sec_edgar' else 'https://opendart.fss.or.kr/api/list.json')
                     if str(httpx.URL(json.loads(parents[0].request_json)['url']).copy_with(query=None)) != expected:
                         raise ValueError('binding_discovery_parent_mismatch')
+                    if rule.kind in {'SEC_PRIMARY', 'SEC_TTM_PRIMARY'}:
+                        cap = policy.get('sec_archive_slot_cap', 0)
+                        if any(not parent.response_binding or parent.response_binding.kind != 'SEC_ARCHIVE'
+                               or parent.response_binding.selection_ordinal != ordinal
+                               or parent.response_binding.policy_sha256 != rule.policy_sha256
+                               or parent.response_binding.parents != (rule.parents[0],)
+                               for ordinal, parent in enumerate(parents[1:1+cap], 1)):
+                            raise ValueError('binding_sec_archive_parent_scope_mismatch')
                     if rule.kind == 'DART_CAPITAL_REPORT' and parents[0].endpoint_operation != 'dart_capital_discovery':
                         raise ValueError('binding_capital_discovery_parent_mismatch')
             seen[d.logical_request_id] = d
