@@ -53,7 +53,9 @@ def has_financial_sector_context(observations):
                and ((r.get('kind') in ('REPORTED_OPERATING_CONTEXT_ONLY', 'DART_BUSINESS_METRIC_CONTEXT_ONLY')
                      and o.get('selection_version') == VERSION)
                     or (r.get('kind') == 'REPORTED_ABSOLUTE_CONTEXT_ONLY'
-                        and o.get('selection_version') == SEC_VERSION))
+                        and o.get('selection_version') == SEC_VERSION)
+                    or (r.get('kind') == 'REPORTED_COMPARISON'
+                        and o.get('metric') == 'bank_net_revenue'))
                for r in observations)
 
 

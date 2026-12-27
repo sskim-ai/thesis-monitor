@@ -47,9 +47,16 @@ def _replay_quality(bundle):
         margin_quality_review=formal.margin_quality_review)
     comparisons = {o["metric"]: o for o in quality["comparative_observations"]}
     owner_denials = []
-    for metric in ("revenue", "operating_income"):
+    metrics = ("revenue", "operating_income")
+    if 'current.bank_net_revenue' in quality['fields']:
+        metrics += ('bank_net_revenue',)
+    for metric in metrics:
         field = "latest_" + metric
-        amount = getattr(formal, metric)
+        if metric == 'bank_net_revenue':
+            from app.services.sec_bank_reported_comparison import value as bank_value
+            amount = bank_value(formal, metric)
+        else:
+            amount = getattr(formal, metric)
         if formal.provider == "sec_companyfacts":
             errors = sec_errors(formal, metric)
         elif formal.provider == "sec_foreign_filing":

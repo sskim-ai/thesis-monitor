@@ -28,7 +28,7 @@ def comparison_numeric_semantic(fact_type, path, fields):
     role = {'fields.current_value':'current', 'fields.prior_comparable_value':'prior_comparable',
             'fields.delta':'difference', 'fields.growth_pct':'comparable_growth'}.get(path)
     currency = fields.get('currency')
-    if metric not in {'revenue','operating_income','net_income'} or not role or currency not in {'USD','KRW','TWD','JPY','EUR','CNY'}:
+    if metric not in {'revenue','operating_income','net_income','bank_net_revenue'} or not role or currency not in {'USD','KRW','TWD','JPY','EUR','CNY'}:
         return None, 'number'
     unit = 'pct' if role=='comparable_growth' else currency
     semantic = 'reported_comparative_' + metric + '_' + role

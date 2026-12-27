@@ -118,6 +118,14 @@ def filing_coverage_guidance(context):
          'An omitted group is unavailable for interpretation; do not reconstruct its amounts or infer '
          'missing business facts. Zero selected groups does not establish absence of a disclosure.'))
         if has_marker(context, marker))
+    bank_comparison = any(r.get('kind') == 'REPORTED_COMPARISON'
+        and r.get('observation', {}).get('metric') == 'bank_net_revenue'
+        for r in (context.get('economic_context') or {}).get('observations', ()))
+    if bank_comparison:
+        bank_note = ('Bank_net_revenue is reported revenue net of interest expense, not industrial sales, '
+                     'operating income or a valuation denominator. Use the separate reported net-interest, '
+                     'noninterest income, expense, provision and pretax context where present without overlap.')
+        return '\n\n'.join(filter(None, (base, FINANCIAL_GUIDANCE, bank_note)))
     if has_marker(context, VERSION) or has_marker(context, SEC_VERSION):
         return '\n\n'.join(filter(None, (base, FINANCIAL_GUIDANCE)))
     return base

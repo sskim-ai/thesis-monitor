@@ -98,7 +98,7 @@ class ReportedComparisonContext(Closed):
     quality_receipt_sha256: str
     current: ReportedOccurrence | DartReportedOccurrence
     prior: ReportedOccurrence | DartReportedOccurrence
-    metric: Literal["revenue", "operating_income"]
+    metric: Literal["revenue", "operating_income", "bank_net_revenue"]
     arithmetic_delta: Decimal
     limitations: tuple[str, ...] = (
         "Captured occurrences attributed to identified prior filings, not verified current truth.",

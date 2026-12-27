@@ -116,7 +116,16 @@ def observations(metadata, authority, fact_fields=None):
             raise ValueError('observation_projection_mismatch')
         data = full['fields'] if full else statement(row)
         metric = data.get('metric')
-        if metric in ('revenue', 'operating_income'):
+        # The new bank-specific metric belongs only to an exact source-owned
+        # comparative fact, never a generic current/prior tuple or sector hint.
+        bank_owned = False
+        if metric == 'bank_net_revenue':
+            from scripts.m12dr_financial_source_authority import FAMILY, CONTRACT as COMPARISON_CONTRACT
+            record = records[row['ref_id']]
+            bank_owned = (full and full.get('fact_sha256') and row['ref_id'].startswith('canonical:earnings_comparison:')
+                and record.get('source_family') == FAMILY and record.get('authority_basis') == COMPARISON_CONTRACT
+                and record.get('source_scope') == 'exact_comparative_issuer_business_no_valuation')
+        if metric in ('revenue', 'operating_income') or bank_owned:
             add(row, metric, number(data.get('current_value')), number(data.get('prior_comparable_value')),data)
         for metric in ('revenue', 'operating_income', 'operating_margin_pct'):
             raw = data.get(metric)
