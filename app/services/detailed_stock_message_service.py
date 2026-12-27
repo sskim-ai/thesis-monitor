@@ -353,7 +353,7 @@ def _numeric(selection, source):
 
 
 _REPORTED_COMPARISON = re.compile(
-    r'Reported (revenue|operating_income) is (higher|lower) versus the source-owned '
+    r'Reported (revenue|operating_income|bank_net_revenue) is (higher|lower) versus the source-owned '
     r'comparable period; source period (\d{4}-\d{2}-\d{2})\. '
     r'Recurrence is not established by this observation\.'
 )
@@ -405,7 +405,7 @@ def _localized_earnings_line(text, *, packet, source, refs):
         prior = date.fromisoformat(fields['prior_period_end']).isoformat()
     except (KeyError, TypeError, ValueError):
         return text
-    name = {'revenue': '매출액', 'operating_income': '영업이익'}[metric]
+    name = {'revenue': '매출액', 'operating_income': '영업이익', 'bank_net_revenue': '은행 순수익(이자비용 차감 후)'}[metric]
     verb = {'higher': '증가', 'lower': '감소'}[direction]
     return (f'{prefix}{period} 종료 기간의 {name}은 원본 비교기간({prior} 종료)보다 '
             f'{verb}했습니다. 이 관측만으로 같은 흐름이 이어질지는 확인할 수 없습니다.')

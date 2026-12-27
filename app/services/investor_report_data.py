@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 REPORT_VERSION = 'investor-report-v1'
 _FINANCIAL_LABELS = {
-    'revenue': '매출액', 'operating_income': '영업이익', 'basic_eps': '기본 EPS',
+    'revenue': '매출액', 'operating_income': '영업이익', 'bank_net_revenue': '은행 순수익(이자비용 차감 후)', 'basic_eps': '기본 EPS',
     'diluted_eps': '희석 EPS', 'operating_cash_flow': '영업현금흐름',
     'ppe_capex_cash_outflow': '유형자산 취득 현금지출',
     'gross_profit': '매출총이익', 'selling_general_administrative_expense': '판매비와관리비',
@@ -282,7 +282,7 @@ def project_financial_pairs(core_input=None, source_view=None):
     result = []
     for comparison in _rows(_mapping(view.get('projection')).get('comparisons')):
         metric = comparison.get('metric')
-        if metric not in {'revenue', 'operating_income'}:
+        if metric not in {'revenue', 'operating_income', 'bank_net_revenue'}:
             continue
         cur = _mapping(comparison.get('current')); prev = _mapping(comparison.get('comparison'))
         c = _mapping(cur.get('lineage')); p = _mapping(prev.get('lineage'))

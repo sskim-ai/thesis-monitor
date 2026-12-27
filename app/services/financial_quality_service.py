@@ -49,6 +49,7 @@ DIRECT_EARNINGS_FIELDS = (
     "latest_revenue_yoy",
     "latest_operating_income_qoq",
     "latest_operating_income_yoy",
+    "latest_bank_net_revenue",
 )
 
 

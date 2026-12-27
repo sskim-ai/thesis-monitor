@@ -688,7 +688,7 @@ def _financial_pairs(stock: dict) -> str:
     # Select a small cross-metric display, preserving every original comparison.
     # A later period start at the same end denotes the shorter reported period;
     # this is date ordering only, not period normalization or annualization.
-    priorities = {name: idx for idx, name in enumerate(("revenue", "operating_income", "basic_eps", "diluted_eps", "operating_cash_flow", "ppe_capex_cash_outflow"))}
+    priorities = {name: idx for idx, name in enumerate(("revenue", "bank_net_revenue", "operating_income", "basic_eps", "diluted_eps", "operating_cash_flow", "ppe_capex_cash_outflow"))}
     selected_by_metric: dict[str, int] = {}
     def period_order(index: int) -> tuple[str, str]:
         period = _mapping(_mapping(pairs[index].get("current")).get("period"))

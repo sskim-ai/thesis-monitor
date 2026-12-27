@@ -39,6 +39,9 @@ def field_errors(row, field):
     """Only a bound receipt can narrow legacy snapshot taint for a direct field."""
     original = json.loads(row.financial_hard_errors or "[]")
     normalized = field.removeprefix("latest_").removesuffix("_qoq").removesuffix("_yoy")
+    if normalized == 'bank_net_revenue':
+        from app.services.sec_bank_reported_comparison import errors as bank_errors
+        return bank_errors(row, normalized)
     if row.provider != "sec_companyfacts" or normalized not in FIELDS:
         return original
     try:
@@ -112,8 +115,13 @@ def reported_comparison_quality(*, formal, comparison, ticker, cutoff, fiscal_po
                                 reported_quarter_policy=None):
     """An absolute observation is insufficient; require a same-filing comparison."""
     fields, comparisons = {}, []
+    metrics = FIELDS
+    if formal and formal.provider == 'sec_companyfacts':
+        from app.services.sec_bank_reported_comparison import witnesses as bank_witnesses
+        if 'bank_net_revenue' in bank_witnesses(formal):
+            metrics = (*metrics, 'bank_net_revenue')
     for role, row in (("current", formal), ("comparison", comparison)):
-        for metric in FIELDS:
+        for metric in metrics:
             errors = field_errors(row, metric) if row else ["missing_comparison"]
             raw = json.loads(row.raw_financial_fields) if row else []
             selected = [r for r in raw if r.get("field") == metric]
@@ -135,7 +143,7 @@ def reported_comparison_quality(*, formal, comparison, ticker, cutoff, fiscal_po
             fields[f"{role}.{metric}"] = {"state": "denied" if errors else "verified_usable",
                 "hard_denial_reasons": sorted(set(errors)), "lineage": lineage,
                 "prose_eligible": not errors, "valuation_or_recurring_profit_eligible": False}
-    for metric in FIELDS:
+    for metric in metrics:
         current, prior = [fields[f"{r}.{metric}"] for r in ("current", "comparison")]
         if current["hard_denial_reasons"] or prior["hard_denial_reasons"]:
             continue
@@ -186,6 +194,9 @@ def reported_comparison_quality(*, formal, comparison, ticker, cutoff, fiscal_po
         "limitations": ["Revenue ambiguity is not resolved by independent operating income.",
                         "No recurring-profit, EPS, margin or valuation authority.",
                         "Absolute amounts alone do not authorize direction."]}
+    if any(c['metric'] == 'bank_net_revenue' for c in comparisons):
+        result['limitations'].append(
+            'Bank net revenue is reported revenue net of interest expense: reconciled to net interest and noninterest income in both current-filing periods; not industrial sales, operating income, recurring earnings, or a valuation denominator.')
     if any(c.get('fiscal_comparability', {}).get('quality_reason_codes') for c in comparisons):
         result['quality_reason_codes'] = ['FISCAL_WEEK_COUNT_DIFFERENCE']
         result['limitations'].append('Reported 53/52-week annual comparison; no week adjustment or annualization.')

@@ -1269,7 +1269,11 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 and d['filing'] == selected[d['filing']['accessionNumber']]
                 and d['filing']['form'] in {'10-Q', '10-K'}
                 and d['url'] == sec_base(plan, d['filing']) + d['filing']['primaryDocument']]
-            for row in _companyfacts_snapshots(payload, plan["ticker"], primary_documents=primary_documents):
+            company_rows = _companyfacts_snapshots(payload, plan["ticker"], primary_documents=primary_documents)
+            from app.services.sec_bank_reported_comparison import attach as attach_bank_comparison
+            attach_bank_comparison(company_rows, payload, companyfacts_raw=raw,
+                documents=primary_documents, plan=plan)
+            for row in company_rows:
                 filing = selected.get(row.source_filing_id)
                 if not filing or row.source_filing_id not in document_ids:
                     continue
@@ -1281,7 +1285,8 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                 row.id = len(snapshots) + 1
                 snapshots.append(row)
                 witnesses[row.id] = {"raw_sha": sha256_bytes(raw), "filing": filing,
-                    "fields": {r["field"]: r for r in json.loads(row.raw_financial_fields) if r.get("field") in METRICS}}
+                    "fields": {r["field"]: r for r in json.loads(row.raw_financial_fields)
+                               if r.get("field") in (*METRICS, 'bank_net_revenue')}}
         # Preserve foreign statement occurrences, but do not disguise them as
         # Company Facts. Their separate existing owner must qualify each cell.
         foreign, foreign_rows, purpose_documents = [], [], []
@@ -1537,7 +1542,7 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
         if row.provider == 'opendart':
             dart_quality = current_dart_quality.get(row.id) or build_reported_observation_quality(
                 formal=row, preliminary=None, ticker=plan['ticker'], cutoff=created.date())
-        for metric in METRICS:
+        for metric in (*METRICS, 'bank_net_revenue'):
             source = witness['fields'].get(metric)
             if not source:
                 continue
@@ -1578,10 +1583,11 @@ def _project(plan, acquisition, directory, receipts, *, followup_directory=None,
                         quality_reason_codes=field_quality['quality_reason_codes'],
                         valuation_or_recurring_profit_eligible=False)
                 role, raw_sha = witness['role'], source['raw_sha']
-            records.append(field_record(plan, metric=metric, value=getattr(row, metric), lineage=lineage,
+            amount = source['source_reported_value'] if metric == 'bank_net_revenue' else getattr(row, metric)
+            records.append(field_record(plan, metric=metric, value=amount, lineage=lineage,
                 quality=errors, raw_sha=raw_sha, role=role))
     comparisons = []
-    for metric in METRICS:
+    for metric in (*METRICS, 'bank_net_revenue'):
         candidates = [r for r in records if r['metric'] == metric]
         if not candidates:
             continue
