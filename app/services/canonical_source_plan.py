@@ -28,7 +28,7 @@ def compile_slots(*, stock, identities, news_reads, config_identities,
                  configured_kr_pages, kr_post_acquisition_completeness_approved, exact_financial_owner=False,
                  valuation_market_types=None, auxiliary_security=None, auxiliary_identity_sha256=None,
                  transient_retry_max=None, selected_research_v1=False, selected_consumer_policy=None,
-                 include_kr_stock_flow=False, dart_business_report=False, sec_ttm_by_subject=None, sec_ttm_auto=False, dart_capital_disclosures=False):
+                 include_kr_stock_flow=False, dart_business_report=False, sec_ttm_by_subject=None, sec_ttm_auto=False, dart_capital_disclosures=False, sec_archive_auto=False):
     if transient_retry_max is not None and (type(transient_retry_max) is not int or not 0 <= transient_retry_max <= 2):
         raise ValueError('finite_transient_retry_policy_required')
     if kr_post_acquisition_completeness_approved is not True:
@@ -48,6 +48,8 @@ def compile_slots(*, stock, identities, news_reads, config_identities,
         raise ValueError('dart_report_requires_direct_selected_kr_plan')
     if (sec_ttm_by_subject is not None or sec_ttm_auto) and selected_research_v1 is not True:
         raise ValueError('sec_ttm_requires_direct_selected_plan')
+    if sec_archive_auto is not False and (sec_archive_auto is not True or selected_research_v1 is not True):
+        raise ValueError('sec_archive_requires_direct_selected_plan')
     candidate = builder(stock, identities, kr_max_pages=local_kr_cap, exact_financial_owner=exact_financial_owner,
         auxiliary_security=auxiliary_security, auxiliary_identity_sha256=auxiliary_identity_sha256,
         transient_retry_max=transient_retry_max,
@@ -55,6 +57,7 @@ def compile_slots(*, stock, identities, news_reads, config_identities,
         **({'dart_capital_disclosures': True} if dart_capital_disclosures else {}),
         **({'sec_ttm_by_subject': sec_ttm_by_subject} if sec_ttm_by_subject is not None else {}),
         **({'sec_ttm_auto': True} if sec_ttm_auto else {}),
+        **({'sec_archive_auto': True} if sec_archive_auto else {}),
         **({'consumer_policy':selected_consumer_policy} if selected_consumer_policy is not None else {}))
     descriptors, owners, roles, page_proof = [], {}, {}, []
     def add(key, provider, role, market, subject, operation, request, *, mandatory=True,

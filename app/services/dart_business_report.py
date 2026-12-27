@@ -455,6 +455,7 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
             caption_lines = {}
             business_heading = ""
             table_owner, awaiting_owner = "", False
+            financial_subsection_owner, awaiting_financial_owner = "", False
             blocks = list(_blocks(doc, a, b))
             for i, (kind, p, q) in enumerate(blocks):
                 raw = doc[p:q]
@@ -471,6 +472,16 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
                         awaiting_owner = False
                     elif awaiting_owner:
                         awaiting_owner = False
+                    # Explicit numbered subsidiary business subsection, with a
+                    # following named company header. Keep this independent of
+                    # existing table_owner so other table selection is unchanged.
+                    if re.fullmatch(r"\d+-\d+\.\s*영업의\s*현황", paragraph):
+                        financial_subsection_owner, awaiting_financial_owner = "", True
+                    elif _SCOPE_MARKER.fullmatch(paragraph):
+                        financial_subsection_owner = paragraph[1:-1].strip() if awaiting_financial_owner else ""
+                        awaiting_financial_owner = False
+                    elif awaiting_financial_owner:
+                        awaiting_financial_owner = False
                     lead = source_heading(previous[-1]) if previous else ""
                     # Company headings span data tables. Unit/period hints stay local to each table.
                     sentences, last_heading = _sentences(raw, business_heading or lead)
@@ -529,7 +540,8 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
                     qualifiers.append(content)
                 text_rows, numeric_rows = project_table(rows, section, scope, previous, notes, start, end, term,
                     next((s for s in reversed(previous) if source_heading(s)), ""),
-                    table_owner=table_owner, qualifiers=qualifiers)
+                    table_owner=table_owner, qualifiers=qualifiers,
+                    financial_owner=table_owner or financial_subsection_owner)
                 texts.extend(text_rows)
                 numbers.extend(numeric_rows)
                 if economic_tables:
@@ -549,7 +561,16 @@ def parse_dart_business_report(xml: bytes, *, corp_code: str, report_code: str, 
     # the existing ordinary KPI selection; do not squeeze out an older metric
     # just because a new group has many rows.
     import json
-    selected = _select([r for r in numbers if not r[2].get('table_group')], 12)
+    from app.services.dart_financial_sector import VERSION as financial_version
+    financial = [r for r in numbers if r[2].get('selection_version') == financial_version]
+    selected = _select([r for r in numbers if not r[2].get('table_group')
+                        and r[2].get('selection_version') != financial_version], 12)
+    # Do not displace existing operating/KPI evidence with finance-specific
+    # rows. Reject conflicting values for the same metric, scope and period.
+    by_key = {}
+    for score, key, record in financial:
+        by_key.setdefault(key, set()).add(record['value'])
+    selected.extend(_select([r for r in financial if len(by_key[r[1]]) == 1], 8))
     groups = {}
     for score, key, obj in numbers:
         if obj.get('table_group'):

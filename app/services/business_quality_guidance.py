@@ -107,7 +107,8 @@ def filing_coverage_guidance(context):
         if isinstance(value, (list, tuple)):
             return any(has_marker(child, marker) for child in value)
         return False
-    return '\n\n'.join(text for marker, text in (('FILING_EVIDENCE_COVERAGE_V2', FILING_RECONCILIATION_GUIDANCE),
+    from app.services.dart_financial_sector import GUIDANCE as FINANCIAL_GUIDANCE, VERSION, SEC_VERSION
+    base = '\n\n'.join(text for marker, text in (('FILING_EVIDENCE_COVERAGE_V2', FILING_RECONCILIATION_GUIDANCE),
         ('DART_ECONOMIC_CONTEXT_V1', DART_ECONOMIC_GUIDANCE),
         ('DART_COMPARATIVE_BUSINESS_V1', DART_COMPARATIVE_GUIDANCE),
         ('DART_COMPARATIVE_COVERAGE_V1',
@@ -117,6 +118,9 @@ def filing_coverage_guidance(context):
          'An omitted group is unavailable for interpretation; do not reconstruct its amounts or infer '
          'missing business facts. Zero selected groups does not establish absence of a disclosure.'))
         if has_marker(context, marker))
+    if has_marker(context, VERSION) or has_marker(context, SEC_VERSION):
+        return '\n\n'.join(filter(None, (base, FINANCIAL_GUIDANCE)))
+    return base
 
 
 def operating_bridge_guidance(contexts):
@@ -131,6 +135,12 @@ Adapt to the issuer and use only the applicable evidence, without a checklist.
 For capital allocation, separate proposal, authorization, execution and funding.
 Do not assume a payout repeats, that authorization reduces shares, or that a
 management objective is fair value. Do not infer no events from partial coverage."""
+    from app.services.dart_financial_sector import has_financial_sector_context
+    if any(has_financial_sector_context(c.get('economic_context', {}).get('observations', ()))
+           for c in contexts.values()):
+        text = text.replace('operating cash less specified purchases is a proxy, not standardized free cash flow.',
+            'for non-financial businesses, operating cash less specified purchases is a proxy, not standardized free cash flow. '
+            'For evidenced financial-sector operations, that industrial residual is not an economic or distribution proxy.')
     if any(r.get('observation', {}).get('statement_basis') == 'capital_allocation'
            for c in contexts.values() for r in c.get('economic_context', {}).get('observations', ())):
         text += """

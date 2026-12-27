@@ -775,6 +775,9 @@ def _absolute_context_rows(view, stock, *, reconciled_metrics=(), admits=None):
         if row.get('per_share_context'):
             keys += ('source_document_type','provider_issuer_id','occurrence_id','raw_artifact_sha256',
                      'share_basis','valuation_denominator_eligible')
+        from app.services.dart_financial_sector import SEC_VERSION
+        if row.get('selection_version') == SEC_VERSION:
+            keys += ('selection_version',)
         observation = {k: deepcopy(row[k]) for k in keys if k in row}
         if row.get('per_share_context'):
             proof = row['per_share_context']
@@ -927,6 +930,13 @@ def economic_context(view, context, classification, *, original_rows=None,
     observed.extend(row for _, row in _absolute_context_rows(view, rows[0], reconciled_metrics=reconciled_metrics))
     # A margin relationship uses two matched original periods, not a new
     # independent bullish/bearish vote. No denominator or period substitution.
+    from app.services.dart_financial_sector import has_financial_sector_context
+    financial_sector = has_financial_sector_context(observed)
+    if financial_sector:
+        # Keep every selected reported amount and matched-period relationship;
+        # do not present this industrial residual as an economic bridge.
+        cash_flow_relations = [r for r in cash_flow_relations
+                               if r.get('kind') != 'OPERATING_CASH_FLOW_MINUS_PPE_CASH_ACQUISITION']
     relations = cash_flow_relations
     observed_by_ref = {row['ref_id']: row for row in observed}
     for row in observed:
@@ -974,7 +984,7 @@ def economic_context(view, context, classification, *, original_rows=None,
     if any(r.get('observation', {}).get('selection_version') == DART_ECONOMIC_VERSION for r in observed):
         if bridge := margin_bridge(observed):
             relations.append(bridge)
-        if bridge := cash_bridge(observed):
+        if not financial_sector and (bridge := cash_bridge(observed)):
             relations.append(bridge)
         relations.extend(table_relationships(observed))
     leads = [dict(title=r['title'], published_at=r['published_at'], source_use='HEADLINE_FOLLOWUP_ONLY')
@@ -1026,10 +1036,20 @@ def economic_context(view, context, classification, *, original_rows=None,
             'Keep current book values, subsequent payment timing and recurring earnings separate; no '
             'security valuation denominator, price or independent directional authority is created.')
     if verified_cash_flow_refs:
-        scope['filing_scope'] = (scope.get('filing_scope', '') + ' Reconciled cash-flow observations cover the '
-            'reported consolidated period. Compare only the linked fiscal periods. Cash paid for PPE is a '
-            'payment magnitude. Operating cash flow minus PPE cash acquisition excludes other investments '
-            'and financing. Its sign does not establish recurring earnings, valuation, or action.').strip()
+        cash_scope = (' Reconciled cash-flow observations cover the reported consolidated period. Compare only '
+            'the linked fiscal periods. Cash paid for PPE is a payment magnitude. Operating cash flow minus '
+            'PPE cash acquisition excludes other investments and financing. Its sign does not establish '
+            'recurring earnings, valuation, or action.')
+        if financial_sector:
+            cash_scope = (' Reconciled financial-sector cash-flow observations retain the reported consolidated '
+                'periods and source references. Movements of loans, deposits and financial assets/liabilities '
+                'must be understood in the operating model. An industrial operating-cash-flow less PPE '
+                'residual is not distributable cash or recurring earning power.')
+        scope['filing_scope'] = (scope.get('filing_scope', '') + cash_scope).strip()
+    if financial_sector:
+        scope['filing_scope'] = (scope.get('filing_scope', '') + ' Financial-sector context is identified '
+            'only by selected source observations. Distinguish parent and bank subsidiary, signed '
+            'credit losses and exact period labels; do not infer missing recurrence or valuation.').strip()
     frozen_classification = {k: deepcopy(classification[k]) for k in ('archetype', 'valuation_regime_tier')
                              if k in classification}
     result = dict(observations=observed, relationships=relations,

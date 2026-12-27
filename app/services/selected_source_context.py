@@ -75,6 +75,8 @@ def _freeze_selected_child(*, source_owner, policy, code_sha, native, native_own
     # its finite optional slots. Keep explicit trial HTTP caps unchanged.
     enrichment = (enrich_financial_context and run_ledger.identity.get('plan_http_market') == market
                   and (not independent or run_ledger.identity['exact_research_limits']['max_http'] is None))
+    if enrichment and market == 'us':
+        compiler['sec_archive_auto'] = True
     if enrichment and market == 'us' and sec_ttm_by_subject is None:
         compiler['sec_ttm_auto'] = True
     if market == 'kr' and run_ledger.identity.get('plan_http_market') == 'kr':

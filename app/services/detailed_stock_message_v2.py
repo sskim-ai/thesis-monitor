@@ -1379,6 +1379,8 @@ def _cited_filing_rows(context, output, source, *, investor_clarity=False, inclu
             period = record['period_start'] + '~' + record['period_end']
             if record.get('period_role') == 'point_in_time':
                 period = record['period_end'] + ' 기준'
+            elif record.get('period_role') == 'reported_period_label_only':
+                period = record['column_header'] + ' 공시 표기 · 지표 산정 기간 미확정'
             if dart_amount:
                 if (reg.get('fact_type') != 'dart_business_metric' or not reg.get('prose_allowed')
                         or reg.get('field_path') != 'fields.' + record['metric']):

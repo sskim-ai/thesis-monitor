@@ -135,6 +135,15 @@ def field_record(plan, *, metric, value, lineage, quality, raw_sha, role, allow_
     try:
         start, end, filed = [date.fromisoformat(lineage[k]) for k in ("period_start", "period_end", "filing_date")]
         period_ok = start < end or (allow_instant and start == end and lineage.get('period_role') == 'point_in_time')
+        # A printed NIM/ROE fiscal label has an as-of date but no proven
+        # stand-alone/cumulative calculation window. This narrow context-only
+        # exception never grants duration or instant-balance authority.
+        if (allow_instant and not monetary and start == end
+                and metric in ('bank_net_interest_margin', 'bank_return_on_equity')
+                and lineage.get('period_role') == 'reported_period_label_only'
+                and lineage.get('selection_version') == 'DART_FINANCIAL_SECTOR_CONTEXT_V1'
+                and lineage.get('unit') == 'pct' and lineage.get('subject') and lineage.get('column_header')):
+            period_ok = True
         if not period_ok or not end <= filed <= date.fromisoformat(plan["cutoff"][:10]):
             errors.append("PERIOD_NOT_COMPARABLE")
     except (KeyError, ValueError, TypeError):
@@ -983,6 +992,49 @@ def verify_capture(plan, acquisition, directory, receipts):
         if len(discovery)!=1:
             raise ValueError('discovery_receipt_missing')
         sec_discovery = json.loads(_raw(directory,discovery[0]['artifact'],receipts))
+        from app.services.bounded_financial_acquisition import (
+            sec_archive_files, sec_archive_url, sec_discovery_with_archives,
+        )
+        expected = sec_archive_files(sec_discovery, plan)
+        archive_receipts = [r for r in receipts if r['stage'] == 'sec_archive_discovery']
+        if len(archive_receipts) != len(expected):
+            raise ValueError('sec_archive_receipt_count_mismatch')
+        archives, entries = [], []
+        for ordinal, (entry, receipt) in enumerate(zip(expected, archive_receipts, strict=True), 1):
+            frozen = json.loads((directory / (receipt['logical_id'].split(':')[-1]+'.plan.json')).read_bytes())
+            url = sec_archive_url(entry)
+            if (receipt['attempt'] != 1 or receipt['failure_class'] or receipt['HTTP_status'] != 200
+                    or receipt.get('filing') is not None or frozen['url'] != url
+                    or frozen['method'] != 'GET' or frozen['params']):
+                raise ValueError('sec_archive_receipt_scope_mismatch')
+            sealed = bool(discovery[0].get('sealed_logical_id'))
+            if sealed != bool(receipt.get('sealed_logical_id')):
+                raise ValueError('sec_archive_receipt_scope_mismatch')
+            if sealed:
+                from app.services.sealed_fresh_dispatch import consume_bound_result, decode_request_plan
+                root = directory.parents[1] / 'dispatch'
+                dispatch_plan = decode_request_plan(json.loads((root / 'plan.json').read_bytes()))
+                logical = f'financial:{plan["ticker"]}:archive{ordinal}'
+                descriptor = next((d for d in dispatch_plan.descriptors if d.logical_request_id == logical), None)
+                if (descriptor is None or receipt['sealed_logical_id'] != logical
+                        or receipt['sealed_generation_id'] != plan['run_id']
+                        or receipt['sealed_descriptor_sha256'] != descriptor.descriptor_sha256):
+                    raise ValueError('sec_archive_sealed_receipt_scope_mismatch')
+                consume_bound_result(root=root, plan=dispatch_plan, logical_id=logical,
+                                     receipt_sha256=receipt['sealed_final_receipt_sha256'])
+                final = json.loads((root/'receipts'/logical/'final.json').read_bytes())
+                if final['raw_sha256'] != receipt['raw_sha256']:
+                    raise ValueError('sec_archive_sealed_raw_mismatch')
+            archives.append((url, json.loads(_raw(directory, receipt['artifact'], receipts))))
+            entries.append({'file': entry, 'url': url, 'artifact': receipt['artifact']})
+        if plan.get('sec_archive_slot_cap'):
+            if acquisition.get('sec_archives') != entries:
+                raise ValueError('sec_archive_acquisition_replay_mismatch')
+            if json.loads((directory / 'sec-archive-selection.json').read_bytes()) != expected:
+                raise ValueError('sec_archive_selection_replay_mismatch')
+            sec_discovery = sec_discovery_with_archives(sec_discovery, plan, archives)
+        elif 'sec_archives' in acquisition:
+            raise ValueError('sec_archive_outside_plan')
         selected=sec_selection(sec_discovery,plan)
     else:
         rows=[]

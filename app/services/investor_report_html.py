@@ -705,6 +705,57 @@ def _financial_pairs(stock: dict) -> str:
     return '<section class="v2-financial"><h3>실적 비교</h3><div class="v2-mini-note">공시 기간·단위·주당 기준을 유지한 비교</div>' + visible + more + '</section>'
 
 
+def _material_financials(stock: dict) -> str:
+    """Keep accepted reported amounts and point-in-time balances distinct."""
+    rows = [r for r in _rows(stock.get("material_financials"))
+            if r.get("scope") == "REPORTED_CONTEXT_NOT_NEW_VALUATION_OR_DECISION"]
+    if not rows:
+        return ""
+    tiles = []
+    for row in rows:
+        current, previous = (_mapping(row.get(side)) for side in ("current", "previous"))
+        period = _mapping(current.get("period"))
+        instant = period.get("role") == "point_in_time"
+        title = row.get("label") or row.get("metric")
+        if row.get("subject"):
+            title = f'{row["subject"]} · {title}'
+        current_label = ("공시 표기 기간 · 산정 기간 미확정" if period.get("role") == "reported_period_label_only"
+                         else "기준일 관측" if instant else "보고기간")
+        def line(label, value):
+            return (f'<div class="v2-barlabel"><span>{_e(label)}'
+                    f'<small class="report-pair-period">{_e(value.get("label"))}</small></span>'
+                    f'<b>{_e(_display(value, digits=2))}</b></div>')
+        content = line(current_label, current)
+        if previous:
+            comparison_label = {"EARLIER_REPORTED_BALANCE": "이전 공시 시점",
+                                "EARLIER_REPORTED_LABEL": "이전 공시 표기 · 산정 기간 미확정"}.get(
+                                    row.get("comparison_kind"), "같은 공시 비교기간")
+            content += line(comparison_label, previous)
+        basis = {"sec_companyfacts_entity_wide": "발행기업 전체",
+                 "consolidated": "연결재무제표", "business_section": "공시 표의 명시된 대상"}.get(
+                     row.get("basis"), row.get("basis"))
+        note = ' · '.join(str(v) for v in (basis, row.get("filing_date"), row.get("source_document_id")) if v)
+        if row.get("notes"):
+            note += ' · ' + ' · '.join(_texts(row["notes"]))
+        refs = {**row, "source_ref": row.get("source_refs") or row.get("source_ref")}
+        tiles.append(f'<div class="v2-fin-tile"><div class="v2-fin-head"><b>{_e(title)}</b></div>'
+                     f'<small>{_e(note)}</small>{content}{_source_note(refs, include_ref=True, include_note=False)}</div>')
+    caution = "원문 관측값 · 가치평가 또는 정상화 이익을 새로 계산하지 않음"
+    if any(row.get("metric") in {"cash_dividends_declared", "cash_dividends_paid", "dividends_payable_current"} for row in rows):
+        caution += " · 배당 결의액·현금 지급액·기말 미지급금은 별개이며 합산·차감하지 않음"
+    if any(row.get("metric") in {"loan_lease_other_loss_provision", "credit_loss_provision_reported"} for row in rows):
+        caution += " · 중복 가능성이 있는 보고 충당금 항목은 합산하지 않음"
+    primary = {}
+    for index, row in enumerate(rows):
+        primary.setdefault((row.get("metric"), row.get("subject")), index)
+    chosen = list(primary.values())[:4]
+    remaining = [index for index in range(len(tiles)) if index not in chosen]
+    visible = '<div class="v2-grid two report-fin-primary">' + ''.join(tiles[index] for index in chosen) + '</div>'
+    more = ('<details class="report-fin-more"><summary>관련 공시 수치 더보기 · ' + str(len(remaining))
+            + '개</summary><div class="v2-grid two">' + ''.join(tiles[index] for index in remaining) + '</div></details>') if remaining else ''
+    return f'<section class="v2-financial"><h3>주요 공시 재무수치</h3><div class="v2-mini-note">{_e(caution)}</div>{visible}{more}</section>'
+
+
 def _price_observation(prices: dict, key: str) -> dict:
     value = prices.get(key)
     if isinstance(value, dict):
@@ -905,7 +956,7 @@ def _stock_details(document: dict) -> str:
             f'{_opening_card(stock) if document.get("kind") == "preopen" else ""}'
             f'<div class="report-axis-grid">{"".join(axis_cells)}</div>{limit_block}'
             f'<section class="report-section"><h3>가치평가 배수</h3>{_valuation(stock)}</section>'
-            f'{_financial_pairs(stock)}{_prices(stock)}'
+            f'{_financial_pairs(stock)}{_material_financials(stock)}{_prices(stock)}'
             f'<div class="report-reasons">{"".join(disclosures)}{structured_sections}</div>'
             '<a class="toplink" href="#compare">종목 비교로 ↑</a></div></details>'
         )

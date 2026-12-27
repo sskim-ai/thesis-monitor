@@ -692,7 +692,10 @@ def build_report_document(messages, *, report_context=None):
             'axis_available': {'valuation': valuation_state is not None},
             'action_text': row.get('action', '판단 자료 부족'), 'technical_text': row.get('technical'),
             'prices': prices, 'valuation': _separate_provider_lines(message.get('report_valuation')) if isinstance(message.get('report_valuation'), list) else project_valuation_rows(row, reasons, view, financial.get('forward')),
-            'financial_pairs': _copy(financial_pairs), 'reasons': _copy(reasons), 'sections': _copy(detail.get('sections', [])),
+            'financial_pairs': _copy(financial_pairs),
+            **({'material_financials': _copy(message['report_material_financials'])}
+               if row.get('status') == 'COMPLETE' and _rows(message.get('report_material_financials')) else {}),
+            'reasons': _copy(reasons), 'sections': _copy(detail.get('sections', [])),
             'limitations': _stock_limitations(row, prices),
             'source_quality': _copy(row.get('source_quality')), 'economic_method': _copy(row.get('economic_method')),
             'plan_sha256': message.get('plan_sha256'), 'content_sha256': message.get('content_sha256'),

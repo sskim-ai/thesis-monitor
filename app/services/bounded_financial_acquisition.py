@@ -56,6 +56,8 @@ class Limits:
 DOMESTIC = Limits(1, 32, 1, 1, 1, 0, 0, 1)
 FOREIGN = Limits(1, 128, 2, 2, 3, 2, 1, 1)
 DART = Limits(2, 200, 1, 1, 2, 0, 0, 0)
+# Response-owned optional archive slots for domestic periodic filers only.
+SEC_ARCHIVE_MAX = 4
 
 
 def ttm_slot_cap(plan):
@@ -64,7 +66,8 @@ def ttm_slot_cap(plan):
 
 def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exact_financial_owner=False,
               fpi_nomination=None, maximum_retries_per_request=2, dart_business_report=False,
-              sec_ttm_accessions=(), recent_interim=False, sec_ttm_slot_cap=0, dart_capital_disclosures=False):
+              sec_ttm_accessions=(), recent_interim=False, sec_ttm_slot_cap=0, dart_capital_disclosures=False,
+              sec_archive_slot_cap=0):
     if type(dart_business_report) is not bool or dart_business_report and (market != "kr" or maximum_retries_per_request != 0):
         raise AcquisitionDenied("dart_report_requires_kr_no_retry_plan")
     if type(maximum_retries_per_request) is not int or not 0 <= maximum_retries_per_request <= 2:
@@ -161,6 +164,20 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
         plan['maximum_logical_requests'] += sec_ttm_slot_cap
         plan['maximum_HTTP_attempts'] += sec_ttm_slot_cap
         names['SEC_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
+    if type(sec_archive_slot_cap) is not int or not 0 <= sec_archive_slot_cap <= SEC_ARCHIVE_MAX:
+        raise AcquisitionDenied('sec_archive_finite_scope_required')
+    if sec_archive_slot_cap:
+        if (limits != DOMESTIC or market != 'us' or not exact_financial_owner
+                or maximum_retries_per_request != 0
+                or security.get('security_type') not in {'common_stock', 'ordinary_shares'}):
+            raise AcquisitionDenied('sec_archive_domestic_no_retry_scope_required')
+        plan['sec_archive_slot_cap'] = sec_archive_slot_cap
+        names['SEC_MAX_ARCHIVED_SUBMISSION_FILES'] = sec_archive_slot_cap
+        names['SEC_MAX_DISCOVERY_REQUESTS'] += sec_archive_slot_cap
+        names['SEC_MAX_DISCOVERY_PAGES_OR_INDEX_FILES'] += sec_archive_slot_cap
+        plan['maximum_logical_requests'] += sec_archive_slot_cap
+        plan['maximum_HTTP_attempts'] += sec_archive_slot_cap
+        names['SEC_MAX_TOTAL_LOGICAL_REQUESTS_PER_SUBJECT'] = plan['maximum_logical_requests']
     if recent_interim and exact_financial_owner and '6-K' in forms and fpi_nomination is None:
         from app.services.sec_current_financial_candidates import DISCOVERY
         from app.config import get_settings
@@ -171,6 +188,152 @@ def make_plan(security, *, market, cutoff, run_id, all_subjects_fresh=False, exa
         nomination = validate_nomination(fpi_nomination, plan)
         plan.update(fpi_candidate_contract=NOMINATED_CONTRACT, fpi_nomination=nomination)
     return plan
+
+
+_SEC_ARCHIVE_NAMES = ('form', 'accessionNumber', 'primaryDocument', 'filingDate',
+                      'reportDate', 'acceptanceDateTime')
+
+
+def _sec_archive_day(value):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        raise AcquisitionDenied('SEC_ARCHIVE_DATE_UNRESOLVED')
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise AcquisitionDenied('SEC_ARCHIVE_DATE_UNRESOLVED') from exc
+
+
+def _sec_archive_rows(columns, *, periodic_only=False, forms=()):
+    required = _SEC_ARCHIVE_NAMES[:-1]
+    if not isinstance(columns, dict) or not all(isinstance(columns.get(k), list) for k in required):
+        raise AcquisitionDenied('SEC_ARCHIVE_COLUMNS_UNRESOLVED')
+    if len({len(columns[k]) for k in required}) != 1:
+        raise AcquisitionDenied('SEC_ARCHIVE_COLUMNS_UNRESOLVED')
+    size = len(columns['form'])
+    acceptance = columns.get('acceptanceDateTime', [''] * size)
+    if not isinstance(acceptance, list) or len(acceptance) != size:
+        raise AcquisitionDenied('SEC_ARCHIVE_COLUMNS_UNRESOLVED')
+    for values in zip(*(columns[k] for k in required), acceptance, strict=True):
+        row = dict(zip(_SEC_ARCHIVE_NAMES, values, strict=True))
+        if not periodic_only or row['form'] in forms:
+            yield row
+
+
+def sec_archive_files(payload, plan):
+    """Select all files that can affect current, prior or TTM, not all filings.
+
+    Earlier archives may be omitted only if a verified recent report period
+    dominates every archived filing date, and the archive ends before the
+    earliest previous-year / TTM report date allowed by the existing selectors.
+    """
+    cap = plan.get('sec_archive_slot_cap', 0)
+    if not cap:
+        return []
+    if (str(payload.get('cik', '')).lstrip('0') != plan['issuer'].lstrip('0')):
+        raise AcquisitionDenied('SECURITY_IDENTITY_UNRESOLVED')
+    filings = payload.get('filings', {})
+    files = filings.get('files')
+    if not isinstance(files, list):
+        raise AcquisitionDenied('SEC_ARCHIVE_INDEX_UNRESOLVED')
+    begin, cutoff = _sec_archive_day(plan['begin']), _sec_archive_day(plan['cutoff'][:10])
+    relevant = []
+    seen = set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise AcquisitionDenied('SEC_ARCHIVE_INDEX_UNRESOLVED')
+        last = _sec_archive_day(entry.get('filingTo'))
+        # Do not impose new schema requirements on out-of-window legacy files.
+        if last < begin:
+            continue
+        first = _sec_archive_day(entry.get('filingFrom'))
+        if first > last:
+            raise AcquisitionDenied('SEC_ARCHIVE_DATE_UNRESOLVED')
+        if first > cutoff:
+            continue
+        name = entry.get('name')
+        if (not isinstance(name, str) or not re.fullmatch(
+                rf'CIK{plan["issuer"]}-submissions-\d{{3,}}\.json', name)
+                or name in seen or type(entry.get('filingCount')) is not int
+                or entry['filingCount'] < 1):
+            raise AcquisitionDenied('SEC_ARCHIVE_INDEX_UNRESOLVED')
+        seen.add(name)
+        relevant.append((last, first, {k: entry[k] for k in ('name', 'filingFrom', 'filingTo', 'filingCount')}))
+    if not relevant:
+        return []
+    recent = []
+    for row in _sec_archive_rows(filings.get('recent'), periodic_only=True, forms=plan['forms']):
+        filed = _sec_archive_day(row['filingDate'])
+        if begin <= filed <= cutoff:
+            # Unknown or inverted report dates cannot narrow required coverage.
+            report = _sec_archive_day(row['reportDate']) if row['reportDate'] else None
+            if report and report > filed:
+                raise AcquisitionDenied('SEC_ARCHIVE_DATE_UNRESOLVED')
+            recent.append((report or filed, row['filingDate'], row['accessionNumber'], report))
+    if recent:
+        current = max(recent, key=lambda x: x[:3])
+        if current[3] and current[0] > max(item[0] for item in relevant):
+            floor = max(begin, current[0] - timedelta(days=400))
+            relevant = [item for item in relevant if item[0] >= floor]
+    ordered = [item[2] for item in sorted(relevant, key=lambda x: (x[0], x[1], x[2]['name']), reverse=True)]
+    if len(ordered) > cap:
+        raise AcquisitionDenied('SEC_ARCHIVE_DISCOVERY_BOUND_EXHAUSTED')
+    return ordered
+
+
+def sec_archive_url(entry):
+    return 'https://data.sec.gov/submissions/' + entry['name']
+
+
+def sec_discovery_with_archives(payload, plan, archives):
+    """Return a derived lookup only; raw discovery/archives stay in receipts."""
+    if not plan.get('sec_archive_slot_cap'):
+        if archives:
+            raise AcquisitionDenied('SEC_ARCHIVE_OUTSIDE_PLAN')
+        return payload
+    selected = sec_archive_files(payload, plan)
+    if len(archives) != len(selected):
+        raise AcquisitionDenied('SEC_ARCHIVE_DISCOVERY_INCOMPLETE')
+    if not selected and not any(not f.get('filingTo') or f['filingTo'] >= plan['begin']
+                                for f in payload['filings']['files']):
+        # Ordinary recent-only filers keep their identical existing selection.
+        return payload
+    rows = {}
+    cutoff, begin = plan['cutoff'][:10], plan['begin']
+
+    def add(row):
+        if row['form'] not in plan['forms'] or not begin <= row['filingDate'] <= cutoff:
+            return
+        filed = _sec_archive_day(row['filingDate'])
+        report = _sec_archive_day(row['reportDate']) if row['reportDate'] else None
+        if report and report > filed:
+            raise AcquisitionDenied('SEC_ARCHIVE_DATE_UNRESOLVED')
+        key = row['accessionNumber']
+        if key in rows and row != rows[key]:
+            raise AcquisitionDenied('SEC_ARCHIVE_ACCESSION_CONFLICT')
+        rows.setdefault(key, row)
+
+    for row in _sec_archive_rows(payload['filings']['recent'], periodic_only=True, forms=plan['forms']):
+        add(row)
+    for expected, (url, columns) in zip(selected, archives, strict=True):
+        if url != sec_archive_url(expected):
+            raise AcquisitionDenied('SEC_ARCHIVE_RESPONSE_SCOPE_MISMATCH')
+        if not isinstance(columns, dict) or not isinstance(columns.get('filingDate'), list):
+            raise AcquisitionDenied('SEC_ARCHIVE_COLUMNS_UNRESOLVED')
+        if len(columns['filingDate']) != expected['filingCount']:
+            raise AcquisitionDenied('SEC_ARCHIVE_FILE_COUNT_MISMATCH')
+        # Even nonperiodic rows establish that the advertised shard is closed.
+        days = [_sec_archive_day(value) for value in columns['filingDate']]
+        if (min(days).isoformat() != expected['filingFrom'] or max(days).isoformat() != expected['filingTo']):
+            raise AcquisitionDenied('SEC_ARCHIVE_FILE_RANGE_MISMATCH')
+        for row in _sec_archive_rows(columns, periodic_only=True, forms=plan['forms']):
+            add(row)
+    # The independent ordinary SEC and TTM selectors retain their own period,
+    # candidate, accession, appearance and cutoff tests. The synthetic lookup
+    # is never written or presented as a provider response.
+    if len(rows) > plan['limits']['candidates']:
+        raise AcquisitionDenied('SEC_DISCOVERY_BOUND_EXHAUSTED')
+    return {'cik': payload['cik'], 'filings': {
+        'recent': {k: [r[k] for r in rows.values()] for k in _SEC_ARCHIVE_NAMES}, 'files': []}}
 
 
 def sec_selection(payload, plan):
@@ -325,6 +488,15 @@ class BoundedReader:
         self.filings = []
         self.filing_counts = {}
         self.capital_filings = []
+        self.sec_archives = None
+
+    def freeze_sec_archive_files(self, discovery):
+        if self.sec_archives is not None:
+            raise SystemicStop("sec_archive_selection_already_frozen")
+        self.sec_archives = sec_archive_files(discovery, self.plan)
+        if self.plan.get("sec_archive_slot_cap"):
+            durable_json(self.output / "sec-archive-selection.json", self.sec_archives, exclusive=True)
+        return self.sec_archives
 
     def select(self, filings):
         if self.filings:
@@ -346,6 +518,11 @@ class BoundedReader:
         if parsed.scheme != "https" or parsed.query or parsed.fragment or parsed.username:
             raise SystemicStop("unexpected_provider_request")
         if plan["provider"] == "sec_edgar":
+            if stage == 'sec_archive_discovery':
+                if (params or self.sec_archives is None or url not in
+                        {sec_archive_url(entry) for entry in self.sec_archives}):
+                    raise SystemicStop('unexpected_sec_archive_request')
+                return
             allowed = {"discovery": f'https://data.sec.gov/submissions/CIK{plan["issuer"]}.json',
                 "companyfacts": f'https://data.sec.gov/api/xbrl/companyfacts/CIK{plan["issuer"]}.json'}
             if params or (stage in allowed and url != allowed[stage]):
@@ -413,6 +590,7 @@ class BoundedReader:
                    self.plan['named_caps'].get('DART_MAX_CAPITAL_REPORT_DOCUMENTS', 0),
                    "dart_capital_discovery": int(bool(self.plan.get("dart_capital_disclosures"))),
                    "discovery": limits["discovery"], "companyfacts": limits["companyfacts"],
+            "sec_archive_discovery": self.plan.get("sec_archive_slot_cap", 0),
             "index": (limits["current"] + limits["prior"]) * limits["indexes_per_filing"],
             "document": (limits["current"] + limits["prior"]) * limits["documents_per_filing"]
                         + ttm_slot_cap(self.plan),
@@ -496,6 +674,15 @@ async def collect(reader):
     if plan["provider"] == "sec_edgar":
         raw, _receipt = await reader.read("discovery", f'https://data.sec.gov/submissions/CIK{plan["issuer"]}.json')
         discovery = json.loads(raw)
+        if plan.get('sec_archive_slot_cap'):
+            archives = []
+            output['sec_archives'] = []
+            for entry in reader.freeze_sec_archive_files(discovery):
+                url = sec_archive_url(entry)
+                raw, receipt = await reader.read('sec_archive_discovery', url)
+                archives.append((url, json.loads(raw)))
+                output['sec_archives'].append({'file': entry, 'url': url, 'artifact': receipt['artifact']})
+            discovery = sec_discovery_with_archives(discovery, plan, archives)
         filings = sec_selection(discovery, plan)
         if plan.get('financial_owner_policy') and '6-K' in plan['forms']:
             from app.services.sec_current_financial_candidates import candidate_plan

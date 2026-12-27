@@ -232,7 +232,15 @@ _NONNEG = {'finance_costs', 'interest_expense_nonoperating', 'ppe_capex_cash_out
            'debt_including_current'}
 
 
-def _group(current, prior, scope, prior_scope, existing_growth):
+_FINANCIAL_INDUSTRIAL_RATIOS = {
+    'ocf_to_total_net_income_pct', 'ocf_to_cash_flow_net_income_pct',
+    'ppe_cash_payment_to_ocf_pct', 'intangible_cash_payment_to_ocf_pct',
+    'interest_to_operating_income_pct', 'finance_costs_to_operating_income_pct',
+    'reported_interest_expense_to_operating_income_pct',
+}
+
+
+def _group(current, prior, scope, prior_scope, existing_growth, *, financial=False):
     doc, currency, basis, role, start, end, _ = scope
     result = dict(document=doc, currency=currency, statement_basis=basis, period_role=role,
                   period=[start, end], ratios={}, operand_refs={})
@@ -241,6 +249,8 @@ def _group(current, prior, scope, prior_scope, existing_growth):
     if prior:
         result['prior_period'] = list(prior_scope[4:6])
     for name, a, b, roles in _RATIOS:
+        if financial and name in _FINANCIAL_INDUSTRIAL_RATIOS:
+            continue
         if role not in roles or a not in current or b not in current:
             continue
         av, ar = current[a]
@@ -390,7 +400,7 @@ def _balance_prior_links(descriptions, records):
             if len(choices) == 1 for prior, metrics in choices.items()}
 
 
-def _extend_supplemental_ratios(output, records, selected, descriptions):
+def _extend_supplemental_ratios(output, records, selected, descriptions, *, financial=False):
     links = _balance_prior_links(descriptions, records)
     for role, scope in selected.items():
         current = records[scope]
@@ -404,6 +414,8 @@ def _extend_supplemental_ratios(output, records, selected, descriptions):
             additions += [(name, a, b, role) for name, a, b, roles in _RATIOS
                           if role in roles and a in linked and b in linked]
         for name, a, b, _ in additions:
+            if financial and name in _FINANCIAL_INDUSTRIAL_RATIOS:
+                continue
             if a not in current or b not in current:
                 continue
             av, ar = current[a]
@@ -449,6 +461,8 @@ def _extend_supplemental_ratios(output, records, selected, descriptions):
 
 def build_basis_review(descriptions, visible):
     """Bounded context-only arithmetic, deterministically ordered, no new refs."""
+    from app.services.dart_financial_sector import has_financial_sector_context
+    financial = has_financial_sector_context(d.get('observation') for d in descriptions)
     records = _records_by_scope(descriptions)
     reported_priors, conflicting_priors = _sec_reported_priors(descriptions, records)
     existing_growth = {}
@@ -480,7 +494,7 @@ def build_basis_review(descriptions, visible):
         if (scope in conflicting_priors or
                 scope in reported_priors and reported_priors[scope] != previous):
             previous = None
-        group = _group(records[scope], records.get(previous, {}), scope, previous, existing_growth)
+        group = _group(records[scope], records.get(previous, {}), scope, previous, existing_growth, financial=financial)
         if not group:
             continue
         # Retain entire groups, not partial operands. Later smaller groups can
@@ -501,7 +515,7 @@ def build_basis_review(descriptions, visible):
                 or not _equal_week_fiscal_pair(scope, previous)
                 or role in selected and selected[role] != scope):
             continue
-        group = _group(records[scope], records[previous], scope, previous, existing_growth)
+        group = _group(records[scope], records[previous], scope, previous, existing_growth, financial=financial)
         if not group:
             continue
         groups = output['groups']
@@ -511,7 +525,7 @@ def build_basis_review(descriptions, visible):
             output['groups'] = groups
             continue
         selected[role] = scope
-    _extend_supplemental_ratios(output, records, selected, descriptions)
+    _extend_supplemental_ratios(output, records, selected, descriptions, financial=financial)
     if not output['groups'] and 'following_eps_context' not in output:
         return None
     return output

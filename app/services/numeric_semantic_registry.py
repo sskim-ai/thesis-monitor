@@ -58,6 +58,10 @@ def _spec(
 
 
 _OPERATING_ACCOUNT_LABELS = {
+    'net_interest_income': '순이자이익',
+    'net_fee_commission_income': '순수수료수익(비용)',
+    'credit_loss_impairment_expense': '신용손실충당금전입액(환입 포함)',
+    'pre_provision_operating_income': '신용손실충당금 반영 전 영업이익',
     'insurance_service_result': '보험서비스손익', 'investment_result': '투자손익',
     'other_operating_result': '기타영업손익', 'investment_income': '투자수익',
     'research_development_expense': '연구개발비',
@@ -86,6 +90,9 @@ _DART_BUSINESS_MEASURES = {
     'production_output': ('생산실적', ('배치',)),
     'utilization_rate': ('가동률', ('pct',)),
     'regulatory_common_equity_tier1_ratio': ('보통주자본비율(CET1)', ('pct',)),
+    'bank_net_interest_margin': ('공시 명목순이자마진(NIM)', ('pct',)),
+    'bank_return_on_equity': ('공시 자기자본순이익률(ROE)', ('pct',)),
+    'nonperforming_loan_ratio': ('고정이하여신비율', ('pct',)),
     'opening_backlog': ('기초 수주잔고', _REPORT_CURRENCIES),
     'new_orders': ('신규 수주', _REPORT_CURRENCIES),
     'delivered_orders': ('공시 납품·기납액', _REPORT_CURRENCIES),
