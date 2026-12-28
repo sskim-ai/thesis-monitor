@@ -384,6 +384,15 @@ def _pending_label(status, row, omission_labels):
 
 
 def _value_line(row, review, *, include_method_limits=False):
+    base = _value_line_base(row, review, include_method_limits=include_method_limits)
+    from app.services.valuation_price_implications import compact_expectation_line
+    expectation = compact_expectation_line(row.get('economic_method') or {})
+    if base and expectation:
+        return base + ' · ' + expectation
+    return expectation or base
+
+
+def _value_line_base(row, review, *, include_method_limits=False):
     method = row.get('economic_method')
     if method and method.get('candidate'):
         from app.services.valuation_method_owner import presentation_lines

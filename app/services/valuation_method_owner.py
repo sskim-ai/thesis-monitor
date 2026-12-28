@@ -724,7 +724,7 @@ def _visible_review_audit(bundle, typed, catalog):
     return rows
 
 
-def _visible_economic_review(bundle, typed, catalog):
+def _visible_economic_review(bundle, typed, catalog, model_input=None):
     from app.services.economic_review_context import assumption_diagnostics, multiple_stress
     review = _quote_review(bundle['inputs'], [r.model_dump(mode='json') for r in typed['denominators']])
     if review is None:
@@ -746,6 +746,19 @@ def _visible_economic_review(bundle, typed, catalog):
         result['following_eps'] = deepcopy(bundle['inputs']['following_eps'])
     if 'scenario_guidance_version' in review:
         result['scenario_guidance_version'] = review['scenario_guidance_version']
+    from app.services.valuation_price_implications import EXPECTATION_VERSION, price_expectations
+    if bundle['inputs'].get('price_implication_review') == EXPECTATION_VERSION:
+        eligible = {ref for method in bundle['inputs']['methods']
+                    if method.get('state') == 'PROPOSAL_REVIEW_REQUIRED'
+                    for ref in method['denominator_refs']}
+        expectations = price_expectations(bundle['inputs']['subject'],
+            [d.model_dump(mode='json') for d in typed['denominators']], eligible, rows,
+            following_eps=result.get('following_eps'),
+            provider_facts=(model_input or {}).get('qualified_usable_valuation_facts'),
+            forward_multiple_only=result.get('denominator_review', {}).get(
+                'forward_multiple_without_estimate', False))
+        if expectations is not None:
+            result['price_implications'] = expectations
     return result
 
 
@@ -759,7 +772,7 @@ def attach_semantic(model_input, bundle):
     model_input['valuation_method_catalog'] = catalog
     if bundle.get('method_review_version') == REVIEW_VERSION:
         catalog['method_review_audit'] = _visible_review_audit(bundle, typed, catalog)
-    if (review := _visible_economic_review(bundle, typed, catalog)) is not None:
+    if (review := _visible_economic_review(bundle, typed, catalog, model_input)) is not None:
         catalog['economic_review_diagnostics'] = review
     model_input['prompt_version'] += '-economic-method-v1'
     model_input['schema_version'] += '-economic-method-v1'
@@ -770,7 +783,7 @@ def verify_semantic(model_input):
     typed, catalog = _b2_catalog(bundle, model_input)
     if bundle.get('method_review_version') == REVIEW_VERSION:
         catalog['method_review_audit'] = _visible_review_audit(bundle, typed, catalog)
-    if (review := _visible_economic_review(bundle, typed, catalog)) is not None:
+    if (review := _visible_economic_review(bundle, typed, catalog, model_input)) is not None:
         catalog['economic_review_diagnostics'] = review
     if model_input['valuation_method_catalog'] != catalog:
         raise ValueError('valuation_method_visible_catalog_changed')
@@ -812,9 +825,19 @@ def accept_selection(selection, model_input):
         for key in ('following_eps', 'denominator_review'):
             if key in review:
                 result['economic_review_context'][key] = deepcopy(review[key])
-        # Fresh BUSINESS_CORE inputs opt into presentation-only arithmetic.
-        # Prior sealed results do not acquire a new field on readback.
-        if result['candidate'] is None:
+        # V2 is verified with the semantic input, then retained regardless of
+        # optional independent value selection. V1 stays on its original path.
+        from app.services.valuation_price_implications import EXPECTATION_VERSION
+        if bundle['inputs'].get('price_implication_review') == EXPECTATION_VERSION:
+            if 'price_implications' in review:
+                expectations = deepcopy(review['price_implications'])
+                result['economic_review_context']['price_implications'] = expectations
+                refs = {ref for row in (*expectations['rows'], *expectations['provider_rows'])
+                        for ref in row['evidence_refs']}
+                result['economic_review_context']['basis_evidence_refs'] = sorted(
+                    set(result['economic_review_context']['basis_evidence_refs']) | refs)
+        # Earlier BUSINESS_CORE inputs keep their sealed V1 arithmetic.
+        elif result['candidate'] is None:
             from app.services.valuation_price_implications import VERSION, price_implications
             if bundle['inputs'].get('price_implication_review') == VERSION:
                 eligible = {ref for method in bundle['inputs']['methods']
@@ -985,10 +1008,12 @@ def presentation_lines(value, *, compact=False, explain_outcome=False):
         change = ' / '.join(f'{changes[k]:+.2f}%' for k in ('low', 'base', 'high'))
         basis_lines.append(f'하단·기준·상단 배수를 각각 고정할 때 가치평가용 종가와 같아지는 '
                            f'{metric} 변화율(위 분모 대비) {change}. 실적 전망이나 매매 기준은 아닙니다.')
-    if candidate is None:
-        if not compact:
-            from app.services.valuation_price_implications import implication_lines
+    if not compact:
+        from app.services.valuation_price_implications import EXPECTATION_VERSION, implication_lines
+        if (candidate is None or value.get('economic_review_context', {}).get(
+                'price_implications', {}).get('version') == EXPECTATION_VERSION):
             basis_lines.extend(implication_lines(value))
+    if candidate is None:
         if not value.get('method_review_audit'):
             return ['독립 가치 시나리오 미선택 · 근거·가정 적합성 검토 보류']
         lines = ['독립 가치 시나리오 미선택 · ' + value['selection']['rationale']]
@@ -1105,9 +1130,10 @@ def numeric_registry(value):
             value=float(nxt['value']), unit='KRW_PER_SHARE', value_kind='REPORTED_ESTIMATE',
             registered=True, input_kind='KIS_HOUSE_RESEARCH_NOT_CONSENSUS',
             period=nxt['period'], observed_on=nxt['estdate'], owner_receipt_sha256=value['owner_receipt_sha256']))
+    from app.services.valuation_price_implications import implication_registry
+    context_keys += implication_registry(value)
     if candidate is None:
-        from app.services.valuation_price_implications import implication_registry
-        return context_keys + implication_registry(value)
+        return context_keys
     result = context_keys + [dict(key=candidate['candidate_id'] + ':calculation.prices.' + boundary,
         value=amount, unit=candidate['subject']['currency'], value_kind='DERIVED', registered=True,
         input_kind='FACT_AND_EXPLICIT_MODEL_ASSUMPTION', formula=candidate['calculation']['formula'],

@@ -205,7 +205,10 @@ def prepare_business_valuation(session, ticker):
         assumption_stage='BUSINESS_CORE', source_business_evidence_version=SOURCE_EVIDENCE_VERSION)
     if methods.multi_source(inputs):
         inputs['multiple_stress_review'] = True
-        inputs['price_implication_review'] = 'CURRENT_PRICE_IMPLICATIONS_V1'
+        # Fresh integrated runs opt into pre-decision arithmetic; retained
+        # method bundles keep their original marker and replay semantics.
+        from app.services.valuation_price_implications import EXPECTATION_VERSION
+        inputs['price_implication_review'] = EXPECTATION_VERSION
         inputs['eps_factor_version'] = methods.EPS_FACTOR_VERSION
         from app.services.economic_review_context import trailing_eps_period
         if any(trailing_eps_period(row) for row in inputs['denominators']):
@@ -556,6 +559,25 @@ def _valuation_observation_refs(model_input):
             if alias in used}
 
 
+def _price_expectation_wire(context):
+    """Compare the same non-authoritative evidence across template/selected wires."""
+    economic = context.get('economic_context') or {}
+    diagnostics = (context.get('valuation_method_catalog') or {}).get('economic_review_diagnostics') or {}
+    # Do not include template-dependent candidate selection or tactical state.
+    # Only the V2 diagnostic and source-owned paired economic context are common.
+    from app.services.valuation_price_implications import EXPECTATION_VERSION
+    price = diagnostics.get('price_implications') or {}
+    price = price if price.get('version') == EXPECTATION_VERSION else None
+    paired = economic.get('price_expectation_business_context')
+    return price, paired
+
+
+def _verify_price_expectation_wire(before, after):
+    expected, actual = _price_expectation_wire(before), _price_expectation_wire(after)
+    if expected != actual:
+        raise ValueError('integrated_price_expectation_wire_changed')
+
+
 def build(session, ticker):
     """Build one per-subject request with all calculated alternatives visible."""
     prepared = prepare_decision_context(session, ticker)
@@ -593,6 +615,9 @@ def build(session, ticker):
     if not templates:
         raise ValueError('integrated_decision_has_no_legal_templates')
     first = templates[0]
+    for template in templates[1:]:
+        _verify_price_expectation_wire(first['provider_request']['input'],
+                                       template['provider_request']['input'])
     model_input = deepcopy(first['provider_request']['input'])
     # None of these template-dependent labels is an upstream accepted judgment.
     for key in ('timing_context', 'timing_state', 'timing_refs', 'selected_entry_scenario',
@@ -720,6 +745,7 @@ def accept(session, ticker, raw, request, destination=None):
     actual = buyer_request['provider_request']['input'].get('technical_review')
     if actual != request['context'].get('technical_review'):
         raise ValueError('integrated_technical_review_changed')
+    _verify_price_expectation_wire(request['context'], buyer_request['provider_request']['input'])
     if actual:
         selected = row['tactical_choice']
         option = next((o for o in request['context']['tactical_options']
@@ -773,5 +799,6 @@ def verify_derivation(raw, request, result):
     wire = result['b2_request'].get('provider_request', {}).get('input', {})
     if wire.get('technical_review') != request['context'].get('technical_review'):
         raise ValueError('integrated_technical_review_changed')
+    _verify_price_expectation_wire(request['context'], wire)
     _verify_holder_option(request['context'], result['b2_request'], raw['decision']['tactical_choice'])
     return b2.verify_accepted_output(result['b2_accepted'], result['b2_request'])
