@@ -363,7 +363,13 @@ def acquire(root, *, plan, credentials, inventories, static, guard,
                     if bearer.startswith('Bearer '):
                         shared_token_store.invalidate((credentials.app_key,credentials.app_secret),bearer[7:])
             return response
-    transport = Guarded(retries=0)
+    # The selected production worker makes sequential, receipt-bound reads.
+    # Do not reuse an idle KIS connection between these requests. A peer can
+    # close it while the existing spacing guard is waiting. This is preventive,
+    # not a retry: an uncertain transport result still terminates the campaign.
+    transport = (Guarded(retries=0, limits=httpx.Limits(
+        max_connections=100, max_keepalive_connections=0))
+        if plan['contract'] != CONTRACT else Guarded(retries=0))
     with httpx.Client(timeout=45, follow_redirects=False, transport=transport) as client:
         probe = FreshProbe(root, credentials, client, plan=plan)
         probe.shared_token_store,probe.auth_guard=shared_token_store,guard
