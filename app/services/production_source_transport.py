@@ -120,6 +120,10 @@ async def acquire_kis_worker(*, root, frozen, plan, credentials, remaining, run_
         stdout_sha256=sha256_bytes(stdout), stderr_sha256=sha256_bytes(stderr))
     if token_expired:
         receipt['failure_code'] = TOKEN_EXPIRED
+    elif diagnostic.get('terminal') == 'TRANSPORT_FAILURE':
+        # The worker emits only a safe terminal enum. Keep the existing
+        # campaign stop and exception contract; expose the cause in the receipt.
+        receipt['failure_code'] = 'KIS_TRANSPORT_FAILURE'
     durable_json(root / "kis-worker-exit.json", receipt, exclusive=True)
     if process.returncode != 0 or not terminal_ok:
         if run_ledger is not None:run_ledger.stop('KIS_WORKER_FAILED')
