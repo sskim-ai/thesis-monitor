@@ -113,6 +113,41 @@ def economic_price_diagnostics(official, model_input, blocked=()):
     return result
 
 
+def _price_expectation_enabled(model_input):
+    from app.services.valuation_price_implications import EXPECTATION_VERSION
+    inputs = (model_input.get('valuation_method_owner') or {}).get('inputs') or {}
+    return inputs.get('price_implication_review') == EXPECTATION_VERSION
+
+
+def attach_price_expectation_business_context(model_input):
+    """Fresh V2 only, after the existing subject/quality/reference filtering."""
+    if not _price_expectation_enabled(model_input) or 'economic_context' not in model_input:
+        return
+    from app.services.price_expectation_business_context import build_business_counterpoints, PROMPT_SUFFIX
+    economic = model_input['economic_context']
+    key = 'price_expectation_business_context'
+    suffix = PROMPT_SUFFIX
+    if key in economic or suffix in model_input['prompt_version']:
+        raise ValueError('v2_price_expectation_context_duplicate')
+    economic[key] = build_business_counterpoints(economic)
+    model_input['prompt_version'] += suffix
+
+
+def verify_price_expectation_business_context(model_input):
+    from app.services.price_expectation_business_context import PROMPT_SUFFIX
+    economic = model_input.get('economic_context')
+    key = 'price_expectation_business_context'
+    has_context = isinstance(economic, dict) and key in economic
+    has_marker = PROMPT_SUFFIX in model_input.get('prompt_version', '')
+    enabled = _price_expectation_enabled(model_input) and economic is not None
+    if has_context != enabled or has_marker != enabled:
+        raise ValueError('v2_price_expectation_context_marker')
+    if enabled:
+        from app.services.price_expectation_business_context import build_business_counterpoints
+        if economic[key] != build_business_counterpoints(economic):
+            raise ValueError('v2_price_expectation_business_context_changed')
+
+
 def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
                   coverage_sha=None, census_sha=None, legacy_records=None, confidence=None,
                   step2_quality=False, compact_wire=False, personal_holder_context=None,
@@ -320,6 +355,7 @@ def build_request(*, enabled=False, v1_request=None, coverage=None, census=None,
     if 'valuation_method_owner' in subject:
         from app.services.valuation_method_owner import attach_semantic
         attach_semantic(model_input, subject['valuation_method_owner'])
+        attach_price_expectation_business_context(model_input)
     if personal_holder_context is not None:
         from app.services.exact_research_holder_review import validate_context
         if step2_quality:
@@ -460,6 +496,7 @@ def provider_payload(request, *, expected_request_sha256):
     if 'valuation_method_owner' in model_input:
         from app.services.valuation_method_owner import verify_semantic
         verify_semantic(model_input)
+    verify_price_expectation_business_context(model_input)
     if 'personal_holder_context' in model_input:
         from app.services.exact_research_holder_review import validate_context
         validate_context(model_input['personal_holder_context'])

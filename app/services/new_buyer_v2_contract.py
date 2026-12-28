@@ -4,6 +4,11 @@ import re
 
 from app.services import new_buyer_base_contract as v1
 from app.services import new_buyer_v2_policy as policy
+from app.services.price_expectation_business_context import (
+    FIELD as PRICE_EXPECTATION_BUSINESS_CONTEXT_FIELD,
+    VERSION as PRICE_EXPECTATION_BUSINESS_CONTEXT_VERSION,
+    PROMPT_SUFFIX as PRICE_EXPECTATION_BUSINESS_CONTEXT_PROMPT_SUFFIX,
+)
 from scripts.kis_eps_wire_calibration import digest
 
 CONTRACT = 'newbuyer-qualified-valuation-context-v2'
@@ -375,6 +380,41 @@ A denominator display alone neither selects a value scenario nor proves cheapnes
         if model_input['valuation_method_owner'].get('inputs', {}).get(
                 'economic_review_context', {}).get('scenario_guidance_version') == SCENARIO_GUIDANCE_VERSION:
             prompt += '\n' + B2_CONDITIONAL_GUIDANCE
+    if (PRICE_EXPECTATION_BUSINESS_CONTEXT_PROMPT_SUFFIX in model_input.get('prompt_version', '')
+            and model_input.get('economic_context', {}).get(PRICE_EXPECTATION_BUSINESS_CONTEXT_FIELD, {}).get('version')
+            == PRICE_EXPECTATION_BUSINESS_CONTEXT_VERSION):
+        prompt += """
+For price-expectation review, use economic_context.price_expectation_business_context
+as a compact index to existing matched reported pairs and accepted facet refs.
+The groups describe actual reported changes, not independent votes, risk flags,
+normalized forecasts, or new direction/valuation authority. Correlated sales,
+profits and margins are one mechanism. Compare exact scopes, currencies, and
+reported periods; do not annualize a quarter or treat a cash improvement from
+a negative base as proof of sustained funding. For evidenced financial issuers,
+respect bank net revenue and insurance-specific reporting; do not treat bank net
+revenue as industrial sales or free cash flow as an industrial residual. Use the matched current/prior
+reported operating, earnings, per-share and applicable cash evidence to explain
+the current price's earnings expectations, strongest evidenced opposing aspect
+and a concrete resolution condition. Distinguish realized adverse economic
+burden from uncertainty and from a frozen active material risk. Do not infer
+lack of burden from an empty directional contradiction set, or invent a
+negative claim to balance it. For a case without matched adverse evidence,
+state the real remaining uncertainty only if relevant. Cite the actual original
+business observations in the existing business-reason evidence fields.
+The code-owned valuation_method_catalog.economic_review_diagnostics.price_implications
+rows show fixed qualified quote arithmetic under labelled illustrative denominator
+changes, not predicted EPS, fair multiple thresholds, or target prices. A following_estimate
+is the linked next fiscal estimate from the same KIS house and vintage, not
+consensus, corroboration, or an independent valuation denominator. provider_rows
+show relative arithmetic on the qualified Finnhub FY1 provider ratio itself,
+not reconstructed EPS, a same-session quote calculation, or FY2. Keep the
+horizon/receipt restrictions and cite the actual original metric/denominator ref
+only in the appropriate existing reference field. Do not repeat or invent new
+numeric amounts in prose. These diagnostics grant no new valuation, action,
+active risk, veto, risk-complement, technical-price or ENTRY authority. Missing
+diagnostics or an absent independent conditional value range do not alone veto
+an otherwise qualified price interpretation or require a model proposal.
+"""
     if 'entry_execution_context' in model_input:
         prompt += '''
 The backend entry_execution_context uses the same selected candidate, target, stop,

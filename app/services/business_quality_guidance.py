@@ -120,7 +120,7 @@ def filing_coverage_guidance(context):
         if has_marker(context, marker))
     bank_comparison = any(r.get('kind') == 'REPORTED_COMPARISON'
         and r.get('observation', {}).get('metric') == 'bank_net_revenue'
-        for r in (context.get('economic_context') or {}).get('observations', ()))
+        for r in ((context or {}).get('economic_context') or {}).get('observations', ()))
     if bank_comparison:
         bank_note = ('Bank_net_revenue is reported revenue net of interest expense, not industrial sales, '
                      'operating income or a valuation denominator. Use the separate reported net-interest, '
