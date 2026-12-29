@@ -246,7 +246,7 @@ bind(Path(sys.argv[1]))
 from scripts.research_job_worker import (_active_dispatch, _queued_jobs, _needs_reconciliation,
                                         _waiting_for_cutoff, REFERENCE)
 from app.services.research_jobs import ResearchJobs
-from app.services.research_schedule_priority import _calendar
+from app.services.research_schedule_priority import _calendar, _session, _regular_finished
 d=json.loads(sys.argv[4])
 policy=json.loads(Path(sys.argv[3]).read_bytes())
 root=Path(sys.argv[2])
@@ -262,7 +262,17 @@ def guard():
     for row in j.policy["protected_calendar"]:
         triggers, span=_calendar(row,now)
         lead=timedelta(seconds=row.get("reservation_lead_seconds",0))
-        if any(t-lead < end and t+span > now for t in triggers):
+        for trigger in triggers:
+            if trigger-lead >= end or trigger+span <= now:
+                continue
+            # Reuse the pinned MCP's completion predicate for a due recurring
+            # regular run only. Never invoke protected_boundary here: the
+            # owner admission already holds shared locks used by Stock reads.
+            if (row.get("kind") == "regular" and "dates" not in row
+                    and row.get("run_root") and trigger <= now):
+                session = _session(row, trigger)
+                if session is not None and _regular_finished(row, session):
+                    continue
             raise ValueError("kiwoom_startup_reserved_schedule")
     for row in j.policy["protected_windows"]:
         if datetime.fromisoformat(row["starts_at"])<end and datetime.fromisoformat(row["ends_at"])>now:
