@@ -58,8 +58,9 @@ def _record_source_validation_failure(directory, error):
     return True
 
 
-def _raw(pin):
-    path = Path(pin['path'])
+def _raw(pin, *, custody=None):
+    path = (Path(pin['path']) if custody is None else
+            custody.resolve(pin['path'], expected_sha256=pin['sha256']))
     if (not path.is_absolute() or any(p.is_symlink() for p in (path, *path.parents))
             or not path.is_file() or not 0 < path.stat().st_size <= 32 * 1024**2):
         raise ValueError('exact_research_source_pin_path_or_size')
@@ -69,13 +70,23 @@ def _raw(pin):
     return raw
 
 
+def _identity_custody(profile):
+    binding = profile.get('retained_identity_custody')
+    if binding is None:
+        return None
+    if set(binding) != {'root', 'path', 'sha256'}:
+        raise ValueError('exact_research_identity_custody_binding_invalid')
+    from app.services.research_custody import ResearchCustody
+    return ResearchCustody(binding['root'], binding['path'], binding['sha256'])
+
+
 def official_identity(scope, profile):
     """Replay an operator-pinned owner export against its original public bytes."""
     pin = profile.get('official_identities', {}).get(scope.ticker)
     if pin is None:
         raise ExactResearchSourceRefusal('EXACT_RESEARCH_OFFICIAL_IDENTITY_MISSING')
     document = json.loads(_raw(pin))
-    raw = _raw(document['raw'])
+    raw = _raw(document['raw'], custody=_identity_custody(profile))
     security = SecurityMaster.model_validate(document['security'])
     receipt = document['receipt']
     if 'identity_http' in receipt or receipt['raw_sha256'] != sha256_bytes(raw):
@@ -135,14 +146,14 @@ def _present(path):
     return True
 
 
-def _submissions_original(receipt, *, cik):
+def _submissions_original(receipt, *, cik, custody=None):
     """Read the existing provider bytes behind a derived custody reference."""
     ref = receipt['custody_reference']
     pin = ref['original_receipt']
-    original = json.loads(_raw(pin))
+    original = json.loads(_raw(pin, custody=custody))
     kind = ref['kind']
     if kind == 'SEALED_REGULAR_V1':
-        request = json.loads(_raw(ref['original_request']))
+        request = json.loads(_raw(ref['original_request'], custody=custody))
         wire = request['request']
         captured = original['retrieval_time']
         attempt = [x for x in original['attempts'] if x['status'] == 200
@@ -158,7 +169,7 @@ def _submissions_original(receipt, *, cik):
         status, raw_sha = attempt[0]['status'], original['raw_sha256']
     elif kind == 'BOUNDED_CAPTURE_V1':
         wire = original['original_wire']
-        plan = json.loads(_raw(ref['original_request']))
+        plan = json.loads(_raw(ref['original_request'], custody=custody))
         if (wire['provider'] != 'sec_edgar' or wire['http_status'] != original['HTTP_status']
                 or original['raw_sha256'] != wire['raw_sha256'] or plan['params'] != wire['params']
                 or plan['params'] or plan['url'] != wire['url'] or plan['method'] != wire['method']
@@ -182,7 +193,7 @@ def _submissions_original(receipt, *, cik):
     return pin
 
 
-def _retained_submissions(root, cik, cutoff):
+def _retained_submissions(root, cik, cutoff, *, custody=None):
     """Read the provider owner's current retained pair, then freeze exact bytes.
 
     The shared root is operator configured.  A request supplies neither paths
@@ -210,7 +221,7 @@ def _retained_submissions(root, cik, cutoff):
     if captured > cutoff:
         raise ValueError('exact_research_retained_submissions_cutoff_exceeded')
     custody_pin = dict(path=str(proof), sha256=sha256_bytes(receipt_raw))
-    original = _submissions_original(receipt, cik=cik) if 'custody_reference' in receipt else custody_pin
+    original = _submissions_original(receipt, cik=cik, custody=custody) if 'custody_reference' in receipt else custody_pin
     return dict(path=str(body), sha256=sha256_bytes(raw), captured_at=captured.isoformat(),
                 original_receipt=original, custody_receipt=custody_pin)
 
@@ -265,7 +276,8 @@ def shared_identity_route(scope, policy, *, allow_missing_submissions=False):
     provenance = dict(ticker_map_sha256=pin['sha256'])
     route = dict(cik=cik, canonical_security_id=scope.exchange+':'+scope.ticker, routing_provenance=provenance)
     try:
-        submissions = _retained_submissions(source['submissions_root'], cik, scope.analysis_as_of)
+        submissions = _retained_submissions(source['submissions_root'], cik, scope.analysis_as_of,
+                                            custody=_identity_custody(policy))
     except _SecSubmissionsAbsent:
         if not allow_missing_submissions:
             raise
@@ -408,7 +420,7 @@ async def _capture_identity(scope, *, approval, directory, url, params, headers,
         store.seal_captures()
 
 
-def _retain_current_submissions(root, scope, cik, raw, receipt):
+def _retain_current_submissions(root, scope, cik, raw, receipt, *, custody=None):
     _submissions_cover(scope, raw, cik, receipt['captured_at'])
     body, proof = _sec_submissions_paths(root, cik)
     original = body.with_suffix('.original-receipt.json')
@@ -421,7 +433,7 @@ def _retain_current_submissions(root, scope, cik, raw, receipt):
         raw_sha256=receipt['raw_sha256'], captured_at=receipt['captured_at'],
         custody_reference=dict(kind='PUBLIC_CAPTURE_V1',
             original_receipt=dict(path=str(original), sha256=sha256_bytes(original.read_bytes())))), exclusive=True)
-    return _retained_submissions(root, cik, scope.analysis_as_of)
+    return _retained_submissions(root, cik, scope.analysis_as_of, custody=custody)
 
 
 async def discover_identity(scope, policy, *, approval, directory, settings, inner=None):
@@ -454,7 +466,8 @@ async def discover_identity(scope, policy, *, approval, directory, settings, inn
             headers={'User-Agent':settings.sec_user_agent}, label=label, provider=provider, attempts=attempts, inner=inner)
         try:
             submissions = _retain_current_submissions(
-                policy['identity_routing']['us']['submissions_root'], scope, cik, raw, receipt)
+                policy['identity_routing']['us']['submissions_root'], scope, cik, raw, receipt,
+                custody=_identity_custody(policy))
         except (KeyError, TypeError, ValueError, OSError) as error:
             raise ExactResearchSourceRefusal('EXACT_RESEARCH_NEW_SUBMISSIONS_UNQUALIFIED', attempts) from error
         route['sec_submissions'] = submissions
