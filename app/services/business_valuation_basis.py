@@ -26,6 +26,18 @@ unbounded assumption if needed. No quotes, invented rates, historical valuation
 series or arbitrary defaults. A conditional proposal is optional."""
 
 
+CAPITAL_COST_GUIDANCE = """capital_cost_context is a dated MARKET-owner reference
+for valuation assumptions only, not a new business fact, direction/tier vote,
+company borrowing cost, equity hurdle or required spread. The dated government
+yield and rated corporate yield are different instruments. Do not mechanically
+equate any of them to required equity return. Distinguish the assumed incremental
+equity-risk compensation, growth, payout or durable return on capital from the
+observed rates. If support for their magnitude is absent, decline that mechanism
+or use defensible BUSINESS_JUDGMENT; do not import a peer multiple or rate, or
+require future realization of a bounded scenario. Cite owned business evidence
+in the existing fields, not market context keys. No proposal quota applies."""
+
+
 # Explicit provider-owned financial account roles; no segments, per-share rows,
 # securities data, prompt-supplied values, or text extraction.
 _METRICS = {
@@ -68,6 +80,58 @@ def _day(value):
         return date.fromisoformat(value)
     except ValueError:
         return None
+
+
+def capital_cost_context(market_context, *, assessment_date, market):
+    """Use only dated, already-published nominal yields in the MARKET owner view.
+
+    No quote, new evidence ID, new request, synthesized yield or equity hurdle.
+    The observed date and publication qualifier are copied, never refreshed.
+    """
+    if not isinstance(market_context, dict) or not isinstance(market, str):
+        return None
+    market = market.upper()
+    fields = {
+        'US': (('DGS10', 'fred', 'USD'),),
+        'KR': (('KR_GOVT_3Y', 'ecos', 'KRW'),
+               ('KR_CORP_3Y_AA_MINUS', 'ecos', 'KRW')),
+    }.get(market)
+    cutoff = _day(assessment_date)
+    if (fields is None or cutoff is None
+            or market_context.get('market') != market
+            or market_context.get('assessment_date') != assessment_date):
+        return None
+    session = market_context.get('session_context')
+    if not isinstance(session, dict):
+        return None
+    completed = _day(session.get('latest_completed_regular_session_date'))
+    macro = market_context.get('macro_context')
+    if completed is None or completed > cutoff or not isinstance(macro, dict):
+        return None
+    rows = []
+    for series, provider, currency in fields:
+        row = macro.get('market:nominal_yield:' + series)
+        if (not isinstance(row, dict) or row.get('series_code') != series
+                or row.get('provider') != provider
+                or row.get('scope') != 'DATED_FINANCIAL_CONDITIONS_NOT_SESSION_DIRECTION'
+                or row.get('publication_state') not in
+                    ('LATEST_PUBLISHED_VERIFIED', 'CURRENT_SESSION_OR_DATE')):
+            continue
+        day = _day(row.get('observation_date'))
+        values = row.get('values')
+        level = values.get('level_pct') if isinstance(values, dict) else None
+        if (day is None or day > completed or not isinstance(level, dict)
+                or level.get('unit') != 'pct'
+                or type(level.get('value')) not in (int, float)
+                or _decimal(level['value']) is None):
+            continue
+        rows.append(dict(series=series, provider=provider, currency=currency,
+                         observation_date=row['observation_date'],
+                         publication_state=row['publication_state'],
+                         level_pct=level['value']))
+    if not rows:
+        return None
+    return dict(scope='VALUATION_CONTEXT_ONLY', rows=rows)
 
 
 def _rounded(value):

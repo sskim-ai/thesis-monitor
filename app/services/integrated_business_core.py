@@ -251,6 +251,9 @@ def build_request_parts(session, spec):
     require_direction_isolation(schema)
     prompt = '\n'.join((domain.c.schemas.CORE_PROMPT, domain.c.schemas.A_BUSINESS_GUIDANCE,
                         domain.c.LIMIT_PROMPT, PROMPT, *method_prompts))
+    if any(row.get('valuation_assumptions', {}).get('capital_cost_context') for row in regular.values()):
+        from app.services.business_valuation_basis import CAPITAL_COST_GUIDANCE
+        prompt += '\n' + CAPITAL_COST_GUIDANCE
     from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
     if any(getattr(session, 'integrated_valuation_inputs', {}).get(t, {}).get('reported_yield_review')
            for t in regular):
