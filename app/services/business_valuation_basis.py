@@ -593,3 +593,320 @@ def build_basis_review(descriptions, visible):
     if not output['groups'] and 'following_eps_context' not in output:
         return None
     return output
+
+
+# Prompt-only optional magnitude appendix for fresh integrated review. Do not
+# change basis_review, its cap, source permissions or canonical/routed inputs.
+MAGNITUDE_CONTEXT_VERSION = 'BUSINESS_MAGNITUDE_CONTEXT_V1'
+MAGNITUDE_APPENDIX_MAX_BYTES = 2048
+# Explicit source-selected IFRS/DART roles. Other taxonomies, scopes and
+# durations need their own verified role mapping; never infer one by name.
+_MAGNITUDE_ROLES = {
+    'owners_parent_net_income': 'ifrs-full_profitlossattributabletoownersofparent',
+    'noncontrolling_net_income': 'ifrs-full_profitlossattributabletononcontrollinginterests',
+    'income_before_tax': 'ifrs-full_profitlossbeforetax',
+    'income_tax_expense': 'ifrs-full_incometaxexpensecontinuingoperations',
+    'finance_income': 'ifrs-full_financeincome',
+    'finance_costs': 'ifrs-full_financecosts',
+    'other_gains': 'dart_othergains',
+    'other_losses': 'dart_otherlosses',
+    'equity_method_profit_loss': 'ifrs-full_shareofprofitlossofassociatesandjointventuresaccountedforusingequitymethod',
+}
+_MAGNITUDE_COMPONENTS = {
+    'operating_income': (('operating_income', 1),),
+    'net_finance_income_effect': (('finance_income', 1), ('finance_costs', -1)),
+    'net_other_income_effect': (('other_gains', 1), ('other_losses', -1)),
+    'equity_method_effect': (('equity_method_profit_loss', 1),),
+    'tax_expense_effect': (('income_tax_expense', -1),),
+    'noncontrolling_income_effect': (('noncontrolling_net_income', -1),),
+}
+_MAGNITUDE_GUIDANCE = (
+    'MAGNITUDE REVIEW (optional source arithmetic). [signed current-minus-prior amount, positions] '
+    'uses the stated currency/duration and zero-based valuation_assumptions.evidence positions; '
+    'cite original aliases, not positions. Net components use current/prior positive then subtracted account. '
+    'Partial/compact components are not totals; overlapping subtotals are not additive. '
+    'Size informs judgment, not recurrence, annualization, normalized EPS, ROE, required return, value or exact hypothetical inputs. '
+    'Existing optional assumptions and numeric prose rules unchanged.\n'
+)
+
+
+def _visible_magnitude_rows(context):
+    """Resolve exact visible original rows, not prompt-provided amounts or aliases."""
+    from app.services.unified_snapshot_contract import digest
+
+    if context.get('decision_mode') != 'EVIDENCE_BASED':
+        return []
+    v = context.get('valuation_assumptions')
+    if not isinstance(v, dict) or not isinstance(v.get('subject'), dict):
+        return []
+    subject = v['subject']
+    assessment = _day(subject.get('assessment_date'))
+    if (not assessment or not isinstance(subject.get('currency'), str)
+            or subject['currency'] not in _CURRENCIES
+            or subject.get('ticker') != context.get('ticker') or not subject.get('ticker')):
+        return []
+    economic = context.get('economic_context')
+    observations = economic.get('observations') if isinstance(economic, dict) else None
+    if not isinstance(observations, list) or any(not isinstance(r, dict) for r in observations):
+        return []
+    by_ref = {r.get('ref_id'): r for r in observations
+              if isinstance(r.get('ref_id'), str) and r['ref_id']}
+    if len(by_ref) != len(observations):
+        return []
+    seen_aliases, seen_sources = set(), set()
+    resolved = []
+    evidence = v.get('evidence') or []
+    if not isinstance(evidence, list):
+        return []
+    for i, item in enumerate(evidence):
+        if not isinstance(item, dict) or item.get('role') != 'BUSINESS_CONTEXT':
+            continue
+        refs, alias = item.get('source_refs'), item.get('ref_id')
+        if not (isinstance(refs, list) and len(refs) == 1 and isinstance(refs[0], str)
+                and isinstance(alias, str) and refs[0] in by_ref):
+            continue
+        row = by_ref[refs[0]]
+        try:
+            exact_alias = 'source-business:' + digest(row)
+        except (TypeError, ValueError):
+            continue
+        if alias != exact_alias or ('observation' in item and item['observation'] != row):
+            continue
+        if alias in seen_aliases or refs[0] in seen_sources:
+            return []
+        seen_aliases.add(alias)
+        seen_sources.add(refs[0])
+        x = row.get('observation')
+        as_of = _day(row.get('as_of'))
+        if (not isinstance(x, dict) or x.get('currency') != subject['currency']
+                or not isinstance(x.get('statement_basis'), str) or x['statement_basis'] not in _SCOPES
+                or (x.get('source_ticker') is not None and x['source_ticker'] != subject['ticker'])
+                or not as_of or as_of > assessment):
+            continue
+        # Source owners' effective date must not be brought forward; any
+        # explicit filing date also must be valid and within the assessment.
+        if any(x.get(k) is not None and not isinstance(x[k], str)
+               for k in ('metric', 'period_type', 'period_role', 'current_prior_role')):
+            continue
+        filed = x.get('filing_date', x.get('filed_date'))
+        if filed is not None and (not _day(filed) or _day(filed) > assessment):
+            continue
+        if x.get('period_end') and (_day(x['period_end']) != as_of):
+            continue
+        resolved.append((i, dict(ref_id=alias, role='BUSINESS_CONTEXT', source_refs=refs, observation=row)))
+    return resolved
+
+
+def _magnitude_records(context):
+    """Exact DART source roles for a full or partial attribution bridge."""
+    from app.services.dart_financial_sector import has_financial_sector_context
+
+    subject = context['valuation_assumptions']['subject']
+    assessment = _day(subject.get('assessment_date'))
+    if has_financial_sector_context((context.get('economic_context') or {}).get('observations') or []):
+        return {}
+    grouped = defaultdict(lambda: defaultdict(list))
+    for i, description in _visible_magnitude_rows(context):
+        row = description['observation']
+        x = row['observation']
+        as_of = _day(row['as_of'])
+        if x.get('statement_basis') != 'consolidated':
+            continue
+        metric, kind = x.get('metric'), row.get('kind')
+        if kind == 'REPORTED_COMPARISON' and metric == 'operating_income':
+            # Existing comparison owner has already bound the DART source and
+            # compatible period, but use it only if its subject actually agrees.
+            if (x.get('source_ticker') != subject['ticker']
+                    or not isinstance(x.get('issuer_id'), str) or not x['issuer_id'].startswith('DART:')
+                    or x.get('period_type') != 'single_quarter'):
+                continue
+            doc = x.get('source_receipt')
+            entries = [('current', x.get('period_start'), x.get('period_end'), x.get('current_value')),
+                       ('prior', x.get('prior_period_start'), x.get('prior_period_end'), x.get('prior_comparable_value'))]
+        elif kind == 'REPORTED_OPERATING_CONTEXT_ONLY' and metric in _MAGNITUDE_ROLES:
+            semantic = x.get('semantic')
+            if (x.get('selection_version') != 'DART_REPORTED_EARNINGS_CONTEXT_V1'
+                    or x.get('period_role') != 'single_quarter' or x.get('unit') != subject['currency']
+                    or not isinstance(semantic, str) or semantic.lower() != _MAGNITUDE_ROLES[metric]
+                    or not (filed := _day(x.get('filing_date'))) or filed > assessment
+                    or x.get('current_prior_role') not in ('current', 'prior')
+                    or x.get('source_column') != ('thstrm_amount' if x['current_prior_role'] == 'current'
+                                                  else 'frmtrm_q_amount')):
+                continue
+            doc = x.get('source_document_id')
+            entries = [(x['current_prior_role'], x.get('period_start'), x.get('period_end'), x.get('value'))]
+        else:
+            continue
+        if not isinstance(doc, str) or not doc:
+            continue
+        for pos, start, end, raw in entries:
+            a, b, val = _day(start), _day(end), _decimal(raw)
+            if (a is None or b is None or val is None or a >= b or b > assessment
+                    or (pos == 'current' and b != as_of)
+                    or (kind == 'REPORTED_OPERATING_CONTEXT_ONLY' and b != as_of)):
+                continue
+            # Exact reporting units only; no fabricated currency conversions,
+            # imputed signs (e.g. signed losses), rounding or annualization.
+            if metric in ('finance_costs', 'other_gains', 'other_losses') and val < 0:
+                continue
+            grouped[(doc, subject['currency'], 'consolidated', 'quarter', start, end, pos)][metric].append((val, i))
+    return {scope: {m: items[0] for m, items in metrics.items() if len(items) == 1}
+            for scope, metrics in grouped.items()}
+
+
+def _magnitude_number(value):
+    if value == value.to_integral_value():
+        return int(value)
+    # Preserve a non-integral reported value exactly rather than a binary float.
+    return format(value, 'f')
+
+
+def _attribution_magnitude_context(context):
+    """Optional same-filing quarter delta bridge; no new evidence or assumptions."""
+    groups = _magnitude_records(context)
+    ranked = sorted((s for s in groups if s[-1] == 'current'),
+                    key=lambda s: (-_day(s[5]).toordinal(), s))
+    # If equally recent filings have different receipts or fiscal starts, do
+    # not arbitrate which one is economically authoritative for this appendix.
+    if not ranked or sum(s[5] == ranked[0][5] for s in ranked) != 1:
+        return None
+    scope = ranked[0]
+    prior_scope = _prior_key(scope)
+    current, prior = groups[scope], groups.get(prior_scope, {})
+    paired = set(current) & set(prior)
+    if 'owners_parent_net_income' not in paired:
+        return None
+
+    def delta(terms):
+        change = sum((current[m][0] - prior[m][0]) * sign for m, sign in terms)
+        positions = [i for m, _ in terms for i in (current[m][1], prior[m][1])]
+        return [_magnitude_number(change), positions]
+
+    components = {name: delta(terms) for name, terms in _MAGNITUDE_COMPONENTS.items()
+                  if {m for m, _ in terms} <= paired}
+    if not components:
+        return None
+    result = dict(document=scope[0], currency=scope[1], statement_basis=scope[2],
+                  period_role=scope[3], period=list(scope[4:6]), prior_period=list(prior_scope[4:6]),
+                  parent_income_change=delta((('owners_parent_net_income', 1),)),
+                  component_changes=components, reconciliation='PARTIAL_COMPONENTS_ONLY')
+    # Require both period subtotals to reconcile EXACTLY before treating the
+    # changes as a complete bridge. Signed noncontrolling income is not parent
+    # income; reported before-tax vs continuing-operations tax must reconcile.
+    if 'income_before_tax' in paired and len(components) == len(_MAGNITUDE_COMPONENTS):
+        complete = True
+        for rows in (current, prior):
+            operating_to_pretax = sum(rows[m][0] * sign for name, terms in _MAGNITUDE_COMPONENTS.items()
+                                       if name not in ('tax_expense_effect', 'noncontrolling_income_effect')
+                                       for m, sign in terms)
+            parent = rows['income_before_tax'][0] - rows['income_tax_expense'][0] - rows['noncontrolling_net_income'][0]
+            complete &= (operating_to_pretax == rows['income_before_tax'][0]
+                         and parent == rows['owners_parent_net_income'][0])
+        if complete:
+            result['reconciliation'] = 'EXACT_BOTH_PERIODS'
+            result['before_tax_income_change'] = delta((('income_before_tax', 1),))
+    # Only arithmetic shares of a positive reported parent-income increase;
+    # neither the share nor the signed change is an annual earnings factor.
+    parent_change = current['owners_parent_net_income'][0] - prior['owners_parent_net_income'][0]
+    if parent_change > 0:
+        shares = {name: _pct(sum((current[m][0] - prior[m][0]) * sign for m, sign in terms), parent_change)
+                  for name, terms in _MAGNITUDE_COMPONENTS.items() if name in components}
+        if all(p is not None for p in shares.values()):
+            result['pct_of_positive_parent_income_change'] = shares
+    return result
+
+
+def _subtotal_magnitude_context(context):
+    """Fallback: comparable reported subtotals, NOT a component attribution."""
+    resolved = _visible_magnitude_rows(context)
+    descriptions = [d for _, d in resolved]
+    index = {d['ref_id']: i for i, d in resolved}
+    records = _records_by_scope(descriptions)
+    linked, conflicting = _sec_reported_priors(descriptions, records)
+    ranked = sorted((s for s in records if s[-1] == 'current' and s[3] in ('quarter', 'YTD')),
+                    key=lambda s: (s[3] != 'quarter', -_day(s[5]).toordinal(), s))
+    # Existing generic source-owner roles only. Do not invent an SEC or
+    # financial-sector before-tax/parent identity or map an unnamed subtotal.
+    for scope in ranked:
+        if scope in conflicting or sum((s[3], s[5]) == (scope[3], scope[5]) for s in ranked) != 1:
+            continue
+        prior_scope = _prior_key(scope)
+        if scope in linked and linked[scope] != prior_scope:
+            alternative = linked[scope]
+            if not _equal_week_fiscal_pair(scope, alternative):
+                continue
+            prior_scope = alternative
+        current, prior = records[scope], records.get(prior_scope, {})
+        paired = set(current) & set(prior)
+        if ('operating_income' not in paired
+                or not ({'owners_parent_net_income', 'net_income'} & paired)):
+            continue
+        # Never imply that total/consolidated net income equals parent income.
+        changes = {}
+        for metric in ('operating_income', 'owners_parent_net_income', 'net_income'):
+            if metric in paired:
+                cv, cr = current[metric]
+                pv, pr = prior[metric]
+                changes[metric] = [_magnitude_number(cv - pv), [index[cr], index[pr]]]
+        return dict(document=scope[0], currency=scope[1], statement_basis=scope[2],
+                    period_role=scope[3], period=list(scope[4:6]), prior_period=list(prior_scope[4:6]),
+                    overlapping_subtotal_changes=changes, reconciliation='NO_COMPONENT_ATTRIBUTION')
+    return None
+
+
+def build_magnitude_context(context):
+    """Optional source-owned magnitude view, no new model input or authority."""
+    v = context.get('valuation_assumptions')
+    if not isinstance(v, dict) or not isinstance(v.get('subject'), dict) or not _visible_magnitude_rows(context):
+        return None
+    from decimal import localcontext
+    # Owner's operands may have large currency units; ensure exact identities
+    # are not made true by the default decimal context's rounding.
+    with localcontext() as arithmetic:
+        arithmetic.prec = 80
+        return _attribution_magnitude_context(context) or _subtotal_magnitude_context(context)
+
+
+def magnitude_prompt(regular, method_schemas):
+    """All-or-none, deterministic bounded prompt appendix; never a QC gate."""
+    views = {}
+    for ticker, row in sorted(regular.items()):
+        if (not method_schemas.get(ticker, {}).get('properties')
+                or not (row.get('valuation_assumptions') or {}).get('basis_review')):
+            continue
+        if view := build_magnitude_context(row):
+            views[ticker] = view
+    if not views:
+        return ''
+    def format_views(items):
+        return _MAGNITUDE_GUIDANCE + json.dumps(dict(version=MAGNITUDE_CONTEXT_VERSION, subjects=items),
+                                                  ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+                                                  allow_nan=False)
+
+    # First preserve all subjects' complete available arithmetic. Then remove
+    # optional percentages for all subjects equally. If still over budget,
+    # retain the parent/operating change and largest absolute additional
+    # component per subject (the compact projection cannot be a total).
+    appendix = format_views(views)
+    if len(appendix.encode('utf-8')) <= MAGNITUDE_APPENDIX_MAX_BYTES:
+        return appendix
+    no_shares = {t: {k: v for k, v in view.items() if k != 'pct_of_positive_parent_income_change'}
+                 for t, view in views.items()}
+    appendix = format_views(no_shares)
+    if len(appendix.encode('utf-8')) <= MAGNITUDE_APPENDIX_MAX_BYTES:
+        return appendix
+    compact = deepcopy(no_shares)
+    for view in compact.values():
+        if 'component_changes' not in view:
+            continue
+        comp = view['component_changes']
+        largest = sorted((k for k in comp if k != 'operating_income'),
+                         key=lambda k: (-abs(Decimal(str(comp[k][0]))), k))[:1]
+        keep = set(largest) | {'operating_income'}
+        view['component_changes'] = {k: v for k, v in comp.items() if k in keep}
+        view['reconciliation'] = 'COMPACT_COMPONENTS_ONLY'
+        view.pop('before_tax_income_change', None)
+    appendix = format_views(compact)
+    # Still no per-ticker selection: if even the compact summaries cannot fit,
+    # leave the existing basis/evidence/prompt untouched, not a QC failure.
+    return appendix if len(appendix.encode('utf-8')) <= MAGNITUDE_APPENDIX_MAX_BYTES else ''
