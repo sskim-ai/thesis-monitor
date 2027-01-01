@@ -48,10 +48,13 @@ class IntegratedMonitoringSession(ProductionMonitoringSession):
 
     def capture(self, stage_name, spec, context, schema, prompt):
         if stage_name == 'market':
-            from app.services.integrated_market_guidance import prompt_guidance
-            # New generation prose only; retain the existing Source, schema,
-            # reference scopes and acceptance owner, including breadth limits.
-            prompt += '\n' + prompt_guidance(retained_v1=getattr(self, 'retained_market_v1', False))
+            from app.services.integrated_market_guidance import compose_market_prompt
+            # Fresh integrated prose only; legacy and verified retained requests
+            # preserve their exact prompt bytes. Source, schema and owners stay.
+            prompt = compose_market_prompt(prompt, context,
+                kis_night_policy=domain.market_owner.KIS_NIGHT_POLICY,
+                retained_v1=getattr(self, 'retained_market_v1', None),
+                retained_revision=getattr(self, 'retained_market_prompt_revision', None))
         return super().capture(stage_name, spec, context, schema, prompt)
 
     def _capture_integrated(self, stage, spec, context, schema, prompt):

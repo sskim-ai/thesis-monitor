@@ -82,6 +82,52 @@ class ResumeOrigin:
         return deepcopy(self.proof)
 
 
+def _retained_prompt_proof_fields(rows, *, kis_night_policy):
+    from app.services.integrated_market_guidance import (FRESH_MARKET_PROMPT_REVISION,
+        retained_market_prompt_revision)
+    fields={'retained_market_v1':False}
+    core_prompt_revisions=set()
+    for row in rows:
+        if row['stage']=='MARKET':
+            payload=row['request']['payload']
+            prose=payload['prompt'].rsplit('\nFROZEN_CONTEXT:\n',1)[0]
+            revision=retained_market_prompt_revision(prose,payload['input'],
+                kis_night_policy=kis_night_policy)
+            require(revision in ('legacy-v1','legacy-v2',FRESH_MARKET_PROMPT_REVISION),
+                'market_prompt_revision_unknown')
+            fields['retained_market_v1']=revision=='legacy-v1'
+            if revision==FRESH_MARKET_PROMPT_REVISION:
+                fields['retained_market_prompt_revision']=revision
+        elif row['stage']=='BUSINESS_CORE':
+            from app.services.integrated_business_core import retained_core_prompt_revision
+            revision=retained_core_prompt_revision(row['request']['payload']['prompt'])
+            require(revision in ('pre-s0','s0','s1'), 'core_prompt_revision_unknown')
+            core_prompt_revisions.add(revision)
+    require(len(core_prompt_revisions)<=1, 'mixed_core_prompt_revisions')
+    # Preserve the exact proof layout/digest for preexisting MARKET/CORE revisions.
+    if core_prompt_revisions and core_prompt_revisions!={'pre-s0'}:
+        fields['retained_core_prompt_revision']=next(iter(core_prompt_revisions))
+    return fields
+
+
+def apply_verified_prompt_revisions(session, proof):
+    """Set selectors only on an existing verified resume path, never fresh calls."""
+    from app.services.integrated_market_guidance import FRESH_MARKET_PROMPT_REVISION
+    session.retained_market_v1=proof['retained_market_v1']
+    require(type(session.retained_market_v1) is bool, 'market_prompt_revision_unknown')
+    if 'retained_market_prompt_revision' in proof:
+        revision=proof['retained_market_prompt_revision']
+        require(revision==FRESH_MARKET_PROMPT_REVISION and session.retained_market_v1 is False,
+            'market_prompt_revision_unknown')
+        session.retained_market_prompt_revision=revision
+    if any(model['stage']=='BUSINESS_CORE' for model in proof['models']):
+        revision=proof.get('retained_core_prompt_revision','pre-s0')
+        require(revision in ('pre-s0','s0','s1'), 'core_prompt_revision_unknown')
+        session.retained_core_prompt_revision=revision
+    else:
+        require('retained_core_prompt_revision' not in proof, 'core_prompt_revision_without_core')
+
+
 def inspect_parent(parent_root, restart_stage, *, origin, selected_subjects):
     """Read exact local originals under the current QC lease, not review ZIPs."""
     from app.services.quality_comparison_origin import (_path,_json,_raw,_pin,_chain,_one,
@@ -90,7 +136,7 @@ def inspect_parent(parent_root, restart_stage, *, origin, selected_subjects):
     from app.services.model_execution_plan import ModelExecutionPlan
     from app.services.unified_snapshot_contract import digest
     from app.services.quality_comparison_failure import usage_limit_proof
-    from app.services.integrated_market_guidance import MARKET_EVIDENCE_GUIDANCE, MACRO_TIMING_GUIDANCE
+    from app.services.kis_night_rest import KIS_NIGHT_POLICY
     stages=prefix_stages(restart_stage)
     parent=_path(parent_root)
     intent,terminal,finish,receipt=(_json(parent/name) for name in
@@ -177,25 +223,24 @@ def inspect_parent(parent_root, restart_stage, *, origin, selected_subjects):
         critical.add(path); completed[stage]={'value':value}
     sliced=dict(state,attempts={s:state['attempts'][s] for s in prefix},physical_calls=len(prefix))
     rows,_=_models(runtime,consumer,sliced,binding,completed,critical)
-    models=[]; artifacts={}; old_market=False
+    models=[]; artifacts={}
     for row in rows:
         model={k:row[k] for k in _FIELDS}; models.append(model); artifacts[row['original_slot_id']]=row
         key='MODEL:'+row['original_attempt_id']
         require(results[key]['ok'] is True and results[key]['model_output_sha256']==model['output_sha256'], 'parent_campaign_acceptance_changed')
-        if row['stage']=='MARKET':
-            prose=row['request']['payload']['prompt'].rsplit('\nFROZEN_CONTEXT:\n',1)[0]
-            old_market=prose.endswith(MARKET_EVIDENCE_GUIDANCE)
-            require(old_market or prose.endswith(MARKET_EVIDENCE_GUIDANCE+'\n'+MACRO_TIMING_GUIDANCE), 'market_prompt_revision_unknown')
+    prompt_fields=_retained_prompt_proof_fields(rows,kis_night_policy=KIS_NIGHT_POLICY)
     models.sort(key=lambda r:(ORDER.index(r['stage']),r['batch_id'] or 0))
     validate_retained_slots({r['original_slot_id']:r for r in models})
     proof=dict(parent_root=str(parent), parent_run_id=binding['run_id'], parent_plan_sha256=plan.sha256,
         parent_source_sha256=binding['consumed_source_sha256'], original_origin_sha256=q['origin_sha256'],
-        restart_stage=restart_stage, models=models, retained_market_v1=old_market,
+        restart_stage=restart_stage, models=models, retained_market_v1=prompt_fields.pop('retained_market_v1'),
         original_physical_calls=state['physical_calls'], original_accepted=len(state['accepted']),
         retained_count=len(models), new_first_attempts=len(plan.slots)-len(models),
         selected_subjects=list(selected_subjects), source_generation=binding['source_generation'],
         execution_profile=plan.execution_profile, remote_completion_and_billing='UNOBSERVED', NO_SEND=True,
         critical_sha256={str(p):_pin(p) for p in sorted(critical)})
+    # New metadata is optional and only present for known new prompt revisions.
+    proof.update(prompt_fields)
     return ResumeOrigin(proof,proof['critical_sha256'],artifacts,issuance=_ISSUE)
 
 
