@@ -244,8 +244,8 @@ def test_same_response_company_and_newbuyer_are_checked_together(monkeypatch, ri
     request = integrated.build(session, ticker)
     raw = integrated._schema_sample(request['schema'])
     assert 'Legacy confidence/quality prose is intentionally absent' not in request['prompt']
-    assert 'apply these rules only to new_buyer_shadow' in request['prompt']
-    assert 'supplies no NewBuyer global veto' in request['prompt']
+    assert 'FINAL ECONOMIC NEW BUYER — new_buyer_shadow only' in request['prompt']
+    assert 'quality has no global NewBuyer veto' in request['prompt']
     result = integrated.accept(session, ticker, raw, request)
     assert result['receipt']['separate_b2_model_call'] is False
     assert result['b2_accepted']['execution_origin'] == 'INTEGRATED_ANALYSIS_V1'

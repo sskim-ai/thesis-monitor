@@ -210,7 +210,10 @@ def test_combined_provider_schema_preserves_keyed_facets_and_limited_partition(m
     expanded, _ = wire.expand_output(provider, projection=projection['output_projection'])
     assert expanded == original and not validate_json_schema(expanded, schema)
     assert contexts['LIMIT']['decision_mode'] == 'UNKNOWN_LIMIT'
-    assert 'ONE response' in prompt and canonical == original
+    assert prompt.startswith('BUSINESS_CORE')
+    assert 'Return the requested JSON' in prompt
+    assert 'only subjects with decision_mode UNKNOWN_LIMIT' in prompt
+    assert canonical == original
 
 
 def runtime_fixture(monkeypatch, tmp_path, *, subjects=('ALPHA', 'BETA', 'GAMMA'), limited=()):
