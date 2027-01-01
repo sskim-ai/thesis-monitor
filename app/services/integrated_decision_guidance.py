@@ -9,7 +9,7 @@ from copy import deepcopy
 from app.services.provider_native_technical import INDICATORS
 from app.services.new_buyer_v2_contract import ECONOMIC_REASON_FORMAT, SCENARIO_REASON_FORMAT
 
-VERSION = 'integrated-decision-explanation-v6'
+VERSION = 'integrated-decision-explanation-v7'
 
 NATIVE_REASON = '''Use qualitative Korean prose and the exact supplied indicator keys.
 If an indicator name contains digits, copy its full key, including the period,
@@ -224,9 +224,10 @@ Assess current price burden using qualified valuation facts, representative
 earnings/cash, durability, funding, reinvestment and opposing evidence. Weigh
 the strongest favorable case against the material adverse case at this price;
 SUPPORTIVE includes a reasonable price for a good company, not just a large
-discount. Low multiples alone do not prove cheapness; high ones alone do not
-prove burden. Low PBR needs actual book-quality, profitability/ROE or financial
-context, but no separate asset-relevance authorization. Do not invent it.
+discount. Low or high multiples alone do not prove cheapness or burden.
+A book discount or premium needs interpretation against actual book quality,
+profitability/ROE or financial context, but no separate asset-relevance
+authorization. Do not invent it.
 SUPPORTIVE, NEUTRAL and BURDENSOME are MODEL_JUDGED economic interpretations,
 not source facts. EVALUABLE requires one of these, never UNRESOLVED; only backend
 ALL_RELEVANT_METRICS_UNUSABLE composite proof permits UNRESOLVED. Use NEUTRAL
@@ -245,10 +246,17 @@ context refs cannot create business eligibility. Without economic_context,
 observe the existing SUPPORTIVE + eligible business gate/no authorized veto
 ATTRACTIVE predicate. Keep the exact typed branch permissions.
 Missing independent range assumptions or omitted historical distributions do
-not alone force WAIT or prove overvaluation. Lack of support that price is
-justified differs from positive evidence it is expensive. For economic WAIT,
-name a supported price condition or observable operating/cash/funding condition
-for reassessment, with no invented threshold or guaranteed future BUY.
+not alone force WAIT or prove overvaluation. Compare quote and conditional range
+where comparable, to test what the price requires rather than establish a fair
+price cutoff. A quote above a tentative base is not by itself BURDENSOME, nor
+below SUPPORTIVE. Weigh actual earnings, cash, returns and funding at this price,
+including the favorable case; make the price judgment as strong as the evidence
+supports. Lack of support that price is justified differs from positive evidence
+it is expensive. A qualified price burden or attraction can still be supported
+without a preferred boundary. Do not force neutrality where that evidence exists.
+For economic WAIT, name a supported price condition or observable
+operating/cash/funding condition for reassessment, with no invented threshold
+or guaranteed future BUY.
 Prefer actual business and cash evidence to generic uncertainties or checklists.
 Do not penalize the same economic burden twice: analyze the business risk then
 whether the current price reflects it. Timing WAIT_FOR_ZONE or UNRESOLVED does
@@ -327,9 +335,16 @@ are MODEL_ASSUMPTION, not observed peers or market statistics. Describe why the
 adverse/base/high mechanism and assumed earnings or common book quality fit or
 limit the business: persistence, profitability, cash conversion, reinvestment,
 funding and dilution. Consider the risk already reflected in earnings or the
-multiple; do not double discount. Conditional assumptions need not already be
-realized, but must have a defensible economic mechanism and adverse evidence.
-Preserve source disagreements, no invented peers or known-market assumptions.
+multiple; do not double discount. Assess the absolute level and spread of the
+assumptions, not just the direction of the business mechanism or valid arithmetic.
+Use observed business scale and cost context where supplied to judge a plausible
+magnitude; do not equate an earnings yield or bond yield with required equity
+return. Conditional assumptions must have a defensible economic mechanism and
+adverse evidence, not proof of their exact values or future realization.
+Closely related earnings inputs or shared assumptions give linked sensitivity,
+not independent corroboration; explain what another denominator adds without requiring different
+multiples. Preserve source disagreements, no invented peers or known-market
+assumptions.
 The backend owns candidate prices and classifications. Choose one eligible
 registered candidate ID and a boundary only for CONDITIONAL_PREFERRED, using
 its own applicable refs. No interpolated edge, default lowest number, arbitrary
@@ -358,7 +373,9 @@ if a specific registered boundary compensates residual risk, even with technical
 WAIT or unavailable quote; cite the selected candidate's own counterevidence_refs
 and explain why that boundary, and what invalidates it, in method_scenario_review.rationale.
 For VALUE_RANGE_ONLY, identify what prevents a preference and what evidence could
-change it. Reject an economically unsound method, not simply pick its low case.
+change it. Do not use its tentative base or other boundary as an established
+economic cutoff. A range can be useful despite that limitation; reject an
+economically unsound method, not simply pick its low case.
 Geography, absence of peers or incomplete technical evidence are not economic
 vetoes. Do not require exact certainty. If valuation_observation_refs is supplied,
 use it as a link to original observations for cited source-business IDs; it grants

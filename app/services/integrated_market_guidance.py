@@ -54,9 +54,11 @@ def prompt_guidance(*, retained_v1=False):
 
 # Compact prose is a separate, identifiable revision. Never edit this frozen
 # revision in place: retained QC rebuilds the exact original request payload.
-FRESH_MARKET_PROMPT_REVISION = 'market-compact-v1'
+COMPACT_MARKET_PROMPT_REVISION_V1 = 'market-compact-v1'
+FRESH_MARKET_PROMPT_REVISION = 'market-compact-v2'
+COMPACT_MARKET_PROMPT_REVISIONS = (COMPACT_MARKET_PROMPT_REVISION_V1, FRESH_MARKET_PROMPT_REVISION)
 
-COMPACT_MARKET_PROMPT = """
+COMPACT_MARKET_PROMPT_V1 = """
 ROLE AND EVIDENCE
 Provide independent, export-only MARKET analysis. The frozen packet is the sole source of factual observations; no tools or external data. Use general economic reasoning to explain plausible transmission, not to add external observations, forecasts, causal attributions or stock judgments. Respect dates, comparison, eligibility and scope. Absent, suppressed, lagging and unverified values are unknown, not zero, neutral or current direction; a coverage label never overrides a row denial.
 
@@ -70,6 +72,33 @@ In rates_or_macro_context explain material supportive and adverse channels, conf
 OUTPUT AND SCOPES
 Write concise, complete qualitative Korean in the four narrative fields, well below their schema caps. No numeric literals, dates, tenors, maturity codes, instrument names containing digits or quantities spelled out as a workaround. The backend renders typed facts with exact values, dates and instruments; do not quote non-prose-eligible previous levels or calculate new changes. Cite source refs only in structured arrays. supporting_refs and contradicting_refs must be distinct, representative and in eligible directional facts. Use macro_context_refs and night_context_refs only for genuinely described evidence in their authorized scopes; where a nonempty set is required, describe and cite genuine eligible material, not filler. Do not duplicate typed rows or expand authority. Return only requested JSON.
 """.strip()
+
+# V2 deliberately changes only the observation-status and financial-conditions
+# prose. Freeze V1 and these substitutions for exact future replay.
+_STATUS_V1 = ('Absent, suppressed, lagging and unverified values are unknown, not zero, neutral '
+              'or current direction; a coverage label never overrides a row denial.')
+_STATUS_V2 = ('Absent, suppressed or unverified values are unknown, not zero or neutral. An eligible '
+              'verified earlier publication remains a dated observation, not evidence of current-session '
+              'direction. A coverage label never overrides a row denial.')
+_FINANCIAL_CONDITIONS_V1 = COMPACT_MARKET_PROMPT_V1.split('FINANCIAL CONDITIONS\n', 1)[1].split('\n\nOUTPUT AND SCOPES', 1)[0]
+_FINANCIAL_CONDITIONS_V2 = (
+    'In rates_or_macro_context retain material eligible observed levels and economically meaningful '
+    'level relationships before caveats about changes. A missing comparable previous observation makes '
+    'the change unknown, not the verified level. Distinguish policy-rate settings, government maturity '
+    'measures and corporate credit; compare yield-curve, nominal/real yield, inflation compensation '
+    'and matched-maturity credit levels qualitatively only on compatible dates and bases. If comparison '
+    'is incompatible, keep the known dated component levels distinct without inferring their relationship. '
+    'Distinguish these levels from verified changes versus actual previous same-series observations; keep '
+    'publication lags and observation dates distinct from the equity session. A later publication cannot '
+    'explain an earlier session without separate evidence. DTWEXBGS is broad USD, not DXY. Explain material '
+    'supportive and adverse financing cost, discount-rate/duration, credit, risk appetite, FX exposure '
+    'and energy channels, conflicts and an observable condition that would change the interpretation; '
+    'no automatic stock effects or counting one risk as independent confirmations. Prioritize material '
+    'signals, not every available row; if macro is absent, say what is missing without obstructing price analysis.'
+)
+
+COMPACT_MARKET_PROMPT = COMPACT_MARKET_PROMPT_V1.replace(_STATUS_V1, _STATUS_V2).replace(
+    _FINANCIAL_CONDITIONS_V1, _FINANCIAL_CONDITIONS_V2)
 
 COMPACT_NIGHT_EXCLUSION = """
 Korean night futures are excluded: omit them from every narrative field, with no inference from them. The backend adds its exclusion/unavailable notice; other eligible evidence stays usable.
@@ -88,25 +117,37 @@ For completed overnight observations compare only the supplied verified day-sess
 """.strip()
 
 
-def fresh_market_prompt(context, *, kis_night_policy):
+def _compact_market_prompt(context, *, kis_night_policy, revision):
+    if revision == COMPACT_MARKET_PROMPT_REVISION_V1:
+        prompt = COMPACT_MARKET_PROMPT_V1
+    elif revision == FRESH_MARKET_PROMPT_REVISION:
+        prompt = COMPACT_MARKET_PROMPT
+    else:
+        raise ValueError('qc_resume_market_prompt_revision_unknown')
     night = context.get('completed_kr_night_context')
     excluded = (context.get('korean_night_futures') or {}).get('economic_use') is False
     if excluded:
-        return COMPACT_MARKET_PROMPT + '\n\n' + COMPACT_NIGHT_EXCLUSION
+        return prompt + '\n\n' + COMPACT_NIGHT_EXCLUSION
     if not night:
-        return COMPACT_MARKET_PROMPT
+        return prompt
     comparison = (COMPACT_NIGHT_KIS if night.get('kis_night_policy') == kis_night_policy
                   else COMPACT_NIGHT_LEGACY)
-    return COMPACT_MARKET_PROMPT + '\n\n' + COMPACT_NIGHT_COMMON + '\n' + comparison
+    return prompt + '\n\n' + COMPACT_NIGHT_COMMON + '\n' + comparison
+
+
+def fresh_market_prompt(context, *, kis_night_policy):
+    return _compact_market_prompt(context, kis_night_policy=kis_night_policy,
+                                  revision=FRESH_MARKET_PROMPT_REVISION)
 
 
 def compose_market_prompt(legacy_prompt, context, *, kis_night_policy, retained_v1=None,
                           retained_revision=None):
     """Fresh MARKET uses compact guidance; recognized retained branches are exact."""
     if retained_revision is not None:
-        if retained_revision != FRESH_MARKET_PROMPT_REVISION or retained_v1 is not False:
+        if retained_revision not in COMPACT_MARKET_PROMPT_REVISIONS or retained_v1 is not False:
             raise ValueError('qc_resume_market_prompt_revision_unknown')
-        return fresh_market_prompt(context, kis_night_policy=kis_night_policy)
+        return _compact_market_prompt(context, kis_night_policy=kis_night_policy,
+                                      revision=retained_revision)
     if retained_v1 is None:
         return fresh_market_prompt(context, kis_night_policy=kis_night_policy)
     if type(retained_v1) is not bool:
@@ -115,13 +156,15 @@ def compose_market_prompt(legacy_prompt, context, *, kis_night_policy, retained_
 
 
 def retained_market_prompt_revision(prose, context, *, kis_night_policy):
-    """Recognize exact compact preamble or either preexisting legacy suffix.
+    """Recognize exact compact preambles or either preexisting legacy suffix.
 
     Historical suffix checks only select the legacy reconstruction. The downstream
     retained replay still rejects any difference in the entire request payload.
     """
-    if prose == fresh_market_prompt(context, kis_night_policy=kis_night_policy):
-        return FRESH_MARKET_PROMPT_REVISION
+    for revision in COMPACT_MARKET_PROMPT_REVISIONS:
+        if prose == _compact_market_prompt(context, kis_night_policy=kis_night_policy,
+                                           revision=revision):
+            return revision
     if prose.endswith(MARKET_EVIDENCE_GUIDANCE):
         return 'legacy-v1'
     if prose.endswith(MARKET_EVIDENCE_GUIDANCE + '\n' + MACRO_TIMING_GUIDANCE):
