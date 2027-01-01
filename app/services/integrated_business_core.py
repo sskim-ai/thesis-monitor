@@ -282,6 +282,45 @@ reported organic basis, realized vs expected synergies, and incurred vs estimate
 integration costs; do not quantify an unproven effect.'''
 
 
+# Revision 1.1 calibrates valuation reasoning without changing any authority,
+# data, schema, owner, or output field. The complete S1 blocks above stay
+# byte-identical for retained requests. The fresh header has its own marker.
+CORE_FRESH_PROMPT_REVISION = 's1.1'
+CORE_S11_PREFIX = CORE_S1_PREFIX + ' (Assumption calibration revision 1.1.)'
+CORE_S11_POLICY = CORE_S1_POLICY.replace(CORE_S1_PREFIX, CORE_S11_PREFIX, 1)
+CORE_S11_VALUATION = CORE_S1_VALUATION.replace(
+    """The cited source must support the mechanism; it need not independently report
+or prove the hypothetical parameter's exact value. Explain why the relative
+magnitudes follow from compatible economics and which risk enters an earnings
+level versus durability/required compensation. A directional explanation with
+an arbitrary discount is insufficient. Do not count the same risk twice.""",
+    """The cited source must support the mechanism, not prove its hypothetical value.
+Explain why the chosen base level fits the earning power or attributable book
+economics, not just why the downside is lower than the upside. Explain why the
+width fits the scale of the evidenced risks and recovery potential. An earnings
+multiple can imply an earnings yield (not required equity return); a book
+multiple can express a premium or discount tied to returns and recoverability.
+Use defensible conditional judgment, not a mandated formula or exact benchmark.
+Separate risk to the earnings level from durability/required compensation; do
+not count the same risk twice. Compatible methods of the same multiple type
+may share a multiple framework when economically justified. Explain what each
+denominator tests; shared assumptions are not independent corroboration.
+No forced diversity.""", 1)
+CORE_S11_MULTI = CORE_S1_MULTI.replace(
+    """EPS times factor times PER. Explain the mechanism in eps_factors.rationale,
+and the factor and multiple magnitude in boundary_rationales with eligible
+driver_refs and counterevidence_refs. Separate temporary margin/unusual-income
+effects on earnings from durability/capital costs affecting PER.""",
+    """EPS times factor times PER. Explain why the adjustment mechanism AND its scale
+fit the supplied earnings evidence in eps_factors.rationale. Where available,
+use compatible reported profit/component sizes or same-scope ratios to judge
+whether the conditional change is small or material. Do not extrapolate a
+quarter to annual EPS or present an incomplete bridge as normalized earnings.
+Explain factor and multiple magnitudes in boundary_rationales with eligible
+driver_refs and counterevidence_refs. Separate temporary margin/unusual-income
+effects on earnings from durability/capital costs affecting PER.""", 1)
+
+
 def _slots(*, minimum=0, maximum=6, claim_count=8):
     return dict(type='array', items=dict(type='integer', enum=list(range(claim_count))),
                 minItems=minimum, maxItems=maximum, uniqueItems=True)
@@ -439,6 +478,8 @@ def retained_core_prompt_revision(prompt):
     header, delimiter, _ = prompt.rpartition('\nFROZEN_CONTEXT:\n')
     if not delimiter:
         raise ValueError('unknown_retained_core_prompt_revision')
+    if header.startswith(CORE_S11_PREFIX + '\n'):
+        return CORE_FRESH_PROMPT_REVISION
     if header.startswith(CORE_S1_PREFIX + '\n'):
         return 's1'
     if header.startswith(domain.c.schemas.CORE_PROMPT + '\n'):
@@ -481,15 +522,25 @@ def _historical_core_prompt(contexts, regular, method_prompts, valuation_inputs,
     return prompt
 
 
-def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs):
-    """Assemble one role-scoped block per applicable feature; never alter inputs."""
+def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs,
+                       *, revision=CORE_FRESH_PROMPT_REVISION):
+    """Assemble one role-scoped block per applicable feature; never alter inputs.
+
+    S1 is exact retained guidance; revision 1.1 is the fresh calibration policy.
+    """
     from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
     from app.services.reported_earnings_context import guidance_for as earnings_guidance
     from app.services.valuation_method_owner import MULTI_SOURCE_POLICY
     from app.services.business_valuation_basis import CAPITAL_COST_GUIDANCE
     from app.services.integrated_investment_decision import FOLLOWING_EPS_GUIDANCE
 
-    blocks = [CORE_S1_POLICY]
+    if revision == 's1':
+        policy, valuation, multi = CORE_S1_POLICY, CORE_S1_VALUATION, CORE_S1_MULTI
+    elif revision == CORE_FRESH_PROMPT_REVISION:
+        policy, valuation, multi = CORE_S11_POLICY, CORE_S11_VALUATION, CORE_S11_MULTI
+    else:
+        raise ValueError('unknown_retained_core_prompt_revision')
+    blocks = [policy]
     if regular:
         blocks.extend((CORE_S1_BUSINESS, domain.c.schemas.DOCUMENT_LABEL_RULE,
                        CORE_S1_CLASSIFICATION))
@@ -499,7 +550,7 @@ def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs):
                       'individual valuation families).\n' + domain.c.LIMIT_PROMPT)
     if method_schemas:
         if any(row.get('properties') for row in method_schemas.values()):
-            blocks.append(CORE_S1_VALUATION)
+            blocks.append(valuation)
         else:
             blocks.append('All requested valuation_method_reviews rows have no eligible keys. '
                           'Return the empty review objects specified by the schema; the backend '
@@ -507,7 +558,7 @@ def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs):
         eligible_valuation = [row['valuation_assumptions'] for ticker, row in regular.items()
                               if method_schemas.get(ticker, {}).get('properties')]
         if any(row.get('valuation_source_policy') == MULTI_SOURCE_POLICY for row in eligible_valuation):
-            blocks.append(CORE_S1_MULTI)
+            blocks.append(multi)
         if any(row.get('basis_review') for row in eligible_valuation):
             blocks.append(CORE_S1_BASIS)
         if any(row.get('following_eps') for row in eligible_valuation):
@@ -589,12 +640,13 @@ def build_request_parts(session, spec):
     require_business_input_isolation(contexts)
     require_direction_isolation(schema)
     # Only the verified resume owner sets a retained revision; absent means new request.
-    revision = getattr(session, 'retained_core_prompt_revision', 's1')
+    revision = getattr(session, 'retained_core_prompt_revision', CORE_FRESH_PROMPT_REVISION)
     valuation_inputs = getattr(session, 'integrated_valuation_inputs', {})
     if revision in ('pre-s0', 's0'):
         prompt = _historical_core_prompt(contexts, regular, method_prompts, valuation_inputs, revision)
-    elif revision == 's1':
-        prompt = _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs)
+    elif revision in ('s1', CORE_FRESH_PROMPT_REVISION):
+        prompt = _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs,
+                                    revision=revision)
     else:
         raise ValueError('unknown_retained_core_prompt_revision')
     return contexts, schema, prompt

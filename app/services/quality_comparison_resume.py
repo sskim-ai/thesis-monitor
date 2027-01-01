@@ -83,7 +83,7 @@ class ResumeOrigin:
 
 
 def _retained_prompt_proof_fields(rows, *, kis_night_policy):
-    from app.services.integrated_market_guidance import (FRESH_MARKET_PROMPT_REVISION,
+    from app.services.integrated_market_guidance import (COMPACT_MARKET_PROMPT_REVISIONS,
         retained_market_prompt_revision)
     fields={'retained_market_v1':False}
     core_prompt_revisions=set()
@@ -93,15 +93,15 @@ def _retained_prompt_proof_fields(rows, *, kis_night_policy):
             prose=payload['prompt'].rsplit('\nFROZEN_CONTEXT:\n',1)[0]
             revision=retained_market_prompt_revision(prose,payload['input'],
                 kis_night_policy=kis_night_policy)
-            require(revision in ('legacy-v1','legacy-v2',FRESH_MARKET_PROMPT_REVISION),
+            require(revision in ('legacy-v1','legacy-v2',*COMPACT_MARKET_PROMPT_REVISIONS),
                 'market_prompt_revision_unknown')
             fields['retained_market_v1']=revision=='legacy-v1'
-            if revision==FRESH_MARKET_PROMPT_REVISION:
+            if revision in COMPACT_MARKET_PROMPT_REVISIONS:
                 fields['retained_market_prompt_revision']=revision
         elif row['stage']=='BUSINESS_CORE':
             from app.services.integrated_business_core import retained_core_prompt_revision
             revision=retained_core_prompt_revision(row['request']['payload']['prompt'])
-            require(revision in ('pre-s0','s0','s1'), 'core_prompt_revision_unknown')
+            require(revision in ('pre-s0','s0','s1','s1.1'), 'core_prompt_revision_unknown')
             core_prompt_revisions.add(revision)
     require(len(core_prompt_revisions)<=1, 'mixed_core_prompt_revisions')
     # Preserve the exact proof layout/digest for preexisting MARKET/CORE revisions.
@@ -112,17 +112,17 @@ def _retained_prompt_proof_fields(rows, *, kis_night_policy):
 
 def apply_verified_prompt_revisions(session, proof):
     """Set selectors only on an existing verified resume path, never fresh calls."""
-    from app.services.integrated_market_guidance import FRESH_MARKET_PROMPT_REVISION
+    from app.services.integrated_market_guidance import COMPACT_MARKET_PROMPT_REVISIONS
     session.retained_market_v1=proof['retained_market_v1']
     require(type(session.retained_market_v1) is bool, 'market_prompt_revision_unknown')
     if 'retained_market_prompt_revision' in proof:
         revision=proof['retained_market_prompt_revision']
-        require(revision==FRESH_MARKET_PROMPT_REVISION and session.retained_market_v1 is False,
+        require(revision in COMPACT_MARKET_PROMPT_REVISIONS and session.retained_market_v1 is False,
             'market_prompt_revision_unknown')
         session.retained_market_prompt_revision=revision
     if any(model['stage']=='BUSINESS_CORE' for model in proof['models']):
         revision=proof.get('retained_core_prompt_revision','pre-s0')
-        require(revision in ('pre-s0','s0','s1'), 'core_prompt_revision_unknown')
+        require(revision in ('pre-s0','s0','s1','s1.1'), 'core_prompt_revision_unknown')
         session.retained_core_prompt_revision=revision
     else:
         require('retained_core_prompt_revision' not in proof, 'core_prompt_revision_without_core')
