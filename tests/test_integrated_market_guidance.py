@@ -4,7 +4,10 @@ from copy import deepcopy
 import pytest
 
 from app.services import canonical_monitoring_domain as domain
-from app.services.integrated_market_guidance import prompt_guidance
+from app.services.integrated_market_guidance import (
+    FRESH_MARKET_PROMPT_REVISION,
+    retained_market_prompt_revision,
+)
 from app.services.integrated_monitoring_session import IntegratedMonitoringSession
 from app.services.production_monitoring_session import ProductionMonitoringSession
 
@@ -49,7 +52,11 @@ def test_integrated_market_build_adds_guidance_without_changing_input_or_schema(
     assert stage == 'market'
     assert captured_context is ctx and ctx == frozen
     assert captured_schema == schema
-    assert prompt == domain.market_owner.prompt_for(ctx) + '\n' + prompt_guidance()
+    assert prompt.startswith('ROLE AND EVIDENCE')
+    assert 'no tools or external data' in prompt
+    assert retained_market_prompt_revision(
+        prompt, ctx, kis_night_policy=domain.market_owner.KIS_NIGHT_POLICY,
+    ) == FRESH_MARKET_PROMPT_REVISION
     assert integrated.captured['MARKET'][0]['subjects'] == []
 
     # The legacy build continues to use its original prompt and eligibility.
