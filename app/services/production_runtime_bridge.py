@@ -404,7 +404,8 @@ class ProductionRuntimeBridgeV1:
             if resume is not None:
                 if child.plan.topology != INTEGRATED:
                     raise ValueError('qc_resume_requires_integrated_session')
-                session.retained_market_v1 = resume['retained_market_v1']
+                from app.services.quality_comparison_resume import apply_verified_prompt_revisions
+                apply_verified_prompt_revisions(session,resume)
             return session, collection
         source = collection.packet['monitoring_input']
         native_args = {}

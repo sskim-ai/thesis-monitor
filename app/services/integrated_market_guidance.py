@@ -50,3 +50,80 @@ def prompt_guidance(*, retained_v1=False):
     if retained_v1:
         return MARKET_EVIDENCE_GUIDANCE
     return MARKET_EVIDENCE_GUIDANCE + '\n' + MACRO_TIMING_GUIDANCE
+
+
+# Compact prose is a separate, identifiable revision. Never edit this frozen
+# revision in place: retained QC rebuilds the exact original request payload.
+FRESH_MARKET_PROMPT_REVISION = 'market-compact-v1'
+
+COMPACT_MARKET_PROMPT = """
+ROLE AND EVIDENCE
+Provide independent, export-only MARKET analysis. The frozen packet is the sole source of factual observations; no tools or external data. Use general economic reasoning to explain plausible transmission, not to add external observations, forecasts, causal attributions or stock judgments. Respect dates, comparison, eligibility and scope. Absent, suppressed, lagging and unverified values are unknown, not zero, neutral or current direction; a coverage label never overrides a row denial.
+
+PRICE, PARTICIPATION AND REGIME
+Explain observed completed-session direction, divergence, leadership and counterweights using the full eligible index, sector, style and exact relative-pair evidence set; summarize material signals rather than listing every row. Separate absolute gains/losses from relative resilience and single-session rotation from durable leadership. Describe breadth within actual coverage: scoped KOSPI and KOSDAQ participation separately from their index direction, and US equal-weight, small-cap and sector prices as price proxies, never census or flows. Choose independently from schema-eligible regimes; BROAD_RISK_ON/OFF requires current index evidence and owner-eligible actual aggregate breadth, not necessarily an exchange-wide census. Where evidence is insufficient for regime, retain observed prices and explain material gaps; do not call uniform weakness mixed. Sparse macro alone does not establish leadership or broad direction. Set confidence from the evidence and its limitations.
+In flows_or_participation, describe admitted dated market-level aggregate investor flows alongside index/breadth. These context-only refs do not establish direction, concentration, cause, investor expectations, stock attribution or forced zero-sum balances.
+
+FINANCIAL CONDITIONS
+In rates_or_macro_context explain material supportive and adverse channels, conflicts and an observable condition that would change the interpretation. Distinguish observation dates and publication lags, levels and verified changes versus the actual previous same-series observation; compare curve, nominal/real yield, inflation compensation and spread levels on compatible observation dates. Missing comparisons are unknown. A later publication cannot explain an earlier session without separate evidence. Distinguish policy-rate settings, government maturity measures and corporate credit; DTWEXBGS is broad USD, not DXY. Explain plausible financing cost, discount-rate/duration, credit, risk appetite, FX exposure and energy channels without assuming automatic stock effects or counting one risk as independent confirmations. If macro is absent, say what is missing, without obstructing price analysis.
+
+OUTPUT AND SCOPES
+Write concise, complete qualitative Korean in the four narrative fields, well below their schema caps. No numeric literals, dates, tenors, maturity codes, instrument names containing digits or quantities spelled out as a workaround. The backend renders typed facts with exact values, dates and instruments; do not quote non-prose-eligible previous levels or calculate new changes. Cite source refs only in structured arrays. supporting_refs and contradicting_refs must be distinct, representative and in eligible directional facts. Use macro_context_refs and night_context_refs only for genuinely described evidence in their authorized scopes; where a nonempty set is required, describe and cite genuine eligible material, not filler. Do not duplicate typed rows or expand authority. Return only requested JSON.
+""".strip()
+
+COMPACT_NIGHT_EXCLUSION = """
+Korean night futures are excluded: omit them from every narrative field, with no inference from them. The backend adds its exclusion/unavailable notice; other eligible evidence stays usable.
+""".strip()
+
+COMPACT_NIGHT_COMMON = """
+Admitted completed_kr_night_context is dated Korean overnight fixed-contract evidence, not a current US futures quote. Use only supplied comparison when comparison_verified is true; otherwise the change is unknown. Partial/in-progress week or month references cannot establish a completed trend. Never use this context as breadth, regime, stock or directional citation evidence. For observations or period references described in rates_or_macro_context, list their fact_ref in night_context_refs.
+""".strip()
+
+COMPACT_NIGHT_KIS = """
+For KIS observations use the supplied reference_session and reference_date: DAY means the same contract's preceding day close, NIGHT its preceding completed overnight close. period_only gives partial weekly/monthly references without a confirmed daily close.
+""".strip()
+
+COMPACT_NIGHT_LEGACY = """
+For completed overnight observations compare only the supplied verified day-session reference.
+""".strip()
+
+
+def fresh_market_prompt(context, *, kis_night_policy):
+    night = context.get('completed_kr_night_context')
+    excluded = (context.get('korean_night_futures') or {}).get('economic_use') is False
+    if excluded:
+        return COMPACT_MARKET_PROMPT + '\n\n' + COMPACT_NIGHT_EXCLUSION
+    if not night:
+        return COMPACT_MARKET_PROMPT
+    comparison = (COMPACT_NIGHT_KIS if night.get('kis_night_policy') == kis_night_policy
+                  else COMPACT_NIGHT_LEGACY)
+    return COMPACT_MARKET_PROMPT + '\n\n' + COMPACT_NIGHT_COMMON + '\n' + comparison
+
+
+def compose_market_prompt(legacy_prompt, context, *, kis_night_policy, retained_v1=None,
+                          retained_revision=None):
+    """Fresh MARKET uses compact guidance; recognized retained branches are exact."""
+    if retained_revision is not None:
+        if retained_revision != FRESH_MARKET_PROMPT_REVISION or retained_v1 is not False:
+            raise ValueError('qc_resume_market_prompt_revision_unknown')
+        return fresh_market_prompt(context, kis_night_policy=kis_night_policy)
+    if retained_v1 is None:
+        return fresh_market_prompt(context, kis_night_policy=kis_night_policy)
+    if type(retained_v1) is not bool:
+        raise ValueError('qc_resume_market_prompt_revision_unknown')
+    return legacy_prompt + '\n' + prompt_guidance(retained_v1=retained_v1)
+
+
+def retained_market_prompt_revision(prose, context, *, kis_night_policy):
+    """Recognize exact compact preamble or either preexisting legacy suffix.
+
+    Historical suffix checks only select the legacy reconstruction. The downstream
+    retained replay still rejects any difference in the entire request payload.
+    """
+    if prose == fresh_market_prompt(context, kis_night_policy=kis_night_policy):
+        return FRESH_MARKET_PROMPT_REVISION
+    if prose.endswith(MARKET_EVIDENCE_GUIDANCE):
+        return 'legacy-v1'
+    if prose.endswith(MARKET_EVIDENCE_GUIDANCE + '\n' + MACRO_TIMING_GUIDANCE):
+        return 'legacy-v2'
+    return None

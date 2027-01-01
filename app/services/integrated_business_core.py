@@ -64,6 +64,224 @@ Do not use trading prices, charts, entry/exit actions or an investor's position 
 form the business classification. No financial data collection or tools are allowed.'''
 
 
+# Fresh INTEGRATED guidance. Older shared/legacy prompts are not edited.
+CORE_S1_PREFIX = 'BUSINESS_CORE — source-bound investment research before market price.'
+CORE_S1_POLICY = CORE_S1_PREFIX + '''
+Use the frozen packet as the sole source of issuer, market, security and personal
+facts. No external factual additions, tools, earlier outputs or facts from other
+subjects. General accounting, economics and corporate-finance methods may guide
+interpretation of supplied evidence; they cannot supply absent issuer facts,
+observed benchmarks, prices, instruments, distributions or forecasts.
+Separate observed facts and owner arithmetic from attributed estimates,
+qualitative inference and conditional analyst assumptions. Unknown is not zero,
+deterioration, safety or neutrality. Preserve subject, source permissions, document
+scope, compatible periods, share basis and currency. Return the requested JSON
+only, with complete concise Korean prose and exact eligible refs. Keep exact
+amounts, assumption values, internal labels and opaque reference IDs out of
+qualitative reasons; use existing typed fields and registered numeric
+rendering for exact numbers. Preserve each existing field-specific prose rule.
+CORE is price-blind business evidence, classification and assumption review,
+not an overall, new-buyer or holder vote or an entry/exit or price decision.
+All following business/valuation instructions apply only to EVIDENCE_BASED
+subjects and existing fields in their schema. Never fill a missing subject field.'''
+
+CORE_S1_BUSINESS = '''BUSINESS EVIDENCE
+Select meaningful observed propositions and distinguish confidence, reevaluation
+conditions and facts. No positive/negative claim quotas or manufactured sell
+drivers. Each directional claim chooses one exact observation_id and matching
+source ref/effect. The backend owns canonical observation text; model text is a
+short interpretation. Absolute current amounts are context only, not direction by
+sign. Financial direction requires the supplied eligible compatible comparison.
+Only a provided comparable dated observation may support
+DIRECTIONAL_NEGATIVE_DETERIORATION; only source-owned realized impairment may
+support THESIS_IMPAIRMENT. Single-period recurrence not proven, insufficient
+trend evidence and valuation-basis uncertainty are CONFIDENCE_ONLY. Configured
+future weakening/invalidation is REEVALUATION_CONDITION, not a realized event.
+DATA_QUALITY_ONLY may reduce confidence, not independently create bearish claims.
+Positive facts use CONTEXT_ONLY materiality. Preserve actual adverse evidence;
+for EVERY selected adverse observation assess CURRENT_MATERIAL (claim
+ACTIVE_MATERIAL_RISK), ORDINARY_BURDEN or UNRESOLVED (claim CONTEXT_ONLY).
+Cite its parent and important supporting/opposing refs. Assess its size,
+duration and remaining cash/financing burden; an observed operating loss or
+material deterioration may be active risk when materially holding-relevant,
+not because any small fluctuation or single-period stress proves persistence.
+A management claim or forecast alone cannot establish recovery.
+
+Explain the current profit engine, competitive position, evidenced growth
+drivers and a concrete reassessment condition. Trace price, volume, mix, costs,
+scale, margins, capital intensity, financing, capital allocation and per-share
+economics where evidenced. Integrate operating driver and decisive counterpoint;
+related revenue, profit and margin observations are not independent votes.
+No mechanical polarity from capex, debt, cash, inventory, FCF or buybacks; no
+inferred missing figures, cause, persistence, ROIC, full FCF or per-share results.
+Actual filing facts differ from plans, guidance, estimates, headlines and
+inference. RSS headlines are triage only, not contracts or actual economic
+effects. Retain ordinary burdens without double counting or overriding frozen
+risk. Unknown or generic future uncertainty is not itself a bearish claim.
+Where business_assessment is requested, provide one supported assessment per
+facet, preserving important distinct subtopic scopes and counterevidence in the
+same reason and exact original refs within existing reason/ref and field-specific
+prose rules.
+
+Use only sector-relevant mechanisms actually evidenced: durable franchises'
+cash generation and capital efficiency, cyclicals' earnings normalization and
+actual demand/supply, growth businesses' monetization, funding, investment returns
+and dilution, and financials' own capital and profitability basis. For insurance,
+distinguish insurance service results, investment results, capital/solvency and
+reserve or claims development where supplied; industrial operating cash less
+equipment purchases is not insurer earnings or distributable cash. For project/
+contract businesses, distinguish orders, backlog, delivery, recognized revenue,
+customer advances, contract assets and cash received; no inferred backlog or
+conversion by subtracting orders and deliveries. For capital-intensive businesses,
+reconcile operating cash, investment and financing burdens over supplied periods;
+cash flow less selected capex is not automatically FCF. For cyclical/product
+businesses, distinguish price, volume and mix from persistent earning power.
+A sector label never supplies missing facts; a strong period alone establishes
+neither normalized earnings, recurrence nor valuation. Keep separate/consolidated
+scopes and quarterly/cumulative durations separate; no cumulative cash flow to
+quarterly income as a direct ratio. Filing_context_only supports qualitative
+interpretation; these refs do not independently grant recurring-profit,
+directional, tier, denominator or trade authority.'''
+
+CORE_S1_CLASSIFICATION = '''CLASSIFICATION
+Assess the business's current economic characteristics, not its ticker or
+a permanent sector template: mature cash generators can have capital-intensive
+projects, and cyclicals may have structural product advantages. Use permitted
+non-price evidence of durability, actual execution, capital intensity, funding
+and per-share value. Missing facts limit confidence; they are not adverse.
+First assess cores, then classify that same business in classifications. Each
+*_claim_slots array contains zero-based indices into this ticker's cores.claims
+array. Only cite actual returned claims whose original parents have the matching
+classification_source_permissions (archetype versus tier). No cross-ticker
+claims, missing facts or confidence warnings as tier support. The backend binds
+the actual atomic IDs; do not invent claim IDs or output legacy claim-ref fields.
+If no qualified tier evidence, return UNRESOLVED with no tier slots; this does
+not prevent evidenced business classification. Cite original filing context or
+original sources used by this response's business_assessment facets for
+archetype_context_refs; these refs do not grant tier or directional authority.
+Keep independent of pricing, technical timing and individual holdings.
+Write archetype_rationale in complete Korean sentences, aiming for 350–500
+characters within the existing 600 limit: classification driver, material
+counterargument and concrete reassessment condition, rather than repeating all
+facets. Finish the conclusion before adding detail; never truncate a sentence.
+The shorter tier rationale explains only eligible tier.'''
+
+CORE_S1_VALUATION = '''VALUATION ASSUMPTION REVIEW
+For each subject review every family actually opened in its
+valuation_method_reviews schema. PROPOSAL_REVIEW_REQUIRED means the original
+denominator is available for review, not an established value range. Source-
+unavailable families are handled by code and have no model review branch;
+if the subject's review object has no eligible keys, leave it empty.
+Keep the supplied denominator, subject, fiscal/publication dates, period, share
+basis, scope, currency and units. FY1 is a dated estimate, reported EPS and BPS
+are distinct; unknown-period provider input is sensitivity-only. Do not derive
+EPS from a multiple, turn book into tangible book or treat ordinary-share
+figures as traded-share denominators without owner eligibility.
+Use exact source-business aliases for valuation driver/counterevidence, original
+IDs for business facets. Follow reference_guide where present. Business context
+anchors interpretation and scenario reasoning; it does not establish a new fact,
+direction, denominator, observed comparable or valuation authority.
+
+Start with representative earning power or recoverability of attributable book,
+cash conversion, reinvestment and funding. Identify the material adverse driver
+and favorable counterpoint. Test whether the owned denominator is a meaningful
+conditional starting point, what might bound plausible downside and what would
+invalidate the scenario. A forecast's future realization, exact normalized EPS,
+independent peers, an unrelated missing field, payout formula, historical price
+multiples or intentionally absent quote are not universal prerequisites.
+When the supplied evidence supports an economic mechanism, explain the
+low/base/high assumptions as conditional analyst judgments, not observations.
+The cited source must support the mechanism; it need not independently report
+or prove the hypothetical parameter's exact value. Explain why the relative
+magnitudes follow from compatible economics and which risk enters an earnings
+level versus durability/required compensation. A directional explanation with
+an arbitrary discount is insufficient. Do not count the same risk twice.
+Put exact assumptions only in the existing typed fields, not prose. Give each
+boundary's economic rationale, original driver_refs and counterevidence_refs
+and invalidation as permitted by the schema; each boundary rationale and
+invalidator stays within 160 characters where those fields exist. A missing
+nested subject inherits the catalog subject. No numeric value or candidate
+price in qualitative prose.
+
+For BOOK, assess returns, recovery, reinvestment, asset quality and funding on
+attributable capital. Asset downside stress is not automatically ongoing business
+value. Par book is not a neutral default; explain the economics of its discount
+or premium. Compare supported earnings/book mechanisms when both are available.
+Do not substitute book merely because a forecast is uncertain or force earnings
+where the original is unrepresentative. For ECONOMIC_MECHANISM, use only the
+schema-authorized FY1 or BOOK formula, not REPORTED_EPS. Explain conditional
+payout or sustainable ROE, growth, required return and their support, opposing
+evidence and invalidators; keep the schema/owner units and validity constraints,
+including positive required return, required-return minus growth spread and
+formula numerator; growth may be negative within existing bounds. Actual
+distribution, borrowing and market rates need supplied facts; conditional parameters are not observed rates. A forecast
+or mechanism is not a promise. COMPARABLE_MULTIPLES requires supplied comparable
+evidence of the exact matching role/range. Never invent peers, benchmark
+multiples, default sector factors, normal earnings or rates from memory.
+Use basis_refs only for owned COMPARABLE_MULTIPLES; otherwise empty.
+ARBITRARY_SENSITIVITY represents unexplained inputs only, never a supported
+range; do not use arbitrary sensitivity just to create a candidate.
+
+After considering the allowed alternatives, if no defensible conditional range
+can be bounded, use the existing not_proposed branch: NOT_SUITABLE if supplied
+evidence establishes unsuitability, or INSUFFICIENT_EVIDENCE for a material
+unresolved gap. Name the decisive unresolved assumption, relevant supplied
+support/opposition and evidence that could resolve it, not a generic checklist.
+A denominator that exists is not missing. No proposal quota or penalty for a
+justified decline. Failure of one method does not disqualify another. The backend
+computes conditional values; INVESTMENT_DECISION evaluates those results.'''
+
+CORE_S1_MULTI = '''MULTI_SOURCE (only subject with this valuation_source_policy)
+Use listed provider-reported denominators as labelled inputs; missing official
+reconstruction is not a universal veto. Use denominator_review where present
+to compare eligible sources and justify the chosen basis. Filing limits apply to
+that filing method. Provider TTM and verified filing EPS differ; preserve source
+disagreement. An owned weighted trailing EPS derivation is not four directly
+reported quarterly EPS values. No direct FY1 does not preclude reported EPS.
+Never infer a fourth-quarter EPS by subtraction, annualize quarterly EPS, turn
+a later year into FY1 or use incompatible depositary-share basis.
+BUSINESS_JUDGMENT is permitted only where schema-authorized. First test fixed
+original EPS with an economically grounded low/base/high multiple. Where
+uncertainty primarily affects earnings and the schema offers eps_factors for
+BUSINESS_JUDGMENT on FY1 or reported annual/TTM EPS, a positive factor at each
+boundary expresses conditional earnings relative to the SAME original EPS
+(1 means unchanged). Do not change supplied EPS; the backend computes original
+EPS times factor times PER. Explain the mechanism in eps_factors.rationale,
+and the factor and multiple magnitude in boundary_rationales with eligible
+driver_refs and counterevidence_refs. Separate temporary margin/unusual-income
+effects on earnings from durability/capital costs affecting PER. If a factor
+cannot be defended, consider fixed-EPS multiples or another eligible method;
+decline if still unsupported. Growth assumptions must account for reinvestment.
+Absent numerical normalization from Source or payout formula does not itself
+prevent BUSINESS_JUDGMENT. No industry-wide multiplier, default factor, method
+hierarchy or backsolving a desired price.'''
+
+CORE_S1_BASIS = '''BASIS_REVIEW (only subject with valuation_assumptions.basis_review)
+Use its same-scope reported ratios and owned denominator to test the economic
+starting point and material downside. Ratios are context-only arithmetic, not
+forecast, normalized profit, sustainable ROE or new evidence IDs. Explain which
+observed ratio helps bound earnings versus separate persistence, funding or
+return compensation. Cite original source-business refs; a missing ratio is
+not itself a prerequisite or a reason to decline.'''
+
+CORE_S1_REPORTED_TTM = '''REPORTED TTM REVIEW (only subject with an eligible reported TTM EPS denominator)
+Separate temporary margin benefit and working-capital timing from recurring
+cash conversion. Explain which mechanism affects the range or prevents even a
+conditional downside and which concrete operating evidence could resolve a
+decline. Do not extrapolate one quarter or require a forecast.'''
+
+CORE_S1_REPORTED_BRIDGE = '''REPORTED ECONOMIC REVIEW (only subject with reported_review_index)
+For material improvement/deterioration use a supplied matched period/value/unit
+pair where relevant, attribute a stated cause to its filing, and explain the
+strongest contrary fact and durability check. Use pertinent evidence, not an
+inventory of figures; no support means unresolved. Context-only refs have no
+independent directional, valuation-denominator or comparable authority; the
+exact source-business alias may anchor conditional assumption reasoning only.
+For mergers separate completion, actual consolidation, pro forma, explicitly
+reported organic basis, realized vs expected synergies, and incurred vs estimated
+integration costs; do not quantify an unproven effect.'''
+
+
 def _slots(*, minimum=0, maximum=6, claim_count=8):
     return dict(type='array', items=dict(type='integer', enum=list(range(claim_count))),
                 minItems=minimum, maxItems=maximum, uniqueItems=True)
@@ -203,6 +421,127 @@ def _reference_valuation_copies(context):
         'Use the matching source-business ref_id for valuation evidence, and original IDs for business facets.')
 
 
+def _classification_guidance_once(core_prompt, classification_guidance, shared_guidance):
+    """Keep the exact shared business-quality block once in fresh CORE guidance."""
+    suffix = '\n' + shared_guidance
+    if shared_guidance and core_prompt.endswith(suffix) and classification_guidance.endswith(suffix):
+        return classification_guidance[:-len(suffix)]
+    return classification_guidance
+
+
+def retained_core_prompt_revision(prompt):
+    """Recognize known prompt revisions from a verified retained request.
+
+    This identifies a possible rebuild path only. The resume owner still verifies
+    parent provenance and requires exact full payload equality before replay.
+    """
+    from app.services.business_quality_guidance import BUSINESS_QUALITY_GUIDANCE
+    header, delimiter, _ = prompt.rpartition('\nFROZEN_CONTEXT:\n')
+    if not delimiter:
+        raise ValueError('unknown_retained_core_prompt_revision')
+    if header.startswith(CORE_S1_PREFIX + '\n'):
+        return 's1'
+    if header.startswith(domain.c.schemas.CORE_PROMPT + '\n'):
+        count = header.count(BUSINESS_QUALITY_GUIDANCE)
+        if count in (1, 2):
+            return 's0' if count == 1 else 'pre-s0'
+    raise ValueError('unknown_retained_core_prompt_revision')
+
+
+def _historical_core_prompt(contexts, regular, method_prompts, valuation_inputs, revision):
+    """Exact pre-S0/S0 text for verified retained-prefix revalidation only."""
+    from app.services.business_quality_guidance import BUSINESS_QUALITY_GUIDANCE
+    core_prompt = domain.c.schemas.CORE_PROMPT
+    classification_guidance = domain.c.schemas.A_BUSINESS_GUIDANCE
+    if revision == 's0':
+        classification_guidance = _classification_guidance_once(
+            core_prompt, classification_guidance, BUSINESS_QUALITY_GUIDANCE)
+    prompt = '\n'.join((core_prompt, classification_guidance,
+                        domain.c.LIMIT_PROMPT, PROMPT, *method_prompts))
+    if any(row.get('valuation_assumptions', {}).get('capital_cost_context') for row in regular.values()):
+        from app.services.business_valuation_basis import CAPITAL_COST_GUIDANCE
+        prompt += '\n' + CAPITAL_COST_GUIDANCE
+    from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
+    if any(valuation_inputs.get(t, {}).get('reported_yield_review')
+           for t in regular):
+        prompt += '\n' + (
+            'For reported TTM EPS, distinguish temporary margin benefits and working-capital timing '
+            'from recurring cash conversion. Explain which mechanism changes the range or prevents '
+            'even a downside assumption. Identify a concrete operating observation that would resolve '
+            'a decline. Do not extrapolate one quarter or require a forecast for this method.')
+    if regular:
+        prompt += '\n' + operating_bridge_guidance(regular)
+    if guidance := filing_coverage_guidance(contexts):
+        prompt += '\n' + guidance
+    from app.services.reported_earnings_context import guidance_for as earnings_guidance
+    if guidance := earnings_guidance(contexts):
+        prompt += '\n' + guidance
+    if any(row.get('economic_context', {}).get('reported_review_index') for row in regular.values()):
+        prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
+    return prompt
+
+
+def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs):
+    """Assemble one role-scoped block per applicable feature; never alter inputs."""
+    from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
+    from app.services.reported_earnings_context import guidance_for as earnings_guidance
+    from app.services.valuation_method_owner import MULTI_SOURCE_POLICY
+    from app.services.business_valuation_basis import CAPITAL_COST_GUIDANCE
+    from app.services.integrated_investment_decision import FOLLOWING_EPS_GUIDANCE
+
+    blocks = [CORE_S1_POLICY]
+    if regular:
+        blocks.extend((CORE_S1_BUSINESS, domain.c.schemas.DOCUMENT_LABEL_RULE,
+                       CORE_S1_CLASSIFICATION))
+    if len(regular) != len(contexts):
+        blocks.append('LIMITATIONS (only subjects with decision_mode UNKNOWN_LIMIT; '
+                      'these rules do not apply to EVIDENCE_BASED subjects or unavailable '
+                      'individual valuation families).\n' + domain.c.LIMIT_PROMPT)
+    if method_schemas:
+        if any(row.get('properties') for row in method_schemas.values()):
+            blocks.append(CORE_S1_VALUATION)
+        else:
+            blocks.append('All requested valuation_method_reviews rows have no eligible keys. '
+                          'Return the empty review objects specified by the schema; the backend '
+                          'reports unavailable families. Do not invent a review or denominator.')
+        eligible_valuation = [row['valuation_assumptions'] for ticker, row in regular.items()
+                              if method_schemas.get(ticker, {}).get('properties')]
+        if any(row.get('valuation_source_policy') == MULTI_SOURCE_POLICY for row in eligible_valuation):
+            blocks.append(CORE_S1_MULTI)
+        if any(row.get('basis_review') for row in eligible_valuation):
+            blocks.append(CORE_S1_BASIS)
+        if any(row.get('following_eps') for row in eligible_valuation):
+            blocks.append('FOLLOWING_EPS (only subject with valuation_assumptions.following_eps).\n'
+                          + FOLLOWING_EPS_GUIDANCE)
+        if any(row.get('capital_cost_context') for row in eligible_valuation):
+            blocks.append('CAPITAL_COST (only subject with valuation_assumptions.capital_cost_context).\n'
+                          + CAPITAL_COST_GUIDANCE)
+        if any(valuation_inputs.get(t, {}).get('reported_yield_review')
+               and method_schemas.get(t, {}).get('properties') for t in regular):
+            blocks.append(CORE_S1_REPORTED_TTM)
+    if regular:
+        blocks.append('OPERATING BRIDGE (applicable admitted evidence only).\n'
+                      + operating_bridge_guidance(regular))
+    # The shared helper recurses for marker checks, but its bank_net_revenue
+    # branch reads only a top-level economic_context. Pass the first actual
+    # admitted bank comparative additionally to that read-only prompt helper;
+    # leave the serialized ticker-keyed context and all shared helpers intact.
+    bank_economic = next((row['economic_context'] for row in regular.values()
+        if any(r.get('kind') == 'REPORTED_COMPARISON'
+               and r.get('observation', {}).get('metric') == 'bank_net_revenue'
+               for r in row.get('economic_context', {}).get('observations', ()))), None)
+    filing_context = dict(regular, economic_context=bank_economic) if bank_economic else regular
+    if guidance := filing_coverage_guidance(filing_context):
+        blocks.append('FILING COVERAGE (only subjects with the matching admitted observations).\n'
+                      + guidance)
+    if guidance := earnings_guidance(regular):
+        blocks.append('REPORTED EARNINGS (only subjects with the matching admitted index/observations).\n'
+                      + guidance)
+    if any(row.get('economic_context', {}).get('reported_review_index') for row in regular.values()):
+        blocks.append(CORE_S1_REPORTED_BRIDGE)
+    return '\n'.join(blocks)
+
+
 def build_request_parts(session, spec):
     """Build the shared batch context/schema; the session owns capture/dispatch."""
     contexts, regular, classifications, method_schemas, method_prompts = {}, {}, {}, {}, []
@@ -249,28 +588,15 @@ def build_request_parts(session, spec):
     schema = domain.add_limits(schema, session.prepared, spec['subjects'])
     require_business_input_isolation(contexts)
     require_direction_isolation(schema)
-    prompt = '\n'.join((domain.c.schemas.CORE_PROMPT, domain.c.schemas.A_BUSINESS_GUIDANCE,
-                        domain.c.LIMIT_PROMPT, PROMPT, *method_prompts))
-    if any(row.get('valuation_assumptions', {}).get('capital_cost_context') for row in regular.values()):
-        from app.services.business_valuation_basis import CAPITAL_COST_GUIDANCE
-        prompt += '\n' + CAPITAL_COST_GUIDANCE
-    from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
-    if any(getattr(session, 'integrated_valuation_inputs', {}).get(t, {}).get('reported_yield_review')
-           for t in regular):
-        prompt += '\n' + (
-            'For reported TTM EPS, distinguish temporary margin benefits and working-capital timing '
-            'from recurring cash conversion. Explain which mechanism changes the range or prevents '
-            'even a downside assumption. Identify a concrete operating observation that would resolve '
-            'a decline. Do not extrapolate one quarter or require a forecast for this method.')
-    if regular:
-        prompt += '\n' + operating_bridge_guidance(regular)
-    if guidance := filing_coverage_guidance(contexts):
-        prompt += '\n' + guidance
-    from app.services.reported_earnings_context import guidance_for as earnings_guidance
-    if guidance := earnings_guidance(contexts):
-        prompt += '\n' + guidance
-    if any(row.get('economic_context', {}).get('reported_review_index') for row in regular.values()):
-        prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
+    # Only the verified resume owner sets a retained revision; absent means new request.
+    revision = getattr(session, 'retained_core_prompt_revision', 's1')
+    valuation_inputs = getattr(session, 'integrated_valuation_inputs', {})
+    if revision in ('pre-s0', 's0'):
+        prompt = _historical_core_prompt(contexts, regular, method_prompts, valuation_inputs, revision)
+    elif revision == 's1':
+        prompt = _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs)
+    else:
+        raise ValueError('unknown_retained_core_prompt_revision')
     return contexts, schema, prompt
 
 

@@ -17,7 +17,7 @@ from app.services import new_buyer_request_owner as b2
 from app.services import new_buyer_compact_output as compact
 from app.services import valuation_method_owner as methods
 from app.services.integrated_valuation_policy import CURRENT_ONLY, current_only_projection
-from app.services.integrated_decision_guidance import PREFERENCE_REVIEW, prompt_guidance, with_reason_descriptions
+from app.services.integrated_decision_guidance import prompt_guidance, with_reason_descriptions
 from app.services.integrated_tactical_comparison import project_unselected_comparison
 from app.services.unified_snapshot_contract import digest, encoded
 from app.services.valuation_method_scenarios import BOOK, FY1, Evidence, Subject
@@ -80,34 +80,6 @@ Do not fill missing support with an arbitrary
 sensitivity merely to create a candidate. Existing permission for a labelled
 sensitivity does not make it a supported value range. Preserve the denominator,
 period, units, reference ownership and all existing method-selection boundaries.'''
-PROMPT = '''Make one coherent investment assessment from the supplied original
-business evidence, accepted price-blind classification and code-calculated
-valuation and technical scenarios. Return the company/holder decision and the
-new_buyer_shadow review together; no subsequent model will reconcile them.
-The decision.new_buyer_axis is the retained narrow legacy range-policy view.
-The new_buyer_shadow field is the final economic new-buyer assessment under its
-explicit source-qualified policy. A legacy WAIT caused only by absent historical
-ranges must not veto a supported final economic assessment. Explain any real
-economic disagreement; do not manufacture historical ranges.
-Choose tactical_choice by economic purpose, actual anchors, horizon and obstacle
-role, not maximum RR. All tactical options were calculated before this call.
-Use only the option with that ID for final timing. Keep a first obstacle distinct
-from an extended target and retain gap/confirmation risk; no implied stop order.
-Review the supplied independently calculated method catalog. The assumptions
-were produced in BUSINESS_CORE without a quote. You now see their numerical
-results and current-price comparability, and may adopt or reject them.
-Compare hold, proactive partial reduction and defensive reduction when relevant;
-business deterioration is not the only reason for a general exposure review.
-Unknown personal purpose, horizon and holdings remain unknown. Stock V1 may supply dated observations only. Ignore outside grades, priorities,
-screening decisions and hypothetical trades. Form your own view from TM evidence.
-Never fabricate quantities or rewrite Stock originals.
-Carry material counterevidence and ordinary investment burdens forward, without
-counting the same risk twice. Missing support for a current price differs from
-proved overvaluation. State what earnings, cash or price condition would change
-WAIT. Use current PER/PBR and explicitly labelled forward estimates; historical
-PER/PBR distributions are not requested in this topology.
-Schema-template placeholders are not previous accepted investment judgments.
-Return only the requested JSON with complete Korean sentences.'''
 
 
 def _sealed(value):
@@ -492,36 +464,6 @@ def _require_buyer_scope(session, ticker, decision, context, request):
     return semantic
 
 
-def _integrated_prompt(buyer_prompt):
-    """Reuse axis rules with truthful scope for one simultaneous response."""
-    from app.services.entry_structure_comparison import GUIDANCE as frozen_entry_guidance
-
-    # This combined call chooses its own tactical option.  The legacy B2 text
-    # describes a previously accepted Pass B and remains unchanged in B2 itself.
-    buyer_prompt = buyer_prompt.replace(frozen_entry_guidance, '')
-    buyer_prompt = buyer_prompt.replace(
-        'Judge only the NewBuyer fundamental/valuation attractiveness in this frozen shadow request.',
-        'For new_buyer_shadow, judge the NewBuyer fundamental/valuation attractiveness.')
-    buyer_prompt = buyer_prompt.replace(
-        'Legacy confidence/quality prose is intentionally absent. Do not recreate it or\n'
-        'launder generic uncertainty into valuation evidence.',
-        'Company-only confidence/quality context is visible in company_decision_context for its\n'
-        'explicit company/Holder role. It supplies no NewBuyer global veto and must not be\n'
-        'laundered into valuation evidence. Only the supplied typed NewBuyer blocker roles apply.')
-    buyer_prompt = buyer_prompt.replace(
-        'Core, Pass A, Overall, directional score and Holder are frozen.',
-        'BUSINESS_CORE evidence and classification are fixed. Overall, directional score and\n'
-        'Holder are the company fields you submit consistently in this same response.')
-    return (PROMPT + '\nCOMPANY DECISION FIELDS — apply these rules to decision:\n'
-        + domain.c.schemas.B_PROMPT + '\nNEW BUYER FIELDS — apply these rules only to new_buyer_shadow:\n'
-        + buyer_prompt + '\nIn this reused axis guidance, frozen Overall/Holder means the decision '
-        'you submit in this SAME response, not an earlier model judgment. Choose a tactical option, '
-        'then evaluate the matching timing and scenario without changing its numbers. A '
-        'same_integrated_input_path object refers to the EXACT value already present at that JSON Pointer '
-        'in this input; read the referenced evidence and do not treat it as missing. Grouped source permissions '
-        'apply to each original ref; same_native_field points to the unchanged provider indicator value.')
-
-
 def _neutral_holder_wire(request):
     """Project holder arithmetic with no tactical alternative chosen yet."""
     private = deepcopy(b2.semantic_input(request).get('personal_holder_context'))
@@ -675,40 +617,15 @@ def build(session, ticker):
     wire, projection = project_provider_wire_schema(schema)
     # Full canonical schemas remain backend audit; the provider sees the single
     # closed combined response schema. Constants are filled only after selection.
-    prompt = _integrated_prompt(first['provider_request']['prompt']) + prompt_guidance()
-    method_inputs = b2.semantic_input(first).get('valuation_method_owner', {}).get('inputs', {})
-    if methods.multi_source(method_inputs):
-        prompt += '\n' + methods.MULTI_SOURCE_PROMPT
+    semantic = b2.semantic_input(first)
+    method_inputs = semantic.get('valuation_method_owner', {}).get('inputs', {})
     if method_inputs.get('eps_factor_version') == methods.EPS_FACTOR_VERSION:
         if links := _valuation_observation_refs(model_input):
             model_input['valuation_observation_refs'] = links
-        prompt += '\n' + PREFERENCE_REVIEW
-        if model_input.get('valuation_method_catalog', {}).get(
-                'economic_review_diagnostics', {}).get('denominator_review'):
-            prompt += ('\nUse denominator_review to distinguish filing coverage, alternative reported '
-                       'inputs, missing direct forecasts and completed-bar rejection. Explain the '
-                       'binding limitation for the method in question. Do not invert a forward multiple, '
-                       'substitute a different close or manufacture an ADS conversion.')
-        prompt += ('\nWhere present, eps_factors and conditional_eps are scenario assumptions and their '
-                   'derived values. Check earnings persistence separately from the multiple. Reject a '
-                   'double discount of the same risk. Fixed-multiple change is relative to the original EPS. '
-                   'Never use a scenario EPS as a reported EPS, estimate, current multiple or technical input.')
-    if any('reported_yield_pct' in diag for diag in model_input.get('valuation_method_catalog', {}).get(
-            'economic_review_diagnostics', {}).get('quote_diagnostics', ())):
-        prompt += ('\nUse reported_yield_pct only as trailing EPS divided by a qualified economic quote. '
-                   'Explain what may impair its persistence and what evidence could change the assessment. '
-                   'It is neither a forecast nor a distribution. Do not quote new numbers, infer FY1 EPS, '
-                   'or use it to invent a fair multiple, entry, or change in action.')
-    if model_input.get('valuation_method_catalog', {}).get('economic_review_diagnostics', {}).get('following_eps'):
-        prompt += '\n' + FOLLOWING_EPS_GUIDANCE
-    if ctx.get('economic_context', {}).get('reported_review_index'):
-        prompt += '\n' + pre.REPORTED_ECONOMIC_REVIEW_PROMPT
-    if 'holder_quantitative_input_version' in model_input:
-        prompt += ('\nThe root personal_holder_context contains arithmetic with no technical option selected. '
-            'Each tactical_options item contains its own personal_holder_quantitative_context, calculated '
-            'from that exact option. Compare the alternatives and use the arithmetic of your selected '
-            'tactical_choice for personal_holder_review. Never mix one option\'s invalidation, target or '
-            'position-risk calculations with another option. No option is a previous accepted choice.')
+    # Fresh combined generation only. Do not regenerate or relax a retained
+    # request and do not borrow the standalone B/B2 prompt or CORE proposal text.
+    prompt = prompt_guidance(model_input, semantic, following_eps_guidance=FOLLOWING_EPS_GUIDANCE,
+        reported_review=bool(ctx.get('economic_context', {}).get('reported_review_index')))
     return dict(context=model_input, schema=schema, provider_schema=wire,
         provider_schema_projection=projection, prompt=prompt,
         backend=_sealed(dict(contract=CONTRACT, ticker=ticker, source_generation=session.source_gen,
