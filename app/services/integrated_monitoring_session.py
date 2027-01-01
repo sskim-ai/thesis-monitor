@@ -82,6 +82,8 @@ class IntegratedMonitoringSession(ProductionMonitoringSession):
             from app.services.model_input_projection import project_context
             projected, _ = project_context(stage, context)
             require_direction_isolation(projected)
+            from app.services.integrated_business_core import bind_magnitude_appendix
+            prompt = bind_magnitude_appendix(prompt, projected, schema)
         payload = dict(prompt=frozen_context_prompt(name, prompt, projected),
                        input=deepcopy(projected), response_schema=wire)
         for label, value in (('subject-context', context), ('internal-semantic-schema', schema),

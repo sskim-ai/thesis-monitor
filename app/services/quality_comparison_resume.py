@@ -101,7 +101,7 @@ def _retained_prompt_proof_fields(rows, *, kis_night_policy):
         elif row['stage']=='BUSINESS_CORE':
             from app.services.integrated_business_core import retained_core_prompt_revision
             revision=retained_core_prompt_revision(row['request']['payload']['prompt'])
-            require(revision in ('pre-s0','s0','s1','s1.1'), 'core_prompt_revision_unknown')
+            require(revision in ('pre-s0','s0','s1','s1.1','s1.2'), 'core_prompt_revision_unknown')
             core_prompt_revisions.add(revision)
     require(len(core_prompt_revisions)<=1, 'mixed_core_prompt_revisions')
     # Preserve the exact proof layout/digest for preexisting MARKET/CORE revisions.
@@ -122,7 +122,7 @@ def apply_verified_prompt_revisions(session, proof):
         session.retained_market_prompt_revision=revision
     if any(model['stage']=='BUSINESS_CORE' for model in proof['models']):
         revision=proof.get('retained_core_prompt_revision','pre-s0')
-        require(revision in ('pre-s0','s0','s1','s1.1'), 'core_prompt_revision_unknown')
+        require(revision in ('pre-s0','s0','s1','s1.1','s1.2'), 'core_prompt_revision_unknown')
         session.retained_core_prompt_revision=revision
     else:
         require('retained_core_prompt_revision' not in proof, 'core_prompt_revision_without_core')

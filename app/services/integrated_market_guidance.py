@@ -55,8 +55,11 @@ def prompt_guidance(*, retained_v1=False):
 # Compact prose is a separate, identifiable revision. Never edit this frozen
 # revision in place: retained QC rebuilds the exact original request payload.
 COMPACT_MARKET_PROMPT_REVISION_V1 = 'market-compact-v1'
-FRESH_MARKET_PROMPT_REVISION = 'market-compact-v2'
-COMPACT_MARKET_PROMPT_REVISIONS = (COMPACT_MARKET_PROMPT_REVISION_V1, FRESH_MARKET_PROMPT_REVISION)
+COMPACT_MARKET_PROMPT_REVISION_V2 = 'market-compact-v2'
+FRESH_MARKET_PROMPT_REVISION = 'market-compact-v3'
+COMPACT_MARKET_PROMPT_REVISIONS = (COMPACT_MARKET_PROMPT_REVISION_V1,
+                                   COMPACT_MARKET_PROMPT_REVISION_V2,
+                                   FRESH_MARKET_PROMPT_REVISION)
 
 COMPACT_MARKET_PROMPT_V1 = """
 ROLE AND EVIDENCE
@@ -97,8 +100,23 @@ _FINANCIAL_CONDITIONS_V2 = (
     'signals, not every available row; if macro is absent, say what is missing without obstructing price analysis.'
 )
 
-COMPACT_MARKET_PROMPT = COMPACT_MARKET_PROMPT_V1.replace(_STATUS_V1, _STATUS_V2).replace(
+COMPACT_MARKET_PROMPT_V2 = COMPACT_MARKET_PROMPT_V1.replace(_STATUS_V1, _STATUS_V2).replace(
     _FINANCIAL_CONDITIONS_V1, _FINANCIAL_CONDITIONS_V2)
+
+# V3 fixes a scope collision, not fact eligibility. A macro ref can be denied
+# for directional use in the parity matrix while admitted by the separate macro
+# owner as a dated observation. Retain the exact old prompt for sealed replay.
+_STATUS_V3 = (
+    'The facts, request_eligible_refs, suppressed_refs and parity_matrix.eligible govern '
+    'directional-evidence eligibility. A verified level in macro_context is known at its observation '
+    'date even if its ref is in suppressed_refs, not evidence of current-session direction. '
+    'Apply the same scope distinction to admitted aggregate-flow and night context; context does '
+    'not promote denied directional refs or authorize stock attribution. Absent, source-denied '
+    'or unverified values within the relevant scope are unknown, not zero or neutral. A coverage '
+    'label never overrides a row denial in that scope.'
+)
+
+COMPACT_MARKET_PROMPT = COMPACT_MARKET_PROMPT_V2.replace(_STATUS_V2, _STATUS_V3)
 
 COMPACT_NIGHT_EXCLUSION = """
 Korean night futures are excluded: omit them from every narrative field, with no inference from them. The backend adds its exclusion/unavailable notice; other eligible evidence stays usable.
@@ -120,6 +138,8 @@ For completed overnight observations compare only the supplied verified day-sess
 def _compact_market_prompt(context, *, kis_night_policy, revision):
     if revision == COMPACT_MARKET_PROMPT_REVISION_V1:
         prompt = COMPACT_MARKET_PROMPT_V1
+    elif revision == COMPACT_MARKET_PROMPT_REVISION_V2:
+        prompt = COMPACT_MARKET_PROMPT_V2
     elif revision == FRESH_MARKET_PROMPT_REVISION:
         prompt = COMPACT_MARKET_PROMPT
     else:

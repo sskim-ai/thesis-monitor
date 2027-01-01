@@ -285,7 +285,7 @@ integration costs; do not quantify an unproven effect.'''
 # Revision 1.1 calibrates valuation reasoning without changing any authority,
 # data, schema, owner, or output field. The complete S1 blocks above stay
 # byte-identical for retained requests. The fresh header has its own marker.
-CORE_FRESH_PROMPT_REVISION = 's1.1'
+CORE_FRESH_PROMPT_REVISION = 's1.2'
 CORE_S11_PREFIX = CORE_S1_PREFIX + ' (Assumption calibration revision 1.1.)'
 CORE_S11_POLICY = CORE_S1_POLICY.replace(CORE_S1_PREFIX, CORE_S11_PREFIX, 1)
 CORE_S11_VALUATION = CORE_S1_VALUATION.replace(
@@ -320,6 +320,11 @@ Explain factor and multiple magnitudes in boundary_rationales with eligible
 driver_refs and counterevidence_refs. Separate temporary margin/unusual-income
 effects on earnings from durability/capital costs affecting PER.""", 1)
 
+
+# S1.2 adds only a bounded, source-derived prompt appendix when admissible.
+# S1.1 and prior prompt revisions remain exact retained assembly paths.
+CORE_S12_PREFIX = CORE_S1_PREFIX + ' (Assumption calibration revision 1.2.)'
+CORE_S12_POLICY = CORE_S11_POLICY.replace(CORE_S11_PREFIX, CORE_S12_PREFIX, 1)
 
 def _slots(*, minimum=0, maximum=6, claim_count=8):
     return dict(type='array', items=dict(type='integer', enum=list(range(claim_count))),
@@ -478,8 +483,10 @@ def retained_core_prompt_revision(prompt):
     header, delimiter, _ = prompt.rpartition('\nFROZEN_CONTEXT:\n')
     if not delimiter:
         raise ValueError('unknown_retained_core_prompt_revision')
-    if header.startswith(CORE_S11_PREFIX + '\n'):
+    if header.startswith(CORE_S12_PREFIX + '\n'):
         return CORE_FRESH_PROMPT_REVISION
+    if header.startswith(CORE_S11_PREFIX + '\n'):
+        return 's1.1'
     if header.startswith(CORE_S1_PREFIX + '\n'):
         return 's1'
     if header.startswith(domain.c.schemas.CORE_PROMPT + '\n'):
@@ -526,7 +533,7 @@ def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs,
                        *, revision=CORE_FRESH_PROMPT_REVISION):
     """Assemble one role-scoped block per applicable feature; never alter inputs.
 
-    S1 is exact retained guidance; revision 1.1 is the fresh calibration policy.
+    S1 and S1.1 are exact retained guidance; S1.2 is the fresh policy.
     """
     from app.services.business_quality_guidance import filing_coverage_guidance, operating_bridge_guidance
     from app.services.reported_earnings_context import guidance_for as earnings_guidance
@@ -536,8 +543,10 @@ def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs,
 
     if revision == 's1':
         policy, valuation, multi = CORE_S1_POLICY, CORE_S1_VALUATION, CORE_S1_MULTI
-    elif revision == CORE_FRESH_PROMPT_REVISION:
+    elif revision == 's1.1':
         policy, valuation, multi = CORE_S11_POLICY, CORE_S11_VALUATION, CORE_S11_MULTI
+    elif revision == CORE_FRESH_PROMPT_REVISION:
+        policy, valuation, multi = CORE_S12_POLICY, CORE_S11_VALUATION, CORE_S11_MULTI
     else:
         raise ValueError('unknown_retained_core_prompt_revision')
     blocks = [policy]
@@ -593,6 +602,17 @@ def _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs,
     return '\n'.join(blocks)
 
 
+def bind_magnitude_appendix(prompt, projected, schema):
+    """Bind optional source arithmetic to the actual CORE wire context only."""
+    if not prompt.startswith(CORE_S12_PREFIX + '\n'):
+        return prompt
+    from app.services.business_valuation_basis import magnitude_prompt
+    methods = schema.get('properties', {}).get('valuation_method_reviews', {}).get('properties', {})
+    if appendix := magnitude_prompt(projected, methods):
+        return prompt + '\n' + appendix
+    return prompt
+
+
 def build_request_parts(session, spec):
     """Build the shared batch context/schema; the session owns capture/dispatch."""
     contexts, regular, classifications, method_schemas, method_prompts = {}, {}, {}, {}, []
@@ -644,7 +664,7 @@ def build_request_parts(session, spec):
     valuation_inputs = getattr(session, 'integrated_valuation_inputs', {})
     if revision in ('pre-s0', 's0'):
         prompt = _historical_core_prompt(contexts, regular, method_prompts, valuation_inputs, revision)
-    elif revision in ('s1', CORE_FRESH_PROMPT_REVISION):
+    elif revision in ('s1', 's1.1', CORE_FRESH_PROMPT_REVISION):
         prompt = _fresh_core_prompt(contexts, regular, method_schemas, valuation_inputs,
                                     revision=revision)
     else:
