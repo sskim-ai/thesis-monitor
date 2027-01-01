@@ -73,8 +73,10 @@ INSUFFICIENT_EVIDENCE for a material unresolved gap, and NOT_SUITABLE when suppl
 evidence establishes that the method is unsuitable. Source-unavailable families
 are reported by the backend and have no invented model review branch.
 Use COMPARABLE_MULTIPLES only with supplied owned comparable evidence of the
-matching role. Do not invent peers, benchmark multiples, rate assumptions or
-normal earnings from memory, and do not fill missing support with an arbitrary
+matching role. Do not invent peers, benchmark multiples, observed rates or
+normal earnings from memory. A required return is a labelled, evidence-grounded
+model assumption, not an observed market rate; explain its magnitude and limits.
+Do not fill missing support with an arbitrary
 sensitivity merely to create a candidate. Existing permission for a labelled
 sensitivity does not make it a supported value range. Preserve the denominator,
 period, units, reference ownership and all existing method-selection boundaries.'''
@@ -213,6 +215,15 @@ def prepare_business_valuation(session, ticker):
         from app.services.economic_review_context import trailing_eps_period
         if any(trailing_eps_period(row) for row in inputs['denominators']):
             inputs['reported_yield_review'] = True
+        from app.services.business_valuation_basis import capital_cost_context
+        # Only fresh valuation reviews with actual denominators; no market
+        # direction input or independent rate acquisition.
+        if inputs['denominators']:
+            capital_cost = capital_cost_context(
+                session.projected[session.market].get('context'),
+                assessment_date=inputs['subject']['assessment_date'], market=session.market)
+            if capital_cost is not None:
+                inputs['capital_cost_context'] = capital_cost
     inputs = _sealed(inputs)
     visible = dict(subject=deepcopy(inputs['subject']),
         denominators=[methods.denominator_projection(row, business_only=True) for row in inputs['denominators']],
@@ -230,6 +241,8 @@ def prepare_business_valuation(session, ticker):
         from app.services.business_valuation_basis import PROMPT as basis_prompt, build_basis_review
         if review := build_basis_review(descriptions, visible):
             visible['basis_review'] = review
+        if inputs.get('capital_cost_context'):
+            visible['capital_cost_context'] = deepcopy(inputs['capital_cost_context'])
         prompt += '\n' + basis_prompt
         prompt += '\n' + methods.MULTI_SOURCE_PROMPT + '''
 Use denominator_review to compare eligible sources. Filing limits apply only to
